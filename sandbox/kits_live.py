@@ -97,6 +97,10 @@ RELOAD = {
     "nanobot": {"skills": ("auto", None)},
     "letta": {"skills": ("auto", None)},
     "pi": {"skills": ("command", "/reload")},
+    # oh-my-pi (docs/skills.md): its skills are loaded when a session starts.
+    "omp": {"skills": ("restart", None)},
+    # Mistral Vibe: it lists the skills of ~/.agents/skills when a session starts (a new session sees a new one).
+    "vibe": {"skills": ("restart", None)},
 }
 # On a Mac (podman machine) the run's folders reach the VM through its shared folders, where a change made on the Mac
 # raises no file event in the VM: an agent that watches its folders does not notice. Claude Code's own command then.

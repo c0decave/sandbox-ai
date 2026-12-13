@@ -48,9 +48,10 @@ def registered(tmp_path_factory):
                 ("llm", "add", "gpu", "--kind", "vllm", "--url", "http://100.100.1.5:8000", "--vpn", "ts", "--model",
                  "Qwen/Qwen3-Coder")]
     commands += [("llm", "add", name, "--kind", kind, "--url", url, "--model", model) for name, kind, url, model in SERVERS]
-    # the keys the presets name (--api-key HOST=NAME): Goose, Letta and OpenHands take Anthropic's, DSH DeepSeek's
+    # the keys the presets name (--api-key HOST=NAME): Goose, Letta and OpenHands take Anthropic's, DSH DeepSeek's,
+    # Mistral Vibe's presets Mistral's
     commands += [("secrets", "set", name, "--from-env", "SANDBOX_AI_TEST_API_KEY")
-                 for name in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY")]
+                 for name in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "MISTRAL_API_KEY")]
     for command in commands:
         status, out, err = sai.call(*command)
         assert status == 0, out + err
@@ -242,12 +243,17 @@ def test_the_tor_and_raw_api_presets_are_in_the_gallery():
 
 
 @pytest.mark.parametrize("server", ["api", "api:qwen2.5-coder:7b"])
-def test_claude_with_a_raw_api_is_refused_and_says_why(registered, server):
+def test_claude_with_a_raw_api_is_translated_unless_that_is_off_and_then_says_why(registered, server):
+    """A server with Chat Completions only: the connection proxy translates for Claude Code by default (--llm-translate
+    auto, since 0.2.78); with --llm-translate never the start is refused and says why."""
     sai, root = registered
     project = root / f"raw-{server.replace(':', '-')}"
     project.mkdir(exist_ok=True)
     board = PR.build(sai, PR.BUILTIN["local-api"], project, agent="claude", values={"<llm:api>": server})
-    plan, message = sai.dry_run("claude", B.check_argv(sai, board))
+    argv = B.check_argv(sai, board)
+    plan, message = sai.dry_run("claude", argv)
+    assert plan is not None, message
+    plan, message = sai.dry_run("claude", [*argv, "--llm-translate", "never"])
     assert plan is None and "Anthropic Messages API" in message
 
 
@@ -263,7 +269,8 @@ def test_the_model_choice_lists_the_provider_and_every_server_with_its_models(re
     assert {"api", "gateway", "gpu", "ollama", "listed:a:7b", "listed:b"} <= set(values)
     assert "listed" not in values, "several models and no default: the launcher needs NAME:MODEL"
     hints = {value: hint for _, value, hint in choices}
-    assert "Anthropic Messages API" in hints["api"] and hints["gateway"] == "" and hints["ollama"] == ""
+    assert hints["api"] == "" and hints["gateway"] == "" and hints["ollama"] == "", \
+        "a raw API: Claude Code is served by the translation of the connection proxy (--llm-translate auto)"
     assert all(hint == "" for _, _, hint in WL.model_choices(endpoints, "codex", sai))
 
 
@@ -283,10 +290,7 @@ def test_a_model_server_chosen_on_the_launch_page_gives_llm_and_no_model(registe
     assert ("--no-provider-defaults" in argv) == only
     assert WL.from_values(chosen) == WL.choice_of(value, only)
     plan, message = sai.dry_run(agent, argv)
-    if agent == "claude" and value.split(":")[0] not in ANTHROPIC:
-        assert plan is None and "Anthropic Messages API" in message
-        return
-    assert plan is not None, message
+    assert plan is not None, message  # (a raw API too: Claude Code's requests are translated, --llm-translate auto)
     assert plan["llm"]["name"] == value.split(":")[0]
     # back to the agent's provider: neither --llm nor --no-provider-defaults
     again = backend.argv_from_values(options, WL.form_values(chosen, None))
@@ -314,8 +318,8 @@ def test_a_model_server_chosen_on_the_board_gives_llm_and_no_model(registered, a
 @pytest.mark.parametrize("ident", ["local-llm", "mixed-llm", "remote-llm", "local-api"])
 def test_the_llm_presets_with_every_kind_of_server_and_model(registered, ident, server, agent):
     """The gallery's LLM presets with a server of each kind (Ollama, LM Studio, llama.cpp, vLLM, a raw
-    OpenAI-compatible API, one with the Anthropic API), as NAME and as NAME:MODEL: Codex and OpenCode with any, Claude
-    Code only with one that has the Anthropic Messages API."""
+    OpenAI-compatible API, one with the Anthropic API), as NAME and as NAME:MODEL: every agent with any; Claude Code
+    with a server without the Anthropic Messages API by the proxy's translation (refused with --llm-translate never)."""
     sai, root = registered
     preset = PR.BUILTIN[ident]
     marker = next(p.marker for p in preset.placeholders if p.kind == "llm")
@@ -328,8 +332,8 @@ def test_the_llm_presets_with_every_kind_of_server_and_model(registered, ident, 
         argv = B.launcher_argv(sai, board)
         assert argv[argv.index("--llm") + 1] == value and "--model" not in argv
         plan, message = sai.dry_run(used, argv)
-        if used == "claude" and server not in ANTHROPIC:
-            assert plan is None and "Anthropic Messages API" in message
-            continue
-        assert plan is not None, message
+        assert plan is not None, message  # (Claude Code with a raw API too: translated by the proxy, auto)
         assert plan["llm"]["name"] == server
+        if used == "claude" and server not in ANTHROPIC:
+            plan, message = sai.dry_run(used, [*argv, "--llm-translate", "never"])
+            assert plan is None and "Anthropic Messages API" in message

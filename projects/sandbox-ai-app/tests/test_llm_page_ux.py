@@ -107,7 +107,7 @@ def test_an_edit_keeps_every_setting_of_llm_show_and_replaces(env, tmp_path, mon
     assert fields["ca"] == "" and fields["has_ca"] is True
     argv = WL.server_argv(dict(fields, model="org/Model-GGUF"))
     assert argv == ["llm", "add", "gw", "--kind", "openai-compatible", "--url", "https://gw.example.org/llm",
-                    "--model", "org/Model-GGUF", "--api-key-secret", "GW_KEY", "--anthropic", "--replace"], \
+                    "--model", "org/Model-GGUF", "--api-key-secret", "GW_KEY", "--anthropic", "--translate", "auto", "--replace"], \
         "no --ca: llm add --replace keeps the CA the endpoint has"
     args = parsed(sai, "llm", argv[1:])
     assert (args.name, args.kind, args.url, args.model, args.api_key_secret, args.anthropic, args.ca, args.replace,
@@ -124,7 +124,7 @@ def test_an_edit_keeps_every_setting_of_llm_show_and_replaces(env, tmp_path, mon
     assert lm["has_ca"] is False
     argv = WL.server_argv(lm)
     assert argv == ["llm", "add", "lm", "--kind", "lmstudio", "--url", "http://192.168.1.20:1234", "--model",
-                    "qwen2.5-coder:7b", "--vpn", "home", "--api-key-secret", "LLM_KEY",
+                    "qwen2.5-coder:7b", "--vpn", "home", "--api-key-secret", "LLM_KEY", "--translate", "auto",
                     "--header-secret=X-Team=TEAM_ID", "--insecure-http", "--replace"]
     args = parsed(sai, "llm", argv[1:])
     assert args.header_secret == ["X-Team=TEAM_ID"] and args.vpn == "home" and args.insecure_http
@@ -461,7 +461,7 @@ def test_the_models_table_and_use_as_default(qapp, sai, monkeypatch):
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
     page.default_button.click()
     add = ("llm", "add", "lm", "--kind", "lmstudio", "--url", "http://192.168.1.20:1234", "--model", "llama3.1:8b",
-           "--vpn", "home", "--api-key-secret", "LLM_KEY", "--header-secret=X-Team=TEAM_ID", "--replace")
+           "--vpn", "home", "--api-key-secret", "LLM_KEY", "--translate", "auto", "--header-secret=X-Team=TEAM_ID", "--replace")
     assert adds(sai) == [add], "every other setting of llm show kept"
     args = parsed(sai, "llm", add[1:])
     assert args.model == "llama3.1:8b" and args.replace and args.header_secret == ["X-Team=TEAM_ID"]
@@ -499,7 +499,7 @@ def test_edit_is_prefilled_from_llm_show_and_saved_with_replace(qapp, sai, monke
     assert seen[0] == [("local", ("llm", "show", "gw", "--json"))], "one command: --replace keeps the CA itself"
     assert seen[1] == {"name": "gw", "kind": "openai-compatible", "url": "https://gw.example.org/llm", "model": "",
                        "vpn": "", "anthropic": True, "secret": "GW_KEY", "headers": "", "ca": "",
-                       "insecure": False, "replace": True, "no_ca": False,
+                       "translate": "auto", "insecure": False, "replace": True, "no_ca": False,
                        "title": "Edit the LLM server gw on local (this machine)",
                        "read_only": True, "replace_shown": False,
                        "ca_hint": "a CA is kept and stays; name a PEM file of that host to replace it"}
@@ -528,7 +528,7 @@ def test_edit_is_prefilled_from_llm_show_and_saved_with_replace(qapp, sai, monke
     seen.clear()
     page.edit()
     add = ("llm", "add", "gw", "--kind", "openai-compatible", "--url", "https://gw2.example.org/llm", "--model",
-           "org/Model-GGUF", "--api-key-secret", "GW_KEY", "--anthropic", "--replace")
+           "org/Model-GGUF", "--api-key-secret", "GW_KEY", "--anthropic", "--translate", "auto", "--replace")
     assert adds(sai) == [add] and seen == [(False, "")]
     args = parsed(sai, "llm", add[1:])
     assert args.replace and args.ca is None and not args.no_ca, "the CA of gw stays: llm add --replace keeps it"

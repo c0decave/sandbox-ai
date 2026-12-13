@@ -304,7 +304,7 @@ def _beyond_provider(a, l):
     """The --allow-host names of A that are not its agent's provider: the agents' own model and login hosts
     (provider_hosts) and the hosts of its --api-key, the model API it is given a key for, are its provider - the
     strict modes refused `--api-key` for the agent's very own API, blaming an --allow-host nobody typed, and the agents
-    whose model only comes with --api-key or --llm (goose, letta, nanobot, openhands, pi) could not run there at all
+    whose model only comes with --api-key or --llm (goose, letta, nanobot, openhands, pi, omp) could not run there at all
     (integration review 2026-12-02)."""
     own = set()
     with contextlib.suppress(Exception):  # (whatever cannot be told counts as beyond: the rule refuses as before)
@@ -699,12 +699,12 @@ WEAKENING_OPTIONS = frozenset({
     "--tmp-size", "--nested-containers", "--service",  # --service: an image nobody reviewed, beside the agent
 })
 # Hermes', Qwen Code's, Goose's, OpenHands', nanobot's and Letta Code's features (hermes.py, qwen.py, goose.py,
-# openhands.py, nanobot.py, letta.py, pi.py) open their own hosts or start a part of theirs (and give Hermes, Goose and nanobot
+# openhands.py, nanobot.py, letta.py, pi.py, omp.py) open their own hosts or start a part of theirs (and give Hermes, Goose and nanobot
 # secrets).
 WEAKENING_OPTIONS = WEAKENING_OPTIONS | {"--hermes-enable", "--qwen-enable", "--goose-enable",
                                          "--openhands-enable", "--nanobot-enable", "--letta-enable",
                                          "--opencode2-enable",
-                                         "--pi-enable"}
+                                         "--pi-enable", "--omp-enable", "--vibe-enable"}
 
 
 def option_items(l, tokens):

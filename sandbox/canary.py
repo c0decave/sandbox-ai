@@ -800,12 +800,19 @@ class Plan:
         except OSError as exc:
             self.notes.append(f"canaries: the record of the kept HOME could not be saved: {exc}")
 
+    def redacting(self):
+        """The setting redact_activity of this start (its option, else your default; off without either): what the
+        canaries' log view masks of the records it shows."""
+        chosen = getattr(self.a, "redact_activity", None)
+        return chosen if isinstance(chosen, bool) else getattr(self.a, "redact_activity_default", None) is True
+
     def save(self, status="active"):
         record = {"run": self.run, "status": status, "pid": os.getpid(), "pid_start": process_start(os.getpid()),
                   "started": self.started or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                   "agent": getattr(self.a, "agent", None), "workspace": (getattr(self.a, "workspaces", None) or [None])[0],
                   "home": str(self.home), "kept_home": self.kept, "categories": list(self.categories),
                   "decisions": self.decisions, "log_dir": str(self.log_dir) if self.log_dir else None,
+                  "redact_activity": self.redacting(),
                   "model_hosts": self.known_model_hosts(),
                   "canaries": [{key: value for key, value in entry.items() if key != "content"}
                                for entry in self.entries]}
@@ -1363,7 +1370,8 @@ def show_run(run, out=print, tokens=False, as_json=False):
 # (the proxy, the DNS stub), the agent's tool calls in the same time window (activity.jsonl: the one that names
 # the file first), the prompt turn it belongs to, and the requests to the model provider just before and after
 # (the proxy's connections-*.jsonl), each with the id of its activity record where the timeline has one.
-# Everything shown is redacted as the activity log redacts, and the run's canary tokens are masked.
+# Everything shown is redacted as the activity log redacts and the run's canary tokens are masked with the run's
+# setting redact_activity on; off, nothing is masked (the records as they were written).
 
 TOOL_BEFORE = 30.0           # seconds before an event a tool call may have started and still be the cause
 TOOL_AFTER = 5.0             # seconds after (the clocks of the transcript and of the supervisor differ a little)
@@ -1646,7 +1654,8 @@ def log_entries(run, events=None, timelines=None):
     activity = module("activity")
     tokens = [token for entry in record.get("canaries", []) for token in (entry.get("tokens") or {}).values()
               if isinstance(token, str)]
-    redact = activity.Redactor(tokens)
+    # (the run's setting redact_activity: off, the records are shown as they were written - the tokens too)
+    redact = activity.Redactor(tokens, patterns=record.get("redact_activity") is True)
     log_dir = record.get("log_dir")
     if timelines is None:
         timelines = activity_by_run(log_dir, [run])

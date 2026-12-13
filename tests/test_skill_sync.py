@@ -44,7 +44,7 @@ FOREIGN_OPTIONS = {
     "--no-verify": "git", "--cert": "pip", "--socks5-hostname": "curl", "--proxy-server": "Chromium",
     "--device-auth": "codex login", "--output-format": "claude -p", "--skip-git-repo-check": "codex exec",
     "--oneshot": "hermes", "--prompt": "qwen", "--quiet": "goose run", "--text": "goose run, openhands task",
-    "--no-markdown": "nanobot agent", "--message": "nanobot agent", "--new": "letta -p",
+    "--plugin-dir": "oh-my-pi", "--no-markdown": "nanobot agent", "--message": "nanobot agent", "--new": "letta -p",
     "--cdp-endpoint": "Playwright's MCP server", "--extensions": "qwen", "--yolo": "letta", "--backend": "letta",
     "--channels": "letta server", "--remote": "opencode pair", "--session-id": "dsh headless",
     "--sandbox": "qwen", "--safe-mode": "hermes", "--telemetry": "the agents' own (refused)",

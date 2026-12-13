@@ -395,7 +395,7 @@ Schlüsselbund nicht entsperren).
 
 | Befehl | Ältere Form | Macht |
 |---|---|---|
-| `sandbox-ai claude\|codex\|opencode\|opencode2\|hermes\|dsh\|qwen\|goose\|openhands\|nanobot\|letta\|pi [Optionen] [-- Argumente]` | | einen Agenten starten; mit `--session NAME` einer Sitzung, die schon läuft, in einem Terminal: mit ihr verbinden |
+| `sandbox-ai claude\|codex\|opencode\|opencode2\|hermes\|dsh\|qwen\|goose\|openhands\|nanobot\|letta\|pi\|omp\|vibe [Optionen] [-- Argumente]` | | einen Agenten starten; mit `--session NAME` einer Sitzung, die schon läuft, in einem Terminal: mit ihr verbinden |
 | `sandbox-ai list [--stopped] [--mcp] [--all] [--flat] [--no-color] [--json]` | `sandbox-ai ps` | was läuft, wie `docker ps`: die Starts, die laufen, pausiert oder verwaist sind, jeder mit seinen Helfern darunter ([jeder Start](sessions.md#jeder-start-namen-lösen-aufbewahren-fortsetzen)) |
 | `sandbox-ai list --history NAME [--json]`, `sandbox-ai rename ALT [NEU]` | | was mit einem Start geschah (Start, Ende mit Status, Pause, Fortsetzen, Stopp, Wiedergeburt, Umbenennung); einem Start einen anderen Namen geben, ohne NEU einen frischen Codenamen (seine Run-ID bleibt) |
 | `sandbox-ai list --json --watch [--since STAMP] [--timeout SEKUNDEN]` | | Long Poll: wartet (höchstens 25 s), bis sich die Starts oder ihre Zustände von STAMP unterscheiden, und gibt dann `{"stamp", "entries"}` aus (die Einträge sind, was `list --json` ausgibt); so fragt die App einen anderen Host: ein SSH-Befehl je Änderung statt alle 10 s |
@@ -471,7 +471,7 @@ Schlüsselbund nicht entsperren).
 | `sandbox-ai scan PFAD... [--json]` | | verborgener Text und Anweisungen an das Modell in Dateien oder Ordnern, bevor ein Agent sie liest; Exit-Code 1 bei Funden ([verborgener Text](approvals.md#verborgener-text-in-dem-was-agenten-lesen)) |
 | `sandbox-ai report [NAME ...\|--all] [-f\|--format md\|html\|pdf] [-o\|--output DATEI]` | | ein Bericht über Läufe, laufend oder gestoppt: Statistik, Netzwerk und warum, der Sicherheitsbericht ([Berichte](observe.md#berichte)) |
 | `sandbox-ai secrets list\|set\|delete\|rename\|send\|backend\|status\|password\|unlock\|lock\|give\|revoke` | | API-Schlüssel und Tokens im System-Schlüsselbund oder in privaten Dateien, mit einem Hauptpasswort verschlüsselt; ein anderer Name für eines, nachgezogen in allem, was es nennt; eines auch auf einem anderen Host speichern; einer laufenden Sandbox einen als API-Schlüssel geben ([Geheimnisse](security.md#geheimnisse)) |
-| `sandbox-ai ssh-keys add\|list\|show\|remove\|log\|attach …` | | SSH-Schlüssel, die der Agent nie sieht: der Schlüssel bleibt in Ihren Geheimnissen und in einem eigenen Container, der Agent bekommt Werkzeuge; die Regeln, das Protokoll, ein Schlüssel für eine laufende Sandbox ([SSH-Schlüssel](mcp.md#ssh-schlüssel-die-der-agent-nie-sieht-sandbox-ai-ssh-keys)) |
+| `sandbox-ai ssh-keys add\|list\|show\|remove\|log\|attach\|sessions\|watch\|inject\|kill\|replay …` | | SSH-Schlüssel, die der Agent nie sieht: der Schlüssel bleibt in Ihren Geheimnissen und in einem eigenen Container; standardmäßig ein SSH-Proxy (das gewöhnliche ssh des Agenten, alles aufgezeichnet, von Ihnen beobachtet und gesteuert), oder die Werkzeuge eines MCP-Servers, oder ein Agent-Socket ([SSH-Schlüssel](ssh.md)) |
 | `sandbox-ai git-logins add\|list\|edit\|remove\|check\|give\|revoke …` | | die Logins Ihrer Git-Server, vom Verbindungs-Proxy eingesetzt, nie in einer Sandbox; einen an Ort und Stelle ändern; einer laufenden Sandbox einen geben ([Git-Logins](network.md#git-logins-im-proxy-sandbox-ai-git-logins)) |
 | `sandbox-ai publish-logins add\|list\|edit\|remove\|check\|kinds\|give …` | | Ihre Logins für npm, PyPI, crates.io, GitLab und GitHub, für `--publish` ([Veröffentlichen](network.md#veröffentlichen-in-registries-und-forges-sandbox-ai-publish-logins---publish)) |
 | `sandbox-ai notify add\|list\|remove\|test\|link\|events …` | | Fragen und Alarme aufs Telefon: ntfy, Telegram, WhatsApp, ein Webhook ([Benachrichtigungen aufs Telefon](approvals.md#benachrichtigungen-aufs-telefon-sandbox-ai-notify)) |
@@ -496,9 +496,9 @@ Schlüsselbund nicht entsperren).
 ## Images bauen und aktualisieren
 
 ```bash
-./sandbox-ai build all                 # JEDES Image: die zwölf Agenten (Claude Code, Codex, OpenCode in der
+./sandbox-ai build all                 # JEDES Image: die vierzehn Agenten (Claude Code, Codex, OpenCode in der
                                        # neuesten Version; OpenCode 2, Hermes, DSH, Qwen Code, Goose, OpenHands,
-                                       # nanobot, Letta Code, Pi in der geprüften), Team, Cairn, ARTEX, Browser, SSH, VPN, Tor
+                                       # nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe in der geprüften), Team, Cairn, ARTEX, Browser, SSH, VPN, Tor
                                        # und jede Ihrer Varianten; scheitert eines, laufen die anderen weiter
 ./sandbox-ai build claude              # ein Image, neuestes Claude Code
 ./sandbox-ai build --pin 1.0.42 claude # genau diese Agent-Version
@@ -534,8 +534,9 @@ Software. `./sandbox-ai build browser` baut
 (Debians chromium und firefox-esr, Xvfb, x11vnc; die Debian-Basis per Digest
 festgelegt). `./sandbox-ai build ssh` baut `localhost/sandbox-ai-ssh:latest` aus
 `sandbox/Containerfile.ssh`, den Container eines
-[SSH-Schlüssels](mcp.md#ssh-schlüssel-die-der-agent-nie-sieht-sandbox-ai-ssh-keys)
-(Debians OpenSSH-Client und Python mit dem MCP-Server von sandbox-ai dafür; kein Schlüssel; die Debian-Basis per
+[SSH-Schlüssels](ssh.md)
+(Debians OpenSSH-Client und Python mit dem MCP-Server und dem SSH-Proxy von sandbox-ai dafür - asyncssh und cryptography
+per Hash festgelegt, liboqs aus seinem festgelegten Release gebaut für `sntrup761x25519-sha512`; kein Schlüssel; die Debian-Basis per
 Digest festgelegt, das Image mit dem Hash der Dateien beschriftet, aus denen es gebaut ist, damit ein neueres
 sandbox-ai sagt, es neu zu bauen). `./sandbox-ai build torbrowser` baut
 `localhost/sandbox-ai-torbrowser:latest` aus `sandbox/Containerfile.torbrowser`:

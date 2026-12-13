@@ -1,0 +1,15 @@
+{
+  "command": [],
+  "env": {
+    "VIBE_DEFAULT_AGENT": "sandbox-ai"
+  },
+  "files": {},
+  "staged": {
+    "/root/.vibe/agents": {
+      "sandbox-ai.toml": "display_name = \"sandbox-ai instructions\"\ndescription = \"Vibe with the instructions you gave sandbox-ai as its system prompt\"\nsystem_prompt_id = \"sandbox-ai-system\"\n"
+    },
+    "/root/.vibe/prompts": {
+      "sandbox-ai-system.md": "Answer in German, one line.\n"
+    }
+  }
+}

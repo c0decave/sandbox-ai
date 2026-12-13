@@ -417,7 +417,7 @@ def more_dialogs(window):
                                 stop_keep, traffic_page, ui, wizard)
     from sandbox_ai_app import board_problems, browser_start, service_live_view
     from sandbox_ai_app import board as B
-    from sandbox_ai_app import credentials_page, device_window, images_page
+    from sandbox_ai_app import credentials_page, device_window, images_page, project_editor
     name = "auburn-kakapo-bamboo"
     root, folder = files_root()
     long_names = [f"projekt-{n}-mit-einem-langen-namen" for n in range(3)]
@@ -459,6 +459,10 @@ def more_dialogs(window):
             {"name": n, "run": f"claude-{n}", "agent": "claude", "workspace": LONG_FOLDER, "host": "local"}
             for n in (name, name + "-2")])),
         ("editor", lambda: file_editor.EditorWindow(window, root, "notes.txt", str(folder / "notes.txt"))),
+        # the project file's editor: a new file (a skeleton) in a folder with a long path
+        ("project file editor", lambda: project_editor.ProjectEditor(
+            window, window.sai, project_editor.ProjectStore(window.sai, "local", str(folder), root=root),
+            shown=LONG_FOLDER + "/.sandbox-ai.json")),
         ("device sign-in", lambda: device_window.DeviceCodeWindow(
             "https://auth.openai.com/codex/device?" + "x" * 300, "ABCD-12345", "codex", where="build-box-with-a-long-name",
             opened=True, parent=window, opener=lambda url: True)),
@@ -552,6 +556,7 @@ def more_dialogs(window):
         ("network allowances", lambda: allowances_window(window, name)),
         ("network allowances of a host", lambda: allowances_window(window, name, host="build-box-with-a-long-name",
                                                                    ended=True)),
+        ("certificates and TLS", lambda: make_certificates_dialog(window, name)),
         ("security test allowances", lambda: make_test_actions_dialog(window, name)),
         ("security test allowances of a host, the policy forbidding", lambda: make_test_actions_dialog(
             window, name, host="build-box-with-a-long-name", forbidden=["exfil", "relays"], ended=True)),
@@ -633,6 +638,30 @@ def allowances_window(window, name, host="local", ended=False):
     dialog.panel.revoke_all.click()  # (a question inside the window: the dialog's largest state)
     if ended:
         dialog.tick()
+    return dialog
+
+
+def make_certificates_dialog(window, name, host="local"):
+    """A run's Certificates and TLS window (certificates_window.CertificatesWindow), read from a stand-in: decided hosts
+    with long names, a CA file, a host passed unopened."""
+    import json
+    import time
+    from sandbox_ai_app import certificates_window as CW
+    long_name = "a-rather-long-name-of-a-host.in-some-company-network.example.org"
+    shown = {"https": [{"address": "192.0.2.1", "names": [long_name]}], "tcp": [],
+             "no_inspect": [long_name], "upstream_ca": [{"host": "lab.example.org", "file": LONG_FOLDER + "/ca.pem"}]}
+    kinds = {"decide": {f"untrusted-certs@{long_name}": "allow", "revocation@lab.example.org": "hard"},
+             "forbidden": [], "max_scope": "always"}
+
+    def host_run(host_, *args, **more):
+        return 0, json.dumps(shown if tuple(args[:2]) == ("net", "show") else kinds), ""
+    dialog = CW.CertificatesWindow(window, SimpleNamespace(host_run=host_run), host, name)
+    deadline = time.monotonic() + 10
+    while dialog.reading is not None and time.monotonic() < deadline:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.01)
+    for _ in range(3):
+        QtWidgets.QApplication.processEvents()
     return dialog
 
 

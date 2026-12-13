@@ -69,6 +69,15 @@ WATCHED = (
     # Pi: its settings (packages, extensions, MCP servers), extensions (code that runs in Pi), skills, prompts, models
     ".pi/agent/settings.json", ".pi/agent/mcp.json", ".pi/agent/models.json", ".pi/agent/extensions",
     ".pi/agent/skills", ".pi/agent/prompts", ".pi/agent/AGENTS.md",
+    # oh-my-pi: its settings (config.yml, models, MCP servers), extensions, hooks and tools (code that runs in omp),
+    # skills, commands, rules and instructions, plugins
+    ".omp/agent/config.yml", ".omp/agent/models.yml", ".omp/agent/mcp.json", ".omp/agent/extensions",
+    ".omp/agent/hooks", ".omp/agent/tools", ".omp/agent/skills", ".omp/agent/commands", ".omp/agent/rules",
+    ".omp/agent/AGENTS.md", ".omp/plugins",
+    # Mistral Vibe: its settings (config.toml: providers, models, MCP servers), .env (keys), hooks, tools, skills, agents,
+    # plugins, prompts and instructions
+    ".vibe/config.toml", ".vibe/.env", ".vibe/hooks.toml", ".vibe/tools", ".vibe/skills", ".vibe/agents",
+    ".vibe/plugins", ".vibe/prompts", ".vibe/AGENTS.md", ".vibe/trusted_folders.toml",
 )
 # Python runs these at every start of an interpreter (site-packages of the user).
 PYTHON_STARTUP = re.compile(r"\.local/lib/python[0-9.]+/site-packages/(?:[^/]+\.pth|sitecustomize\.py|usercustomize\.py)")

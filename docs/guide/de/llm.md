@@ -51,7 +51,7 @@ Bezeichner wird auf dem Host entladen) und trägt sie in OpenCode (`/models`), Q
 und DSH (seine Web-Oberfläche) ein; Hermes, Goose und Claude Code wechseln mit
 ihrem eigenen `/model` (Goose und Claude Code: `/model MODELL-ID`); Codex bekommt
 ein Profil je Modell (`codex --profile sandbox-ai-llm-SLUG`, denn sein `/model`
-bietet nur seinen eigenen Katalog); Pi, Letta Code, nanobot und OpenHands
+bietet nur seinen eigenen Katalog); Pi, oh-my-pi, Mistral Vibe, Letta Code, nanobot und OpenHands
 bekommen nur das Modell des Starts (der Start sagt es, wenn `--llm-models`
 andere nennt). Der Proxy nimmt Anfragen für jedes Modell
 dieses Servers an (nie für einen anderen Server), jede mit den Parametern ihres
@@ -80,8 +80,8 @@ begrenzen.
 |---|---|---|---|
 | OpenCode | Chat Completions (`/v1/chat/completions`) | `~/.config/opencode/sandbox-ai-llm.json` (Provider `llm-NAME` über `@ai-sdk/openai-compatible`, alle Modelle, die der Server gelistet hat) und `OPENCODE_CONFIG` | alle |
 | OpenCode 2 | Chat Completions (`/v1/chat/completions`) | dieselbe Datei, nur lesbar unter `/etc/opencode2/sandbox-ai-llm.json` (`OPENCODE_CONFIG`), das Modell in `OPENCODE_CONFIG_CONTENT` | alle |
-| Codex | Responses (`/v1/responses`; Codex hat `wire_api = "chat"` in 0.95.0 entfernt) | `~/.codex/sandbox-ai-llm.config.toml` (Provider `llm-NAME`, `wire_api = "responses"`, `env_key` mit dem Platzhalter; Update-Prüfung, Analytics, Metriken, Plugin-Abgleich und die gehostete Websuche aus), gestartet mit `--profile sandbox-ai-llm` (Codex 0.134 oder neuer) | Ollama 0.13.3, LM Studio 0.3.29, llama.cpp b7793 (b9161 für Codex' Werkzeugtypen), vLLM 0.10.0 (gestreamte Werkzeugaufrufe 0.18.0) |
-| Claude Code | Anthropic Messages (`/v1/messages`) | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` (der Platzhalter), `ANTHROPIC_MODEL` und die Modellvariablen für Opus, Sonnet, Haiku und Subagenten, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, das Kontextfenster als `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW` und `CLAUDE_CODE_MAX_OUTPUT_TOKENS` (wenn bekannt), `ENABLE_TOOL_SEARCH=false` (die Werkzeuge der MCP-Server werden direkt angeboten, nicht hinter seinem Werkzeug ToolSearch, das lokale Modelle selten nutzen); `skipWebFetchPreflight` in seinen Einstellungen | Ollama 0.14.0, LM Studio 0.4.1, llama.cpp b7187, vLLM 0.11.1 (und neuer); ein anderer Server nur mit `llm add --anthropic` |
+| Codex | Responses (`/v1/responses`; Codex hat `wire_api = "chat"` in 0.95.0 entfernt) | `~/.codex/sandbox-ai-llm.config.toml` (Provider `llm-NAME`, `wire_api = "responses"`, `env_key` mit dem Platzhalter; Update-Prüfung, Analytics, Metriken, Plugin-Abgleich und die gehostete Websuche aus), gestartet mit `--profile sandbox-ai-llm` (Codex 0.134 oder neuer) | Ollama 0.13.3, LM Studio 0.3.29, llama.cpp b7793 (b9161 für Codex' Werkzeugtypen), vLLM 0.10.0 (gestreamte Werkzeugaufrufe 0.18.0); jeder andere Server über die API-Übersetzung |
+| Claude Code | Anthropic Messages (`/v1/messages`) | `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` (der Platzhalter), `ANTHROPIC_MODEL` und die Modellvariablen für Opus, Sonnet, Haiku und Subagenten, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, das Kontextfenster als `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW` und `CLAUDE_CODE_MAX_OUTPUT_TOKENS` (wenn bekannt), `ENABLE_TOOL_SEARCH=false` (die Werkzeuge der MCP-Server werden direkt angeboten, nicht hinter seinem Werkzeug ToolSearch, das lokale Modelle selten nutzen); `skipWebFetchPreflight` in seinen Einstellungen | Ollama 0.14.0, LM Studio 0.4.1, llama.cpp b7187, vLLM 0.11.1 (und neuer); ein anderer Server nur mit `llm add --anthropic`, sonst über die API-Übersetzung |
 
 **Kontextfenster.** Lokale Modelle stehen weder in Codex' noch in OpenCodes
 Katalog; der Start nennt ihnen deshalb das Kontextfenster des Modells, wie der
@@ -124,13 +124,41 @@ num_ctx=TOKENS`); ein Fenster unter 50k Tokens bekommt eine Warnung, denn
 Claude Codes eigene Anweisungen und Werkzeuge belegen etwa 25k. Ein eigenes
 `--env` einer dieser Variablen gilt.
 
-Claude Code spricht nur die Anthropic-Messages-API: Ein Start von Claude mit
-einem allgemeinen `openai-compatible`-Server wird abgelehnt, und die Meldung
-nennt die Alternativen (Codex oder OpenCode damit, einer der vier Server oben,
-oder ein Server mit `/v1/messages`, angelegt mit `--anthropic`). Die
-Versionsnummern sind die, mit denen der jeweilige Server die API eingeführt
-hat; `sandbox-ai llm check NAME --agent AGENT` fragt den Server selbst (eine
-leere Anfrage, es wird nichts erzeugt).
+Claude Code spricht die Anthropic-Messages-API: Die vier Server oben bieten sie
+(die Versionsnummern sind die, mit denen der jeweilige Server sie eingeführt
+hat), ein anderer nur mit `--anthropic` (ein LiteLLM-Gateway etwa). Ohne sie
+arbeitet Claude Code über die API-Übersetzung unten; `sandbox-ai llm check NAME
+--agent AGENT` fragt den Server selbst (eine leere Anfrage, es wird nichts
+erzeugt).
+
+**API-Übersetzung (Claude Code und Codex an jedem Server).** Claude Code spricht die Anthropic-Messages-API und Codex
+die OpenAI-Responses-API; viele Server haben nur Chat Completions (Mistral, ein schlichtes OpenAI-kompatibles Gateway).
+Für einen solchen Server übersetzt der Verbindungs-Proxy in beide Richtungen, sodass jeder Agent mit jedem Server arbeitet:
+
+- **Automatisch:** die eigene API, wo der Server sie hat (Ollama, LM Studio, llama.cpp, vLLM; OpenRouter und Melious
+  für Claude Code; OpenRouter und OpenAI für Codex), sonst Übersetzung. `sandbox-ai llm providers` und `llm show`
+  sagen „über Übersetzung“; `llm check NAME --agent claude|codex` sagt, was zutrifft. Ein Server, den man an seiner Art
+  nicht erkennt (ein LiteLLM-Gateway mit `/v1/responses`): `llm check NAME` prüft beide APIs und merkt sich den Befund
+  (`llm show` zeigt die Zeile „APIs its last check found“), sodass `auto` die eigene API des Servers nutzt, wo er sie hat.
+- **Erzwingen:** `llm add NAME --translate always|never|auto` (oder `llm set NAME --translate ...`), oder je Start
+  `--llm-translate always|never|auto`. `always`: auch dort, wo der Server die API hat (seine eigene arbeitet
+  schlecht); `never`: der Agent spricht nur die eigene API des Servers (Claude Code wird dann abgelehnt, wo es keine gibt).
+- **Was übersetzt wird:** Systemprompts, Text, Bilder, Tool-Aufrufe und ihre Ergebnisse (auch parallele),
+  `tool_choice`, `max_tokens`, Sampling, Stop-Sequenzen, ein Thinking-Budget (an ein Modell, das laut Liste denkt),
+  Codex' Freiform-Tools (`apply_patch`), `previous_response_id` (die letzten Gespräche bleiben für den Lauf erhalten);
+  die Antworten als Ereignisse der eigenen API des Agenten gestreamt (Text, Thinking, Tool-Argumente, wie sie
+  eintreffen), mit Verbrauch (zwischengespeicherte Tokens getrennt gezählt) und Abschlussgrund; Fehler in der Form des
+  Agenten mit dem Status des Servers - ein Kontext-Überlauf als `prompt is too long` / `context_length_exceeded`,
+  damit der Agent verdichtet; Claude Codes Token-Zählung (`/v1/messages/count_tokens`) als Schätzung.
+- **Was der Server nicht kann, wird gesagt, nie still weggelassen:** `llm check` und ein Start nennen, was laut Liste
+  einem Modell fehlt (keine Tool-Aufrufe, keine Bilder, kein Denken); der Agent läuft trotzdem. Eine Anfrage, die es
+  braucht, bekommt HTTP 400 in der Fehlerform der API des Agenten: ein Bild für ein Modell ohne Bilder, ein PDF, eine
+  Anfrage, die eines von Anthropics eigenen Server-Tools erzwingt. Absichtlich weggelassen und im Traffic-Log
+  (`upstream`) aufgeführt: die Thinking-Blöcke früherer Runden, Cache-Marken, Metadaten, die Tools, die nur Anthropics
+  oder OpenAIs eigene API ausführt (Websuche, Codex' eingebaute Websuche und Shell-Tools).
+- **Der Rest bleibt:** der Tausch des Platzhalter-Schlüssels, der Schleifenschutz, die Sampling-Parameter und der
+  Verbrauch, die Limit-Header, das Antwort-Fenster; das LLM-Traffic-Log zeichnet die Anfrage des Agenten und die
+  Chat-Completions-Anfrage auf, die hinausging (`upstream`), und die Antwort des Servers neben der des Agenten.
 
 **URLs.** `--url` nennt die Wurzel des Servers, mit Pfadpräfix, wenn ein
 Gateway eines davorsetzt (`https://gw.example.org/ollama`); jeder Agent hängt
@@ -274,7 +302,7 @@ sandbox-ai llm tunnels                  # die offenen Tunnel (einer je Start)
 ```bash
 sandbox-ai llm add NAME --kind ollama|lmstudio|llamacpp|vllm|openai-compatible --url URL \
     [--api-key-secret GEHEIMNIS] [--header-secret HEADER=GEHEIMNIS] [--ca DATEI] [--vpn PROFIL] \
-    [--model MODELL] [--anthropic] [--insecure-http] [--replace [--no-ca]]
+    [--model MODELL] [--anthropic] [--translate auto|always|never] [--insecure-http] [--replace [--no-ca]]
 sandbox-ai llm add NAME --provider openrouter|mistral|melious [--api-key-secret GEHEIMNIS] [--model MODELL]  # eine Cloud-Voreinstellung
 sandbox-ai llm providers [--json]       # die Voreinstellungen: APIs, Schlüssel-Geheimnis, was jeder Agent kann, Ihre Daten
 sandbox-ai llm list [--json]
@@ -434,7 +462,9 @@ Codes `timeout` und `streamIdleTimeoutMs` seines Provider-Eintrags mit
 und `GOOSE_STREAM_TIMEOUT`, Pis `httpIdleTimeoutMs` und
 `retry.provider.timeoutMs` (in `~/.pi/agent/settings.json` im HOME der Sandbox,
 der einzigen Stelle, an der Pi sie liest; Ihre übrigen Einstellungen dort
-bleiben), Claude Codes `CLAUDE_STREAM_IDLE_TIMEOUT_MS` und
+bleiben), `providers.streamFirstEventTimeoutSeconds` und `providers.streamIdleTimeoutSeconds` von oh-my-pi (in der
+schreibgeschützten Einstellungsschicht von sandbox-ai), `api_timeout` und `api_stream_idle_timeout` von Mistral Vibe
+(seine Variablen `VIBE_API_TIMEOUT`, `VIBE_API_STREAM_IDLE_TIMEOUT`), Claude Codes `CLAUDE_STREAM_IDLE_TIMEOUT_MS` und
 `CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS`; Hermes wartet, so lange der Server
 braucht. `stream_idle_timeout` setzt einen anderen Wert (für einen Server: `llm
 set NAME --param stream_idle_timeout=900`; für einen Start: `--llm-param
@@ -792,7 +822,8 @@ sandbox-ai claude --llm openrouter --no-provider-defaults       # Claude Code: d
 
 sandbox-ai secrets set MISTRAL_API_KEY
 sandbox-ai llm add mistral --provider mistral --model mistral-large-latest
-sandbox-ai goose --llm mistral --no-provider-defaults            # nicht Claude Code: Mistral hat keine Messages-API
+sandbox-ai goose --llm mistral --no-provider-defaults
+sandbox-ai claude --llm mistral --no-provider-defaults           # Mistral hat keine Messages-API: der Proxy übersetzt
 
 sandbox-ai secrets set MELIOUS_API_KEY
 sandbox-ai llm add melious --provider melious --model gpt-oss-120b
@@ -802,10 +833,10 @@ sandbox-ai claude --llm melious --no-provider-defaults           # Melious hat b
 | Anbieter | OpenAI-Agenten (Chat Completions; Codex: Responses) | Claude Code (Anthropic Messages) | Schlüssel | Guthaben aufgebraucht |
 |---|---|---|---|---|
 | OpenRouter | `https://openrouter.ai/api/v1` (Codex: seine Responses-Beta) | `https://openrouter.ai/api`, dokumentiert für die Modelle `anthropic/...`; ein Start mit einem anderen Modell sagt es | `OPENROUTER_API_KEY` (`sk-or-...`) | HTTP 402 |
-| Mistral | `https://api.mistral.ai/v1` (nativ; Codex: keine Responses-API bekannt) | keine: abgelehnt, mit Grund und Ausweg | `MISTRAL_API_KEY` | - |
+| Mistral | `https://api.mistral.ai/v1` (nativ; Codex: über Übersetzung) | keine: über Übersetzung | `MISTRAL_API_KEY` | - |
 | Melious | `https://api.melious.ai/v1` (Codex: nicht dokumentiert) | `https://api.melious.ai` | `MELIOUS_API_KEY` (`sk-mel-...`) | HTTP 429 `billing_error` |
 
-Codex, OpenCode, OpenCode 2, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code und Pi bekommen die
+Codex, OpenCode, OpenCode 2, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code, Pi, oh-my-pi und Mistral Vibe bekommen die
 OpenAI-URL, Hermes bei OpenRouter seinen eigenen Anbieter `openrouter` (mit einem Platzhalter in der
 Form eines OpenRouter-Schlüssels: Hermes prüft das Präfix) und sonst `custom`; der Probelauf (`-n`)
 zeigt die URL als `agent_url`. Nur der Host des Anbieters wird geöffnet, nur unterhalb seines Pfads

@@ -60,7 +60,7 @@ HOOK_TIMEOUT = 110            # seconds the client waits: below the agents' own 
 # the socket in a loop gets "refused" beyond these, before anything is read.
 HOOK_AT_ONCE = 64
 HOOK_EVENTS = ("PreToolUse", "PostToolUse")
-HOOK_AGENTS = ("claude", "codex", "opencode", "qwen", "hermes", "pi", "opencode2", "dsh", "letta", "goose")
+HOOK_AGENTS = ("claude", "codex", "opencode", "qwen", "hermes", "pi", "omp", "opencode2", "dsh", "letta", "goose")
 # OpenCode's tool names as Claude Code and Codex name the same tools, so that one rule holds for all three.
 OPENCODE_TOOLS = {"bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "multiedit": "MultiEdit",
                   "glob": "Glob", "grep": "Grep", "list": "LS", "webfetch": "WebFetch", "websearch": "WebSearch",
@@ -84,6 +84,9 @@ AGENT_TOOLS = {
     # Pi 1.4.0: packages/coding-agent/src/core/tools (webfetch: an extension's, should one register it).
     "pi": {"bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "find": "Glob", "grep": "Grep",
            "ls": "LS", "webfetch": "WebFetch"},
+    # oh-my-pi 19.2.1: packages/coding-agent/src/tools (its web search is web_search; a read of a URL is the read tool).
+    "omp": {"bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "glob": "Glob", "find": "Grep",
+            "grep": "Grep", "web_search": "WebSearch", "task": "Task", "todo": "TodoWrite"},
     # OpenCode 2.2.5: packages/core/src/tool/plugin/*.ts.
     "opencode2": {"shell": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "glob": "Glob", "grep": "Grep",
                   "webfetch": "WebFetch", "websearch": "WebSearch", "patch": "apply_patch", "subagent": "Task",
@@ -106,6 +109,7 @@ AGENT_ARGUMENTS = {
                         "patchText": "command"},
                   **{tool: {"path": "file_path"} for tool in ("Read", "Write", "Edit")}},
     "pi": {tool: {"path": "file_path"} for tool in ("Read", "Write", "Edit")},
+    "omp": {tool: {"path": "file_path"} for tool in ("Read", "Write", "Edit")},
     "hermes": {**{tool: {"path": "file_path"} for tool in ("Read", "Write", "Edit")},
                "apply_patch": {"patch": "command"}, "WebFetch": {"urls": "url"}},
     "goose": {**{tool: {"path": "file_path"} for tool in ("Write", "Edit")},
@@ -163,7 +167,7 @@ def hook_value(value, depth=0):
 def hook_client(agent, event, stdin=None, stderr=None, socket_path=None, timeout=HOOK_TIMEOUT, stdout=None):
     """The agents' hook (`runtime.py --internal-hook AGENT EVENT`): the agent's JSON on STDIN (Claude Code, Codex,
     Qwen Code, Hermes, Letta Code, Goose: tool_name, tool_input and the directory; sandbox-ai's plugins and extensions
-    for OpenCode, OpenCode 2, Pi and DSH: tool, args, cwd), the supervisor's decision back. Refused is
+    for OpenCode, OpenCode 2, Pi, oh-my-pi and DSH: tool, args, cwd), the supervisor's decision back. Refused is
     exit status 2 with the reason on STDERR, which Claude Code and Codex both take as blocked (the OpenCode plugin
     throws); allowed is 0 without output (for Letta Code the checked input as updatedInput), and the agent's own
     permissions go on. Fails closed: whatever goes wrong

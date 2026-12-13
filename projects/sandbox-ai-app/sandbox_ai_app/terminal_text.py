@@ -607,6 +607,8 @@ PROVIDERS = {
     "nanobot": [],  # neither: --api-key or --llm
     "letta": [],  # Letta Cloud only with --letta-enable cloud; its models: --api-key or --llm
     "pi": [],  # no maker's model service: --api-key, --llm, or its /login's providers
+    "omp": [],  # neither: --api-key, --llm, or its /login's providers
+    "vibe": ["api.mistral.ai"],  # Mistral's own API (its account's hosts: --vibe-enable account)
 }
 LOGIN_FRONTIER = ("opencode", "pi")  # sandbox-ai login gives these --profile frontier (login.py LOGIN_OPTIONS)
 
@@ -690,7 +692,7 @@ def without_query(url):
 
 # -- which tab runs a login --
 
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 NOT_A_SIGN_IN = frozenset({"--logout", "-L", "--status", "-s"})  # options of `sandbox-ai login` that print no link
 
 

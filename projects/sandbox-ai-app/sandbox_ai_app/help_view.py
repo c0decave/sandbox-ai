@@ -28,6 +28,7 @@ from .widgets import MONO, FlowLayout, plain_label, safe_tooltip
 
 OPENER = None   # the window's show_help(section id): set by the main window
 VIDEO_OPENER = None  # the window's watch_video(page key): set by the main window (else video_player.open_video)
+VIDEO_STATE = None  # the window's video_state(page key): "ready", "offer" or "none" (the (?)'s button for it is not shown)
 VIDEO_SAI = []  # the window's SandboxAI (where the videos are looked for, the version they are downloaded for)
 OPENED = []     # the ids of the explanations opened in this run (a tour step waits for one)
 WINDOW = []     # the main window (a weak reference), whose pages the Help's screenshots show
@@ -201,7 +202,7 @@ class HelpPopover(QFrame):
         self.video.clicked.connect(lambda _=False: self.watch())
         row.addWidget(self.video)
         from . import videos
-        self.video.setVisible(self.page in videos.PAGE_TITLES)
+        self.video.setVisible(self.page in videos.PAGE_TITLES and (VIDEO_STATE is None or VIDEO_STATE(self.page) != "none"))
         self.more = QPushButton(tr("More in Help"))
         self.more.setProperty("role", "primary")
         self.more.clicked.connect(lambda _=False: self.more_in_help())

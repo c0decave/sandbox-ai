@@ -267,7 +267,7 @@ def cli(argv):
                                             "already: sandbox-ai login give RUN [AGENT] [--from-session NAME] "
                                             "(sandbox-ai login give --help).")
     parser.add_argument("-V", "--version", action="version", version=f"sandbox-ai {launcher().__version__}")
-    parser.add_argument("agent", nargs="?", choices=AGENTS)
+    parser.add_argument("agent", nargs="?", choices=AGENTS, metavar="AGENT", help="one of " + ", ".join(AGENTS))
     parser.add_argument("-s", "--status", action="store_true", help="Show which login each agent's sandboxes get")
     parser.add_argument("-L", "--logout", action="store_true", help="Forget the stored login of AGENT")
     parser.add_argument("--sessions", action="store_true",

@@ -38,6 +38,10 @@ FAKE = {
     "letta": "import sys\nprint('letta did: ' + sys.argv[-1])\n",
     # pi -p ... -- TASK prints the answer alone.
     "pi": "import sys\nprint('pi did: ' + sys.argv[-1].lstrip())\n",
+    # omp -p ... -- TASK prints the answer alone.
+    "omp": "import sys\nprint('omp did: ' + sys.argv[-1].lstrip())\n",
+    # vibe --prompt=TASK prints the answer alone.
+    "vibe": "import sys\nprint('vibe did: ' + sys.argv[-1].partition('--prompt=')[2])\n",
 }
 
 
@@ -89,7 +93,10 @@ def test_ask_runs_the_agents_non_interactive_mode_in_work(agents, agent):
     if agent == "letta":  # one headless task in a new conversation, the prompt after "--"
         assert cwd == str(agents / "work") and argv == ["-p", "--new", "--", "-rf the tests"]
         return
-    if agent == "pi":  # one task in print mode, the prompt after "--"
+    if agent == "vibe":  # the value of --prompt=, never an option of its own
+        assert cwd == str(agents / "work") and argv == ["--prompt=-rf the tests"]
+        return
+    if agent in ("pi", "omp"):  # one task in print mode, the prompt after "--"
         assert cwd == str(agents / "work") and argv == ["-p", "--", "-rf the tests"]
         return
     assert cwd == str(agents / "work") and argv[-2:] == ["--", "-rf the tests"], "the prompt is never an option"

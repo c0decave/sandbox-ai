@@ -71,6 +71,8 @@ def told(agent, a):
         return llm.dsh_config(a)["route"]["models"][0].get("contextWindow")
     if agent == "pi":
         return llm.pi_llm(a)["provider"]["config"]["models"][0].get("contextWindow")
+    if agent == "omp":
+        return llm.omp_llm(a)["models"]["providers"]["sandbox-ai"]["models"][0].get("contextWindow")
     if agent == "openhands":
         return llm.openhands_llm(a).get("max_input_tokens")
     if agent == "nanobot":
@@ -85,7 +87,7 @@ def told(agent, a):
 
 # What each agent assumes, as the note says it (llm.AGENT_WINDOWS).
 ASSUMED = {"codex": "272,000", "opencode": "window of 0", "opencode2": "window of 0", "qwen": "200,000",
-           "goose": "128,000", "dsh": "its own default", "pi": "128,000", "openhands": "LiteLLM",
+           "goose": "128,000", "dsh": "its own default", "pi": "128,000", "omp": "128,000", "openhands": "LiteLLM",
            "nanobot": "200,000", "hermes": "256,000", "letta": "128,000"}
 
 

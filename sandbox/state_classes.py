@@ -79,7 +79,7 @@ BUILD_NAMES = {"node_modules": "node_modules", "__pycache__": "Python bytecode",
 PRECIOUS = (
     (".claude", "Claude Code: conversations, memory, settings, login"), (".claude.json", "Claude Code settings"),
     (".codex", "Codex: conversations, settings, login"), (".gemini", "Gemini CLI"), (".qwen", "Qwen Code"),
-    (".hermes", "Hermes"), (".openhands", "OpenHands"), (".nanobot", "nanobot"), (".letta", "Letta"), (".pi", "Pi"),
+    (".hermes", "Hermes"), (".openhands", "OpenHands"), (".nanobot", "nanobot"), (".letta", "Letta"), (".pi", "Pi"), (".omp", "oh-my-pi"), (".vibe", "Mistral Vibe"),
     (".dsh", "DSH"), (".local/share/opencode", "OpenCode: conversations (database), login"),
     (".config", "configuration and logins"), (".local/state", "state of the tools (OpenCode, Goose ...)"),
     (".local/share/goose", "Goose"), (".ssh", "SSH keys"), (".gnupg", "GnuPG keys"), (".aws", "AWS login"),

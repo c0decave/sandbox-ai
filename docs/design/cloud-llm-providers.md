@@ -18,7 +18,7 @@ What no document says is marked **open** (it needs a real key; section 6).
 |---|---|---|---|
 | OpenAI Chat Completions | `https://openrouter.ai/api/v1/chat/completions` | native `https://api.mistral.ai/v1/chat/completions`; a dedicated OpenAI-compatible endpoint (public preview) `https://api.mistral.ai/openai/v1` | `https://api.melious.ai/v1/chat/completions` |
 | OpenAI Responses (Codex) | beta, `/api/v1/responses` | not known to exist (Mistral has its own Conversations API) - **open** | not documented - **open** |
-| Anthropic Messages (Claude Code) | `https://openrouter.ai/api` (no `/v1`; the client adds `/v1/messages`); Claude Code: `ANTHROPIC_BASE_URL`, key as `ANTHROPIC_AUTH_TOKEN` (Bearer), `ANTHROPIC_API_KEY` empty; documented for Anthropic's models, other models are not supported through it | none: Claude Code cannot use Mistral | `https://api.melious.ai` (no `/v1`), same key |
+| Anthropic Messages (Claude Code) | `https://openrouter.ai/api` (no `/v1`; the client adds `/v1/messages`); Claude Code: `ANTHROPIC_BASE_URL`, key as `ANTHROPIC_AUTH_TOKEN` (Bearer), `ANTHROPIC_API_KEY` empty; documented for Anthropic's models, other models are not supported through it | none: Claude Code works with Mistral through the connection proxy's API translation (0.2.78) | `https://api.melious.ai` (no `/v1`), same key |
 | Key | `Authorization: Bearer`, keys `sk-or-v1-...` | `Authorization: Bearer` | `Authorization: Bearer` (`x-api-key` also), keys `sk-mel-...` |
 | Models | `GET /api/v1/models`: `context_length`, `architecture` (modalities), `pricing` (USD per token as text), `top_provider.max_completion_tokens`, `supported_parameters` (`tools`, `reasoning` ...); `GET /api/v1/key`: the key's limit and use | `GET /v1/models`: `max_context_length`, `capabilities` (`completion_chat`, `function_calling`, `vision`, `completion_fim` ...) | `GET /v1/models?include_meta=true`: metadata (field names **open**) |
 | Cost in answers | `usage.cost` when the request has `usage: {include: true}` | none | `billing_cost` and `environment_impact` in the response |
@@ -87,7 +87,7 @@ take besides those) are **open** until a real key shows how each agent fares. Th
    else. `HTTP-Referer` and `X-Title` are not sent (a test keeps it so). An agent may send its own application
    attribution (Hermes and Goose at OpenRouter); that names the product, not the user, and is the agent's - the
    proxy leaves it.
-3. **Refuse only what cannot work.** Claude Code at Mistral (no Messages API) is refused with the reason; everything
+3. **Refuse only what cannot work.** Since 0.2.78 Claude Code at Mistral (no Messages API) is no longer refused: the connection proxy translates (llm.translation); with `--translate never` it is refused with the reason; everything
    uncertain (Codex's Responses API, a non-Anthropic model through OpenRouter's Messages API) is a note at the start and
    a probe in `llm check`: what a provider offers may change.
 4. **The provider's own cost counts.** The bill is the truth: a reported cost replaces the price table's guess, only for

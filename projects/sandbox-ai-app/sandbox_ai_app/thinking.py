@@ -14,7 +14,7 @@ from .i18n import N_, tr
 OPTION = "--show-thinking"
 # The agent's own default ("on": shown, "off": hidden) for each agent that has a switch.
 AGENT_DEFAULTS = {"claude": "off", "codex": "on", "opencode": "off", "hermes": "on", "dsh": "on", "goose": "off",
-                  "opencode2": "off", "pi": "on", "nanobot": "on"}
+                  "opencode2": "off", "pi": "on", "omp": "on", "vibe": "on", "nanobot": "on"}
 # The switch each agent's --show-thinking sets, in words (the choice's tooltip).
 SWITCHES = {"claude": N_("Claude Code's setting showThinkingSummaries"),
             "codex": N_("Codex's hide_agent_reasoning and show_raw_agent_reasoning"),
@@ -25,6 +25,8 @@ SWITCHES = {"claude": N_("Claude Code's setting showThinkingSummaries"),
             "opencode2": N_("OpenCode 2's thinking display in its cli.json (as Expand/Collapse thinking in its "
                             "palette switches it)"),
             "pi": N_("Pi's setting hideThinkingBlock"),
+            "omp": N_("oh-my-pi's --hide-thinking (display only)"),
+            "vibe": N_("Mistral Vibe's show_thinking_nodes (display only)"),
             "nanobot": N_("nanobot's showReasoning (its terminal client, CLI and WebUI)")}
 # Why an agent offers nothing to choose.
 NO_SWITCH = {"qwen": N_("Qwen Code has no setting for it: its thinking is folded in the terminal, Ctrl+O (or Alt+T) "

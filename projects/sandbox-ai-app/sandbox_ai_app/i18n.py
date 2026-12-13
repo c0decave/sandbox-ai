@@ -8414,9 +8414,9 @@ TEXTS = {
     'Cannot read {path}: {error}': {
         'en': 'Cannot read {path}: {error}',
         'de': '{path} kann nicht gelesen werden: {error}'},
-    'Keep answering in the system tray when the window is closed': {
-        'en': 'Keep answering in the system tray when the window is closed',
-        'de': 'Bei geschlossenem Fenster im Infobereich weiter antworten'},
+    'Keep answering in the tray when the window is closed': {
+        'en': 'Keep answering in the tray when the window is closed',
+        'de': 'Bei geschlossenem Fenster im Infobereich antworten'},
     'Window': {
         'en': 'Window',
         'de': 'Fenster'},
@@ -9834,9 +9834,6 @@ TEXTS = {
     'Changes not applied': {
         'en': 'Changes not applied',
         'de': 'Nicht übernommene Änderungen'},
-    'Choose a project first (at the top of the window).': {
-        'en': 'Choose a project first (at the top of the window).',
-        'de': 'Wählen Sie zuerst ein Projekt (oben im Fenster).'},
     'Choose a project folder to work in': {
         'en': 'Choose a project folder to work in',
         'de': 'Einen Projektordner zum Arbeiten wählen'},
@@ -10138,9 +10135,6 @@ TEXTS = {
     'No kits yet: create one on the Kits & plugins page.': {
         'en': 'No kits yet: create one on the Kits & plugins page.',
         'de': 'Noch keine Kits: legen Sie eines auf der Seite Kits & Plugins an.'},
-    'No project': {
-        'en': 'No project',
-        'de': 'Kein Projekt'},
     'Not for {agent}: only for {agents}': {
         'en': 'Not for {agent}: only for {agents}',
         'de': 'Nicht für {agent}: nur für {agents}'},
@@ -10243,9 +10237,6 @@ TEXTS = {
     'Stop…': {
         'en': 'Stop…',
         'de': 'Stoppen…'},
-    'Switch the project: the Board page, Connections, Statistics, the File manager and Approvals follow it': {
-        'en': 'Switch the project: the Board page, Connections, Statistics, the File manager and Approvals follow it',
-        'de': 'Das Projekt wechseln: die Seite Board, Verbindungen, Statistik, der Dateimanager und Freigaben folgen ihm'},
     'Take back what was allowed during the run (sandbox-ai net revoke)': {
         'en': 'Take back what was allowed during the run (sandbox-ai net revoke)',
         'de': 'Zurücknehmen, was während des Laufs erlaubt wurde (sandbox-ai net revoke)'},
@@ -17758,6 +17749,24 @@ TEXTS = {
     'Watch the video about this page': {
         'en': 'Watch the video about this page',
         'de': 'Das Video zu dieser Seite ansehen'},
+    'The video about this page: {page} - not on this computer, the click offers its download ({size})': {
+        'en': 'The video about this page: {page} - not on this computer, the click offers its download ({size})',
+        'de': 'Das Video zu dieser Seite: {page} - nicht auf diesem Rechner, ein Klick bietet den Download an ({size})'},
+    'Videos: playing the video about this page': {
+        'en': 'Videos: playing the video about this page',
+        'de': 'Videos: Das Video zu dieser Seite wird abgespielt'},
+    'Videos: not on this computer - the offer to download them is open': {
+        'en': 'Videos: not on this computer - the offer to download them is open',
+        'de': 'Videos: nicht auf diesem Rechner - das Angebot zum Herunterladen ist offen'},
+    "The video about {page} is not among the videos on this computer (they are from an older release?). The app looks for them in:\n{folders}\n\nDownload the videos once from the release {version} ({size})? They are used only after the release's signed SHA256SUMS checked out: its signature by a release key this sandbox-ai trusts, the archive's SHA-256, its files.": {
+        'en': "The video about {page} is not among the videos on this computer (they are from an older release?). The app looks for them in:\n{folders}\n\nDownload the videos once from the release {version} ({size})? They are used only after the release's signed SHA256SUMS checked out: its signature by a release key this sandbox-ai trusts, the archive's SHA-256, its files.",
+        'de': 'Das Video zu {page} gehört nicht zu den Videos auf diesem Rechner (sie sind aus einem älteren Release?). Die App sucht sie in:\n{folders}\n\nDie Videos einmal aus dem Release {version} herunterladen ({size})? Verwendet werden sie erst, wenn die signierte SHA256SUMS des Release passt: ihre Signatur durch einen Release-Schlüssel, dem dieses sandbox-ai vertraut, die SHA-256 des Archivs, seine Dateien.'},
+    'But this release has no video about {page}.': {
+        'en': 'But this release has no video about {page}.',
+        'de': 'Aber dieses Release hat kein Video zu {page}.'},
+    'Choose a project first (the + above the page opens one).': {
+        'en': 'Choose a project first (the + above the page opens one).',
+        'de': 'Wählen Sie zuerst ein Projekt (das + über der Seite öffnet eines).'},
     'Watch the video about this page: {page}': {
         'en': 'Watch the video about this page: {page}',
         'de': 'Das Video zu dieser Seite ansehen: {page}'},
@@ -17806,9 +17815,9 @@ TEXTS = {
     "The app cannot play videos here: {why}. Open it with the system's player instead?": {
         'en': "The app cannot play videos here: {why}. Open it with the system's player instead?",
         'de': 'Die App kann hier keine Videos abspielen: {why}. Stattdessen mit dem Player des Systems öffnen?'},
-    "The videos about the app's pages are not on this computer. The app looks for them in:\n{folders}\n\nDownload them once from the release {version} (about 40 MB)? They are used only after the release's signed SHA256SUMS checked out: its signature by a release key this sandbox-ai trusts, the archive's SHA-256, its files.": {
-        'en': "The videos about the app's pages are not on this computer. The app looks for them in:\n{folders}\n\nDownload them once from the release {version} (about 40 MB)? They are used only after the release's signed SHA256SUMS checked out: its signature by a release key this sandbox-ai trusts, the archive's SHA-256, its files.",
-        'de': 'Die Videos zu den Seiten der App sind nicht auf diesem Rechner. Die App sucht sie in:\n{folders}\n\nEinmal aus dem Release {version} herunterladen (etwa 40 MB)? Verwendet werden sie erst, wenn die signierte SHA256SUMS des Release passt: ihre Signatur durch einen Release-Schlüssel, dem dieses sandbox-ai vertraut, die SHA-256 des Archivs, seine Dateien.'},
+    "The videos about the app's pages are not on this computer. The app looks for them in:\n{folders}\n\nDownload them once from the release {version} ({size})? They are used only after the release's signed SHA256SUMS checked out: its signature by a release key this sandbox-ai trusts, the archive's SHA-256, its files.": {
+        'en': "The videos about the app's pages are not on this computer. The app looks for them in:\n{folders}\n\nDownload them once from the release {version} ({size})? They are used only after the release's signed SHA256SUMS checked out: its signature by a release key this sandbox-ai trusts, the archive's SHA-256, its files.",
+        'de': 'Die Videos zu den Seiten der App sind nicht auf diesem Rechner. Die App sucht sie in:\n{folders}\n\nEinmal aus dem Release {version} herunterladen ({size})? Verwendet werden sie erst, wenn die signierte SHA256SUMS des Release passt: ihre Signatur durch einen Release-Schlüssel, dem dieses sandbox-ai vertraut, die SHA-256 des Archivs, seine Dateien.'},
     'Download and check': {
         'en': 'Download and check',
         'de': 'Herunterladen und prüfen'},
@@ -18416,6 +18425,18 @@ TEXTS = {
     'Pi: {features} turned on (their hosts open)': {
         'en': 'Pi: {features} turned on (their hosts open)',
         'de': 'Pi: {features} eingeschaltet (ihre Hosts offen)'},
+    'oh-my-pi': {
+        'en': 'oh-my-pi',
+        'de': 'oh-my-pi'},
+    "oh-my-pi's --hide-thinking (display only)": {
+        'en': "oh-my-pi's --hide-thinking (display only)",
+        'de': '--hide-thinking von oh-my-pi (nur die Anzeige)'},
+    '--omp-enable is for oh-my-pi only.': {
+        'en': '--omp-enable is for oh-my-pi only.',
+        'de': '--omp-enable gilt nur für oh-my-pi.'},
+    'oh-my-pi: {features} turned on (their hosts open)': {
+        'en': 'oh-my-pi: {features} turned on (their hosts open)',
+        'de': 'oh-my-pi: {features} eingeschaltet (ihre Hosts offen)'},
     # == DeepSeek Harness and Qwen Code: their names, Qwen Code's features on the Board ==
     'DeepSeek Harness': {
         'en': 'DeepSeek Harness',
@@ -30020,4 +30041,869 @@ TEXTS = {
     'Cannot read the pentest profiles on {host}: {error}': {
         'en': 'Cannot read the pentest profiles on {host}: {error}',
         'de': 'Die Pentest-Profile auf {host} lassen sich nicht lesen: {error}'},
+    'shell': {
+        'en': 'shell',
+        'de': 'Shell'},
+    'SFTP': {
+        'en': 'SFTP',
+        'de': 'SFTP'},
+    'scp': {
+        'en': 'scp',
+        'de': 'scp'},
+    'forward': {
+        'en': 'forward',
+        'de': 'Weiterleitung'},
+    'live': {
+        'en': 'live',
+        'de': 'live'},
+    'ended: {reason}': {
+        'en': 'ended: {reason}',
+        'de': 'beendet: {reason}'},
+    '{word} {id} ({run})': {
+        'en': '{word} {id} ({run})',
+        'de': '{word} {id} ({run})'},
+    'SSH sessions': {
+        'en': 'SSH sessions',
+        'de': 'SSH-Sitzungen'},
+    'No SSH session of a running sandbox. A start with an SSH key of mode proxy records every ssh, scp, sftp and git session of the agent here.': {
+        'en': 'No SSH session of a running sandbox. A start with an SSH key of mode proxy records every ssh, scp, sftp and git session of the agent here.',
+        'de': 'Keine SSH-Sitzung einer laufenden Sandbox. Ein Start mit einem SSH-Schlüssel im Modus proxy zeichnet hier jede ssh-, scp-, sftp- und git-Sitzung des Agenten auf.'},
+    'What the SSH sessions do now': {
+        'en': 'What the SSH sessions do now',
+        'de': 'Was die SSH-Sitzungen gerade tun'},
+    'Replay a recording': {
+        'en': 'Replay a recording',
+        'de': 'Aufzeichnung abspielen'},
+    'asciicast (*.cast);;All files (*)': {
+        'en': 'asciicast (*.cast);;All files (*)',
+        'de': 'asciicast (*.cast);;Alle Dateien (*)'},
+    'SSH replay {file}': {
+        'en': 'SSH replay {file}',
+        'de': 'SSH-Wiedergabe {file}'},
+    'Type into the session': {
+        'en': 'Type into the session',
+        'de': 'In die Sitzung tippen'},
+    'A line for {id} of {run}; Enter is added. It is marked as yours in the recording.': {
+        'en': 'A line for {id} of {run}; Enter is added. It is marked as yours in the recording.',
+        'de': 'Eine Zeile für {id} von {run}; Enter wird angehängt. In der Aufzeichnung ist sie als Ihre markiert.'},
+    'In': {
+        'en': 'In',
+        'de': 'Ein'},
+    'Out': {
+        'en': 'Out',
+        'de': 'Aus'},
+    'Watch': {
+        'en': 'Watch',
+        'de': 'Zusehen'},
+    'The selected session in a terminal tab: what it shows from its start, then live (sandbox-ai ssh-keys watch)': {
+        'en': 'The selected session in a terminal tab: what it shows from its start, then live (sandbox-ai ssh-keys watch)',
+        'de': 'Die gewählte Sitzung in einem Terminal-Tab: was sie zeigt, von Anfang an, dann live (sandbox-ai ssh-keys watch)'},
+    'Watch and type': {
+        'en': 'Watch and type',
+        'de': 'Zusehen und tippen'},
+    'The same, and what you type goes into the session, marked as yours in the recording (Ctrl-] leaves)': {
+        'en': 'The same, and what you type goes into the session, marked as yours in the recording (Ctrl-] leaves)',
+        'de': 'Dasselbe, und was Sie tippen, geht in die Sitzung, in der Aufzeichnung als Ihres markiert (Strg-] verlässt es)'},
+    'Type…': {
+        'en': 'Type…',
+        'de': 'Tippen…'},
+    'One line into the selected live session (sandbox-ai ssh-keys inject), marked as yours in the recording': {
+        'en': 'One line into the selected live session (sandbox-ai ssh-keys inject), marked as yours in the recording',
+        'de': 'Eine Zeile in die gewählte laufende Sitzung (sandbox-ai ssh-keys inject), in der Aufzeichnung als Ihre markiert'},
+    'End session…': {
+        'en': 'End session…',
+        'de': 'Sitzung beenden…'},
+    "End the selected live session at once: the agent's ssh connection closes (sandbox-ai ssh-keys kill)": {
+        'en': "End the selected live session at once: the agent's ssh connection closes (sandbox-ai ssh-keys kill)",
+        'de': 'Die gewählte laufende Sitzung sofort beenden: die ssh-Verbindung des Agenten wird geschlossen (sandbox-ai ssh-keys kill)'},
+    'Replay': {
+        'en': 'Replay',
+        'de': 'Abspielen'},
+    'The recording of the selected shell or command in a terminal tab (sandbox-ai ssh-keys replay)': {
+        'en': 'The recording of the selected shell or command in a terminal tab (sandbox-ai ssh-keys replay)',
+        'de': 'Die Aufzeichnung der gewählten Shell oder des gewählten Befehls in einem Terminal-Tab (sandbox-ai ssh-keys replay)'},
+    'Replay a recording…': {
+        'en': 'Replay a recording…',
+        'de': 'Aufzeichnung abspielen…'},
+    'Play a .cast file (asciicast v2) of an SSH session, also of an ended run': {
+        'en': 'Play a .cast file (asciicast v2) of an SSH session, also of an ended run',
+        'de': 'Eine .cast-Datei (asciicast v2) einer SSH-Sitzung abspielen, auch eines beendeten Laufs'},
+    'The SSH sessions could not be read: {error}': {
+        'en': 'The SSH sessions could not be read: {error}',
+        'de': 'Die SSH-Sitzungen lassen sich nicht lesen: {error}'},
+    'Only a live shell or command takes typing.': {
+        'en': 'Only a live shell or command takes typing.',
+        'de': 'Nur eine laufende Shell oder ein laufender Befehl nimmt Eingaben an.'},
+    'Only a live session is ended.': {
+        'en': 'Only a live session is ended.',
+        'de': 'Nur eine laufende Sitzung wird beendet.'},
+    'Only a shell or a command is recorded as text; SFTP, scp and forwards are listed.': {
+        'en': 'Only a shell or a command is recorded as text; SFTP, scp and forwards are listed.',
+        'de': 'Nur eine Shell oder ein Befehl wird als Text aufgezeichnet; SFTP, scp und Weiterleitungen werden aufgelistet.'},
+    'SSH watch': {
+        'en': 'SSH watch',
+        'de': 'SSH-Zusehen'},
+    'SSH replay': {
+        'en': 'SSH replay',
+        'de': 'SSH-Wiedergabe'},
+    "A recording of an SSH session is a .cast file (sNNNN.cast in the folder ssh-TIME-RUN of the run's log directory).": {
+        'en': "A recording of an SSH session is a .cast file (sNNNN.cast in the folder ssh-TIME-RUN of the run's log directory).",
+        'de': 'Die Aufzeichnung einer SSH-Sitzung ist eine .cast-Datei (sNNNN.cast im Ordner ssh-ZEIT-LAUF des Log-Verzeichnisses des Laufs).'},
+    'End session': {
+        'en': 'End session',
+        'de': 'Sitzung beenden'},
+    "End the SSH session {id} of {run} ({what})? The agent's ssh connection closes at once.": {
+        'en': "End the SSH session {id} of {run} ({what})? The agent's ssh connection closes at once.",
+        'de': 'Die SSH-Sitzung {id} von {run} ({what}) beenden? Die ssh-Verbindung des Agenten wird sofort geschlossen.'},
+    "{host} keeps none of these secrets that the start uses, and this machine does:\n\n{list}\n\nCopy them from this machine to {host}? Each value goes over SSH into {host}'s secret store and stays there: whoever controls {host} can use it. A value is never shown or logged.": {
+        'en': "{host} keeps none of these secrets that the start uses, and this machine does:\n\n{list}\n\nCopy them from this machine to {host}? Each value goes over SSH into {host}'s secret store and stays there: whoever controls {host} can use it. A value is never shown or logged.",
+        'de': '{host} hat keines dieser Geheimnisse, die der Start verwendet, dieser Rechner aber schon:\n\n{list}\n\nSie von diesem Rechner nach {host} kopieren? Jeder Wert geht über SSH in den Geheimnisspeicher von {host} und bleibt dort: Wer {host} kontrolliert, kann ihn benutzen. Ein Wert wird nie angezeigt oder protokolliert.'},
+    'This machine keeps none of these secrets that the start uses:\n\n{list}': {
+        'en': 'This machine keeps none of these secrets that the start uses:\n\n{list}',
+        'de': 'Dieser Rechner hat keines dieser Geheimnisse, die der Start verwendet:\n\n{list}'},
+    '{host} keeps none of these secrets that the start uses, and this machine keeps none either:\n\n{list}': {
+        'en': '{host} keeps none of these secrets that the start uses, and this machine keeps none either:\n\n{list}',
+        'de': '{host} hat keines dieser Geheimnisse, die der Start verwendet, und dieser Rechner auch nicht:\n\n{list}'},
+    '{name}: kept on {hosts}. There, run: sandbox-ai secrets send {name} {target} (when that host knows {target}), or keep it on this machine first (the Credentials page).': {
+        'en': '{name}: kept on {hosts}. There, run: sandbox-ai secrets send {name} {target} (when that host knows {target}), or keep it on this machine first (the Credentials page).',
+        'de': '{name}: liegt auf {hosts}. Dort ausführen: sandbox-ai secrets send {name} {target} (wenn dieser Host {target} kennt), oder es zuerst auf diesem Rechner ablegen (Seite Zugangsdaten).'},
+    '{name}: kept on no host this machine knows. Keep it on the Credentials page of {target}.': {
+        'en': '{name}: kept on no host this machine knows. Keep it on the Credentials page of {target}.',
+        'de': '{name}: liegt auf keinem Host, den dieser Rechner kennt. Auf der Seite Zugangsdaten von {target} ablegen.'},
+    '{name}: kept on {hosts}. Send it here from there: sandbox-ai secrets send {name} THIS_MACHINE (this machine as that host names it), or keep it on the Credentials page.': {
+        'en': '{name}: kept on {hosts}. Send it here from there: sandbox-ai secrets send {name} THIS_MACHINE (this machine as that host names it), or keep it on the Credentials page.',
+        'de': '{name}: liegt auf {hosts}. Von dort hierher schicken: sandbox-ai secrets send {name} THIS_MACHINE (dieser Rechner, wie dieser Host ihn nennt), oder auf der Seite Zugangsdaten ablegen.'},
+    '{name}: kept on no host this machine knows. Keep it on the Credentials page.': {
+        'en': '{name}: kept on no host this machine knows. Keep it on the Credentials page.',
+        'de': '{name}: liegt auf keinem Host, den dieser Rechner kennt. Auf der Seite Zugangsdaten ablegen.'},
+    'Copy these keys to {host}?': {
+        'en': 'Copy these keys to {host}?',
+        'de': 'Diese Schlüssel auf {host} kopieren?'},
+    'Secrets missing on {host}': {
+        'en': 'Secrets missing on {host}',
+        'de': 'Geheimnisse fehlen auf {host}'},
+    'These keys were not copied to {host}:\n\n{list}\n\nStart anyway? The start then says what is missing.': {
+        'en': 'These keys were not copied to {host}:\n\n{list}\n\nStart anyway? The start then says what is missing.',
+        'de': 'Diese Schlüssel wurden nicht auf {host} kopiert:\n\n{list}\n\nTrotzdem starten? Der Start sagt dann, was fehlt.'},
+    'Not copied': {
+        'en': 'Not copied',
+        'de': 'Nicht kopiert'},
+    'Certificates and TLS…': {
+        'en': 'Certificates and TLS…',
+        'de': 'Zertifikate und TLS…'},
+    "A server whose certificate the system does not trust, for this run now: allow or deny it per host, trust a CA file for a host, pass a host's TLS unopened": {
+        'en': "A server whose certificate the system does not trust, for this run now: allow or deny it per host, trust a CA file for a host, pass a host's TLS unopened",
+        'de': 'Ein Server, dessen Zertifikat das System nicht vertraut, für diesen Lauf jetzt: pro Host erlauben oder ablehnen, eine CA-Datei für einen Host vertrauen, das TLS eines Hosts ungeöffnet durchreichen'},
+    "The server's certificate is not trusted ({why}), and this host is always checked (the model provider, an --llm server, a host the proxy holds a key for): give its CA with --upstream-ca HOST=FILE.": {
+        'en': "The server's certificate is not trusted ({why}), and this host is always checked (the model provider, an --llm server, a host the proxy holds a key for): give its CA with --upstream-ca HOST=FILE.",
+        'de': 'Das Zertifikat des Servers wird nicht vertraut ({why}), und dieser Host wird immer geprüft (der Modell-Provider, ein --llm-Server, ein Host, für den der Proxy einen Schlüssel hält): geben Sie seine CA mit --upstream-ca HOST=DATEI.'},
+    'Untrusted certificates': {
+        'en': 'Untrusted certificates',
+        'de': 'Nicht vertrauenswürdige Zertifikate'},
+    "The server's certificate is not trusted ({why}). The program was shown a certificate nothing trusts, so it fails as it would on the server itself (curl -k goes on, inspected). It is yours to lift, no restart: Allow this… (a certificate of the session CA, no -k needed), Trust a CA… (verified for real) or Pass unopened…": {
+        'en': "The server's certificate is not trusted ({why}). The program was shown a certificate nothing trusts, so it fails as it would on the server itself (curl -k goes on, inspected). It is yours to lift, no restart: Allow this… (a certificate of the session CA, no -k needed), Trust a CA… (verified for real) or Pass unopened…",
+        'de': 'Das Zertifikat des Servers wird nicht vertraut ({why}). Das Programm sah ein Zertifikat, dem nichts vertraut, und scheitert wie am Server selbst (curl -k geht weiter, geprüft). Sie heben es auf, ohne Neustart: Das erlauben… (ein Zertifikat der Sitzungs-CA, kein -k nötig), CA vertrauen… (wirklich geprüft) oder Ungeöffnet durchreichen…'},
+    'Trust a CA…': {
+        'en': 'Trust a CA…',
+        'de': 'CA vertrauen…'},
+    'An untrusted certificate: give the CA file that signed it, so that the host is verified for real (net allow --upstream-ca HOST=FILE; no restart)': {
+        'en': 'An untrusted certificate: give the CA file that signed it, so that the host is verified for real (net allow --upstream-ca HOST=FILE; no restart)',
+        'de': 'Ein nicht vertrauenswürdiges Zertifikat: Geben Sie die CA-Datei, die es signiert hat, damit der Host wirklich geprüft wird (net allow --upstream-ca HOST=DATEI; kein Neustart)'},
+    'Pass unopened…': {
+        'en': 'Pass unopened…',
+        'de': 'Ungeöffnet durchreichen…'},
+    "An untrusted certificate: pass the host's TLS through the proxy unopened (net allow --no-inspect HOST; no restart; nothing the proxy checks sees it)": {
+        'en': "An untrusted certificate: pass the host's TLS through the proxy unopened (net allow --no-inspect HOST; no restart; nothing the proxy checks sees it)",
+        'de': 'Ein nicht vertrauenswürdiges Zertifikat: das TLS des Hosts ungeöffnet durch den Proxy reichen (net allow --no-inspect HOST; kein Neustart; nichts, was der Proxy prüft, sieht es)'},
+    'An untrusted certificate': {
+        'en': 'An untrusted certificate',
+        'de': 'Ein nicht vertrauenswürdiges Zertifikat'},
+    "--upstream-ca needs the connection proxy (it verifies the server's certificate).": {
+        'en': "--upstream-ca needs the connection proxy (it verifies the server's certificate).",
+        'de': '--upstream-ca braucht den Verbindungs-Proxy (er prüft das Zertifikat des Servers).'},
+    '{host}: its certificate is checked against a CA of yours': {
+        'en': '{host}: its certificate is checked against a CA of yours',
+        'de': '{host}: sein Zertifikat wird gegen eine CA von Ihnen geprüft'},
+    "A CA for a host is 'HOST=FILE', e.g. 'grid.example.org=/home/me/ca.pem': {value}": {
+        'en': "A CA for a host is 'HOST=FILE', e.g. 'grid.example.org=/home/me/ca.pem': {value}",
+        'de': "Eine CA für einen Host ist 'HOST=DATEI', z. B. 'grid.example.org=/home/me/ca.pem': {value}"},
+    'A server whose certificate the system does not trust (self-signed, expired, a private CA) is not reset. Deny: a program that checks fails as on the server itself, curl -k works. Allow: it is shown a certificate of the session CA and works without -k. Not for the model provider or an --llm server.': {
+        'en': 'A server whose certificate the system does not trust (self-signed, expired, a private CA) is not reset. Deny: a program that checks fails as on the server itself, curl -k works. Allow: it is shown a certificate of the session CA and works without -k. Not for the model provider or an --llm server.',
+        'de': 'Ein Server, dessen Zertifikat das System nicht vertraut (selbstsigniert, abgelaufen, private CA), wird nicht zurückgesetzt. Ablehnen: Ein Programm, das prüft, scheitert wie am Server selbst, curl -k geht. Erlauben: Es sieht ein Zertifikat der Sitzungs-CA und läuft ohne -k. Nicht für den Modell-Provider oder einen --llm-Server.'},
+    "Give the CA file (PEM) that signed the server's certificate: the proxy checks the host against it as well as against the system's CAs, so the traffic is verified for real. The file is read on the computer of the sandbox, copied into the proxy's directory and never into the sandbox.": {
+        'en': "Give the CA file (PEM) that signed the server's certificate: the proxy checks the host against it as well as against the system's CAs, so the traffic is verified for real. The file is read on the computer of the sandbox, copied into the proxy's directory and never into the sandbox.",
+        'de': 'Geben Sie die CA-Datei (PEM), die das Zertifikat des Servers signiert hat: Der Proxy prüft den Host gegen sie und gegen die System-CAs, der Verkehr wird also wirklich geprüft. Die Datei wird auf dem Rechner der Sandbox gelesen, in das Verzeichnis des Proxys kopiert und nie in die Sandbox.'},
+    "The host's TLS passes the proxy unopened from the next connection on, for programs that do not accept the session CA: only its name is logged - no rule, no URL guard, no secret guard, no push check sees what goes there.": {
+        'en': "The host's TLS passes the proxy unopened from the next connection on, for programs that do not accept the session CA: only its name is logged - no rule, no URL guard, no secret guard, no push check sees what goes there.",
+        'de': 'Das TLS des Hosts geht ab der nächsten Verbindung ungeöffnet durch den Proxy, für Programme, die die Sitzungs-CA nicht annehmen: nur sein Name wird protokolliert - keine Regel, kein URL-Wächter, kein Geheimnis-Wächter, keine Push-Prüfung sieht, was dorthin geht.'},
+    'Deny (mirror the failure)': {
+        'en': 'Deny (mirror the failure)',
+        'de': 'Ablehnen (den Fehler spiegeln)'},
+    'Trust a CA': {
+        'en': 'Trust a CA',
+        'de': 'CA vertrauen'},
+    'Pass unopened': {
+        'en': 'Pass unopened',
+        'de': 'Ungeöffnet durchreichen'},
+    'Result': {
+        'en': 'Result',
+        'de': 'Ergebnis'},
+    'Untrusted certificates by host': {
+        'en': 'Untrusted certificates by host',
+        'de': 'Nicht vertrauenswürdige Zertifikate je Host'},
+    'Host, such as grid-test.oti.run (empty: every host of this run)': {
+        'en': 'Host, such as grid-test.oti.run (empty: every host of this run)',
+        'de': 'Host, z. B. grid-test.oti.run (leer: jeder Host dieses Laufs)'},
+    'What the proxy does': {
+        'en': 'What the proxy does',
+        'de': 'Was der Proxy tut'},
+    'Also write it into the project file (--decide untrusted-certs@HOST=VALUE): every later start of this project decides it without asking': {
+        'en': 'Also write it into the project file (--decide untrusted-certs@HOST=VALUE): every later start of this project decides it without asking',
+        'de': 'Auch in die Projektdatei schreiben (--decide untrusted-certs@HOST=WERT): Jeder spätere Start dieses Projekts entscheidet es ohne Frage'},
+    'Back to the default': {
+        'en': 'Back to the default',
+        'de': 'Zurück zum Standard'},
+    'Take the selected setting away: Deny (the failure is mirrored)': {
+        'en': 'Take the selected setting away: Deny (the failure is mirrored)',
+        'de': 'Die gewählte Einstellung wegnehmen: Ablehnen (der Fehler wird gespiegelt)'},
+    'Revocation': {
+        'en': 'Revocation',
+        'de': 'Sperrprüfung'},
+    'Soft (unknown passes, recorded)': {
+        'en': 'Soft (unknown passes, recorded)',
+        'de': 'Weich (unbekannt geht durch, wird vermerkt)'},
+    'Hard (unknown fails)': {
+        'en': 'Hard (unknown fails)',
+        'de': 'Hart (unbekannt scheitert)'},
+    'Off (the CA is not asked)': {
+        'en': 'Off (the CA is not asked)',
+        'de': 'Aus (die CA wird nicht gefragt)'},
+    'A trusted certificate can still be revoked by its CA, and most programs never check. The proxy asks the CA (OCSP, else the CRL) and shows a revoked one like an untrusted one. Soft: where nobody can say, the connection passes and the log says so. Hard: that fails too. Off: no question.': {
+        'en': 'A trusted certificate can still be revoked by its CA, and most programs never check. The proxy asks the CA (OCSP, else the CRL) and shows a revoked one like an untrusted one. Soft: where nobody can say, the connection passes and the log says so. Hard: that fails too. Off: no question.',
+        'de': 'Ein vertrauenswürdiges Zertifikat kann von seiner CA gesperrt sein, und die meisten Programme prüfen das nie. Der Proxy fragt die CA (OCSP, sonst CRL) und zeigt ein gesperrtes wie ein nicht vertrauenswürdiges. Weich: Wo niemand es sagen kann, geht die Verbindung durch, das Protokoll vermerkt es. Hart: Dann scheitert sie auch. Aus: Keine Frage an die CA.'},
+    'Revocation checks by host': {
+        'en': 'Revocation checks by host',
+        'de': 'Sperrprüfungen je Host'},
+    'Also write it into the project file (--decide revocation@HOST=VALUE)': {
+        'en': 'Also write it into the project file (--decide revocation@HOST=VALUE)',
+        'de': 'Auch in die Projektdatei schreiben (--decide revocation@HOST=WERT)'},
+    'Take the selected setting away: Soft (an unknown status passes, recorded)': {
+        'en': 'Take the selected setting away: Soft (an unknown status passes, recorded)',
+        'de': 'Die gewählte Einstellung wegnehmen: Weich (ein unbekannter Status geht durch, wird vermerkt)'},
+    'Done: the default holds again (an unknown status passes, recorded).': {
+        'en': 'Done: the default holds again (an unknown status passes, recorded).',
+        'de': 'Fertig: Der Standard gilt wieder (ein unbekannter Status geht durch, wird vermerkt).'},
+    'signature: {signature}, key: {keyinfo}': {
+        'en': 'signature: {signature}, key: {keyinfo}',
+        'de': 'Signatur: {signature}, Schlüssel: {keyinfo}'},
+    'weak: {weak} (the proxy hides this from the program)': {
+        'en': 'weak: {weak} (the proxy hides this from the program)',
+        'de': 'schwach: {weak} (der Proxy verbirgt das vor dem Programm)'},
+    'revocation: {status}': {
+        'en': 'revocation: {status}',
+        'de': 'Sperrprüfung: {status}'},
+    'Hosts with a CA of yours': {
+        'en': 'Hosts with a CA of yours',
+        'de': 'Hosts mit einer CA von Ihnen'},
+    'Host or *.domain': {
+        'en': 'Host or *.domain',
+        'de': 'Host oder *.Domain'},
+    "The CA's PEM file": {
+        'en': "The CA's PEM file",
+        'de': 'Die PEM-Datei der CA'},
+    'CA file': {
+        'en': 'CA file',
+        'de': 'CA-Datei'},
+    'Browse…': {
+        'en': 'Browse…',
+        'de': 'Durchsuchen…'},
+    'Also write it into the project file (--upstream-ca HOST=FILE)': {
+        'en': 'Also write it into the project file (--upstream-ca HOST=FILE)',
+        'de': 'Auch in die Projektdatei schreiben (--upstream-ca HOST=DATEI)'},
+    'Trust it now': {
+        'en': 'Trust it now',
+        'de': 'Jetzt vertrauen'},
+    'Take back': {
+        'en': 'Take back',
+        'de': 'Zurücknehmen'},
+    'Hosts passed unopened': {
+        'en': 'Hosts passed unopened',
+        'de': 'Ungeöffnet durchgereichte Hosts'},
+    'Also write it into the project file (--no-inspect HOST)': {
+        'en': 'Also write it into the project file (--no-inspect HOST)',
+        'de': 'Auch in die Projektdatei schreiben (--no-inspect HOST)'},
+    'Pass it unopened': {
+        'en': 'Pass it unopened',
+        'de': 'Ungeöffnet durchreichen'},
+    'Open it again': {
+        'en': 'Open it again',
+        'de': 'Wieder öffnen'},
+    'Certificates (*.pem *.crt *.cer);;All files (*)': {
+        'en': 'Certificates (*.pem *.crt *.cer);;All files (*)',
+        'de': 'Zertifikate (*.pem *.crt *.cer);;Alle Dateien (*)'},
+    'Done: {host} is checked against that CA from the next connection on.': {
+        'en': 'Done: {host} is checked against that CA from the next connection on.',
+        'de': 'Fertig: {host} wird ab der nächsten Verbindung gegen diese CA geprüft.'},
+    'Done: the TLS of {host} passes unopened from the next connection on.': {
+        'en': 'Done: the TLS of {host} passes unopened from the next connection on.',
+        'de': 'Fertig: Das TLS von {host} geht ab der nächsten Verbindung ungeöffnet durch.'},
+    'Certificates and TLS of {run}': {
+        'en': 'Certificates and TLS of {run}',
+        'de': 'Zertifikate und TLS von {run}'},
+    'Done: the default holds again (the failure is mirrored).': {
+        'en': 'Done: the default holds again (the failure is mirrored).',
+        'de': 'Fertig: Der Standard gilt wieder (der Fehler wird gespiegelt).'},
+    'Done: taken back from the next connection on.': {
+        'en': 'Done: taken back from the next connection on.',
+        'de': 'Fertig: ab der nächsten Verbindung zurückgenommen.'},
+    'every host of this run': {
+        'en': 'every host of this run',
+        'de': 'jeder Host dieses Laufs'},
+    "A server whose certificate the system does not trust, for the selected running sandbox, now and without a restart: allow it for a host (a certificate of the session CA: no -k needed) or deny it (the failure is mirrored), trust a CA file of yours for a host, pass a host's TLS unopened (sandbox-ai approvals kinds, net allow --upstream-ca, net allow --no-inspect)": {
+        'en': "A server whose certificate the system does not trust, for the selected running sandbox, now and without a restart: allow it for a host (a certificate of the session CA: no -k needed) or deny it (the failure is mirrored), trust a CA file of yours for a host, pass a host's TLS unopened (sandbox-ai approvals kinds, net allow --upstream-ca, net allow --no-inspect)",
+        'de': 'Ein Server, dessen Zertifikat das System nicht vertraut, für die gewählte laufende Sandbox, jetzt und ohne Neustart: für einen Host erlauben (ein Zertifikat der Sitzungs-CA: kein -k nötig) oder ablehnen (der Fehler wird gespiegelt), eine CA-Datei von Ihnen für einen Host vertrauen, das TLS eines Hosts ungeöffnet durchreichen (sandbox-ai approvals kinds, net allow --upstream-ca, net allow --no-inspect)'},
+    'The run this log belongs to is not known here.': {
+        'en': 'The run this log belongs to is not known here.',
+        'de': 'Der Lauf, zu dem dieses Log gehört, ist hier nicht bekannt.'},
+    'Allow untrusted certificate for {host} (this run)': {
+        'en': 'Allow untrusted certificate for {host} (this run)',
+        'de': 'Nicht vertrauenswürdiges Zertifikat für {host} erlauben (dieser Lauf)'},
+    'Allow untrusted certificate for {host} (this run and keep)': {
+        'en': 'Allow untrusted certificate for {host} (this run and keep)',
+        'de': 'Nicht vertrauenswürdiges Zertifikat für {host} erlauben (dieser Lauf, und behalten)'},
+    'Trust a CA for {host}…': {
+        'en': 'Trust a CA for {host}…',
+        'de': 'CA für {host} vertrauen…'},
+    'Pass {host} unopened…': {
+        'en': 'Pass {host} unopened…',
+        'de': '{host} ungeöffnet durchreichen…'},
+    'Untrusted certificates allowed for': {
+        'en': 'Untrusted certificates allowed for',
+        'de': 'Nicht vertrauenswürdige Zertifikate erlaubt für'},
+    'Hosts whose certificate the system does not trust (self-signed, expired, a private CA), one per line: their programs get a certificate of the session CA and work without -k (--decide untrusted-certs@HOST=allow). Otherwise a program that checks fails as on the server itself, curl -k works.': {
+        'en': 'Hosts whose certificate the system does not trust (self-signed, expired, a private CA), one per line: their programs get a certificate of the session CA and work without -k (--decide untrusted-certs@HOST=allow). Otherwise a program that checks fails as on the server itself, curl -k works.',
+        'de': 'Hosts, deren Zertifikat das System nicht vertraut (selbstsigniert, abgelaufen, private CA), einer je Zeile: Ihre Programme sehen ein Zertifikat der Sitzungs-CA und funktionieren ohne -k (--decide untrusted-certs@HOST=allow). Sonst scheitert ein Programm, das prüft, wie am Server selbst, curl -k geht.'},
+    'Not a host name (a DNS name in lower case, no scheme, port or wildcard): {hosts}': {
+        'en': 'Not a host name (a DNS name in lower case, no scheme, port or wildcard): {hosts}',
+        'de': 'Kein Hostname (ein DNS-Name in Kleinbuchstaben, ohne Schema, Port oder Wildcard): {hosts}'},
+    'CA file of a host (HOST=FILE)': {
+        'en': 'CA file of a host (HOST=FILE)',
+        'de': 'CA-Datei eines Hosts (HOST=DATEI)'},
+    "A server whose certificate the system does not trust: its programs fail as on the server, curl -k works. First box, one host per line: its programs get a certificate of the session CA and work without -k (saved in {path}). Second box: a host's CA file (PEM). A running sandbox: Certificates and TLS….": {
+        'en': "A server whose certificate the system does not trust: its programs fail as on the server, curl -k works. First box, one host per line: its programs get a certificate of the session CA and work without -k (saved in {path}). Second box: a host's CA file (PEM). A running sandbox: Certificates and TLS….",
+        'de': 'Ein Server, dessen Zertifikat das System nicht vertraut: Seine Programme scheitern wie am Server selbst, curl -k geht. Erstes Feld, ein Host je Zeile: Seine Programme sehen ein Zertifikat der Sitzungs-CA und laufen ohne -k (gespeichert in {path}). Zweites Feld: die CA-Datei (PEM) eines Hosts. Laufende Sandbox: Zertifikate und TLS….'},
+    'Edit project file (.sandbox-ai.json)…': {
+        'en': 'Edit project file (.sandbox-ai.json)…',
+        'de': 'Projektdatei bearbeiten (.sandbox-ai.json)…'},
+    'Choose one folder or one {name}.': {
+        'en': 'Choose one folder or one {name}.',
+        'de': 'Wählen Sie einen Ordner oder eine {name}.'},
+    'Choose a folder or a {name}.': {
+        'en': 'Choose a folder or a {name}.',
+        'de': 'Wählen Sie einen Ordner oder eine {name}.'},
+    'The .sandbox-ai.json of this folder in an editor that shows errors as you type and suggests options (Ctrl+Space); one is made where there is none': {
+        'en': 'The .sandbox-ai.json of this folder in an editor that shows errors as you type and suggests options (Ctrl+Space); one is made where there is none',
+        'de': 'Die .sandbox-ai.json dieses Ordners in einem Editor, der Fehler beim Tippen zeigt und Optionen vorschlägt (Strg+Leertaste); wo keine ist, wird eine angelegt'},
+    'It ended: its project folder is in the file manager.': {
+        'en': 'It ended: its project folder is in the file manager.',
+        'de': 'Sie ist beendet: ihr Projektordner ist im Dateimanager.'},
+    'This start names no project folder.': {
+        'en': 'This start names no project folder.',
+        'de': 'Dieser Start nennt keinen Projektordner.'},
+    'Text of the project file': {
+        'en': 'Text of the project file',
+        'de': 'Text der Projektdatei'},
+    'Help for the option under the cursor': {
+        'en': 'Help for the option under the cursor',
+        'de': 'Hilfe zur Option unter dem Cursor'},
+    'Put the cursor on an option or a key for its help. Ctrl+Space suggests what fits the text typed so far.': {
+        'en': 'Put the cursor on an option or a key for its help. Ctrl+Space suggests what fits the text typed so far.',
+        'de': 'Setzen Sie den Cursor auf eine Option oder einen Schlüssel für die Hilfe. Strg+Leertaste schlägt vor, was zum bisher Getippten passt.'},
+    'Problems': {
+        'en': 'Problems',
+        'de': 'Probleme'},
+    'Suggest…': {
+        'en': 'Suggest…',
+        'de': 'Vorschlagen…'},
+    'List the options or keys that fit what is typed at the cursor, with help and an example (Ctrl+Space)': {
+        'en': 'List the options or keys that fit what is typed at the cursor, with help and an example (Ctrl+Space)',
+        'de': 'Die Optionen oder Schlüssel auflisten, die zum Getippten am Cursor passen, mit Hilfe und einem Beispiel (Strg+Leertaste)'},
+    'Next problem': {
+        'en': 'Next problem',
+        'de': 'Nächstes Problem'},
+    'Go to the next problem of the text (F8; Shift+F8: the one before)': {
+        'en': 'Go to the next problem of the text (F8; Shift+F8: the one before)',
+        'de': 'Zum nächsten Problem des Textes (F8; Umschalt+F8: zum vorigen)'},
+    'Write the file (asks first if it changed on disk meanwhile)': {
+        'en': 'Write the file (asks first if it changed on disk meanwhile)',
+        'de': 'Die Datei schreiben (fragt zuerst, wenn sie sich inzwischen auf der Platte geändert hat)'},
+    'Close without saving (asks first about changes not saved)': {
+        'en': 'Close without saving (asks first about changes not saved)',
+        'de': 'Ohne Speichern schließen (fragt zuerst nach nicht gespeicherten Änderungen)'},
+    'Show what the launcher would trust and ask first: a start refuses a file that is not trusted': {
+        'en': 'Show what the launcher would trust and ask first: a start refuses a file that is not trusted',
+        'de': 'Zeigen, was der Launcher vertrauen würde, und zuerst fragen: Ein Start lehnt eine Datei ab, der nicht vertraut ist'},
+    'Reload the rules': {
+        'en': 'Reload the rules',
+        'de': 'Regeln neu laden'},
+    'The running session reads its HTTP rules anew, as this file and yours hold them now': {
+        'en': 'The running session reads its HTTP rules anew, as this file and yours hold them now',
+        'de': 'Die laufende Sitzung liest ihre HTTP-Regeln neu, so wie diese Datei und Ihre sie jetzt enthalten'},
+    'Restart now with this file': {
+        'en': 'Restart now with this file',
+        'de': 'Jetzt mit dieser Datei neu starten'},
+    'Not now': {
+        'en': 'Not now',
+        'de': 'Jetzt nicht'},
+    'Close this bar': {
+        'en': 'Close this bar',
+        'de': 'Diese Leiste schließen'},
+    'Its connection proxy holds the rules as this file has them now.': {
+        'en': 'Its connection proxy holds the rules as this file has them now.',
+        'de': 'Ihr Verbindungs-Proxy hält die Regeln jetzt so, wie diese Datei sie hat.'},
+    'Project file: {name}': {
+        'en': 'Project file: {name}',
+        'de': 'Projektdatei: {name}'},
+    'Example:': {
+        'en': 'Example:',
+        'de': 'Beispiel:'},
+    'Edit project file': {
+        'en': 'Edit project file',
+        'de': 'Projektdatei bearbeiten'},
+    'The file would be longer than {size}.': {
+        'en': 'The file would be longer than {size}.',
+        'de': 'Die Datei wäre länger als {size}.'},
+    'Not a host of sandbox-ai: nothing to trust here.': {
+        'en': 'Not a host of sandbox-ai: nothing to trust here.',
+        'de': 'Kein Host von sandbox-ai: hier gibt es nichts zu vertrauen.'},
+    'The file is trusted now.': {
+        'en': 'The file is trusted now.',
+        'de': 'Der Datei wird jetzt vertraut.'},
+    'The saved file is trusted as it was before.': {
+        'en': 'The saved file is trusted as it was before.',
+        'de': 'Der gespeicherten Datei wird vertraut wie vorher.'},
+    'It could not be trusted: {error}': {
+        'en': 'It could not be trusted: {error}',
+        'de': 'Der Datei konnte nicht vertraut werden: {error}'},
+    'The running session reads it at its next start.': {
+        'en': 'The running session reads it at its next start.',
+        'de': 'Die laufende Sitzung liest sie bei ihrem nächsten Start.'},
+    'There is no {name} here yet: this is a new one (nothing is written until you Save).': {
+        'en': 'There is no {name} here yet: this is a new one (nothing is written until you Save).',
+        'de': 'Hier gibt es noch keine {name}: Dies ist eine neue (es wird nichts geschrieben, bis Sie speichern).'},
+    'No problems': {
+        'en': 'No problems',
+        'de': 'Keine Probleme'},
+    '{errors} errors, {warnings} warnings': {
+        'en': '{errors} errors, {warnings} warnings',
+        'de': '{errors} Fehler, {warnings} Warnungen'},
+    'One of: {choices}': {
+        'en': 'One of: {choices}',
+        'de': 'Eines von: {choices}'},
+    'Also written: {names}': {
+        'en': 'Also written: {names}',
+        'de': 'Auch geschrieben: {names}'},
+    'It may be given more than once.': {
+        'en': 'It may be given more than once.',
+        'de': 'Sie darf mehrfach angegeben werden.'},
+    'Group: {group}': {
+        'en': 'Group: {group}',
+        'de': 'Gruppe: {group}'},
+    'This sandbox-ai is too old to suggest options: update it (sandbox-ai update).': {
+        'en': 'This sandbox-ai is too old to suggest options: update it (sandbox-ai update).',
+        'de': 'Dieses sandbox-ai ist zu alt, um Optionen vorzuschlagen: Aktualisieren Sie es (sandbox-ai update).'},
+    'Nothing to suggest here.': {
+        'en': 'Nothing to suggest here.',
+        'de': 'Hier gibt es nichts vorzuschlagen.'},
+    'Not saved: {why} (line {line}, column {column}).': {
+        'en': 'Not saved: {why} (line {line}, column {column}).',
+        'de': 'Nicht gespeichert: {why} (Zeile {line}, Spalte {column}).'},
+    'Saved with {count} problem(s) the launcher would refuse; the first: {why} (line {line}).': {
+        'en': 'Saved with {count} problem(s) the launcher would refuse; the first: {why} (line {line}).',
+        'de': 'Gespeichert mit {count} Problem(en), die der Launcher ablehnen würde; das erste: {why} (Zeile {line}).'},
+    '{name} is no longer there: it was removed or moved since it was opened. Write it anew here?': {
+        'en': '{name} is no longer there: it was removed or moved since it was opened. Write it anew here?',
+        'de': '{name} ist nicht mehr da: Sie wurde seit dem Öffnen entfernt oder verschoben. Hier neu schreiben?'},
+    'Write anew': {
+        'en': 'Write anew',
+        'de': 'Neu schreiben'},
+    '{name} changed on disk since it was opened - the agent writes this file too. Replace it with your text?': {
+        'en': '{name} changed on disk since it was opened - the agent writes this file too. Replace it with your text?',
+        'de': '{name} hat sich seit dem Öffnen auf der Platte geändert - der Agent schreibt diese Datei auch. Mit Ihrem Text ersetzen?'},
+    '{name} cannot be replaced through a temporary file here: {why} Write it in place (not atomic)?': {
+        'en': '{name} cannot be replaced through a temporary file here: {why} Write it in place (not atomic)?',
+        'de': '{name} kann hier nicht über eine temporäre Datei ersetzt werden: {why} An Ort und Stelle schreiben (nicht atomar)?'},
+    '{name} is being saved right now. Close the window anyway?': {
+        'en': '{name} is being saved right now. Close the window anyway?',
+        'de': '{name} wird gerade gespeichert. Das Fenster trotzdem schließen?'},
+    'This file is longer than {size}: it is not edited here.': {
+        'en': 'This file is longer than {size}: it is not edited here.',
+        'de': 'Diese Datei ist länger als {size}: Sie wird hier nicht bearbeitet.'},
+    "This file is not text (UTF-8): open it in the file manager's hex editor.": {
+        'en': "This file is not text (UTF-8): open it in the file manager's hex editor.",
+        'de': 'Diese Datei ist kein Text (UTF-8): Öffnen Sie sie im Hex-Editor des Dateimanagers.'},
+    'It is not trusted: a start refuses it until you review it.': {
+        'en': 'It is not trusted: a start refuses it until you review it.',
+        'de': 'Der Datei wird nicht vertraut: Ein Start lehnt sie ab, bis Sie sie prüfen.'},
+    'Start the session again: its sandbox is set up anew and the agent continues its conversation (asked first)': {
+        'en': 'Start the session again: its sandbox is set up anew and the agent continues its conversation (asked first)',
+        'de': 'Die Sitzung neu starten: Ihre Sandbox wird neu aufgebaut, und der Agent setzt sein Gespräch fort (es wird vorher gefragt)'},
+    'Review and trust the file first.': {
+        'en': 'Review and trust the file first.',
+        'de': 'Prüfen Sie die Datei zuerst und vertrauen Sie ihr.'},
+    'The session is stopped: it reads the file when it starts again.': {
+        'en': 'The session is stopped: it reads the file when it starts again.',
+        'de': 'Die Sitzung ist gestoppt: Sie liest die Datei, wenn sie wieder startet.'},
+    'This file is not trusted (it changed since you trusted it, or was never trusted): a start refuses it until you review it. Saving writes it and leaves it untrusted.': {
+        'en': 'This file is not trusted (it changed since you trusted it, or was never trusted): a start refuses it until you review it. Saving writes it and leaves it untrusted.',
+        'de': 'Dieser Datei wird nicht vertraut (sie hat sich geändert, seit Sie ihr vertraut haben, oder ihr wurde nie vertraut): Ein Start lehnt sie ab, bis Sie sie prüfen. Speichern schreibt sie und lässt sie unvertraut.'},
+    '{name} has changes that are not saved. Read the file again and discard them?': {
+        'en': '{name} has changes that are not saved. Read the file again and discard them?',
+        'de': '{name} hat nicht gespeicherte Änderungen. Die Datei neu lesen und sie verwerfen?'},
+    'Resume the session with this file': {
+        'en': 'Resume the session with this file',
+        'de': 'Die Sitzung mit dieser Datei fortsetzen'},
+    'This run keeps the file it started with; a new start reads this one.': {
+        'en': 'This run keeps the file it started with; a new start reads this one.',
+        'de': 'Dieser Lauf behält die Datei, mit der er gestartet ist; ein neuer Start liest diese.'},
+    'A new start in this folder reads it.': {
+        'en': 'A new start in this folder reads it.',
+        'de': 'Ein neuer Start in diesem Ordner liest sie.'},
+    'The project file of this start in an editor that shows errors as you type and suggests options (Ctrl+Space); after a save: restart the session with it': {
+        'en': 'The project file of this start in an editor that shows errors as you type and suggests options (Ctrl+Space); after a save: restart the session with it',
+        'de': 'Die Projektdatei dieses Starts in einem Editor, der Fehler beim Tippen zeigt und Optionen vorschlägt (Strg+Leertaste); nach dem Speichern: die Sitzung damit neu starten'},
+    # what you kept 'always' that a start does not read (2026-12-12)
+    'Take in what you kept always?': {
+        'en': 'Take in what you kept always?',
+        'de': 'Übernehmen, was Sie auf „immer“ gestellt haben?'},
+    "These {count} allowances you chose 'always' for are not part of this start ({why}): take them in now?": {
+        'en': "These {count} allowances you chose 'always' for are not part of this start ({why}): take them in now?",
+        'de': 'Diese {count} Freigaben, die Sie auf „immer“ gestellt haben, gehören nicht zu diesem Start ({why}): jetzt übernehmen?'},
+    "This allowance you chose 'always' for is not part of this start ({why}): take it in now?": {
+        'en': "This allowance you chose 'always' for is not part of this start ({why}): take it in now?",
+        'de': 'Diese Freigabe, die Sie auf „immer“ gestellt haben, gehört nicht zu diesem Start ({why}): jetzt übernehmen?'},
+    'it does not read the project file': {
+        'en': 'it does not read the project file',
+        'de': 'er liest die Projektdatei nicht'},
+    'Taken in, they hold for this start only; the project file is not changed. sandbox-ai net show lists what was kept.': {
+        'en': 'Taken in, they hold for this start only; the project file is not changed. sandbox-ai net show lists what was kept.',
+        'de': 'Übernommen gelten sie nur für diesen Start; die Projektdatei wird nicht geändert. sandbox-ai net show listet auf, was behalten wurde.'},
+    'Take them in': {
+        'en': 'Take them in',
+        'de': 'Übernehmen'},
+    'Start without': {
+        'en': 'Start without',
+        'de': 'Ohne starten'},
+    'This start does not have them; the next start asks again': {
+        'en': 'This start does not have them; the next start asks again',
+        'de': 'Dieser Start hat sie nicht; der nächste Start fragt wieder'},
+    'Domain': {
+        'en': 'Domain',
+        'de': 'Domain'},
+    'Host port': {
+        'en': 'Host port',
+        'de': 'Host-Port'},
+    'TLS exception': {
+        'en': 'TLS exception',
+        'de': 'TLS-Ausnahme'},
+    'Security test setting': {
+        'en': 'Security test setting',
+        'de': 'Einstellung der Sicherheitstests'},
+    'in the project file': {
+        'en': 'in the project file',
+        'de': 'in der Projektdatei'},
+    'Kept always for this project: {count}': {
+        'en': 'Kept always for this project: {count}',
+        'de': 'Für dieses Projekt immer behalten: {count}'},
+    '{count} not in this run: {what}': {
+        'en': '{count} not in this run: {what}',
+        'de': '{count} nicht in diesem Lauf: {what}'},
+    'Keep the project file trusted?': {
+        'en': 'Keep the project file trusted?',
+        'de': 'Projektdatei vertrauenswürdig lassen?'},
+    'Your edit is trusted for the next start of this project.': {
+        'en': 'Your edit is trusted for the next start of this project.',
+        'de': 'Ihre Änderung gilt beim nächsten Start dieses Projekts als vertrauenswürdig.'},
+    'Allow untrusted certificates?': {
+        'en': 'Allow untrusted certificates?',
+        'de': 'Nicht vertrauenswürdige Zertifikate zulassen?'},
+    "Untrusted certificates of {what} are no longer mirrored as a failure: the program is shown a certificate of the session CA and is not warned that the server's own one is not trusted (Ask: each is asked about first).": {
+        'en': "Untrusted certificates of {what} are no longer mirrored as a failure: the program is shown a certificate of the session CA and is not warned that the server's own one is not trusted (Ask: each is asked about first).",
+        'de': 'Nicht vertrauenswürdige Zertifikate von {what} werden nicht mehr als Fehler gespiegelt: Das Programm bekommt ein Zertifikat der Sitzungs-CA gezeigt und wird nicht gewarnt, dass das eigene Zertifikat des Servers nicht vertrauenswürdig ist (bei Fragen: jedes wird vorher erfragt).'},
+    'Stop checking revocation?': {
+        'en': 'Stop checking revocation?',
+        'de': 'Sperrprüfung abschalten?'},
+    'The proxy no longer asks the certificate authorities whether the certificates of {what} were revoked: a revoked certificate passes.': {
+        'en': 'The proxy no longer asks the certificate authorities whether the certificates of {what} were revoked: a revoked certificate passes.',
+        'de': 'Der Proxy fragt die Zertifizierungsstellen nicht mehr, ob die Zertifikate von {what} widerrufen wurden: Ein widerrufenes Zertifikat kommt durch.'},
+    'Trust a CA for this host?': {
+        'en': 'Trust a CA for this host?',
+        'de': 'Einer CA für diesen Host vertrauen?'},
+    "The proxy accepts {host}'s certificate when this CA signed it.": {
+        'en': "The proxy accepts {host}'s certificate when this CA signed it.",
+        'de': 'Der Proxy akzeptiert das Zertifikat von {host}, wenn diese CA es signiert hat.'},
+    'Pass this host unopened?': {
+        'en': 'Pass this host unopened?',
+        'de': 'Diesen Host ungeöffnet durchlassen?'},
+    'The proxy no longer sees inside the TLS of {host}: no rules, no secret guard, no pentest rules for it.': {
+        'en': 'The proxy no longer sees inside the TLS of {host}: no rules, no secret guard, no pentest rules for it.',
+        'de': 'Der Proxy sieht nicht mehr in das TLS von {host}: keine Regeln, kein Secret-Guard, keine Pentest-Regeln dafür.'},
+    'Instructions': {
+        'en': 'Instructions',
+        'de': 'Anweisungen'},
+    'First prompt': {
+        'en': 'First prompt',
+        'de': 'Erster Prompt'},
+    'a task of your library, or your own text': {
+        'en': 'a task of your library, or your own text',
+        'de': 'eine Aufgabe Ihrer Bibliothek oder Ihr eigener Text'},
+    'Replaces the built-in prompt': {
+        'en': 'Replaces the built-in prompt',
+        'de': 'Ersetzt den eingebauten Prompt'},
+    'The text: what the agent is told (fixed text, no variables)': {
+        'en': 'The text: what the agent is told (fixed text, no variables)',
+        'de': 'Der Text: was dem Agenten gesagt wird (fester Text, keine Variablen)'},
+    'Preview for': {
+        'en': 'Preview for',
+        'de': 'Vorschau für'},
+    'Name of the copy (letters, digits, spaces and . _ : ( ) + -; up to 60). It is one of your own, which you can edit.': {
+        'en': 'Name of the copy (letters, digits, spaces and . _ : ( ) + -; up to 60). It is one of your own, which you can edit.',
+        'de': 'Name der Kopie (Buchstaben, Ziffern, Leerzeichen und . _ : ( ) + -; bis zu 60). Sie ist eine Ihrer eigenen und lässt sich bearbeiten.'},
+    'Saved prompts for your agents. Instructions are told to the agent every turn, appended to its built-in prompt or replacing it where it can; a task is its first prompt. Templates are read-only: duplicate one to adapt it. Start with --instructions NAME and --prompt NAME, or choose them on the Board.': {
+        'en': 'Saved prompts for your agents. Instructions are told to the agent every turn, appended to its built-in prompt or replacing it where it can; a task is its first prompt. Templates are read-only: duplicate one to adapt it. Start with --instructions NAME and --prompt NAME, or choose them on the Board.',
+        'de': 'Gespeicherte Prompts für Ihre Agenten. Anweisungen bekommt der Agent in jedem Zug, an seinen eingebauten Prompt angehängt oder ihn ersetzend, wo er es kann; eine Aufgabe ist sein erster Prompt. Vorlagen sind schreibgeschützt: Duplizieren Sie eine, um sie anzupassen. Starten Sie mit --instructions NAME und --prompt NAME oder wählen Sie sie auf dem Board.'},
+    'Replaces': {
+        'en': 'Replaces',
+        'de': 'Ersetzt'},
+    'New': {
+        'en': 'New',
+        'de': 'Neu'},
+    "Instructions only. Where the agent can replace its built-in prompt (Claude Code, Codex, OpenCode, Qwen Code, Pi, oh-my-pi, Letta Code for a new agent, DeepSeek Harness its persona) these take its place; elsewhere they are appended, and the start says so. sandbox-ai's own note is always added.": {
+        'en': "Instructions only. Where the agent can replace its built-in prompt (Claude Code, Codex, OpenCode, Qwen Code, Pi, oh-my-pi, Letta Code for a new agent, DeepSeek Harness its persona) these take its place; elsewhere they are appended, and the start says so. sandbox-ai's own note is always added.",
+        'de': 'Nur für Anweisungen. Wo der Agent seinen eingebauten Prompt ersetzen lassen kann (Claude Code, Codex, OpenCode, Qwen Code, Pi, oh-my-pi, Letta Code bei einem neuen Agenten, DeepSeek Harness seine Persona), nehmen diese seinen Platz ein; wo er es nicht kann, werden sie angehängt, und der Start sagt es. Der eigene Hinweis von sandbox-ai kommt immer hinzu.'},
+    "A prompt's text is at most {size} KiB.": {
+        'en': "A prompt's text is at most {size} KiB.",
+        'de': 'Der Text eines Prompts hat höchstens {size} KiB.'},
+    'Delete the prompt {name}? A start that names it will not find it.': {
+        'en': 'Delete the prompt {name}? A start that names it will not find it.',
+        'de': 'Den Prompt {name} löschen? Ein Start, der ihn nennt, findet ihn nicht mehr.'},
+    'The built-in templates are read-only: Duplicate… keeps a copy under your own name to adapt.': {
+        'en': 'The built-in templates are read-only: Duplicate… keeps a copy under your own name to adapt.',
+        'de': 'Die eingebauten Vorlagen sind schreibgeschützt: Duplizieren… legt eine Kopie unter Ihrem Namen zum Anpassen an.'},
+    'Keep this prompt as one of your own (a file of your user in ~/.config/sandbox-ai/prompts)': {
+        'en': 'Keep this prompt as one of your own (a file of your user in ~/.config/sandbox-ai/prompts)',
+        'de': 'Diesen Prompt als einen Ihrer eigenen behalten (eine Datei Ihres Benutzers in ~/.config/sandbox-ai/prompts)'},
+    'The built-in templates cannot be deleted.': {
+        'en': 'The built-in templates cannot be deleted.',
+        'de': 'Die eingebauten Vorlagen lassen sich nicht löschen.'},
+    'Delete the prompt of your own': {
+        'en': 'Delete the prompt of your own',
+        'de': 'Den eigenen Prompt löschen'},
+    'This sandbox-ai has no prompt library yet (sandbox-ai prompts): update it.': {
+        'en': 'This sandbox-ai has no prompt library yet (sandbox-ai prompts): update it.',
+        'de': 'Dieses sandbox-ai hat noch keine Prompt-Bibliothek (sandbox-ai prompts): aktualisieren Sie es.'},
+    'larger than {size} KiB: no prompt': {
+        'en': 'larger than {size} KiB: no prompt',
+        'de': 'größer als {size} KiB: kein Prompt'},
+    'A prompt of that name is kept already. Replace it?': {
+        'en': 'A prompt of that name is kept already. Replace it?',
+        'de': 'Ein Prompt dieses Namens ist schon gespeichert. Ersetzen?'},
+    'Kept: {name}.': {
+        'en': 'Kept: {name}.',
+        'de': 'Gespeichert: {name}.'},
+    'Kept as a prompt of your own: {name}.': {
+        'en': 'Kept as a prompt of your own: {name}.',
+        'de': 'Als eigener Prompt gespeichert: {name}.'},
+    "What the agent is told for every turn: a prompt of your library (the Prompts page), appended to its built-in prompt beside sandbox-ai's own note - or replacing it, where the prompt says so and the agent has a way. --instructions": {
+        'en': "What the agent is told for every turn: a prompt of your library (the Prompts page), appended to its built-in prompt beside sandbox-ai's own note - or replacing it, where the prompt says so and the agent has a way. --instructions",
+        'de': 'Was der Agent in jedem Zug gesagt bekommt: ein Prompt Ihrer Bibliothek (die Seite Prompts), dem eingebauten Prompt neben dem eigenen Hinweis von sandbox-ai angehängt - oder ihn ersetzend, wo der Prompt es sagt und der Agent einen Weg hat. --instructions'},
+    'This sandbox-ai has no prompt library yet: update it': {
+        'en': 'This sandbox-ai has no prompt library yet: update it',
+        'de': 'Dieses sandbox-ai hat noch keine Prompt-Bibliothek: aktualisieren Sie es'},
+    "The first prompt of the start, in the agent's own form: a task of your library (the Prompts page), or any text you type. A resume of a stopped session does not give it again. --prompt": {
+        'en': "The first prompt of the start, in the agent's own form: a task of your library (the Prompts page), or any text you type. A resume of a stopped session does not give it again. --prompt",
+        'de': 'Der erste Prompt des Starts, in der Form des Agenten: eine Aufgabe Ihrer Bibliothek (die Seite Prompts) oder ein beliebiger Text. Eine Fortsetzung einer angehaltenen Sitzung gibt ihn nicht noch einmal. --prompt'},
+    "Saved instructions and first prompts for your agents: templates and your own, appended to the agent's built-in prompt or replacing it.": {
+        'en': "Saved instructions and first prompts for your agents: templates and your own, appended to the agent's built-in prompt or replacing it.",
+        'de': 'Gespeicherte Anweisungen und erste Prompts für Ihre Agenten: Vorlagen und eigene, dem eingebauten Prompt des Agenten angehängt oder ihn ersetzend.'},
+    'Duplicate a template, adapt it, and start an agent with --instructions NAME.': {
+        'en': 'Duplicate a template, adapt it, and start an agent with --instructions NAME.',
+        'de': 'Duplizieren Sie eine Vorlage, passen Sie sie an und starten Sie einen Agenten mit --instructions NAME.'},
+    'One line of text - or the name of a prompt of your library (the Prompts page): its text is then the role': {
+        'en': 'One line of text - or the name of a prompt of your library (the Prompts page): its text is then the role',
+        'de': 'Eine Zeile Text - oder der Name eines Prompts Ihrer Bibliothek (die Seite Prompts): Sein Text ist dann die Rolle'},
+    'Allow all once…': {
+        'en': 'Allow all once…',
+        'de': 'Alle einmal erlauben…'},
+    'Allow all for this run…': {
+        'en': 'Allow all for this run…',
+        'de': 'Alle für diesen Lauf erlauben…'},
+    'Allow all always…': {
+        'en': 'Allow all always…',
+        'de': 'Alle immer erlauben…'},
+    'Deny all for this run': {
+        'en': 'Deny all for this run',
+        'de': 'Alle für diesen Lauf ablehnen'},
+    'Deny all once': {
+        'en': 'Deny all once',
+        'de': 'Alle einmal ablehnen'},
+    'Block all always': {
+        'en': 'Block all always',
+        'de': 'Alle immer sperren'},
+    'Choose a host or a sandbox above first: these buttons act on the open questions of what is chosen.': {
+        'en': 'Choose a host or a sandbox above first: these buttons act on the open questions of what is chosen.',
+        'de': 'Wählen Sie oben zuerst einen Host oder eine Sandbox: Diese Schaltflächen wirken auf die offenen Rückfragen des Gewählten.'},
+    'The answers are on their way.': {
+        'en': 'The answers are on their way.',
+        'de': 'Die Antworten sind unterwegs.'},
+    "Nothing there can be allowed all at once: no question is open, or each is a canary's alarm, a page to open or a known malicious package, which are answered one by one.": {
+        'en': "Nothing there can be allowed all at once: no question is open, or each is a canary's alarm, a page to open or a known malicious package, which are answered one by one.",
+        'de': 'Dort lässt sich nichts auf einmal erlauben: Es ist keine Rückfrage offen, oder jede ist der Alarm eines Canary, eine zu öffnende Seite oder ein bekannt bösartiges Paket - diese werden einzeln beantwortet.'},
+    'No question is open there.': {
+        'en': 'No question is open there.',
+        'de': 'Dort ist keine Rückfrage offen.'},
+    'Sandbox:': {
+        'en': 'Sandbox:',
+        'de': 'Sandbox:'},
+    "Whose questions are listed: every sandbox's of the host chosen, or one's. Those that run come first, then those that ended and left answers. The buttons below the answers act on the sandbox chosen": {
+        'en': "Whose questions are listed: every sandbox's of the host chosen, or one's. Those that run come first, then those that ended and left answers. The buttons below the answers act on the sandbox chosen",
+        'de': 'Wessen Rückfragen aufgelistet werden: die aller Sandboxen des gewählten Hosts oder die einer einzelnen. Zuerst die laufenden, dann die beendeten, die Antworten hinterlassen haben. Die Schaltflächen unter den Antworten wirken auf die gewählte Sandbox'},
+    'All sandboxes': {
+        'en': 'All sandboxes',
+        'de': 'Alle Sandboxen'},
+    'every sandbox on this machine': {
+        'en': 'every sandbox on this machine',
+        'de': 'jede Sandbox auf diesem Rechner'},
+    'every sandbox on {host}': {
+        'en': 'every sandbox on {host}',
+        'de': 'jede Sandbox auf {host}'},
+    'Allow all open questions…': {
+        'en': 'Allow all open questions…',
+        'de': 'Alle offenen Rückfragen erlauben…'},
+    'Allow all open questions': {
+        'en': 'Allow all open questions',
+        'de': 'Alle offenen Rückfragen erlauben'},
+    'Deny all open questions': {
+        'en': 'Deny all open questions',
+        'de': 'Alle offenen Rückfragen ablehnen'},
+    'Block everything new': {
+        'en': 'Block everything new',
+        'de': 'Alles Neue sperren'},
+    'Ask again about everything new': {
+        'en': 'Ask again about everything new',
+        'de': 'Zu allem Neuen wieder fragen'},
+    'Each is allowed this one time only ({count} now): the next same request is asked again.': {
+        'en': 'Each is allowed this one time only ({count} now): the next same request is asked again.',
+        'de': 'Jede wird nur dieses eine Mal erlaubt ({count} jetzt): Die nächste gleiche Anfrage wird wieder gefragt.'},
+    'Each is allowed until its sandbox stops ({count} now); a name stays pinned.': {
+        'en': 'Each is allowed until its sandbox stops ({count} now); a name stays pinned.',
+        'de': 'Jede wird erlaubt, bis ihre Sandbox stoppt ({count} jetzt); ein Name bleibt festgesetzt.'},
+    "Each is allowed, and kept for the project where sandbox-ai can keep it (a connection's address, a name); a push, a request or a tool call at most for the run ({count} now).": {
+        'en': "Each is allowed, and kept for the project where sandbox-ai can keep it (a connection's address, a name); a push, a request or a tool call at most for the run ({count} now).",
+        'de': 'Jede wird erlaubt und, wo sandbox-ai es behalten kann (die Adresse einer Verbindung, ein Name), für das Projekt gemerkt; ein Push, eine Anfrage oder ein Tool-Aufruf höchstens für den Lauf ({count} jetzt).'},
+    'Each is refused, and not asked again in this run ({count} now).': {
+        'en': 'Each is refused, and not asked again in this run ({count} now).',
+        'de': 'Jede wird abgelehnt und in diesem Lauf nicht noch einmal gefragt ({count} jetzt).'},
+    'Each is refused this time only ({count} now): the sandbox may ask again.': {
+        'en': 'Each is refused this time only ({count} now): the sandbox may ask again.',
+        'de': 'Jede wird nur dieses Mal abgelehnt ({count} jetzt): Die Sandbox darf wieder fragen.'},
+    'A name or an address is blocked for the project, at every later start; any other question is refused for this run ({count} now).': {
+        'en': 'A name or an address is blocked for the project, at every later start; any other question is refused for this run ({count} now).',
+        'de': 'Ein Name oder eine Adresse wird für das Projekt gesperrt, bei jedem späteren Start; jede andere Rückfrage wird für diesen Lauf abgelehnt ({count} jetzt).'},
+    'A sandbox that ended has nothing to decide.': {
+        'en': 'A sandbox that ended has nothing to decide.',
+        'de': 'Eine beendete Sandbox hat nichts zu entscheiden.'},
+    'No sandbox runs there.': {
+        'en': 'No sandbox runs there.',
+        'de': 'Dort läuft keine Sandbox.'},
+    'Allow all open questions: {what}': {
+        'en': 'Allow all open questions: {what}',
+        'de': 'Alle offenen Rückfragen erlauben: {what}'},
+    "Allow the {count} open questions of {what} - {scope}?\n\nEach is answered as its own Allow would answer it: a connection or a name is opened, a request, a tool call or a push goes through (at most for the run). A canary's alarm, a page to open and a known malicious package stay open for you.\n\n{list}": {
+        'en': "Allow the {count} open questions of {what} - {scope}?\n\nEach is answered as its own Allow would answer it: a connection or a name is opened, a request, a tool call or a push goes through (at most for the run). A canary's alarm, a page to open and a known malicious package stay open for you.\n\n{list}",
+        'de': 'Die {count} offenen Rückfragen von {what} erlauben - {scope}?\n\nJede wird so beantwortet, wie ihr eigenes Erlauben sie beantworten würde: Eine Verbindung oder ein Name wird geöffnet, eine Anfrage, ein Tool-Aufruf oder ein Push geht durch (höchstens für den Lauf). Der Alarm eines Canary, eine zu öffnende Seite und ein bekannt bösartiges Paket bleiben für Sie offen.\n\n{list}'},
+    'Sending the answers…': {
+        'en': 'Sending the answers…',
+        'de': 'Die Antworten werden gesendet…'},
+    "Allows every open question of {what} that can be allowed all at once ({count} now), each as its own Allow would, with the scope chosen: sandbox-ai approvals allow --all [--run RUN] --scope SCOPE. A canary's alarm, a page to open and a known malicious package stay open for you. Asked first.": {
+        'en': "Allows every open question of {what} that can be allowed all at once ({count} now), each as its own Allow would, with the scope chosen: sandbox-ai approvals allow --all [--run RUN] --scope SCOPE. A canary's alarm, a page to open and a known malicious package stay open for you. Asked first.",
+        'de': 'Erlaubt jede offene Rückfrage von {what}, die sich auf einmal erlauben lässt ({count} jetzt), jede so, wie ihr eigenes Erlauben sie beantworten würde, mit dem gewählten Umfang: sandbox-ai approvals allow --all [--run RUN] --scope SCOPE. Der Alarm eines Canary, eine zu öffnende Seite und ein bekannt bösartiges Paket bleiben für Sie offen. Vorher wird gefragt.'},
+    'Refuses every open question of {what} ({count} now), with the scope chosen: sandbox-ai approvals deny --all [--run RUN] --scope SCOPE. At once, without a question: Undo takes it back for a few seconds.': {
+        'en': 'Refuses every open question of {what} ({count} now), with the scope chosen: sandbox-ai approvals deny --all [--run RUN] --scope SCOPE. At once, without a question: Undo takes it back for a few seconds.',
+        'de': 'Lehnt jede offene Rückfrage von {what} ab ({count} jetzt), mit dem gewählten Umfang: sandbox-ai approvals deny --all [--run RUN] --scope SCOPE. Sofort und ohne Rückfrage: Rückgängig nimmt es einige Sekunden lang zurück.'},
+    'Refuses without a question, from now on, what a decision covers whole: young packages, brand-new packages and pushes with warnings (sandbox-ai approvals kinds RUN young-packages=deny new-packages=deny pushes=deny). Connections and name lookups have no such decision and are still asked about one by one: Deny all open questions refuses what waits now, the kill switch (Sessions) stops the network at once.': {
+        'en': 'Refuses without a question, from now on, what a decision covers whole: young packages, brand-new packages and pushes with warnings (sandbox-ai approvals kinds RUN young-packages=deny new-packages=deny pushes=deny). Connections and name lookups have no such decision and are still asked about one by one: Deny all open questions refuses what waits now, the kill switch (Sessions) stops the network at once.',
+        'de': 'Lehnt von jetzt an ohne Rückfrage ab, was sich als Ganzes entscheiden lässt: junge Pakete, ganz neue Pakete und Pushes mit Warnungen (sandbox-ai approvals kinds RUN young-packages=deny new-packages=deny pushes=deny). Für Verbindungen und Namensauflösungen gibt es keine solche Entscheidung, sie werden weiter einzeln gefragt: Alle offenen Rückfragen ablehnen lehnt ab, was jetzt wartet, der Kill-Switch (Sitzungen) kappt das Netzwerk sofort.'},
+    'Takes it back: young packages, brand-new packages and pushes with warnings are asked about again (sandbox-ai approvals kinds RUN young-packages=ask new-packages=ask pushes=ask).': {
+        'en': 'Takes it back: young packages, brand-new packages and pushes with warnings are asked about again (sandbox-ai approvals kinds RUN young-packages=ask new-packages=ask pushes=ask).',
+        'de': 'Nimmt es zurück: Zu jungen Paketen, ganz neuen Paketen und Pushes mit Warnungen wird wieder gefragt (sandbox-ai approvals kinds RUN young-packages=ask new-packages=ask pushes=ask).'},
+    'sandbox-ai refused the answers.': {
+        'en': 'sandbox-ai refused the answers.',
+        'de': 'sandbox-ai hat die Antworten abgelehnt.'},
+    "Left to you: {count} (a canary's alarm, a page to open or a known malicious package: answer each yourself).": {
+        'en': "Left to you: {count} (a canary's alarm, a page to open or a known malicious package: answer each yourself).",
+        'de': 'Ihnen überlassen: {count} (der Alarm eines Canary, eine zu öffnende Seite oder ein bekannt bösartiges Paket: Beantworten Sie jede selbst).'},
+    'Not answered: {count} ({why}).': {
+        'en': 'Not answered: {count} ({why}).',
+        'de': 'Nicht beantwortet: {count} ({why}).'},
+    'Not changed': {
+        'en': 'Not changed',
+        'de': 'Nicht geändert'},
+    "More than the administrator's policy, the run's security mode or the kinds of these questions allow.": {
+        'en': "More than the administrator's policy, the run's security mode or the kinds of these questions allow.",
+        'de': 'Mehr, als die Richtlinie des Administrators, der Sicherheitsmodus des Laufs oder die Art dieser Rückfragen erlauben.'},
+    'Allow all': {
+        'en': 'Allow all',
+        'de': 'Alle erlauben'},
+    'Everything new is refused for {what}: young packages, brand-new packages and pushes with warnings are refused without a question; open questions of those kinds refused now: {count}.': {
+        'en': 'Everything new is refused for {what}: young packages, brand-new packages and pushes with warnings are refused without a question; open questions of those kinds refused now: {count}.',
+        'de': 'Alles Neue wird für {what} abgelehnt: Junge Pakete, ganz neue Pakete und Pushes mit Warnungen werden ohne Rückfrage abgelehnt; jetzt abgelehnte offene Rückfragen dieser Arten: {count}.'},
+    'Asked again for {what}: young packages, brand-new packages and pushes with warnings wait for your answer again.': {
+        'en': 'Asked again for {what}: young packages, brand-new packages and pushes with warnings wait for your answer again.',
+        'de': 'Für {what} wird wieder gefragt: Junge Pakete, ganz neue Pakete und Pushes mit Warnungen warten wieder auf Ihre Antwort.'},
+    'Open questions allowed {scope}: {count}, {what}.': {
+        'en': 'Open questions allowed {scope}: {count}, {what}.',
+        'de': 'Offene Rückfragen {scope} erlaubt: {count}, {what}.'},
+    'Open questions refused {scope}: {count}, {what}.': {
+        'en': 'Open questions refused {scope}: {count}, {what}.',
+        'de': 'Offene Rückfragen {scope} abgelehnt: {count}, {what}.'},
+    'sandbox-ai refused it.': {
+        'en': 'sandbox-ai refused it.',
+        'de': 'sandbox-ai hat es abgelehnt.'},
+    'Mistral Vibe': {
+        'en': 'Mistral Vibe',
+        'de': 'Mistral Vibe'},
+    "Mistral Vibe's show_thinking_nodes (display only)": {
+        'en': "Mistral Vibe's show_thinking_nodes (display only)",
+        'de': 'show_thinking_nodes von Mistral Vibe (nur die Anzeige)'},
+    '--vibe-enable is for Mistral Vibe only.': {
+        'en': '--vibe-enable is for Mistral Vibe only.',
+        'de': '--vibe-enable gilt nur für Mistral Vibe.'},
+    'Mistral Vibe: {features} turned on (their hosts open)': {
+        'en': 'Mistral Vibe: {features} turned on (their hosts open)',
+        'de': 'Mistral Vibe: {features} eingeschaltet (ihre Hosts offen)'},
+    'works|via translation': {
+        'en': 'works|via translation',
+        'de': 'über Übersetzung'},
+    'works|note, via translation': {
+        'en': 'works|note, via translation',
+        'de': 'mit Hinweis, über Übersetzung'},
+    'translate|Automatic': {
+        'en': 'translate|Automatic',
+        'de': 'Automatisch'},
+    'translate|Always': {
+        'en': 'translate|Always',
+        'de': 'Immer'},
+    'translate|Never': {
+        'en': 'translate|Never',
+        'de': 'Nie'},
+    'API translation': {
+        'en': 'API translation',
+        'de': 'API-Übersetzung'},
+    "How Claude Code's Anthropic Messages API and Codex's Responses API reach this server. Automatic: the connection proxy translates them to Chat Completions where the server has no such API of its own, and passes them as they are where it has. Always: translate even then (a server whose own API works badly). Never: never (Claude Code is then refused where the server has no Messages API). A start can choose another way (--llm-translate).": {
+        'en': "How Claude Code's Anthropic Messages API and Codex's Responses API reach this server. Automatic: the connection proxy translates them to Chat Completions where the server has no such API of its own, and passes them as they are where it has. Always: translate even then (a server whose own API works badly). Never: never (Claude Code is then refused where the server has no Messages API). A start can choose another way (--llm-translate).",
+        'de': 'Wie die Anthropic-Messages-API von Claude Code und die Responses-API von Codex diesen Server erreichen. Automatisch: Der Verbindungs-Proxy übersetzt sie in Chat Completions, wo der Server keine solche API hat, und reicht sie unverändert durch, wo er sie hat. Immer: auch dann übersetzen (ein Server, dessen eigene API schlecht funktioniert). Nie: nie (Claude Code wird dann abgelehnt, wo der Server keine Messages-API hat). Ein Start kann einen anderen Weg wählen (--llm-translate).'},
+    'The API translation is automatic, always or never.': {
+        'en': 'The API translation is automatic, always or never.',
+        'de': 'Die API-Übersetzung ist automatisch, immer oder nie.'},
 }

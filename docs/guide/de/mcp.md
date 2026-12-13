@@ -542,13 +542,15 @@ sandbox-ai mcp endpoint x64dbg check                         # does it answer (i
 
 ### SSH-Schlüssel, die der Agent nie sieht (`sandbox-ai ssh-keys`)
 
+**Seit 0.2.78 ist der Standardmodus eines Schlüssels `proxy` (der Agent benutzt gewöhnliches `ssh`, `scp`, `sftp` und `git`, alles wird aufgezeichnet, und Sie können seinen Sitzungen zusehen, in sie tippen und sie beenden): siehe [SSH-Schlüssel, die der Agent nie sieht](ssh.md).** Dieser Abschnitt ist der Modus `mcp` (`--mode mcp`; ein früher verwahrter Schlüssel behält seinen Modus).
+
 Der Verbindungs-Proxy kann keinen Schlüssel in SSH einsetzen (er sieht nur verschlüsselte Bytes), SSH funktionierte also nur mit einem Schlüssel, den Sie *in* die Sandbox legten, wo der Agent ihn lesen kann. `sandbox-ai ssh-keys` hält den Schlüssel, wo der Agent nicht hinkommt: in Ihren Geheimnissen und bei einem Start im Speicher des Containers eines MCP-Servers. Der Agent bekommt Tools, nie den Schlüssel.
 
 - Ein Geheimnis ist eine Zeile, der Schlüssel wird also als base64 seiner Datei gehalten (oder sein Text mit `\n` für Zeilenumbrüche). Ein Schlüssel mit Passphrase wird abgelehnt (niemand könnte sie in einen Server eintippen).
 
 ```bash
 base64 -w0 ~/.ssh/deploy_ed25519 | sandbox-ai secrets set DEPLOY_KEY    # the private key, kept as a secret (no passphrase)
-sandbox-ai ssh-keys add deploy --secret DEPLOY_KEY --for deploy@www.example.org,192.0.2.10:2222 \
+sandbox-ai ssh-keys add deploy --secret DEPLOY_KEY --for deploy@www.example.org,192.0.2.10:2222 --mode mcp \
     --known-host "www.example.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample"
 sandbox-ai build ssh                                                # the container's image, once
 sandbox-ai claude --ssh-key deploy                                  # repeatable; also "options" of a project file
@@ -603,7 +605,7 @@ sandbox-ai ssh-keys log --refused                                   # what was r
 
 ### SSH-Schlüssel, Modus `agent`: ein Schlüssel-Container mit Agent-Socket (nur auf Wunsch)
 
-Für Werkzeuge, die auf der Seite des Agenten ein echtes `ssh`, `git` oder `rsync` brauchen. Der Modus eines Schlüssels wird in seinem Eintrag gehalten (`sandbox-ai ssh-keys add NAME ... --mode agent`, Standard `mcp`); der Schlüssel wird wie oben als Geheimnis gehalten, ein Start nennt ihn mit `--ssh-key NAME` wie beim anderen Modus, und `--confirm` (eine Einstellung des Schlüssels, nur für diesen Modus) fragt Sie vor jeder Signatur.
+Für Werkzeuge, die auf der Seite des Agenten ein echtes `ssh`, `git` oder `rsync` brauchen. Der Modus eines Schlüssels wird in seinem Eintrag gehalten (`sandbox-ai ssh-keys add NAME ... --mode agent`, Standard `proxy`); der Schlüssel wird wie oben als Geheimnis gehalten, ein Start nennt ihn mit `--ssh-key NAME` wie beim anderen Modus, und `--confirm` (eine Einstellung des Schlüssels, nur für diesen Modus) fragt Sie vor jeder Signatur.
 
 ```bash
 sandbox-ai ssh-keys add ops --secret OPS_KEY --for ops@192.0.2.20 --mode agent --confirm \
@@ -623,12 +625,12 @@ sandbox-ai ssh-keys log --refused        # what the key container signed or refu
 - **Die Firewall.** Beim Start werden die Ziele des Schlüssels auf ihrem Port (22 oder dem angegebenen) als `--allow-tcp`-Einträge erlaubt (ein Name wird für diesen Port allein aufgelöst und festgeschrieben); Freigaben › Inspektion › Jetzt erlaubt zeigt jedes mit seiner Quelle "ssh key NAME".
 - **Das Log.** Jede Signatur ist ein Eintrag des Verbindungs-Logs des Laufs (`ssh-sign`: das Ziel und sein Host-Schlüssel, die Zeit, erlaubt) und jede Ablehnung auch einer (`ssh-refused`, mit Grund), gezeigt in der Aktivität, im Report und von `sandbox-ai ssh-keys log`. `--confirm` fragt Sie vor jeder Signatur, wie jede Frage gefragt wird (Freigaben; eine Antwort gilt für eine Signatur); keine Antwort innerhalb des Ask-Timeouts ist eine Ablehnung.
 - **Ablehnungen sind auch hier Beweismittel.** Was der Agent tut, das kein Login braucht (ein Bind mit einem nicht gepinnten Host-Schlüssel oder eine schlechte Signatur, eine Signatur ohne Bind oder für andere Daten, ein Versuch, einen Schlüssel hinzuzufügen, zu entfernen oder zu sperren, eine Signatur, die `ssh-agent` selbst ablehnt), wird vom Code gezählt, der die abgelehnten Aufrufe des MCP-Modus zählt: Drei innerhalb von zehn Minuten sind ein **Umgehungsversuch** (`ssh-circumvention`: die Schutzwarnung, die Benachrichtigung, `sandbox-ai ssh-keys log --refused`), und jede Signatur wird fünfzehn Minuten lang abgelehnt. Ihr eigenes "Nein", ein Ratenlimit und ein `ssh-agent`, der nicht antwortet, zählen nicht.
-- **Was er nicht kann.** Die SSH-Sitzung selbst ist verschlüsselt: sandbox-ai kann nicht sehen oder begrenzen, was der Agent auf dem Ziel tut oder überträgt, sobald er eingeloggt ist, noch was er dort ausführt. Nur der Modus `mcp` (der Standard: SSH als MCP-Server, jeder Befehl ein Aufruf, den Regeln und Freigaben sehen) kann das. Wählen Sie `agent` nur, wo Sie dem Agenten mit diesem Server vertrauen.
+- **Was er nicht kann.** Die SSH-Sitzung selbst ist verschlüsselt: sandbox-ai kann nicht sehen oder begrenzen, was der Agent auf dem Ziel tut oder überträgt, sobald er eingeloggt ist, noch was er dort ausführt. Nur der Modus `mcp` (SSH als MCP-Server, jeder Befehl ein Aufruf, den Regeln und Freigaben sehen) und der Modus `proxy` (der Standard: ein [SSH-Proxy](ssh.md), der alles aufzeichnet) können das. Wählen Sie `agent` nur, wo Sie dem Agenten mit diesem Server vertrauen.
 - **Voraussetzungen:** ein Schlüssel des Modus `agent` je Start; `ssh-keys attach` kann einer laufenden Sandbox ihren Socket nicht geben (Mounts und Umgebung einer Sandbox stehen bei ihrem Start fest: neu starten mit `--ssh-key NAME`); ein Linux-Host (ein Socket überquert keine Podman-Maschine); ein OpenSSH-Schlüssel ohne Passphrase (Ed25519, ECDSA oder RSA); ein Image mit Python 3 und `ssh-agent` und `ssh-add` von OpenSSH 8.9 oder neuer (die Agent-Images tragen `openssh-client`). Ein Start mit einem Image ohne sie wird abgelehnt, mit dieser Aussage, und nichts anderes wird stattdessen genutzt.
 
 ### Ein anderer Agent als Helfer
 
-`--helper AGENT` gibt dem Agenten einen zweiten (oder dritten) Agenten, dem er Aufgaben übergibt. Jeder Agent, den sandbox-ai startet (Claude Code, Codex, OpenCode, OpenCode 2, Hermes, DeepSeek Harness, Qwen Code, Goose, OpenHands, nanobot, Letta Code, Pi), kann führen, und jeder kann helfen, auch aus der App (*MCP-Server hinzufügen…* einer laufenden Sandbox):
+`--helper AGENT` gibt dem Agenten einen zweiten (oder dritten) Agenten, dem er Aufgaben übergibt. Jeder Agent, den sandbox-ai startet (Claude Code, Codex, OpenCode, OpenCode 2, Hermes, DeepSeek Harness, Qwen Code, Goose, OpenHands, nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe), kann führen, und jeder kann helfen, auch aus der App (*MCP-Server hinzufügen…* einer laufenden Sandbox):
 
 ```bash
 sandbox-ai claude --workspace ~/src/app --helper codex --helper opencode
@@ -647,7 +649,7 @@ Was den Lead einengt, engt auch seinen Helfer ein: `--workspace-ro`, der Sicherh
 **Mit einem Modell-Server (`--llm`).** In einem Lauf mit `--llm NAME[:MODEL]` nutzt ein Helfer diesen Server auch: das Modell des Laufs oder das, das `--llm-for AGENT=MODEL` nennt.
 
 - Seine Sandbox öffnet den Server und keinen Provider-Host (`--no-provider-defaults`), bekommt keinen Login und erreicht den Server, wie der Lead es tut: hinter dem VPN des Laufs, und von seinen Wegen an Tor vorbei genau den zu diesem Server (`--vpn-bypass-tcp ADDRESS:PORT` oder `--vpn-bypass-host-ports` für einen Server auf diesem Rechner).
-- Claude Code braucht einen Server mit Anthropics Messages-API; bei einem anderen wird er mit den Agenten abgelehnt, die es können.
+- Claude Code spricht Anthropics Messages-API: bei einem Server ohne sie übersetzt der Verbindungs-Proxy (`--llm-translate`); bei abgeschalteter Übersetzung wird er mit den Agenten abgelehnt, die es können.
 - Ein Helfer darf stattdessen seinen eigenen Provider nutzen (Ihre Wahl, vorher gefragt): `--llm-for AGENT=provider` (dann geht, was er liest, an diesen Provider; hinter Tor nennt der Login Ihres Kontos Sie ihm).
 - Ein anderes Modell auf LM Studio entlädt das des Leads: vorher gefragt (`--yes` für Skripte).
 - Der Plan, `sandbox-ai agents list` und die Zusammenfassung des Starts sagen, wo das Modell jedes Agenten läuft ("local: NAME:MODEL" oder "its provider: HOSTS").
@@ -689,7 +691,7 @@ sandbox-ai pi --with claude
 sandbox-ai build team --with hermes,qwen                # or build it yourself (--with all: every agent)
 ```
 
-**Das Image.** `localhost/team-sandbox:latest` enthält Claude Code, Codex und OpenCode. Die anderen Agenten (Hermes, DeepSeek Harness, Qwen Code, Goose, OpenHands, nanobot, Letta Code, OpenCode 2, Pi) kommen als Schichten darauf: `localhost/team-hermes-qwen-sandbox:latest` ist das Team-Image mit Hermes und Qwen Code.
+**Das Image.** `localhost/team-sandbox:latest` enthält Claude Code, Codex und OpenCode. Die anderen Agenten (Hermes, DeepSeek Harness, Qwen Code, Goose, OpenHands, nanobot, Letta Code, OpenCode 2, Pi, oh-my-pi, Mistral Vibe) kommen als Schichten darauf: `localhost/team-hermes-qwen-sandbox:latest` ist das Team-Image mit Hermes und Qwen Code.
 
 - Jede Schicht entsteht aus dem eigenen Containerfile des Agenten (`sandbox/team_image.py`): dasselbe geprüfte Release, dieselbe Lock-Datei, dieselben Prüfungen und derselbe Telemetrie-Wächter wie sein eigenes Image, nie eine Kopie, die abdriften könnte.
 - Die Schichten kommen in einer Reihenfolge, Images, deren Agenten gleich beginnen, teilen diese Schichten also auf der Platte, und jedes teilt die Basis. `sandbox-ai build team` baut die Basis neu und dann die Team-Images mit Schichten, die darauf da sind.
@@ -712,6 +714,8 @@ In der Sandbox gibt der Lead einem Agenten eine Aufgabe in seinem Ein-Schuss-Mod
 | nanobot | `nanobot agent --no-markdown --message="TASK"` (in einem eigenen Ordner: sagen Sie, dass das Projekt `/work` ist) |
 | Letta Code | `letta -p --new -- "TASK"` |
 | Pi | `pi -p -- "TASK"` |
+| oh-my-pi | `omp -p -- "TASK"` |
+| Mistral Vibe | `vibe --prompt="TASK"` |
 | DeepSeek Harness | `echo "TASK" \| dsh headless -` |
 
 Jeder Agent `--with` bekommt:
@@ -720,7 +724,7 @@ Jeder Agent `--with` bekommt:
 - **Die Hosts seines Providers.** Sie zählen als die Provider dieses Laufs, für die Regeln und den Taint.
 - **Seine verwaltete Konfiguration,** wie in seinem eigenen Image und schreibgeschützt am selben Ort (`/etc/hermes`, `/etc/qwen-code`, `/etc/goose`, `/etc/openhands`, `/etc/nanobot`, `/etc/letta`, `/etc/opencode2`, `/etc/pi`, DSHs Patch unter `/etc/dsh`): die `--mcp`-Server des Laufs über das Relay (die von Qwen Code in seinen Systemeinstellungen; die von Letta Code vom Startskript beim Start der Sandbox in seine Agenten gelegt), der Netzwerk-Hinweis, `-D`, seine Variablen. Seine eigenen Feature-Schalter funktionieren auch neben dem Lead (`--qwen-enable`, `--hermes-enable` ...). Hermes' Erststart-Frage wird beantwortet, bevor der Lead startet.
 - **Telemetrie immer aus:** der Wächter seines Befehls, seine Opt-out-Variablen und die Regeln des Proxys für seine Telemetrie-Hosts, für jeden Agenten des Team-Images, auch die, die der Lauf nicht verlangte (sie lassen sich in seiner Shell tippen); ein Start, der einen dieser Hosts öffnete, wird abgelehnt.
-- **Regel-Hooks:** die Regel-Hooks der Regeln des Laufs in seiner verwalteten Konfiguration, wie ein Start von ihm sie hat (Claude Code, Codex, OpenCode, Qwen Code, Hermes, Pi, OpenCode 2, DeepSeek Harness, Goose; das Startskript von Letta Code legt sie vor dem Start des Leads ein, und die Sandbox startet nicht, wenn es das nicht kann), und die Codex-Versionsprüfung; die Hooks der Kits bleiben die des Leads. OpenHands und nanobot können sie nicht durchsetzen: Ein Start mit solchen Regeln und einem von ihnen `--with` wird abgelehnt, wie bei ihnen als Lead.
+- **Regel-Hooks:** die Regel-Hooks der Regeln des Laufs in seiner verwalteten Konfiguration, wie ein Start von ihm sie hat (Claude Code, Codex, OpenCode, Qwen Code, Hermes, Pi, oh-my-pi, OpenCode 2, DeepSeek Harness, Goose; das Startskript von Letta Code legt sie vor dem Start des Leads ein, und die Sandbox startet nicht, wenn es das nicht kann), und die Codex-Versionsprüfung; die Hooks der Kits bleiben die des Leads. OpenHands und nanobot können sie nicht durchsetzen: Ein Start mit solchen Regeln und einem von ihnen `--with` wird abgelehnt, wie bei ihnen als Lead.
 - **Codex:** `sandbox_mode = "danger-full-access"` in `~/.codex/config.toml`, sofern diese Datei nichts anderes wählt, wie der Launcher dem Lead Codex gibt.
 
 **Was `--with` ablehnt und wie ein Modell-Server dazu passt**

@@ -152,20 +152,21 @@ def test_known_projects_come_from_sandbox_ais_records_and_the_apps_list(window, 
     assert known[str(trusted)] == {"trusted"} and known[str(ran)] == {"running"} and known[str(sess)] == {"session"}
     assert known[str(recent)] == {"recent"} and str(gone) not in known, "only folders that exist"
     assert [path for path, _ in sai.known_projects()][0] == str(recent), "the app's own list first, newest first"
-    window.project_bar.fill()  # read in the background: the list changes when it is known
-    combo = window.project_bar.combo
-    assert wait(lambda: str(trusted) in [combo.itemData(i) for i in range(combo.count())])
-    items = [combo.itemData(i) for i in range(combo.count())]
-    assert str(trusted) in items and str(ran) in items and items[-2:] == [":open", ":new"]
-    tip = combo.itemData(items.index(str(trusted)), QtCore.Qt.ItemDataRole.ToolTipRole)
-    assert "trusted project configuration" in tip
+    window.fill_add_tab_menu()  # read in the background: the list changes when it is known
+    assert wait(lambda: str(trusted) in [path for path, _ in window.project_bar.known.value])
+    window.fill_add_tab_menu(read=False)
+    actions = {a.text(): a for a in window.add_tab_menu.actions() if a.text()}
+    named = {path: next(a for a in actions.values() if path in a.toolTip())
+             for path in (str(trusted), str(ran))}
+    assert actions["Open folder…"] and actions["New project (wizard)…"], "open folder and the wizard stay in the menu"
+    assert "trusted project configuration" in named[str(trusted)].toolTip(), "where each is known from"
 
 
 def test_switching_the_project_drives_the_pages_and_is_kept(window, env, monkeypatch, qapp, wait):
     one, two = project(env, "one"), project(env, "two")
     (two / ".sandbox-ai.json").write_text(json.dumps({"version": 1, "agent": "codex", "options": ["--offline"]}))
     assert window.set_project(one)
-    assert window.project == str(one) and window.project_bar.name() == "one"
+    assert window.project == str(one) and window.tabs.tabText(window.tabs.currentIndex()) == "one"
     assert wait(lambda: "no .sandbox-ai.json yet" in window.project_bar.state.toolTip())  # read in a thread
     assert window.launch.form.values()["--workspace"] == [str(one)]
     assert window.board.directory == str(one) and "no .sandbox-ai.json yet" in window.board.notice.text()
@@ -174,12 +175,13 @@ def test_switching_the_project_drives_the_pages_and_is_kept(window, env, monkeyp
     assert wait(lambda: window.connections.directory.currentData() == log_dir)  # listed in a thread
     assert window.statistics.directory.currentData() == log_dir
     assert "one" in window.windowTitle()
-    # The project bar's list switches too (two is known: a sandbox runs there).
+    # The tabs' "+" switches too (two is known: a sandbox runs there).
     fake_run(env, "codex-two", two)
     bar = window.project_bar
-    bar.fill()
-    assert wait(lambda: bar.combo.findData(str(two)) >= 0)
-    bar.activated(bar.combo.findData(str(two)))
+    window.fill_add_tab_menu()
+    assert wait(lambda: str(two) in [path for path, _ in bar.known.value])
+    window.fill_add_tab_menu(read=False)
+    next(a for a in window.add_tab_menu.actions() if str(two) in a.toolTip()).trigger()
     assert window.project == str(two) and window.board.board.first("agent").props["agent"] == "codex"
     assert wait(lambda: "not trusted yet" in bar.state.toolTip() and window.launch.review_button.isVisibleTo(window.launch))
     assert window.sai.settings()["project"] == str(two)
@@ -211,11 +213,14 @@ def test_switching_keeps_each_projects_board_and_reopening_asks(window, env, mon
     assert title == "Changes not applied" and "one" in text
 
 
-def test_open_folder_and_new_project_from_the_switcher(window, env, monkeypatch):
+def test_open_folder_and_new_project_from_the_tabs_plus_menu(window, env, monkeypatch):
     folder = project(env, "opened")
     monkeypatch.setattr("sandbox_ai_app.state.run_dialog", lambda dialog: [str(folder)])
-    bar = window.project_bar
-    bar.activated(bar.combo.findData(bar.OPEN))
+
+    def entry(text):
+        window.fill_add_tab_menu(read=False)
+        return next(a for a in window.add_tab_menu.actions() if a.text() == text)
+    entry("Open folder…").trigger()
     assert window.project == str(folder)
     made = project(env, "made")
     opened = []
@@ -224,9 +229,9 @@ def test_open_folder_and_new_project_from_the_switcher(window, env, monkeypatch)
         opened.append(ask)
         window.board.load(window.board.board, str(made))  # what the wizard does when it has written the project
     monkeypatch.setattr(window.board, "open_wizard", wizard)
-    bar.activated(bar.combo.findData(bar.NEW))
+    entry("New project (wizard)…").trigger()
     assert opened == [False] and window.project == str(made) and window.current_page() == "board"
-    assert window.project_bar.name() == "made"
+    assert window.tabs.tabText(window.tabs.currentIndex()) == "made"
 
 
 def test_applying_the_board_trusts_and_shows_the_project_state(window, env, wait):
@@ -238,25 +243,18 @@ def test_applying_the_board_trusts_and_shows_the_project_state(window, env, wait
     assert wait(lambda: ".sandbox-ai.json trusted" in window.project_bar.state.toolTip(), 10)
 
 
-def test_the_project_name_is_the_switcher_and_shown_once(window, env, wait):
-    """The project bar shows the project once: its name, large, is the drop-down that switches (no "Project" label,
-    no second name and path at the right end); its path is below it and in the tooltip, the list names the paths."""
+def test_the_project_bar_has_no_drop_down_and_shows_the_project_once(window, env, wait):
+    """The header row has no project switcher any more (the user 2026-12-12: it "frisst nur Platz"): the project is
+    chosen with the tabs and their "+" (and File > Switch project); the row shows its folder, its state and what runs
+    there, once."""
     one = project(env, "one")
     window.set_project(one)
     bar = window.project_bar
-    assert bar.findChildren(QtWidgets.QComboBox) == [bar.combo], "one switcher"
-    texts = [label.text() for label in bar.findChildren(QtWidgets.QLabel)]
-    assert "Project" not in texts and not any(t.startswith("one") for t in texts), "the name is not shown twice"
-    assert bar.combo.objectName() == "projectName" and bar.combo.accessibleName() == "Project"
-    assert bar.name() == "one" and str(one) not in bar.name(), "the name, not the path"
-    # (a long path - a deep TMPDIR - is shortened in its middle below the name; the tooltips name it whole)
+    assert bar.findChildren(QtWidgets.QComboBox) == [] and not hasattr(bar, "combo"), "no drop-down"
     from sandbox_ai_app.ui import middle
-    assert str(one) in bar.combo.toolTip() and bar.where.text() == middle(str(one)) and str(one) in bar.where.toolTip()
-    assert bar.combo.currentText().startswith("one  —  /"), "the list names each project with its path"
-    width = bar.combo.sizeHint().width()
-    assert width < bar.combo.fontMetrics().horizontalAdvance(bar.combo.currentText()), "as wide as the name"
-    items = [bar.combo.itemData(i) for i in range(bar.combo.count())]
-    assert bar.OPEN in items and bar.NEW in items, "open folder and the wizard stay in the switcher"
+    assert bar.where.text() == middle(str(one)) and str(one) in bar.where.toolTip()
+    assert window.tabs.tabText(window.tabs.currentIndex()) == "one", "the tab names the project"
+    assert wait(lambda: bar.state_key == "none", 10)
 
 
 def test_the_trust_state_is_an_icon_that_says_what_it_means(window, env, wait):
@@ -281,7 +279,7 @@ def test_the_trust_state_is_an_icon_that_says_what_it_means(window, env, wait):
     bar.restyle()  # another theme: drawn again in its colours
     assert bar.state_key == "unreadable" and not bar.state.pixmap().isNull()
     window.project_bar.show_project(None)
-    assert bar.state.isHidden() and bar.name() == "No project"
+    assert bar.state.isHidden() and bar.where.text() == "Choose a project folder to work in"
 
 
 def test_approvals_of_the_current_project_stand_out(window, env):

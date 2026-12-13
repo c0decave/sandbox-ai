@@ -927,7 +927,7 @@ def attach_why(entry):
 
 
 POD_NAME = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")  # the launcher's AUTH_TARGETS (a test keeps both the same)
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")  # the launcher's AUTH_TARGETS (a test keeps both the same)
 TEAM_NAME = LazyRegex(r"[a-z0-9][a-z0-9_-]{0,19}")  # team.py's TEAM_NAME
 VPN_TYPES = ("wireguard", "openvpn", "tailscale", "tor")  # vpn.py's TYPES
 
@@ -1326,12 +1326,15 @@ def rename(old, new=None, out=print):
 
 
 def act(command, name, out=print, wait=None, yes=False, review=False, as_json=False, workspaces=(), mounts=(),
-        restart=False, mcp=(), options=(), dropped=(), restore=False, paths=(), again=None, last_config=False):
+        restart=False, mcp=(), options=(), dropped=(), restore=False, paths=(), again=None, last_config=False,
+        take_kept=None):
     """attach, pause, resume, stop or delete the start NAME, whatever kind it is. REVIEW (resume): show what
     changed in its kept HOME instead, AS_JSON for programs; RESTORE: put back what the HOME's manifest kept of the
     changed files (PATHS: only these; YES: without asking). WORKSPACES, MOUNTS, MCP servers (resume): added at its
     start, OPTIONS (launcher options) and DROPPED (--drop-option) change its saved options; RESTART: a running one is
-    stopped first. LAST_CONFIG (resume --last-config): it starts with the project file as its last start read it."""
+    stopped first. LAST_CONFIG (resume --last-config): it starts with the project file as its last start read it.
+    TAKE_KEPT (resume --take-kept / --no-take-kept): True takes in what you kept 'always' in the project file that
+    this start does not read, False starts without it, None asks (on a terminal) or says it."""
     changing = bool(workspaces or mounts or mcp or restart or options or dropped)
     printable = launcher_printable
     try:
@@ -1376,8 +1379,10 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
                 # Its new start checked before it is stopped (options, MCP servers and their images, room on the
                 # disks): a start that would fail leaves it running as it was.
                 once = {"last_config": True} if last_config else {}  # (resume --last-config: this start only)
+                # what you kept 'always' that its start does not read: asked now, while it still runs
+                take_kept = sessions.kept_answer(key, sessions.load(key), take_kept, last_config, out=out)
                 sessions.check_restart(key, list(workspaces), list(mounts), list(mcp), list(options), list(dropped),
-                                       **once)
+                                       **once, **({"take_kept": take_kept} if take_kept is not None else {}))
                 why = "to start it again" + (f" with the MCP server{'s' if len(mcp) > 1 else ''} {', '.join(mcp)}"
                                              if mcp else "")
                 out(f"{shown}: stopping it {why}")
@@ -1386,14 +1391,17 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
                 sessions.stop(key, by=f"sandbox-ai resume {entry['name']} --restart ({why})")
                 try:
                     return sessions.resume(key, list(workspaces), list(mounts), list(mcp), list(options),
-                                           list(dropped), again, checked=True, **once)
+                                           list(dropped), again, checked=True, **once,
+                                           **({"take_kept": take_kept} if take_kept is not None else {}))
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     LOG.warning("starts", f"resume {entry['name']} --restart: stopped, and its new start failed", exc)
                     raise sessions.restart_failed(key, why, exc) from None
             return sessions.resume(key, list(workspaces), list(mounts), list(mcp), list(options), list(dropped),
-                                   again, **({"last_config": True} if last_config else {}))
+                                   again, **({"last_config": True} if last_config else {}),
+                                   **({"take_kept": take_kept} if take_kept is not None else {}))
         if command == "resume":
-            return sessions.resume(key, again=again, **({"last_config": True} if last_config else {}))
+            return sessions.resume(key, again=again, **({"last_config": True} if last_config else {}),
+                                   **({"take_kept": take_kept} if take_kept is not None else {}))
         return {"attach": sessions.attach, "pause": sessions.pause}[command](key)
     if entry["state"] == "orphaned":
         if command == "stop":
@@ -4324,6 +4332,7 @@ def parser():
                                   "as it is now, when it changed since (by its agent?) and is not trusted; for this "
                                   "start only")
             module("sessions").add_again_options(sub)
+            module("sessions").add_kept_options(sub)
             sub.add_argument("--drop-option", action="append", default=[], metavar="OPTION[=VALUE]",
                              help="take an option out of its saved options: every value of a list option "
                                   "(--allow-host), or the one VALUE (--drop-option allow-host=example.org); a single "
@@ -4630,6 +4639,7 @@ def main(argv, out=print, ask=None, err=None):
                                         or extra):
                 raise ValueError(f"{'--review-home' if review else '--restore-home'} starts nothing: it goes without "
                                  "--workspace, --mount, --mcp, --restart, --last-config and other options")
+            kept_choice = module("sessions").kept_choice(args) if args.command == "resume" else None
             if args.command == "stop":  # what it got during its run, into its project file: asked or as set
                 keep_module().at_stop(args.name, decision=args.keep, out=out)
             return act(args.command, args.name, out, wait=getattr(args, "wait", None), yes=getattr(args, "yes", False),
@@ -4638,7 +4648,8 @@ def main(argv, out=print, ask=None, err=None):
                        restart=getattr(args, "restart", False), mcp=getattr(args, "mcp", []), options=extra,
                        dropped=getattr(args, "drop_option", []), restore=restore, paths=getattr(args, "path", []),
                        again=module("sessions").again_choice(args) if args.command == "resume" else None,
-                       **({"last_config": True} if getattr(args, "last_config", False) else {}))
+                       **({"last_config": True} if getattr(args, "last_config", False) else {}),
+                       **({"take_kept": kept_choice} if kept_choice is not None else {}))
         if args.folders:
             if args.history or args.flat or args.all or args.stopped or args.mcp or args.all_users or \
                     args.user is not None:

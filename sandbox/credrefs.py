@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import threading
 
 HERE = Path(__file__).resolve().parent
@@ -30,6 +31,7 @@ _modules = {}
 # same) and how the secret's name is found in the value.
 SECRET_OPTIONS = {"--git-token-secret": "-gk", "--secret-env": "-se", "--api-key": "-ky", "--mcp-env": "-mv"}
 GIT_OPTIONS = ("--git-token-secret", "--git-token-env", "--git-token-file")
+SECRET_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")  # secret_store.NAME (a test keeps them the same)
 
 
 def module(name):
@@ -155,6 +157,89 @@ def same_server(first, second):
         except (ValueError, KeyError, TypeError):
             return str(url).rstrip("/").lower()
     return bool(first) and bool(second) and key(first) == key(second)
+
+
+# --- the secrets a start names ------------------------------------------------------------------------------------------
+
+# The start options that name something which names a secret in turn (an LLM server, a VPN profile, an identity, a
+# publish login, an SSH key), with their short forms (a test keeps them the launcher's).
+LOOKUP_OPTIONS = {"--llm": "-lm", "--vpn": "-vp", "--identity": "-id", "--publish": "-pl", "--ssh-key": "-sy"}
+
+
+def option_words(options, long):
+    """The values of the option LONG (or its short form) in OPTIONS (a list of words; `--option VALUE` and
+    `--option=VALUE`; nothing after a "--")."""
+    short, found, words = LOOKUP_OPTIONS.get(long, long), [], options if isinstance(options, list) else []
+    index = 0
+    while index < len(words):
+        token = words[index]
+        if token == "--":
+            break
+        flag, sep, joined = token.partition("=") if isinstance(token, str) else ("", "", "")
+        if flag in (long, short):
+            if sep:
+                found.append(joined)
+            elif index + 1 < len(words) and isinstance(words[index + 1], str):
+                found.append(words[index + 1])
+                index += 1
+        index += 1
+    return found
+
+
+def start_secrets(options, endpoint=None, profile=None, identity=None, publish=None, ssh_key=None):
+    """[(secret's name, what names it)] of the secrets a start with OPTIONS reads from a secret store: the ones its
+    options name (--secret-env, --api-key, --git-token-secret, --mcp-env) and the ones what it names names - the key and
+    header secrets of its --llm server, the secrets of its --vpn profile, its --identity's logins, its --publish
+    logins, its --ssh-key. The records come from the host the start runs on, through the lookups (each takes the
+    name and gives the record as that host lists it, or None): ENDPOINT {"api_key_secret", "headers"}, PROFILE
+    (vpn show --json: "settings"), IDENTITY {"git": [{"secret"}], "publish": [{"secret"}]}, PUBLISH {"secret"},
+    SSH_KEY {"secret"}. A lookup that is not given, answers None or fails leaves its part out: this is a report
+    for a question, the launcher's own refusal has the last word. Names only: no value is read here."""
+    found = {}
+
+    def add(name, what):
+        # (a secret's name is letters, digits and _: what another machine answers is no command for the human to paste
+        # and no escape for the terminal)
+        if isinstance(name, str) and SECRET_NAME.fullmatch(name) and what not in found.setdefault(name, []):
+            found[name].append(what)
+
+    def record(lookup, name):
+        try:
+            data = lookup(name) if callable(lookup) else None
+        except Exception:  # noqa: BLE001 - not answered: that part is left out
+            return None
+        return data if isinstance(data, dict) else None
+    for _index, option, value, _joined in option_values(options):
+        add(secret_of(option, value), f"{option} {value}")
+    for value in option_words(options, "--llm"):
+        name = value.partition(":")[0]
+        data = record(endpoint, name)
+        if data:
+            add(data.get("api_key_secret"), f"--llm {name}")
+            headers = data.get("headers") if isinstance(data.get("headers"), dict) else {}
+            for header in sorted(headers):
+                add(headers[header], f"--llm {name} (the header {re.sub(r'[^A-Za-z0-9._-]', '?', str(header))})")
+    for name in option_words(options, "--vpn"):
+        data = record(profile, name)
+        settings = data.get("settings") if data and isinstance(data.get("settings"), dict) else {}
+        for key in sorted(settings):
+            if key.endswith("secret"):
+                add(settings[key], f"--vpn {name}")
+    for name in option_words(options, "--identity"):
+        data = record(identity, name)
+        for entry in (list(data.get("git") or []) + list(data.get("publish") or [])) if data else []:
+            if isinstance(entry, dict):
+                add(entry.get("secret"), f"--identity {name}")
+    for value in option_words(options, "--publish"):
+        for kind in value.split(","):
+            data = record(publish, kind.strip())
+            if data:
+                add(data.get("secret"), f"--publish {kind.strip()}")
+    for name in option_words(options, "--ssh-key"):
+        data = record(ssh_key, name)
+        if data:
+            add(data.get("secret"), f"--ssh-key {name}")
+    return [(name, ", ".join(whats)) for name, whats in found.items()]
 
 
 # --- where sandbox-ai keeps options -----------------------------------------------------------------------------------

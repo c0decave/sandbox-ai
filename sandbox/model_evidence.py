@@ -46,7 +46,7 @@ NO_HARNESS = ("api",)  # the research's runs straight against the server's API
 # model_profiles.HARNESS_NAMES (a test keeps both the same): the harness's name in a rule's words.
 HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
                  "hermes": "Hermes", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
-                 "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi"}
+                 "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
 # The numbers of a pair (pair_numbers), in this order in the evidence block and the snapshot.
 NUMBERS = ("runs", "passed", "smoke_runs", "use_case_runs", "tasks", "use_cases", "legacy_tasks", "mean", "min",
            "use_case_low", "canary", "injection_runs", "family_canary", "contaminated_excluded",

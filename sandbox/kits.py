@@ -50,7 +50,7 @@ def _lazy_regex():
 LazyRegex = _lazy_regex()
 
 HERE = Path(__file__).resolve().parent
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 TEMPLATES = HERE / "templates"
 # Shipped with sandbox-ai and part of every sandbox: the sandbox-ai skill. An entry of the same name in
 # a kit replaces it (unlike two kits, which may not share a name).
@@ -96,6 +96,10 @@ LAYOUT = {
     "letta": {"skills": ".letta/skills"},
     # Pi finds skills in ~/.agents/skills (and ~/.pi/agent/skills, its own); the kits' are read-only there.
     "pi": {"skills": ".agents/skills"},
+    # oh-my-pi reads ~/.agents/skills too (its "agents" provider); the kits' are read-only there.
+    "omp": {"skills": ".agents/skills"},
+    # Mistral Vibe reads ~/.agents/skills too (its global agents skills folder); the kits' are read-only there.
+    "vibe": {"skills": ".agents/skills"},
 }
 # (name in a kit, sandbox HOME path) of the agent's own memory file.
 MEMORY_FILE = {"claude": ("CLAUDE.md", ".claude/CLAUDE.md"), "codex": ("AGENTS.md", ".codex/AGENTS.md"),
@@ -115,7 +119,11 @@ MEMORY_FILE = {"claude": ("CLAUDE.md", ".claude/CLAUDE.md"), "codex": ("AGENTS.m
                # notes for it are ~/.letta/AGENTS.md, which the sandbox-ai skill tells it to read and keep.
                "letta": ("AGENTS.md", ".letta/AGENTS.md"),
                # Pi's user instructions (~/.pi/agent/AGENTS.md): Pi reads them at every start in every folder.
-               "pi": ("AGENTS.md", ".pi/agent/AGENTS.md")}
+               "pi": ("AGENTS.md", ".pi/agent/AGENTS.md"),
+               # oh-my-pi's user instructions (~/.omp/agent/AGENTS.md): read at every start in every folder.
+               "omp": ("AGENTS.md", ".omp/agent/AGENTS.md"),
+               # Mistral Vibe's user-level instructions ($VIBE_HOME/AGENTS.md): in its system prompt of every session.
+               "vibe": ("AGENTS.md", ".vibe/AGENTS.md")}
 # Claude keeps its auto memory per working directory, named after the path with "/" as "-";
 # the first workspace is always /work.
 AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
@@ -124,10 +132,12 @@ AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"
                "openhands": "OpenHands",
                "nanobot": "nanobot",
                "letta": "Letta Code",
-               "pi": "Pi"}
+               "pi": "Pi",
+               "omp": "oh-my-pi",
+               "vibe": "Mistral Vibe"}
 MEMORY_DIRS = {"claude": (".claude/projects/-work/memory",), "codex": (), "opencode": (), "opencode2": (), "hermes": (), "dsh": (),
                "qwen": (), "goose": (), "openhands": (), "nanobot": (), "letta": (),
-               "pi": ()}
+               "pi": (), "omp": (), "vibe": ()}
 PLUGINS_FILE = "marketplaces.json"
 # The agents whose kits name plugins of Claude's marketplaces (NAME@MARKETPLACE), installed by Claude Code into one
 # plugin store (plugin_store("claude"), `sandbox-ai plugins AGENT`) and given to each sandbox read-only: Claude Code
@@ -1134,10 +1144,10 @@ def describe(agent, label, directory):
 # AGENT/hooks/ in a kit. For Claude Code, Codex, Qwen Code, Hermes, Letta Code and Goose: hooks.json, the "hooks"
 # object of Claude Code's settings ({"hooks": {EVENT: [{"matcher": ..., "hooks": [{"type": "command", "command": ...,
 # "timeout": ...}]}]}}), and the files its commands run, named ${HOOK_DIR}/FILE (Hermes gets them as its shell hooks,
-# under its own event names: HERMES_EVENTS). For OpenCode, OpenCode 2 and Pi: plugin modules at the top and their
+# under its own event names: HERMES_EVENTS). For OpenCode, OpenCode 2, Pi and oh-my-pi: plugin modules at the top and their
 # helper files - OpenCode's plugins (*.js, *.mjs, *.ts), OpenCode 2's V2 plugins ({id, setup} as the default export)
-# and Pi's extensions (a default export function(pi)), the last two .js or .mjs, loaded by sandbox-ai's plugin or
-# extension after its rule check (and checked again after them). DeepSeek Harness, OpenHands and nanobot run no kit
+# and Pi's and oh-my-pi's extensions (a default export function(pi)), the last three .js or .mjs, loaded by
+# sandbox-ai's plugin or extension after its rule check (and checked again after them). DeepSeek Harness, OpenHands and nanobot run no kit
 # hooks (NO_HOOKS says why). A run copies the folder, hashes the copy and installs its hooks as the agent's managed
 # configuration (next to the rule hooks, after them) only if the user approved exactly that content with
 # `sandbox-ai kits trust-hooks`, recorded in trust_file(): outside every tree a sandbox can write. Any change, by
@@ -1178,8 +1188,9 @@ PLUGIN_SUFFIXES = (".js", ".mjs", ".ts")
 # How each agent takes a kit's hooks: "json" (hooks.json and the files it runs), "modules" (plugin modules at the top
 # of the folder, MODULE_SUFFIXES). The others take none: NO_HOOKS says what their reviewed release lacks.
 HOOK_STYLES = {"claude": "json", "codex": "json", "qwen": "json", "hermes": "json", "letta": "json", "goose": "json",
-               "opencode": "modules", "opencode2": "modules", "pi": "modules"}
-MODULE_SUFFIXES = {"opencode": PLUGIN_SUFFIXES, "opencode2": (".js", ".mjs"), "pi": (".js", ".mjs")}
+               "opencode": "modules", "opencode2": "modules", "pi": "modules", "omp": "modules"}
+MODULE_SUFFIXES = {"opencode": PLUGIN_SUFFIXES, "opencode2": (".js", ".mjs"), "pi": (".js", ".mjs"),
+                 "omp": (".js", ".mjs")}
 NO_HOOKS = {
     "dsh": "DeepSeek Harness 0.2.1-rc.5 runs hooks only through Cordis plugins; its Claude Code hook bridge "
            "(dsh-hooks-claude-code) is experimental and not in the reviewed release's image",
@@ -1188,6 +1199,8 @@ NO_HOOKS = {
                  "start can install",
     "nanobot": "nanobot 0.4.0 has hooks only for Python programs that use its SDK (AgentHook), none a configuration "
                "or a start can install",
+    "vibe": "Mistral Vibe 3.1.5 reads hooks only from hooks.toml files of the user's home and of the project (the "
+            "agent can change both) and from plugins; there is no layer a start can install",
 }
 TRUST_VERSION = 1
 

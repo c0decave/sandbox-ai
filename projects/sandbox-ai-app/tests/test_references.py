@@ -84,10 +84,12 @@ def test_the_check_catches_a_missing_name(tmp_path):
 # SandboxAI methods that run a command, ask the keyring or read big logs (the window must keep polling the
 # approvals meanwhile, or questions are refused after a minute). Declared here; test_every_slow_backend_method_is_declared
 # finds every method of backend.py that runs a process, sleeps or calls one of these, and wants it here too.
-BLOCKING_SAI = {"llm_tunnels", "llm_tunnel_close", "llm_tunnel_offer", "open_llm_tunnel",  # (0.2.76: the LLM tunnels: the page, the start's preparation)
+BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's answers for a whole sandbox: approvals_bulk.py, in a thread)
+                "llm_tunnels", "llm_tunnel_close", "llm_tunnel_offer", "open_llm_tunnel",  # (0.2.76: the LLM tunnels: the page, the start's preparation)
                 "local_list_json", "host_policy",  # (0.2.76: `sandbox-ai policy show` on the board's host: BoardPolicy, in the background)
                 "host_mcp_logs", "remove_orphan_secret", "host_receive_rules",  # (0.2.53: mcp logs NAME there; rules receive over SSH)
                 "unlock_for_store",  # (2026-12-11: the locked question's unlock, run in a thread of the asker)
+                "start_secret_names", "start_secret_check", "send_secret", "copy_secrets",  # (2026-12-12: secret_copy: the secrets a start names that its host lacks, read and copied in the background)
                 "agents_swap_check",  # (0.2.53: agents swap --dry-run on the start's host)
                 "tor_status", "tor_new_identity",  # (0.2.53: `sandbox-ai tor status / new-identity` on the start's host: tor_view)
                 "agents_json", "agents_list", "agents_add", "agents_check", "agents_helper_check", "agents_remove",  # agents_live_view.py
@@ -97,7 +99,7 @@ BLOCKING_SAI = {"llm_tunnels", "llm_tunnel_close", "llm_tunnel_offer", "open_llm
                 "team_from_session", "team_add_member", "team_add_member_check", "team_remove_member",
                 "host_toolchains", "toolchains_of_run", "toolchain_add", "toolchain_attach", "toolchain_detach",
                 "host_fix_plan",  # `AGENT ... --fix-plan` on the start's host (the prerequisites' background read)
-                "keep_list", "keep_save", "keep_team_list", "again_list", "keep_selection",  # `sandbox-ai keep` on a start's host (stop_keep, the allowances window)
+                "keep_list", "kept_list", "keep_save", "keep_team_list", "again_list", "keep_selection",  # `sandbox-ai keep` on a start's host (stop_keep, the allowances window)
                 "session_saved_options", "session_drop_options",  # `sandbox-ai session options` (the allowances window)
                 "call", "_call", "bridges", "bridge_json", "bridge_plan", "bridge_add", "bridge_show", "bridge_revoke",
                 "host_bridges", "bridge_resume", "answer", "dry_run", "doctor", "mcp_catalog", "statistics", "set_secret",
@@ -282,7 +284,7 @@ PROCESS_CALLS = {"run", "Popen", "call", "check_call", "check_output", "getoutpu
 # and Task themselves; the waits of the app's end), and the helpers whose slow functions the pages may only hand to a
 # wrapper (files.py, wizard_llm.py, presets.py, name_fields.py, chromium.py: BLOCKING_FILES, BLOCKING_HELPERS) or that
 # start a terminal's command (pty_bridge.py: a fork and exec, read with a QSocketNotifier).
-HELPER_MODULES = {"backend.py", "widgets.py", "files.py", "wizard_llm.py", "presets.py", "pty_bridge.py",
+HELPER_MODULES = {"backend.py", "widgets.py", "files.py", "project_store.py", "wizard_llm.py", "presets.py", "pty_bridge.py",
                   "name_fields.py", "chromium.py",
                   "device_picker.py",  # (its scan reads a host's devices: in the pages' threads only, BLOCKING_HELPERS)
                   # remote.py itself runs ssh (in the Files page's threads only); what the pages call of it - a
@@ -903,6 +905,7 @@ MUTATIONS = {
     "team-member-add": ["team_add_member"],
     "team-member-remove": ["team_remove_member"],
     "agents-remove": ["agents_remove"],
+    "approvals-allow-all": ["answer_all"],
 }
 
 # The actions of the web interface's table (backend.NEEDS_CONFIRM is the same set) that no page of the app does yet:
@@ -967,7 +970,7 @@ def test_every_call_that_ends_removes_or_weakens_something_asks_first():
     assert set(MUTATIONS) <= actions
     found, asked = [], set()
     for path in sorted(PACKAGE.glob("*.py")):
-        if path.name in ("backend.py", "widgets.py"):
+        if path.name in ("backend.py", "widgets.py", "project_store.py"):  # (project_store: the editor asks before it)
             continue
         source = path.read_text()
         found += [f"{path.name}:{line} {action}" for line, action in unasked(source)]

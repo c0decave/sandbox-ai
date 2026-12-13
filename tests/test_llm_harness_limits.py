@@ -130,6 +130,7 @@ def test_regression_the_turn_limit_leaves_room_for_a_real_task():
     # The other agents' turn limits come from the same value.
     assert llm.goose_environment(start("goose"), *llm.selection(start("goose")))["GOOSE_MAX_TURNS"] == "150"
     assert llm.pi_llm(start("pi"))["steps"] == 150
+    assert llm.omp_llm(start("omp"))["steps"] == 150
     assert llm.proxy_params(start("codex"), *llm.selection(start("codex")))["loop"]["steps"] == 150
 
 

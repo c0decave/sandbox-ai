@@ -56,10 +56,11 @@ def test_the_message_is_the_one_the_user_reads():
     assert [guard.message(agent) for agent in guard.AGENTS] == [
         message("Claude Code's"), message("Codex's"), message("OpenCode's"), message("Qwen Code's"),
         message("Goose's"), message("DeepSeek Harness'"), message("OpenCode 2's"), message("Pi's"),
-        message("Letta Code's"), message("OpenHands'"), message("nanobot's")]
+        message("oh-my-pi's"), message("Letta Code's"), message("OpenHands'"), message("nanobot's"),
+        message("Mistral Vibe's")]
     assert guard.KINDS == {"claude": "exec", "codex": "node", "opencode": "exec", "qwen": "node", "goose": "exec",
-                           "dsh": "node", "opencode2": "exec", "pi": "node", "letta": "node", "openhands": "python",
-                           "nanobot": "python"}
+                           "dsh": "node", "opencode2": "exec", "pi": "node", "omp": "node", "letta": "node", "openhands": "python",
+                           "nanobot": "python", "vibe": "python"}
 
 
 def test_the_guard_pins_what_the_launcher_sets():
@@ -595,12 +596,14 @@ def test_e2e_the_launcher_leaves_out_what_the_guard_would_refuse(tmp_path):
 # `LANGFUSE_HOST=... /opt/nanobot/venv/bin/python -m nanobot` ran with telemetry on (or its pins taken away).
 
 def test_the_newer_agents_are_guarded_each_in_its_form():
-    assert {agent: guard.KINDS[agent] for agent in ("opencode2", "pi", "letta", "openhands", "nanobot")} == {
-        "opencode2": "exec", "pi": "node", "letta": "node", "openhands": "python", "nanobot": "python"}
+    assert {agent: guard.KINDS[agent] for agent in ("opencode2", "pi", "omp", "letta", "openhands", "nanobot", "vibe")} == {
+        "opencode2": "exec", "pi": "node", "omp": "node", "letta": "node", "openhands": "python", "nanobot": "python",
+        "vibe": "python"}
     assert guard.ALIASES == {"opencode2": ("opencode",)}  # its image's `opencode` is the same binary
     assert guard.ENTRIES["pi"] == "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
     assert guard.SITE_PACKAGES == {"openhands": "/opt/openhands/venv/lib/python3.12/site-packages",
-                                   "nanobot": "/opt/nanobot/venv/lib/python3.12/site-packages"}
+                                   "nanobot": "/opt/nanobot/venv/lib/python3.12/site-packages",
+                                   "vibe": "/opt/vibe/venv/lib/python3.14/site-packages"}
     # What its start sets, each pinned again (not PI_OFFLINE: --pi-enable leaves it out; it may only stay on).
     assert guard.AGENT_PINS["pi"] == {"PI_TELEMETRY": "0"} and "PI_OFFLINE" in guard.REFUSED_ENV["pi"]
     assert guard.AGENT_PINS["letta"] == {"LETTA_CODE_TELEM": "0", "SCARF_ANALYTICS": "false"}

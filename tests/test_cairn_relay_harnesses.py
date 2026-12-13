@@ -48,6 +48,8 @@ EXPECTED = {
                 f"start in your own workspace.)\n\n{PROMPT}"],
     "letta": ["letta", "-p", "--new", "--yolo", "--model", "m1", "--", PROMPT],
     "pi": ["pi", "-p", "--model", "m1", "--", PROMPT],
+    "omp": ["omp", "-p", "--model", "m1", "--", PROMPT],
+    "vibe": ["vibe", "--auto-approve", "--model", "m1", "--prompt=" + PROMPT],
 }
 ENVIRONMENT = {"opencode": {"OPENCODE_PERMISSION": '{"*":"allow"}'}, "hermes": {"HERMES_YOLO_MODE": "1"},
                "dsh": {"DSH_PERMISSION_MODE": "danger-full-access"}, "goose": {"GOOSE_MODE": "auto"}}
@@ -200,7 +202,7 @@ def world(tmp_path, monkeypatch):
     workspace = tmp_path / "work" / "cairn" / "runs"
     socket_path = tmp_path / "r" / "relay.sock"
     cfg = {"socket": str(socket_path), "workspace": str(workspace),
-           "workers": {agent: (["--model", "m1"] if agent == "pi" else []) for agent in MAPPED}}
+           "workers": {agent: (["--model", "m1"] if agent in ("pi", "omp", "vibe") else []) for agent in MAPPED}}
     server = relay.listen(cfg["socket"])
     stop = threading.Event()
     threading.Thread(target=relay.serve, args=(cfg,), kwargs={"server": server, "stop": stop}, daemon=True).start()

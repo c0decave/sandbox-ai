@@ -86,6 +86,19 @@ def question(name, what):
               name=printable(name), what=printable(what))
 
 
+def restart_in_tab(page, sai, host, name, words):
+    """The restart WORDS of the session NAME on HOST in a terminal tab of PAGE - after what the start names (its saved
+    options, and the options WORDS add) that HOST keeps no secret of was asked about (secret_copy: copied from this
+    machine on a yes). The tab opens at once when there is nothing to ask."""
+    def run():
+        argv = sai.command(*words) if host == LOCAL else sai.host_terminal(host, *words)
+        page.terminal(argv, tr("restart: {name}", name=printable(name)), embedded=True)
+    from . import secret_copy, widgets
+    if not secret_copy.gate(page, host, words[3:], run, runner=lambda *args, **kwargs: widgets.background(
+            *args, **kwargs), saved=name):
+        run()
+
+
 def offer_restart(page, sai, host, name, words, why=None, title=None, what=None, ask=None):
     """Ask the one restart question for the session NAME on HOST (WORDS: sandbox-ai's restart, after sandbox-ai; WHY:
     its refusal, shown below the question; WHAT: the component in words, else the options WORDS add) and, on yes, run
@@ -99,8 +112,7 @@ def offer_restart(page, sai, host, name, words, why=None, title=None, what=None,
         text += "\n\n" + printable_text(str(why))
     if not (ask or ask_first)(page, "start-restart", title or tr("Restart with it"), text, tr("Restart with it")):
         return False
-    argv = sai.command(*words) if host == LOCAL else sai.host_terminal(host, *words)
-    page.terminal(argv, tr("restart: {name}", name=printable(name)), embedded=True)
+    restart_in_tab(page, sai, host, name, words)
     return True
 
 
@@ -115,8 +127,7 @@ def restart_now(page, sai, host, name, ask=None):
               "its conversation.", name=printable(name))
     if not (ask or ask_first)(page, "start-restart", tr("Restart {name}", name=printable(name)), text, tr("Restart")):
         return False
-    argv = sai.command(*words) if host == LOCAL else sai.host_terminal(host, *words)
-    page.terminal(argv, tr("restart: {name}", name=printable(name)), embedded=True)
+    restart_in_tab(page, sai, host, name, words)
     return True
 
 

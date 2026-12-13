@@ -25,7 +25,7 @@ PYTHON_COMMANDS = {"claude": ("agent_sandbox.py", "claude"), "codex": ("agent_sa
                    "opencode": ("agent_sandbox.py", "opencode"), "opencode2": ("agent_sandbox.py", "opencode2"),
                    "hermes": ("agent_sandbox.py", "hermes"),
                    "dsh": ("agent_sandbox.py", "dsh"), "qwen": ("agent_sandbox.py", "qwen"),
-                   "goose": ("agent_sandbox.py", "goose"), "openhands": ("agent_sandbox.py", "openhands"), "nanobot": ("agent_sandbox.py", "nanobot"), "letta": ("agent_sandbox.py", "letta"), "pi": ("agent_sandbox.py", "pi"),
+                   "goose": ("agent_sandbox.py", "goose"), "openhands": ("agent_sandbox.py", "openhands"), "nanobot": ("agent_sandbox.py", "nanobot"), "letta": ("agent_sandbox.py", "letta"), "pi": ("agent_sandbox.py", "pi"), "omp": ("agent_sandbox.py", "omp"), "vibe": ("agent_sandbox.py", "vibe"),
                    "session": ("sessions.py",), "board": ("board_bundle.py",), "checkpoint": ("checkpoints.py",),
                    "list": ("starts.py", "list"), "ps": ("starts.py", "ps"), "rename": ("starts.py", "rename"),
                    "attach": ("starts.py", "attach"), "shell": ("starts.py", "shell"), "pause": ("starts.py", "pause"),
@@ -34,7 +34,7 @@ PYTHON_COMMANDS = {"claude": ("agent_sandbox.py", "claude"), "codex": ("agent_sa
                    "mcp": ("mcp.py",), "bridge": ("bridge.py",), "bridge-stub": ("bridge.py", "--stub"), "wizard": ("wizard.py",), "login": ("login.py",), "plugins": ("plugins.py",), "kits": ("kitctl.py",), "doctor": ("doctor.py",), "logs": ("logs.py",),
                    "activity": ("activity.py",),
                    "privacy-check": ("privacy.py", "check"), "net": ("net.py",), "notify": ("notify.py",),
-                   "approvals": ("approvals.py",), "packages": ("packages.py",), "dns-lists": ("dns_lists.py",), "secret-guard": ("secret_guard.py",), "canaries": ("canary.py",), "safeguards": ("safeguards.py",), "secrets": ("secret_store.py",), "ssh-keys": ("ssh_keys.py",), "llm": ("llm.py",), "vpn": ("vpn.py",), "hosts": ("hosts.py",), "web": ("webui.py",), "defaults": ("defaults_cmd.py",), "keep": ("keep.py",), "team": ("team.py",), "agents": ("agents_live.py",), "browser": ("browser_live.py",), "tor": ("tor_live.py",), "service": ("service_live.py",), "presets": ("presets.py",), "demo-device": ("demo_device.py",), "git-logins": ("git_logins.py",), "publish-logins": ("publish_logins.py",), "identities": ("identities.py",), "completion": ("completion.py",), "__complete": ("completion.py", "__complete"),
+                   "approvals": ("approvals.py",), "packages": ("packages.py",), "dns-lists": ("dns_lists.py",), "secret-guard": ("secret_guard.py",), "canaries": ("canary.py",), "safeguards": ("safeguards.py",), "secrets": ("secret_store.py",), "ssh-keys": ("ssh_keys.py",), "llm": ("llm.py",), "vpn": ("vpn.py",), "hosts": ("hosts.py",), "web": ("webui.py",), "defaults": ("defaults_cmd.py",), "keep": ("keep.py",), "team": ("team.py",), "agents": ("agents_live.py",), "browser": ("browser_live.py",), "tor": ("tor_live.py",), "service": ("service_live.py",), "presets": ("presets.py",), "prompts": ("prompts.py",), "demo-device": ("demo_device.py",), "git-logins": ("git_logins.py",), "publish-logins": ("publish_logins.py",), "identities": ("identities.py",), "completion": ("completion.py",), "__complete": ("completion.py", "__complete"),
                    "images": ("images.py",), "devices": ("devices.py",), "limits": ("devices.py", "--limits"),
                    "workspace": ("workspaces.py",), "toolchain": ("toolchains.py",), "usage": ("usage.py",),
                    "rules": ("rules_cmd.py",), "cairn": ("cairn_workers.py",), "mode": ("mode_cmd.py",),
@@ -61,7 +61,9 @@ HELP = (
         ("openhands", "Start OpenHands in a sandbox"),
         ("nanobot", "Start nanobot in a sandbox"),
         ("letta", "Start Letta Code in a sandbox"),
-        ("pi", "Start Pi in a sandbox"))),
+        ("pi", "Start Pi in a sandbox"),
+        ("omp", "Start oh-my-pi in a sandbox"),
+        ("vibe", "Start Mistral Vibe in a sandbox"))),
     ("Common Commands", (
         ("list, ps", "What runs and what is kept, grouped by start"),
         ("attach", "Attach this terminal to a start (detach: Ctrl-b d)"),
@@ -103,6 +105,7 @@ HELP = (
         ("packages", "The package guard: known malicious packages, your allow-list"),
         ("policy", "The administrator's policy of this host, as a start meets it"),
         ("presets", "Ready setups to start an agent with"),
+        ("prompts", "The prompt library: instructions and first prompts"),
         ("publish-logins", "Package registry logins, used by the proxy"),
         ("rules", "Check rulesets, show a start's, reload a running one's"),
         ("schedule", "Start an agent on a timetable or a trigger; its reports"),
@@ -664,7 +667,7 @@ BUILD_VALUE_OPTIONS = {"-pu": "--podman-url", "--podman-url": "--podman-url", "-
                        "-u": "--uv", "--uv": "--uv", "-n": "--node", "--node": "--node"}
 BUILD_FLAGS = {"-e": "--extension-only", "--extension-only": "--extension-only"}
 AGENT_IMAGES = ("codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-                "letta", "pi")
+                "letta", "pi", "omp", "vibe")
 
 
 def build_split(args):
@@ -707,7 +710,7 @@ def build_all_wanted(args):
 
 
 def build_all(args, run=None, out=None):
-    """`sandbox-ai build all`: every image sandbox-ai builds - the twelve agents, the team image, Cairn and ARTEX (their
+    """`sandbox-ai build all`: every image sandbox-ai builds - the fourteen agents, the team image, Cairn and ARTEX (their
     own images), the browser, the VPN and Tor images, and every variant of yours (sandbox-ai images) - each a build of its
     own, so one that fails stops none of the others (Tor Browser's image only when named:
     BUILD_NOT_IN_ALL); at the end what was built and what failed. 0 when all were.

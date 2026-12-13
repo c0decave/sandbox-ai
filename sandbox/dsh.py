@@ -197,7 +197,7 @@ def mcp_rows(names, bridge_args, timeouts=None):
     return rows
 
 
-def model_rows(a, llm=None, note=None):
+def model_rows(a, llm=None, note=None, persona=None):
     """The patch's rows for the model: --llm's route (LLM: llm.dsh_config) as the default model, else --model with
     DSH's own DeepSeek route; the system prompt's persona with the loop guard's instructions and the run's network
     note (NOTE: agent_sandbox.network_note) after it, one row (a row replaces its whole configuration)."""
@@ -208,18 +208,24 @@ def model_rows(a, llm=None, note=None):
     elif getattr(a, "model", None):
         rows = [{"id": "agent-default-model", "config": {"provider": "deepseek-official", "model": a.model}}]
     added = [text for text in ((llm or {}).get("instructions"), note) if text]
-    if added:
-        parts = [PERSONA, *(text.rstrip("\n") for text in added[:-1]), added[-1]]
-        rows.append({"id": "system-prompt", "config": {"personaPrefix": "\n\n".join(parts)}})
+    if added or persona:
+        # PERSONA is DSH's own persona line; instructions that replace the built-in prompt (the prompt library:
+        # persona) take its place and the fixed opener ("You are an AI agent powered by DeepSeek Harness") goes
+        # (includeHarnessIdentity false): DSH's guidance on its tools stays.
+        parts = [persona or PERSONA, *(text.rstrip("\n") for text in added[:-1]), *added[-1:]]
+        config = {"personaPrefix": "\n\n".join(parts)}
+        if persona:
+            config["includeHarnessIdentity"] = False
+        rows.append({"id": "system-prompt", "config": config})
     return rows
 
 
-def patch(a, mcp=None, llm=None, note=None, hooks=False):
+def patch(a, mcp=None, llm=None, note=None, hooks=False, persona=None):
     """DSH's /etc/dsh/sandbox-ai.patch.yml for this start: the model rows (with NOTE, the run's network note, in the
     system prompt), the --mcp servers (MCP: mcp_rows), sandbox-ai's hooks plugin when rules for DSH's own tools hold
     (HOOKS: HOOKS_ROW) and, last, the telemetry pins. A patch row replaces its row's whole configuration (DSH's
     rule)."""
-    rows = model_rows(a, llm, note)
+    rows = model_rows(a, llm, note, persona)
     inserted = [*(mcp or []), *([dict(HOOKS_ROW)] if hooks else [])]
     if inserted:
         rows.append({"insert": inserted})

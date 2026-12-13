@@ -1,0 +1,8 @@
+{
+  "command": [],
+  "env": {},
+  "files": {
+    "agent-note.md": "Answer in German, one line.",
+    "pi/sandbox-ai.json": "{\n  \"servers\": [],\n  \"instructions\": \"Answer in German, one line.\"\n}\n"
+  }
+}

@@ -43,7 +43,7 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import storyboard as SB  # noqa: E402 - the captions' "show" lists say which elements to record
 PAGES = ["launch", "board", "sandboxes", "terminals", "approvals", "files", "kits", "mcp", "llm", "images", "credentials",
-         "team", "connections", "activity", "traffic", "statistics", "monitor", "system", "hosts",
+         "team", "prompts", "connections", "activity", "traffic", "statistics", "monitor", "system", "hosts",
          "help"]
 # The extra states: name -> the page they are on. How each is made is in Capture.state_NAME (dashes as _).
 STATES = {

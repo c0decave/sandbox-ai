@@ -1851,6 +1851,11 @@ def store():
     return FileStore()
 
 
+def kept_names():
+    """The names of the secrets kept on this machine, in the keyring and in the private files (names only)."""
+    return set(store().names()) | set(FileStore().names())
+
+
 def get(name, ask=True):
     """A secret's value from the keyring or the files (both are looked at), or None. Locked (a ValueError): it is
     in the encrypted files and nothing holds their key (no agent, no terminal to ask on; ASK false: the password is
@@ -2208,11 +2213,12 @@ def remote_names(hosts, host):
         if lines and lines[0].split() == ["NAME", "STORE"] else set()
 
 
-def send(name, host, out, remote_name=None, replace=False, yes=False, hosts=None, ask=None):
+def send(name, host, out, remote_name=None, replace=False, yes=False, hosts=None, ask=None, plain=False):
     """`secrets send NAME HOST`: this machine's secret NAME kept on HOST as well (as REMOTE_NAME there). The value
     is read from the store into this process and written to the standard input of `sandbox-ai secrets set` on HOST
     (hosts.run: over its SSH connection) - never an argument, never a file, never printed or logged. Asked first
-    (ASK(question), default: the terminal) unless YES; a secret of that name there is replaced only with REPLACE."""
+    (ASK(question), default: the terminal) unless YES; a secret of that name there is replaced only with REPLACE. PLAIN:
+    kept unencrypted there (`secrets set --plain`, the host's private files without a primary password: your choice)."""
     check_name(name)
     remote_name = remote_name or name
     check_name(remote_name)
@@ -2249,7 +2255,8 @@ def send(name, host, out, remote_name=None, replace=False, yes=False, hosts=None
         if not agreed:
             out("Not sent.")
             return 1
-    status, said, err = hosts.run(host, ["secrets", "set", remote_name], input=value + "\n", timeout=120)
+    status, said, err = hosts.run(host, ["secrets", "set", remote_name, *(["--plain"] if plain else [])], input=value + "\n",
+                                timeout=120)
     value = None  # noqa: F841 - held no longer than the send
     if status == EXIT_NO_PASSWORD:
         _shared().refused_no_password = True
@@ -2363,6 +2370,8 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
                                                                           "its name here)")
     sending.add_argument("--replace", action="store_true", help="replace a secret of that name kept there already")
     sending.add_argument("--yes", action="store_true", help="send it without asking")
+    sending.add_argument("--plain", action="store_true", help="keep it unencrypted there when that host's private files "
+                                                              "have no primary password (your choice)")
     renaming = commands.add_parser("rename", help="another name for a secret, in everything that names it",
                                    description="Give the secret OLD the name NEW (its value is moved, never shown) "
                                                "and carry the name through what sandbox-ai keeps: Git and publish "
@@ -2423,7 +2432,8 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
         elif args.command == "move":
             return move(args.name, args.target, out, replace=args.replace, plain=args.plain)
         elif args.command == "send":
-            return send(args.name, args.host, out, remote_name=args.remote_name, replace=args.replace, yes=args.yes)
+            return send(args.name, args.host, out, remote_name=args.remote_name, replace=args.replace, yes=args.yes,
+                        plain=args.plain)
         elif args.command == "set":
             check_name(args.name)
             if backend.name == "file":  # the primary password first (asked or said), then the value

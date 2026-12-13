@@ -14,10 +14,21 @@ COMMANDS=(sandbox-ai)
 OLD_COMMANDS=(claude-sandbox codex-sandbox opencode-sandbox sandbox-session sandbox-mcp sandbox-wizard sandbox-build-image)
 # The graphical front end (projects/sandbox-ai-app); linked when the tree contains it.
 APP_COMMAND=sandbox-ai-app
-# PySide6 6.12.0 crashes below Python 3.12 (it releases None once too often).
-APP_PACKAGES=("PySide6-Essentials>=6.6,!=6.12.0; python_version < '3.12'" "PySide6-Essentials>=6.6; python_version >= '3.12'")
-APP_TERMINAL_PACKAGES=("PySide6-Addons>=6.6,!=6.12.0; python_version < '3.12'" "PySide6-Addons>=6.6; python_version >= '3.12'"
-                       "PySide6-WebEngine>=6.12; python_version >= '3.12'")
+# PySide6 for the app: exact pins only, each uploaded to PyPI at least 14 days before it was pinned (the project rule
+# for third-party releases; tests/test_install.py keeps these equal to the [gui] extra of pyproject.toml and to
+# packaging/requirements-app*.txt). PySide6 6.12.0 crashes below Python 3.12 (it releases None once too often), so
+# those Pythons get 6.11.3 (3.10, 3.11) and 6.10.3 (3.9), as in pyproject.toml. Pinned 2026-12-12:
+# PySide6-Essentials, shiboken6, PySide6-Addons 6.12.0: uploaded 2026-10-08; PySide6-WebEngine 6.12.0.140: 2026-10-08
+# 6.11.3 (Essentials, shiboken6, Addons): uploaded 2026-10-26; 6.10.3 (the same three): uploaded 2026-04-02
+# (6.12.1 of 2026-12-01 is younger than 14 days on 2026-12-12 and stays out until 2026-12-15.)
+APP_PACKAGES=("PySide6-Essentials==6.12.0; python_version >= '3.12'" "shiboken6==6.12.0; python_version >= '3.12'"
+              "PySide6-Essentials==6.11.3; python_version >= '3.10' and python_version < '3.12'"
+              "shiboken6==6.11.3; python_version >= '3.10' and python_version < '3.12'"
+              "PySide6-Essentials==6.10.3; python_version < '3.10'" "shiboken6==6.10.3; python_version < '3.10'")
+# Terminal tabs (QtWebEngine; a separate wheel, PySide6-WebEngine, from PySide6 6.12 on; older ones keep it in Addons).
+APP_TERMINAL_PACKAGES=("PySide6-Addons==6.12.0; python_version >= '3.12'" "PySide6-WebEngine==6.12.0.140; python_version >= '3.12'"
+                       "PySide6-Addons==6.11.3; python_version >= '3.10' and python_version < '3.12'"
+                       "PySide6-Addons==6.10.3; python_version < '3.10'")
 KEEP_VERSIONS=2
 # Release signatures: SHA256SUMS.sig, an SSH signature (ssh-keygen -Y) over SHA256SUMS by a key in the tree's
 # sandbox/release-signers. An administrator's policy can demand them (require_signed_updates).

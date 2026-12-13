@@ -93,20 +93,26 @@ def test_providers_are_listed_as_text_and_json():
     for word in ("openrouter", "mistral", "melious", "OPENROUTER_API_KEY", "MISTRAL_API_KEY", "MELIOUS_API_KEY",
                  "https://openrouter.ai/api/v1", "https://api.mistral.ai/v1", "https://api.melious.ai/v1"):
         assert word in text
-    assert "claude: cannot" in text and "data:" in text
+    assert "anthropic API: none (Claude Code works via translation)" in text and "data:" in text
+    assert "responses API: none (Codex works via translation)" in text and "claude: cannot" not in text
     assert run("add", "--provider", "list") == (0, text)  # the same, as the task names it
     status, out = run("providers", "--json")
     found = {entry["id"]: entry for entry in json.loads(out)}
     assert list(found) == ["openrouter", "mistral", "melious"]
     for name, entry in found.items():
-        assert set(entry) == {"id", "label", "kind", "url", "host", "anthropic", "anthropic_url", "api_key_secret",
-                              "key_prefix", "example_model", "docs", "data", "credits_error", "reports_cost",
-                              "agents"}
+        assert set(entry) == {"id", "label", "kind", "url", "host", "anthropic", "anthropic_url", "responses",
+                              "api_key_secret", "key_prefix", "example_model", "docs", "data", "credits_error",
+                              "reports_cost", "agents"}
         assert entry["kind"] == "openai-compatible" and entry["url"] == OPENAI_URL[name]
         assert entry["anthropic_url"] == ANTHROPIC_URL[name] and entry["anthropic"] == bool(ANTHROPIC_URL[name])
         assert sorted(entry["agents"]) == sorted(llm.AGENTS)
-        assert all(set(v) == {"api", "status", "note"} for v in entry["agents"].values())
-    assert found["mistral"]["agents"]["claude"]["status"] == "no" and found["melious"]["agents"]["claude"]["api"] == "messages"
+        assert all(set(v) == {"api", "status", "note", "via"} for v in entry["agents"].values())
+    # (no agent is refused anywhere: what a provider lacks of an agent's API the connection proxy translates)
+    assert found["mistral"]["agents"]["claude"]["status"] == "ok" and found["melious"]["agents"]["claude"]["api"] == "messages"
+    assert found["mistral"]["agents"]["claude"]["via"] == "translation" and found["mistral"]["agents"]["codex"]["via"] == "translation"
+    assert found["openrouter"]["agents"]["claude"]["via"] == "native" and found["openrouter"]["agents"]["codex"]["via"] == "native"
+    assert found["melious"]["agents"]["claude"]["via"] == "native" and found["melious"]["agents"]["codex"]["via"] == "translation"
+    assert found["mistral"]["agents"]["opencode"]["via"] == "native"
     assert found["openrouter"]["credits_error"] == {"status": 402, "type": None}
     assert found["melious"]["credits_error"] == {"status": 429, "type": "billing_error"}
     assert found["openrouter"]["key_prefix"] == "sk-or-" and found["melious"]["key_prefix"] == "sk-mel-"
@@ -127,7 +133,8 @@ def test_add_provider_fills_kind_url_anthropic_and_the_secret(provider):
     found = llm.endpoint("cloud")
     assert llm.provider_of(found) == provider
     view = json.loads(run("show", "cloud", "--json")[1])
-    assert view["provider"] == provider and ("claude" in view["agents"]) == bool(ANTHROPIC_URL[provider])
+    assert view["provider"] == provider and "claude" in view["agents"]  # (Mistral's through the API translation)
+    assert view["translation"]["messages"] == (not ANTHROPIC_URL[provider])
     assert "cloud provider:" in run("show", "cloud")[1]
     assert f"sandbox-ai llm models cloud" in out and "--no-provider-defaults" in out and "data:" in out
 
@@ -156,19 +163,29 @@ def test_add_provider_refusals_and_the_manual_way_stays():
     assert llm.provider_of(manual) == "openrouter"
     assert llm.agent_problem(manual, "claude") is None, "OpenRouter has the Anthropic API whether or not --anthropic"
     run("add", "own", "-k", "openai-compatible", "-u", "https://gw.example")
-    assert llm.provider_of(llm.endpoint("own")) is None and llm.agent_problem(llm.endpoint("own"), "claude")
+    assert llm.provider_of(llm.endpoint("own")) is None and llm.agent_problem(llm.endpoint("own"), "claude") is None
+    assert llm.translation(llm.endpoint("own")) == {"messages": True, "responses": True}
+    run("add", "own", "-k", "openai-compatible", "-u", "https://gw.example", "--translate", "never", "--replace")
+    assert llm.agent_problem(llm.endpoint("own"), "claude") and llm.translation(llm.endpoint("own")) == {
+        "messages": False, "responses": False}
     run("add", "local", "-k", "openai-compatible", "-u", "http://127.0.0.1:9")
     assert llm.provider_of(llm.endpoint("local")) is None
 
 
-def test_claude_at_mistral_is_refused_with_the_reason_and_the_way_out():
+def test_claude_at_mistral_works_through_the_translation_unless_it_is_switched_off():
     found = added("mistral")
-    problem = llm.agent_problem(found, "claude")
-    assert "Anthropic Messages API" in problem and "Mistral" in problem and "OpenCode" in problem
-    assert "OpenRouter's Mistral models are not usable with Claude Code either" in problem
-    assert json.loads(run("list", "--json")[1])[0]["agents"] == [a for a in llm.AGENTS if a != "claude"]
+    assert llm.agent_problem(found, "claude") is None and llm.agent_problem(found, "codex") is None
+    assert json.loads(run("list", "--json")[1])[0]["agents"] == list(llm.AGENTS)
+    assert llm.translation(found) == {"messages": True, "responses": True}
+    assert "no Anthropic Messages API of its own" in llm.translation_text(found, "claude")
+    assert llm.translation_text(found, "opencode") is None
+    run("add", "mistral2", "--provider", "mistral", "--translate", "never")
+    problem = llm.agent_problem(llm.endpoint("mistral2"), "claude")
+    assert "Anthropic Messages API" in problem and "--translate never" in problem and "OpenCode" in problem
     for provider in ("openrouter", "melious"):
         assert llm.agent_problem(added(provider), "claude") is None
+    assert llm.translation(llm.endpoint("openrouter")) == {"messages": False, "responses": False}
+    assert llm.translation(llm.endpoint("melious")) == {"messages": False, "responses": True}
 
 
 def test_the_notes_a_start_prints():
@@ -176,11 +193,10 @@ def test_the_notes_a_start_prints():
     assert note("openrouter", "claude", "anthropic/claude-sonnet-4.5") is None
     assert "may not work with Claude Code" in note("openrouter", "claude", "openai/gpt-5")
     assert "Responses API" in note("openrouter", "codex", "openai/gpt-5") and "beta" in note("openrouter", "codex")
-    assert "Responses API" in note("mistral", "codex", "mistral-large-latest")
-    assert "llm check --agent codex" in note("melious", "codex", "gpt-oss-120b")
+    assert note("mistral", "codex", "mistral-large-latest") is None and note("melious", "codex", "gpt-oss-120b") is None
     for agent in set(llm.AGENTS) - {"claude", "codex"}:
         assert all(note(p, agent, "m") is None for p in cp.PROVIDERS)
-    assert cp.agent_problem("mistral", "claude") and cp.agent_problem("mistral", "codex") is None
+    assert cp.agent_problem("mistral", "claude") is None and cp.agent_problem("mistral", "codex") is None
 
 
 def test_consistency_of_the_tables():
@@ -223,14 +239,13 @@ def test_each_agent_gets_the_url_of_its_api_style(provider):
     found = added(provider)
     seen = []
     for agent in llm.AGENTS:
-        if llm.agent_problem(found, agent):
-            assert agent == "claude" and provider == "mistral"
-            continue
+        assert llm.agent_problem(found, agent) is None
         a = argparse.Namespace(llm=f"{provider}:{model}", agent=agent, no_provider_defaults=True, llm_addresses=[])
         text = json.dumps(llm.agent_environment(a, windows=False))
         if agent == "claude":
             env = llm.claude_environment(found, model)
-            assert env["ANTHROPIC_BASE_URL"] == ANTHROPIC_URL[provider]
+            # (where the provider has no Anthropic API the proxy translates: the root of its own URL)
+            assert env["ANTHROPIC_BASE_URL"] == (ANTHROPIC_URL[provider] or "https://api.mistral.ai")
             assert env["ANTHROPIC_AUTH_TOKEN"] == llm.PLACEHOLDER and env["ANTHROPIC_API_KEY"] == ""
             assert env["ANTHROPIC_MODEL"] == model
         elif agent == "codex":
@@ -446,8 +461,9 @@ def test_models_command_json_and_table(provider, documents, monkeypatch):
 @pytest.mark.parametrize("agent, model, ok, expected", [
     ("opencode", "mistral-large-latest", True, "has tool calling at Mistral"),
     ("opencode", "mistral-embed", False, "is no chat model at Mistral"),
-    ("codex", "codestral-latest", False, "no the OpenAI Responses API"),
-    ("claude", "mistral-large-latest", False, "Anthropic Messages API"),
+    ("codex", "codestral-latest", True, "the OpenAI Responses API (Codex) is not at /v1/responses; m has no OpenAI "
+                                       "Responses API of its own: the connection proxy translates"),
+    ("claude", "mistral-large-latest", True, "the Anthropic Messages API (Claude Code) is not at /v1/messages"),
 ])
 def test_check_says_whether_the_agent_can_use_the_model_at_mistral(agent, model, ok, expected, monkeypatch):
     secret("K", KEY)
@@ -700,7 +716,7 @@ def launch(provider, agent, model=None, **options):
     return a
 
 
-def test_a_start_prints_the_provider_s_note_for_the_agent_and_refuses_claude_at_mistral(capsys):
+def test_a_start_prints_the_provider_s_note_for_the_agent_and_says_the_translation_at_mistral(capsys):
     for provider in cp.PROVIDERS:
         secret(f"{provider.upper()}_API_KEY", KEY)
     added("openrouter")
@@ -714,12 +730,15 @@ def test_a_start_prints_the_provider_s_note_for_the_agent_and_refuses_claude_at_
     llm.validate(launch("openrouter", "codex", "openai/gpt-5"), True, True, ok)
     assert "Responses API" in capsys.readouterr().err
     llm.validate(launch("mistral", "codex"), True, True, ok)
-    assert "not known to offer" in capsys.readouterr().err
+    assert "mistral has no OpenAI Responses API of its own: the connection proxy translates" in capsys.readouterr().err
     llm.validate(launch("mistral", "opencode"), True, True, ok)
     assert "agent-sandbox: note: --llm mistral" not in capsys.readouterr().err
+    llm.validate(launch("mistral", "claude"), True, True, ok)
+    assert "mistral has no Anthropic Messages API of its own" in capsys.readouterr().err
     with pytest.raises(ValueError, match="--llm mistral: Claude Code speaks only the Anthropic Messages API"):
-        llm.validate(launch("mistral", "claude"), True, True, ok)
+        llm.validate(launch("mistral", "claude", llm_translate="never"), True, True, ok)
     llm.validate(launch("melious", "claude"), True, True, ok)
+    assert "translat" not in capsys.readouterr().err
 
 
 def test_the_plan_names_the_api_style_each_agent_uses_at_a_provider():

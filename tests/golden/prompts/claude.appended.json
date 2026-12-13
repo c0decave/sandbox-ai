@@ -1,0 +1,8 @@
+{
+  "command": [],
+  "env": {},
+  "files": {
+    "agent-note.md": "Answer in German, one line.",
+    "claude-code/CLAUDE.md": "Answer in German, one line."
+  }
+}

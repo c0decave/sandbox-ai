@@ -107,7 +107,7 @@ def test_add_list_show_remove(tmp_path):
     status, out = run("list", "--json")
     view = json.loads(out)[0]
     assert view["name"] == "gpu" and view["agents"] == ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose",
-                                                                 "openhands", "nanobot", "letta", "pi"] and KEY not in out
+                                                                 "openhands", "nanobot", "letta", "pi", "omp", "vibe"] and KEY not in out
     status, out = run("show", "gpu")
     assert "key: secret GPU_KEY" in out and "header X-Team: secret TEAM" in out and "VPN profile: office" in out
     assert run("add", "gpu", "--kind", "vllm", "--url", "https://x.example")[0] == 1  # exists: needs --replace
@@ -367,10 +367,13 @@ def test_https_with_the_endpoints_own_ca(tmp_path, capsys):
 @pytest.mark.parametrize("kind, agent, ok, text", [
     ("ollama", "claude", True, "the Anthropic Messages API (Claude Code) at /v1/messages"),
     ("lmstudio", "codex", True, "the OpenAI Responses API (Codex) at /v1/responses"),
-    ("openai-compatible", "claude", False, "Claude Code speaks only the Anthropic Messages API"),
-    ("openai-compatible", "codex", False, "no the OpenAI Responses API (Codex) at /v1/responses"),
+    # (no such API at the server: the relay translates - the check says so, and passes)
+    ("openai-compatible", "claude", True, "the Anthropic Messages API (Claude Code) is not at /v1/messages; "
+                                         "e has no Anthropic Messages API of its own: the connection proxy translates"),
+    ("openai-compatible", "codex", True, "the OpenAI Responses API (Codex) is not at /v1/responses; e has no OpenAI "
+                                         "Responses API of its own: the connection proxy translates"),
     ("openai-compatible", "opencode", True, "the OpenAI Chat Completions API (OpenCode)"),
-    ("openai-compatible", None, True, "note  no the Anthropic Messages API"),
+    ("openai-compatible", None, True, "the Anthropic Messages API (Claude Code) is not at /v1/messages"),
 ])
 def test_check(kind, agent, ok, text):
     server, _ = fake_server(kind)
@@ -406,8 +409,11 @@ def test_check_failures():
 
 def test_claude_refusal_names_the_alternatives():
     run("add", "gw", "--kind", "openai-compatible", "--url", "https://gw.example")
+    assert llm.agent_problem(llm.endpoint("gw"), "claude") is None  # (the relay translates Messages to Chat Completions)
+    run("add", "gw", "--kind", "openai-compatible", "--url", "https://gw.example", "--translate", "never", "--replace")
     problem = llm.agent_problem(llm.endpoint("gw"), "claude")
-    assert "Use Codex or OpenCode" in problem and "Ollama (0.14.0" in problem and "--anthropic" in problem
+    assert "use Codex or OpenCode" in problem and "Ollama (0.14.0" in problem and "--anthropic" in problem
+    assert "--translate never" in problem and llm.agent_problem(llm.endpoint("gw"), "claude", "auto") is None
     run("add", "lite", "--kind", "openai-compatible", "--url", "https://lite.example", "--anthropic")
     assert llm.agent_problem(llm.endpoint("lite"), "claude") is None
     for kind in ("ollama", "lmstudio", "llamacpp", "vllm"):
@@ -454,6 +460,43 @@ def test_golden_codex(team):
 
 def test_golden_claude(team):
     golden("claude.env.json", json.dumps(llm.claude_environment(team, "qwen3-coder-30b"), indent=2) + "\n")
+
+
+def test_golden_vibe(team):
+    """Mistral Vibe's variables for --llm (its provider, its only model, the waits: JSON in the environment layer, no
+    file) and what its start sets beside them: the placeholder key, never the server's own."""
+    secret("TEAM_KEY", KEY)
+    a = namespace("team", agent="vibe")
+    setup = llm.vibe_llm(a)
+    assert KEY not in json.dumps(setup) and setup["key"] == llm.placeholder_for(a, team)
+    spec = importlib.util.spec_from_file_location("sandbox_ai_vibe_golden", ROOT / "sandbox/vibe.py")
+    vibe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vibe)
+    a.vibe_enable = []
+    env = {**vibe.environment(a, None, setup), **llm.agent_environment(a, windows=False)}
+    golden("vibe.env.json", json.dumps(env, indent=2) + "\n")
+    [provider] = json.loads(env["VIBE_PROVIDERS"])
+    assert provider["api_base"] == "https://llm.example.org:8443/gw/v1"
+    assert env["SANDBOX_AI_LLM_KEY"] == llm.placeholder_for(a, team)
+    assert provider["api_key_env_var"] == "SANDBOX_AI_LLM_KEY" and KEY not in json.dumps(env)
+
+
+def test_golden_omp(team):
+    """oh-my-pi's models.yml for --llm (a JSON document under the generated-file mark) and the settings of its
+    read-only layer that name the model: the placeholder key, never the server's own."""
+    secret("TEAM_KEY", KEY)
+    a = namespace("team", agent="omp")
+    setup = llm.omp_llm(a)
+    assert KEY not in json.dumps(setup)
+    golden("omp.models.yml", llm.omp_models_text(setup))
+    spec = importlib.util.spec_from_file_location("sandbox_ai_omp_golden", ROOT / "sandbox/omp.py")
+    omp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(omp)
+    a.omp_enable = []
+    golden("omp.layer.json", json.dumps(omp.settings_layer(a, setup["roles"], setup["settings"]), indent=2) + "\n")
+    provider = setup["models"]["providers"]["sandbox-ai"]
+    assert provider["apiKey"] == llm.placeholder_for(a, team) and provider["api"] == "openai-completions"
+    assert provider["baseUrl"] == "https://llm.example.org:8443/gw/v1"
 
 
 def test_loopback_is_reached_at_127_0_0_1():

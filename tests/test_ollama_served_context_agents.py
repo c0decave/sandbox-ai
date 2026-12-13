@@ -106,6 +106,8 @@ def told(agent, a):
         return llm.dsh_config(a)["route"]["models"][0].get("contextWindow")
     if agent == "pi":
         return llm.pi_llm(a)["provider"]["config"]["models"][0].get("contextWindow")
+    if agent == "omp":
+        return llm.omp_llm(a)["models"]["providers"]["sandbox-ai"]["models"][0].get("contextWindow")
     if agent == "openhands":
         return llm.openhands_llm(a).get("max_input_tokens")
     if agent == "nanobot":
@@ -115,7 +117,7 @@ def told(agent, a):
     raise AssertionError(agent)
 
 
-AGENTS = ("claude", "codex", "opencode", "opencode2", "qwen", "goose", "dsh", "pi", "openhands", "nanobot")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "qwen", "goose", "dsh", "pi", "omp", "openhands", "nanobot")
 
 
 @pytest.mark.parametrize("agent", AGENTS)

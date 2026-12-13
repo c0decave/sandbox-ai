@@ -976,7 +976,7 @@ class KitsPage(QWidget):
                    tr("The current project is on this machine: choose this machine as the host.")
                    if self.host() != LOCAL else
                    tr("This kit is part of every sandbox already.") if kind in ("always", "default") else
-                   tr("Choose a project first (at the top of the window).") if not self.project else
+                   tr("Choose a project first (the + above the page opens one).") if not self.project else
                    tr("The current project uses it already.") if kit["name"] in self.project_kits else None)
         set_enabled(self.use_button, use_why is None, use_why,
                     tooltip=tr("Add --kit NAME to the project's .sandbox-ai.json: shown first, then written and "

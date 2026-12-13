@@ -4,9 +4,12 @@ Part of the [sandbox-ai-app README](../README.md). Contents: Projects, Tabs, win
 
 ## Projects
 
-The current project is shown large at the top of the window, with the state of its `.sandbox-ai.json` (none,
-trusted, changed since trusted, not trusted) and how many of its sandboxes run and ask. The switcher next to it
-lists the projects sandbox-ai and the app know, without reading inside them: the app's own recent list, the trusted
+The tabs above the pages are the projects (there is no project drop-down any more: it took room the pages need).
+The header row at the very top shows what is known of the current one - the state of its `.sandbox-ai.json` (none,
+trusted, changed since trusted, not trusted), how many of its sandboxes run and ask, its folder - in one line, with
+the buttons at its right: the app's browser, the film (only while the video about the page can be played or
+downloaded), the emergency stop and the window's controls. *+* beside the tabs
+lists the projects sandbox-ai and the app know, without reading inside them (hover one: where it is known from): the app's own recent list, the trusted
 project configurations, the sessions, the running sandboxes, projects with answers remembered "always", and
 folders of earlier runs (sandbox-ai's `exposed.json`) that have a log folder of their own; *Open folder…* and
 *New project (wizard)…* add one. The project drives the pages that are per project: *Start* (one start per project,

@@ -53,7 +53,7 @@ LANGUAGE_NAMES = {"en": N_("English"), "de": N_("German"), "pl": N_("Polish"), "
 PAGE_TITLES = {"launch": N_("Board: Expert view"), "board": N_("Board: Board view"), "sandboxes": N_("Sessions"),
                "terminals": N_("Terminals"), "approvals": N_("Approvals"), "files": N_("File manager"),
                "kits": N_("Kits & plugins"), "mcp": N_("MCP servers"), "llm": N_("LLM servers"),
-               "images": N_("Images"), "credentials": N_("Credentials"), "team": N_("Teams"),
+               "images": N_("Images"), "credentials": N_("Credentials"), "team": N_("Teams"), "prompts": N_("Prompts"),
                "connections": N_("Connections"), "activity": N_("Activity"), "traffic": N_("LLM traffic"),
                "statistics": N_("Statistics"), "monitor": N_("System monitor"),
                "system": N_("System"), "hosts": N_("Hosts"), "help": N_("Help")}
@@ -153,6 +153,19 @@ def catalog(places, language="en"):
 def for_page(videos, page):
     """The video about PAGE (a key of the app's navigation), or None."""
     return next((video for video in videos if video.page == page), None)
+
+
+def installed_pages(places):
+    """The pages that have a video in PLACES, by the file names alone (no length read: cheap enough to ask at every
+    page change, which scan() is not)."""
+    pages = set()
+    for folder in places:
+        try:
+            names = [entry.name for entry in os.scandir(folder) if entry.is_file()]
+        except OSError:
+            continue
+        pages.update(match[2] for name in names if (match := NAME.fullmatch(name)) and match[4] == "mp4")
+    return pages
 
 
 # -- how long --
@@ -376,6 +389,54 @@ def latest_release(repository=None, timeout=30):
     match = re.search(r"/releases/tag/v([^/?#]+)$", urllib.parse.urlsplit(location).path)
     version = urllib.parse.unquote(match[1]) if match else ""
     return version if VERSION.fullmatch(version) else None
+
+
+def release_size(repository, version, timeout=15):
+    """The size in bytes of the release VERSION's video archive on REPOSITORY (None when the server does not say):
+    one request for the first byte (a Range request: a pre-signed download address of a CDN answers a GET, not always a
+    HEAD), its headers read and the connection closed - nothing of the archive is kept. VideoError: the release or its
+    archive is not there (missing set) or the server cannot be reached."""
+    url = release_url(repository, version, ARCHIVE)
+    if not allowed_url(url):
+        raise VideoError(tr("Refused: {address} is not https.", address=url[:200]))
+    import urllib.request
+    request = urllib.request.Request(url, headers={"User-Agent": "sandbox-ai-app", "Range": "bytes=0-0",
+                                                   "Accept": "application/octet-stream"})
+    try:
+        with urllib.request.build_opener(_https_only()).open(request, timeout=timeout) as response:
+            total = (response.headers.get("Content-Range") or "").rpartition("/")[2]
+            if not total.isdigit():
+                total = response.headers.get("Content-Length") or ""
+            return int(total) if total.isdigit() else None
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise VideoError(tr("The release has no {name} ({address}).", name=ARCHIVE, address=url),
+                             missing=True) from None
+        raise VideoError(tr("{address}: HTTP {code}", address=url, code=exc.code)) from None
+    except (urllib.error.URLError, OSError) as exc:
+        raise VideoError(tr("Cannot download {address}: {why}", address=url,
+                            why=getattr(exc, "reason", exc))) from None
+
+
+def find_offer(repository, version, sizer=None, newest=None):
+    """What can be downloaded: (version, size) of the video archive of the release VERSION, else of the newest release
+    published on REPOSITORY (the one the offer window names), else None. VideoError: the server cannot be reached
+    (nothing is known). SIZER, NEWEST: release_size, latest_release (tests give their own)."""
+    sizer, newest = sizer or release_size, newest or latest_release
+    try:
+        return version, sizer(repository, version)
+    except VideoError as exc:
+        if not exc.missing:
+            raise
+    other = newest(repository)
+    if not other or other == version:
+        return None
+    try:
+        return other, sizer(repository, other)
+    except VideoError as exc:
+        if not exc.missing:
+            raise
+    return None
 
 
 def allowed_url(url):

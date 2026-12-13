@@ -1541,7 +1541,7 @@ def mcp_error_text(message):
                  and isinstance(item.get("text"), str)] if isinstance(content, list) else []
         text = " ".join(part[:MCP_WHY_TEXT * 2] for part in parts)
     text = " ".join(str(text or "").split())
-    return printable_text(redact_text(text[:MCP_WHY_TEXT * 4]), MCP_WHY_TEXT) if text else None
+    return printable_text(record_text(text[:MCP_WHY_TEXT * 4]), MCP_WHY_TEXT) if text else None
 
 
 # A line of a server's own output that sets or sends a secret in a header's or a configuration's form ("X-Api-Key:
@@ -2180,7 +2180,7 @@ class McpGateway:
         asked when no rule naming it decides - and recorded (event server-request)."""
         params = params if isinstance(params, dict) else {}
         method = method[:200] if isinstance(method, str) else "?"
-        arguments = self.hidden(self.arguments(params))
+        arguments = self.recorded(self.arguments(params))
         if self.requests == "relay":  # the server's own gateway: the run's relay judges it (above)
             self.emit("sandbox-ai-mcp-call", {"event": "server-request", "via": via, "id": ident, "method": method,
                                               "tool": method, "decision": "pass",
@@ -2201,7 +2201,7 @@ class McpGateway:
                   **Ruleset.audited(verdict)}
         allowed, reason = verdict["decision"] == "allow", verdict["reason"]
         if verdict["decision"] == "ask":
-            answer = self.ask(method, arguments, verdict, client, full=params,
+            answer = self.ask(method, self.hidden(self.arguments(params, False)), verdict, client, full=params,
                               extra={"server_request": method, "via": via, "remember": entry})
             record["approval"] = approval_record(answer)
             if answer.get("question"):
@@ -2315,6 +2315,11 @@ class McpGateway:
                 text = text.replace(escaped, "[redacted]")
         return text
 
+    def recorded(self, text):
+        """TEXT as a record keeps it: the run's secret values masked with the setting redact_activity on, as it is with
+        it off (hidden() is for what a human is asked and what the agent is told: always)."""
+        return self.hidden(text) if ACTIVITY_REDACTION["on"] else text
+
     def decide(self, tool, arguments, ident, client=None, retry=False):
         """(allowed, reason) for a call of TOOL, asking the human where a rule says ask; the call is recorded
         with CLIENT, the calling process (see client). RETRY: the call is the one retry of a call allowed before whose
@@ -2325,7 +2330,7 @@ class McpGateway:
             reason = self.ssh_throttle.refusal(tool, paused)
             self.emit("sandbox-ai-mcp-call", {"event": "call", "id": ident, "tool": tool[:200], "decision": "deny",
                                               "rule": "(ssh-paused)", "ruleset": "sandbox-ai", "reason": reason,
-                                              "arguments": self.hidden(self.arguments(arguments)), **(client or {})})
+                                              "arguments": self.recorded(self.arguments(arguments)), **(client or {})})
             return False, reason
         verdict = self.rules.mcp(self.server, tool, arguments, state)
         if retry and verdict["decision"] == "ask":
@@ -2334,7 +2339,7 @@ class McpGateway:
         denied = self.refused_item(tool, arguments)
         if denied:  # its changed definition was denied: out of the list, its calls (reads, prompts) refused
             verdict = {"decision": "deny", "rule": "(tool definition)", "ruleset": "sandbox-ai", "reason": denied}
-        record = {"event": "call", "id": ident, "tool": tool[:200], "arguments": self.hidden(self.arguments(arguments)),
+        record = {"event": "call", "id": ident, "tool": tool[:200], "arguments": self.recorded(self.arguments(arguments)),
                   **(client or {}), **({"tainted": state.get("since")} if state and state.get("tainted") else {})}
         if self.rules.mcp_active:
             record.update(decision=verdict["decision"], rule=verdict["rule"], ruleset=verdict["ruleset"],
@@ -3043,7 +3048,7 @@ class McpConnection:
             with self.lock:
                 if key in self.pending:
                     self.pending[key].update(tool=tool[:200], digest=self.gateway.call_digest(arguments),
-                                             **({"arguments": self.gateway.hidden(self.gateway.arguments(arguments))}
+                                             **({"arguments": self.gateway.recorded(self.gateway.arguments(arguments))}
                                                 if self.gateway.ssh is not None else {}))
         allowed, reason = self.gateway.decide(tool, arguments, shown, self.client,
                                               retry=self.retrying(tool, arguments, params))
@@ -3274,7 +3279,7 @@ class McpConnection:
         failed = "error" in message or result.get("isError") is True
         # (the run's own secret values masked too, as in the call's arguments: an error text that repeats a key it
         # was given reached the call log - review 2026-12-02 r2-5)
-        why = self.gateway.hidden(mcp_error_text(message)) if failed else None
+        why = self.gateway.recorded(mcp_error_text(message)) if failed else None
         self.gateway.emit("sandbox-ai-mcp-call", {
             "event": "result", "id": message["id"], "tool": request.get("tool"), "bytes": len(line),
             "is_error": failed, **({"why": why} if why else {}),
@@ -4139,7 +4144,7 @@ def mcp_serve(socket_path, command, cwd="/work", out=None, gateway=None, spawn=N
                     # server's supervisor.log and mcp-calls.jsonl, the run's mcp-calls.jsonl), never the terminal.
                     with contextlib.suppress(Exception):
                         gate.emit("sandbox-ai-mcp-call", {"event": "connection-ended",
-                                                          "why": printable_text(redact_text(
+                                                          "why": printable_text(record_text(
                                                               f"{type(exc).__name__}: {exc}"), 300)})
                 finally:
                     try:
@@ -4208,7 +4213,7 @@ def mcp_bridge(socket_path):
 #       - a socket only of the families a sandbox uses (unix, inet, inet6, netlink, packet).
 #   "sandbox": the guard installs it before the agent runs, the connection proxy on itself once it has its own user.
 #       - every call Firejail 0.9.72's default list refuses (FIREJAIL_REFUSED), whatever the image's Firejail does;
-#       - io_uring, and the calls about other processes, quotas and mounts that are newer than that list;
+#       - io_uring, kcmp, and the calls about other processes, quotas and mounts that are newer than that list;
 #       - no new namespace: unshare, setns, a clone with a namespace flag. clone3, whose flags no filter can read, is
 #         answered "no such call" (ENOSYS): the C libraries then use clone. Not so with --nested-containers;
 #       - a socket only of the families unix, inet and inet6, and netlink for routes, socket lists and device events
@@ -4239,7 +4244,7 @@ SYSCALL_NUMBERS = {
         "set_mempolicy": 238, "kexec_load": 246, "add_key": 248, "request_key": 249, "keyctl": 250, "ioprio_set":
         251, "migrate_pages": 256, "unshare": 272, "vmsplice": 278, "move_pages": 279, "perf_event_open": 298,
         "fanotify_init": 300, "name_to_handle_at": 303, "open_by_handle_at": 304, "clock_adjtime": 305, "setns":
-        308, "process_vm_readv": 310, "process_vm_writev": 311, "finit_module": 313, "kexec_file_load": 320, "bpf":
+        308, "process_vm_readv": 310, "process_vm_writev": 311, "kcmp": 312, "finit_module": 313, "kexec_file_load": 320, "bpf":
         321, "userfaultfd": 323, "io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427,
         "open_tree": 428, "move_mount": 429, "fsopen": 430, "fsconfig": 431, "fsmount": 432, "fspick": 433,
         "clone3": 435, "pidfd_getfd": 438, "process_madvise": 440, "mount_setattr": 442, "quotactl_fd": 443},
@@ -4255,7 +4260,7 @@ SYSCALL_NUMBERS = {
         "mbind": 274, "set_mempolicy": 276, "kexec_load": 283, "add_key": 286, "request_key": 287, "keyctl": 288,
         "ioprio_set": 289, "migrate_pages": 294, "unshare": 310, "vmsplice": 316, "move_pages": 317,
         "perf_event_open": 336, "fanotify_init": 338, "name_to_handle_at": 341, "open_by_handle_at": 342,
-        "clock_adjtime": 343, "setns": 346, "process_vm_readv": 347, "process_vm_writev": 348, "finit_module": 350,
+        "clock_adjtime": 343, "setns": 346, "process_vm_readv": 347, "process_vm_writev": 348, "kcmp": 349, "finit_module": 350,
         "bpf": 357, "socket": 359, "socketpair": 360, "userfaultfd": 374, "clock_settime64": 404, "clock_adjtime64":
         405, "io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427, "open_tree": 428, "move_mount":
         429, "fsopen": 430, "fsconfig": 431, "fsmount": 432, "fspick": 433, "clone3": 435, "pidfd_getfd": 438,
@@ -4269,7 +4274,7 @@ SYSCALL_NUMBERS = {
         199, "add_key": 217, "request_key": 218, "keyctl": 219, "clone": 220, "swapon": 224, "swapoff": 225,
         "remap_file_pages": 234, "mbind": 235, "set_mempolicy": 237, "migrate_pages": 238, "move_pages": 239,
         "perf_event_open": 241, "fanotify_init": 262, "name_to_handle_at": 264, "open_by_handle_at": 265,
-        "clock_adjtime": 266, "setns": 268, "process_vm_readv": 270, "process_vm_writev": 271, "finit_module": 273,
+        "clock_adjtime": 266, "setns": 268, "process_vm_readv": 270, "process_vm_writev": 271, "kcmp": 272, "finit_module": 273,
         "bpf": 280, "userfaultfd": 282, "kexec_file_load": 294, "io_uring_setup": 425, "io_uring_enter": 426,
         "io_uring_register": 427, "open_tree": 428, "move_mount": 429, "fsopen": 430, "fsconfig": 431, "fsmount":
         432, "fspick": 433, "clone3": 435, "pidfd_getfd": 438, "process_madvise": 440, "mount_setattr": 442,
@@ -4284,7 +4289,7 @@ SYSCALL_NUMBERS = {
         "request_key": 310, "keyctl": 311, "vserver": 313, "ioprio_set": 314, "mbind": 319, "set_mempolicy": 321,
         "unshare": 337, "vmsplice": 343, "move_pages": 344, "kexec_load": 347, "perf_event_open": 364,
         "fanotify_init": 367, "name_to_handle_at": 370, "open_by_handle_at": 371, "clock_adjtime": 372, "setns":
-        375, "process_vm_readv": 376, "process_vm_writev": 377, "finit_module": 379, "bpf": 386, "userfaultfd": 388,
+        375, "process_vm_readv": 376, "process_vm_writev": 377, "kcmp": 378, "finit_module": 379, "bpf": 386, "userfaultfd": 388,
         "migrate_pages": 400, "kexec_file_load": 401, "clock_settime64": 404, "clock_adjtime64": 405,
         "io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427, "open_tree": 428, "move_mount": 429,
         "fsopen": 430, "fsconfig": 431, "fsmount": 432, "fspick": 433, "clone3": 435, "pidfd_getfd": 438,
@@ -4310,9 +4315,13 @@ FIREJAIL_REFUSED = (
     "mbind", "migrate_pages", "move_pages", "keyctl", "io_setup", "io_destroy", "io_getevents", "io_submit",
     "io_cancel", "remap_file_pages", "set_mempolicy", "vmsplice", "userfaultfd", "acct", "bpf", "nfsservctl",
     "setdomainname", "sethostname", "vhangup", "ptrace", "personality")
-# What that list does not know (the kernel had none of them, or Firejail no name for them).
+# What that list does not know (the kernel had none of them, or Firejail forgot them): kcmp tells whether two processes
+# of one user share a file, an fd or a memory space - the probe next to ptrace and process_vm_readv (pentest PENT-05).
+# Looked at and left allowed: pidfd_open, pidfd_send_signal (a signal needs the same rights as kill), process_mrelease
+# (only a process that is dying), prlimit64, sched_*: they read none of another process's files or memory (get_robust_list
+# tells one address of it, the least of them, and nothing here calls it).
 SECCOMP_NEWER = ("io_uring_setup", "io_uring_enter", "io_uring_register", "process_madvise", "quotactl", "quotactl_fd",
-                 "mount_setattr", "open_tree_attr")
+                 "mount_setattr", "open_tree_attr", "kcmp")
 # --nested-containers: what a container engine needs in namespaces of its own (NESTED_SECCOMP, for Firejail's list).
 SECCOMP_NESTED = ("mount", "umount", "umount2", "pivot_root", "chroot", "sethostname", "setdomainname", "fsopen",
                   "fsconfig", "fsmount", "fspick", "move_mount", "open_tree", "mount_setattr", "open_tree_attr")
@@ -5451,6 +5460,16 @@ def inner_bootstrap():
             control, listening, cuts_ready = threading.Event(), threading.Event(), threading.Event()
             rules = RunRules(proxy_config, PROXY_RUN / RELOADED_RULES if cfg.get("proxy") else None,
                              policy.get("forbid", []))
+            # `net allow --no-inspect HOST` during the run: held to what the start holds it to, and followed by every list
+            # that keeps its own copy of the hosts (the rules', the broker's, the names')
+            network.tls_start = list(proxy_config.get("no_inspect", []))
+            network.tls_watchers = [rules, *([broker] if broker is not None else []), *([names] if cfg.get("proxy") else [])]
+
+            def no_inspect_checked(hosts):
+                refused = rules.no_inspect_refusal(hosts)
+                if refused:
+                    raise ValueError(refused)
+            network.tls_check = no_inspect_checked
             run_mode = RunMode(mode, network, broker, rules, policy, cfg.get("ask_max_scope", "always"), CONTROL_DIR,
                                started=(cfg.get("mode_base") or {}).get("mode")
                                if isinstance(cfg.get("mode_base"), dict) else None,
@@ -6464,9 +6483,7 @@ def process_logger(stop, interval=0.5, proc=Path("/proc"), secret_values=(), lim
                 continue
             seen.add(key)
             command = " ".join(part.decode("utf-8", "replace") for part in argv if part)
-            for value in held.values:
-                command = command.replace(value, "[redacted]")
-            command = record_text(command)
+            command = record_text(record_values(command, held.values))
             if command:
                 entry = {"pid": pid, "ppid": int(stat_fields[1]), "command": command[:1000]}
                 log_event("processes.jsonl", entry)
@@ -7776,9 +7793,10 @@ COMPANION_SESSION = "agent-{agent}"  # agent_sandbox.COMPANION_TAB_SESSION, agen
 COMPANION_NAME = LazyRegex(r"[a-z][a-z0-9]{0,31}")
 
 
-def companion_lines(companions):
+def companion_lines(companions, confine=False):
     """[(agent, shell line)] of COMPANIONS ([[agent, command]] of the session's config, written by the launcher):
-    each command, then - once it exits - what it said and a shell in its terminal. A damaged entry is left out."""
+    each command (CONFINE: behind confined_agent), then - once it exits - what it said and a shell in its terminal. A
+    damaged entry is left out."""
     found = []
     for item in companions or []:
         if not (isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], str)
@@ -7786,7 +7804,7 @@ def companion_lines(companions):
                 and all(isinstance(word, str) for word in item[1])):
             continue
         name = item[0]
-        found.append((name, f"{shlex.join(item[1])}; printf '\\nagent-sandbox: {name} exited (status %s); type {name} "
+        found.append((name, f"{shlex.join(confined_agent(item[1]) if confine else item[1])}; printf '\\nagent-sandbox: {name} exited (status %s); type {name} "
                             f"to start it again, exit closes this terminal\\n' \"$?\"; exec bash"))
     return found
 
@@ -7822,8 +7840,10 @@ def agent_end_note(program):
             "read -r -t 2 _ && break; done; fi; fi")
 
 
-def tmux_command(command, detached=False, sealed=None, companions=()):
-    """tmux session: the agent in window 0, a sandboxed bash in window 1.
+def tmux_command(command, detached=False, sealed=None, companions=(), confine=False):
+    """tmux session: the agent in window 0, a sandboxed bash in window 1. CONFINE: the agent's program (and each
+    companion's) runs behind confined_agent, without a way to the server's socket, so that it cannot type into the
+    shell window (pentest PENT-06); what the window's script runs around it is not confined.
 
     Detached (named sessions): the guard keeps the sandbox alive for as long as the tmux session exists, so clients
     can attach and detach - and no longer: once it is gone (the agent and the shell window ended) the guard ends the
@@ -7844,7 +7864,7 @@ def tmux_command(command, detached=False, sealed=None, companions=()):
     where it is started again by its name."""
     # (trap: Ctrl-C reaches the window's bash too, which stops after a child that died of SIGINT - the exit file and
     # the note were left out; a trapped signal is the agent's own again, and the note's wait is ended by Enter alone)
-    agent = ("trap : INT; agent_begun=$(date +%s); " + shlex.join(command)
+    agent = ("trap : INT; agent_begun=$(date +%s); " + shlex.join(confined_agent(command) if confine else command)
              + "; agent_status=$?; agent_ended=$(date +%s); trap - INT")
     if detached:  # the agent's exit status and when, for the guard's account of the end
         agent += f'; printf "%s %s" "$agent_status" "$agent_ended" > {AGENT_EXIT}'
@@ -7852,7 +7872,7 @@ def tmux_command(command, detached=False, sealed=None, companions=()):
     agent = shlex.join(["bash", "-c", agent + "; " + agent_end_note(shown_program(command))])
     tmux = ["tmux", "-u", *TMUX_OPTIONS, "new-session", *(["-d"] if detached else []), "-s", "sandbox", "-n", "agent",
             "-c", "/work", agent, ";", "new-window", "-d", "-n", "shell", "-c", "/work", "bash"]
-    for name, line in companion_lines(companions):
+    for name, line in companion_lines(companions, confine):
         tmux += [";", "new-session", "-d", "-s", COMPANION_SESSION.format(agent=name), "-n", name, "-c", "/work",
                  line] if detached else [";", "new-window", "-d", "-t", "sandbox:", "-n", name, "-c", "/work", line]
     if not detached:
@@ -7941,7 +7961,7 @@ def inner_guard(before):
             return 1
     # Both tmux windows start here, after verification and inside Firejail.
     cmd = tmux_command(cfg["command"], detached=cfg["tmux"] == "detached", sealed=sealed,
-                       companions=cfg.get("companion_tabs") or ()) if cfg.get("tmux") else cfg["command"]
+                       companions=cfg.get("companion_tabs") or (), confine=True) if cfg.get("tmux") else cfg["command"]
     if isinstance(cfg.get("nested"), dict):  # after the check: capabilities in its own user namespace only
         enter_nested_userns(cfg["nested"].get("reserved", []))
     os.chdir("/work")
@@ -8137,6 +8157,602 @@ def server_certificate(run_dir, host):
 
 _CERTIFICATES_LOCK = threading.Lock()
 _CERTIFICATES_MADE = {}  # the path of a certificate being made: the lock its other callers wait at
+
+
+# --- upstream certificates the system does not trust: mirrored, never reset ---------------------------------------------
+#
+# The proxy checks the server's certificate against the system's CAs (and the run's --upstream-ca). Where that fails
+# (self-signed, expired, another name, a private CA) it no longer resets the program: it opens the server unverified
+# on a second connection and completes the program's handshake with a certificate of a SECOND per-run CA that nothing in
+# the sandbox trusts (MIRROR_DIR, never installed anywhere), carrying the server's own names - so the program sees the
+# ordinary "certificate verify failed" it would see without the proxy, `curl -k` works (the proxy still inspects: rules,
+# URL guard, secret guard, logs), and the human can lift it for a host (untrusted-certs@HOST=allow: a certificate of the
+# session CA, so programs without -k work too; --upstream-ca HOST=FILE: verified for real; --no-inspect HOST).
+MIRROR_DIR = "mirror"
+CERTIFICATE_WHY = {10: "expired", 9: "not yet valid", 18: "self-signed", 19: "unknown issuer", 20: "unknown issuer",
+                   21: "unknown issuer", 62: "hostname mismatch", 64: "hostname mismatch"}
+MIRROR_NAME = LazyRegex(r"[A-Za-z0-9_*][A-Za-z0-9_*.-]{0,252}")
+MIRROR_CERTIFICATES = 256  # the mirror certificates one run keeps (the least recently used go): a server picks the names
+
+
+def create_mirror_ca(run_dir):
+    """The mirror CA of this run in RUN_DIR/MIRROR_DIR (its key and certificate; never given to the sandbox), made once:
+    what the proxy signs the certificates of servers it could not verify with. The directory."""
+    mirror = Path(run_dir) / MIRROR_DIR
+    if (mirror / "ca.pem").is_file() and (mirror / "ca.key").is_file():
+        return mirror
+    with _CERTIFICATES_LOCK:
+        making = _CERTIFICATES_MADE.setdefault(str(mirror), threading.Lock())
+    try:
+        with making:
+            if not (mirror / "ca.pem").is_file():
+                mirror.mkdir(mode=0o700, parents=True, exist_ok=True)
+                (mirror / "certs").mkdir(mode=0o700, exist_ok=True)
+                temporary = mirror / f".ca.{threading.get_ident()}.pem"
+                run_openssl(["req", "-x509", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                             "-keyout", str(mirror / "ca.key"), "-out", str(temporary), "-days", "30", "-subj",
+                             "/CN=sandbox-ai mirror CA (nothing trusts it)",
+                             "-config", str(Path(run_dir) / "openssl.cnf"), "-extensions", "ca"])
+                os.replace(temporary, mirror / "ca.pem")
+    finally:
+        with _CERTIFICATES_LOCK:
+            if _CERTIFICATES_MADE.get(str(mirror)) is making:
+                del _CERTIFICATES_MADE[str(mirror)]
+    return mirror
+
+
+def mirror_certificate(run_dir, host, names=(), common_name=None, fingerprint=None):
+    """Path of the mirror CA's certificate that carries the names of a server's untrusted certificate (NAMES: DNS names
+    and addresses; none: its common name, else HOST) and its common name, made on first use. A certificate without names
+    is keyed by FINGERPRINT (the sha256 of the server's certificate) instead of by HOST: whatever name the program asks
+    for (the SNI is the program's to choose), the same certificate has one mirror, and no more than MIRROR_CERTIFICATES
+    are kept (the least recently used go). Not for the program to trust: signed by a CA nothing trusts, so that a program
+    that checks fails as it would on the server's own certificate."""
+    mirror = create_mirror_ca(run_dir)
+    sans = []
+    for name in [str(n).strip() for n in names][:20] or [host]:
+        try:
+            sans.append(f"IP:{ipaddress.ip_address(name)}")
+        except ValueError:
+            if MIRROR_NAME.fullmatch(name):
+                sans.append(f"DNS:{name.lower()}")
+    nameless = not sans and isinstance(fingerprint, str) and bool(fingerprint)
+    if nameless:  # (the certificate has no names: the mirror's follows its common name, never the name asked for)
+        sans = [f"DNS:{common_name.lower()}"] if isinstance(common_name, str) and MIRROR_NAME.fullmatch(common_name) \
+            else ["DNS:sandbox-ai.invalid"]
+    sans = list(dict.fromkeys(sans)) or [f"DNS:{host}"]
+    common = common_name if isinstance(common_name, str) and MIRROR_NAME.fullmatch(common_name) else \
+        next((san[4:] for san in sans if san.startswith("DNS:")), "sandbox-ai")
+    digest = hashlib.sha256(("\0".join([common, *sans]) if not nameless else f"fingerprint\0{fingerprint}\0{common}")
+                            .encode()).hexdigest()[:32]
+    path = mirror / "certs" / f"{digest}.pem"
+    if path.exists():
+        with contextlib.suppress(OSError):
+            os.utime(path)  # (used now: the last to be dropped)
+        return path
+    with _CERTIFICATES_LOCK:
+        making = _CERTIFICATES_MADE.setdefault(str(path), threading.Lock())
+    try:
+        with making:
+            if not path.exists():
+                temporary = path.with_name(f".{digest}.{threading.get_ident()}.pem")
+                run_openssl(["req", "-x509", "-new", "-key", str(Path(run_dir) / "leaf.key"), "-out", str(temporary),
+                             "-days", "30", "-subj", f"/CN={common[:64]}", "-config", str(Path(run_dir) / "openssl.cnf"),
+                             "-extensions", "leaf", "-CA", str(mirror / "ca.pem"), "-CAkey", str(mirror / "ca.key")],
+                            san=",".join(sans))
+                os.replace(temporary, path)
+                with _CERTIFICATES_LOCK:
+                    kept = sorted((item for item in (mirror / "certs").glob("*.pem") if item != path),
+                                  key=lambda item: item.stat().st_mtime if item.exists() else 0)
+                    for old in kept[:max(0, len(kept) + 1 - MIRROR_CERTIFICATES)]:
+                        with contextlib.suppress(OSError):
+                            old.unlink()
+    finally:
+        with _CERTIFICATES_LOCK:
+            if _CERTIFICATES_MADE.get(str(path)) is making:
+                del _CERTIFICATES_MADE[str(path)]
+    return path
+
+
+def certificate_failure(exc):
+    """Why the server's certificate did not verify (EXC: the SSLCertVerificationError of the proxy's handshake): a short
+    phrase - self-signed, expired, not yet valid, hostname mismatch, unknown issuer, revoked (the proxy's own check:
+    revocation_failure) - else OpenSSL's own message."""
+    if getattr(exc, "revocation_why", None):
+        return exc.revocation_why
+    code = getattr(exc, "verify_code", None)
+    if code in CERTIFICATE_WHY:
+        return CERTIFICATE_WHY[code]
+    message = getattr(exc, "verify_message", None) or next((arg for arg in exc.args if isinstance(arg, str) and arg), "")
+    return printable_text(str(message).replace("certificate verify failed", "").strip(" :[]") or "not trusted", 200)
+
+
+def certificate_facts(der):
+    """What a log and a question say of the certificate DER (bytes): {"subject", "issuer", "not_before", "not_after",
+    "sha256", "names": [DNS names and addresses], "common_name"}; the fields openssl could not read are left out."""
+    import ssl
+    facts = {"sha256": hashlib.sha256(der).hexdigest()}
+    try:
+        result = subprocess.run(["openssl", "x509", "-inform", "DER", "-noout", "-subject", "-issuer", "-startdate",
+                                 "-enddate", "-ext", "subjectAltName", "-nameopt", "RFC2253"], input=der,
+                                capture_output=True, env={"PATH": "/usr/bin:/bin"}, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return facts
+    text = result.stdout.decode("utf-8", "replace")
+    for line in text.splitlines():
+        key, equals, value = line.partition("=")
+        if equals and key in ("subject", "issuer"):
+            facts[key] = printable_text(value.strip(), 300)
+        elif equals and key in ("notBefore", "notAfter"):
+            with contextlib.suppress(ValueError):
+                facts["not_before" if key == "notBefore" else "not_after"] = time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime(ssl.cert_time_to_seconds(value.strip())))
+    names = [n for n in re.findall(r"(?:DNS:|IP Address:)([^,\s]+)", text) if MIRROR_NAME.fullmatch(n) or ":" in n]
+    common = re.search(r"(?:^|,)CN=([^,]+)", facts.get("subject", ""))
+    if common:
+        facts["common_name"] = common[1]
+    if names:
+        facts["names"] = names[:20]
+    return facts
+
+
+# --- revocation: a certificate the system trusts that its CA withdrew --------------------------------------------------
+#
+# Python's ssl checks no revocation: a revoked certificate that is otherwise valid would get a session-CA certificate, and
+# the program could not see it. The proxy asks the CA (RevocationCheck): the OCSP responder of the certificate's Authority
+# Information Access (the request made and the response verified by `openssl ocsp`), else the CRL of its distribution points
+# (verified by `openssl verify -crl_check`). It fetches only the URLs the certificate names (http and https, bounded in time
+# and size, never a private address for a public server, never through the agent's allow-list and never seen by it), and
+# every fetch is a record "revocation-fetch" in the connection log. A revoked certificate is mirrored like an untrusted one
+# (every program fails with its own certificate error and decides); an unknown status (nobody answers, no URL) passes like
+# a browser's soft-fail and is recorded, unless the human chose hard-fail (--decide revocation@HOST=hard) or the certificate
+# is must-staple (the proxy cannot see a stapled response, so an unknown status cannot be accepted).
+REVOCATION_FETCH_SECONDS = 5            # one fetch of a responder or a CRL server, at most
+REVOCATION_SECONDS = 12                 # all the fetches for one certificate, at most
+REVOCATION_OCSP_LIMIT = 64 << 10        # bytes of an OCSP response (and of an issuer's certificate)
+REVOCATION_CRL_LIMIT = 8 << 20          # bytes of a CRL
+REVOCATION_CERTIFICATES = 1024          # certificates whose status is kept (the least recently asked go first)
+REVOCATION_CRLS = 16                    # CRLs kept (by URL)
+REVOCATION_MAX_AGE = 24 * 3600          # the longest a status is kept, whatever its response says
+REVOCATION_UNKNOWN_SECONDS = 300        # an unknown status (nobody answered) is not asked again for that long
+REVOCATION_URLS = 3                     # URLs of one kind tried per certificate
+REVOCATION_REDIRECTS = 3
+CERTIFICATE_URI = LazyRegex(r"(?:(OCSP|CA Issuers) - )?URI:(\S+)")
+CERTIFICATE_SIGNATURE = LazyRegex(r"^\s*Signature Algorithm: (\S+)", re.M)
+CERTIFICATE_KEY = LazyRegex(r"Public Key Algorithm: (\S+)(?:\s+(?:RSA )?Public-Key: \((\d+) bit\))?")
+OCSP_STATUS = LazyRegex(r"^leaf\.pem: (good|revoked|unknown)\s*$", re.M)
+WEAK_CIPHER = LazyRegex(r"RC4|3DES|DES-CBC|NULL|EXPORT|MD5|anon", re.I)
+
+
+class RevocationUnknown(Exception):
+    """A revocation answer that could not be had: its text says why (nobody was asked, nobody answered, or the answer is not
+    to be believed)."""
+
+
+def certificate_details(der):
+    """What the proxy reads of the certificate DER (bytes) beyond certificate_facts, with one run of openssl: {"ocsp": [URLs],
+    "crl": [URLs], "issuers": [URLs], "must_staple": bool, "signature": "ecdsa-with-SHA256", "key": "EC 256 bit", "weak":
+    ["SHA-1 signature", ...]}. What openssl could not read is left out: a certificate it cannot read has none of it."""
+    details = {"ocsp": [], "crl": [], "issuers": [], "must_staple": False, "weak": []}
+    try:
+        result = subprocess.run(["openssl", "x509", "-inform", "DER", "-noout", "-text", "-certopt", "no_sigdump"], input=der,
+                                capture_output=True, env={"PATH": "/usr/bin:/bin"}, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return details
+    section = ""
+    for line in result.stdout.decode("utf-8", "replace").splitlines():
+        text, indent = line.strip(), len(line) - len(line.lstrip())
+        if indent == 12 and text.endswith(":"):
+            section = text
+        elif indent > 12 and section.startswith("Authority Information Access"):
+            found = CERTIFICATE_URI.search(text)
+            if found and found[1] in ("OCSP", "CA Issuers") and found[2].startswith(("http://", "https://")):
+                details["ocsp" if found[1] == "OCSP" else "issuers"].append(printable_text(found[2], 1000))
+        elif indent > 12 and section.startswith("X509v3 CRL Distribution Points"):
+            found = CERTIFICATE_URI.search(text)
+            if found and found[2].startswith(("http://", "https://")):
+                details["crl"].append(printable_text(found[2], 1000))
+        elif indent > 12 and section.startswith("TLS Feature") and text.startswith("status_request"):
+            details["must_staple"] = True
+    signature = CERTIFICATE_SIGNATURE.search(result.stdout.decode("utf-8", "replace"))
+    if signature:
+        details["signature"] = signature[1]
+        weak = signature[1].lower()
+        if "sha1" in weak:
+            details["weak"].append("SHA-1 signature")
+        elif "md5" in weak or "md2" in weak or "md4" in weak:
+            details["weak"].append("MD5 signature" if "md5" in weak else "MD2 or MD4 signature")
+    key = CERTIFICATE_KEY.search(result.stdout.decode("utf-8", "replace"))
+    if key:
+        name = {"rsaEncryption": "RSA", "id-ecPublicKey": "EC", "dsaEncryption": "DSA", "ED25519": "Ed25519",
+                "ED448": "Ed448"}.get(key[1], key[1])
+        bits = int(key[2]) if key[2] else None
+        details["key"] = f"{name} {bits} bit" if bits else name
+        if bits and ((name in ("RSA", "DSA") and bits < 2048) or (name == "EC" and bits < 224)):
+            details["weak"].append(f"{name} {bits}-bit key")
+    return details
+
+
+def revocation_address(ip, allow_private):
+    """IP (an ipaddress object, the address a URL of a certificate names) may be fetched: a public address (public_address:
+    global, no NAT64 translation of another), or - ALLOW_PRIVATE, the server whose certificate it is lives on a private
+    address too - a private one; never a link-local one (the cloud metadata service's 169.254.169.254, in any notation) and
+    never a NAT64 translation, which a translator turns into any address of the LAN or of this host."""
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if ip.is_link_local or (ip.version == 6 and any(ip in net for net in NAT64)):
+        return False
+    return allow_private or public_address(ip)
+
+
+def revocation_fetch(url, body=None, content_type=None, limit=None, allow_private=False, context=None, connect=None,
+                     deadline=None):
+    """The bytes the server of URL (http or https) answers - a POST of BODY (CONTENT_TYPE), else a GET - at most LIMIT of
+    them (REVOCATION_OCSP_LIMIT), by the DEADLINE (monotonic; REVOCATION_FETCH_SECONDS from now) and through at most
+    REVOCATION_REDIRECTS redirects. A private, loopback or link-local address is refused unless ALLOW_PRIVATE (the server
+    whose certificate this is lives there too): the certificate of a public server never sends the proxy into the network
+    behind it. CONTEXT: the TLS context of an https URL (the system's CAs); CONNECT: how a socket is made (tests). Anything
+    that goes wrong is a RevocationUnknown with the reason."""
+    import http.client
+    import ssl
+    limit = REVOCATION_OCSP_LIMIT if limit is None else limit
+    deadline = deadline if deadline is not None else time.monotonic() + REVOCATION_FETCH_SECONDS
+    connect = connect or socket.create_connection
+    sock = None
+    try:
+        for _ in range(REVOCATION_REDIRECTS + 1):
+            parts = urllib.parse.urlsplit(url)
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise RevocationUnknown(f"{printable_text(url, 120)} is not an http or https URL")
+            secure = parts.scheme == "https"
+            port = parts.port or (443 if secure else 80)
+            try:
+                found = [ipaddress.ip_address(parts.hostname)]
+            except ValueError:
+                found = [ipaddress.ip_address(item[4][0].split("%")[0])
+                         for item in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)]
+            usable = [ip for ip in found if revocation_address(ip, allow_private)]
+            if not usable:
+                raise RevocationUnknown(f"{printable_text(parts.hostname, 120)} is a private address, which the certificate "
+                                        "of a public server may not send the proxy to (a link-local address, the cloud "
+                                        "metadata service's, and a NAT64 translation of another are never fetched)")
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise RevocationUnknown("timed out")
+            sock = connect((str(usable[0]), port), timeout=left)
+            if secure:
+                sock = (context or ssl.create_default_context()).wrap_socket(sock, server_hostname=parts.hostname)
+            connection = http.client.HTTPConnection(parts.hostname, port, timeout=left)
+            connection.sock = sock
+            path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+            headers = {"User-Agent": "sandbox-ai", "Accept": "*/*", "Connection": "close"}
+            if body is not None:
+                headers["Content-Type"] = content_type or "application/octet-stream"
+            connection.request("POST" if body is not None else "GET", path, body, headers)
+            response = connection.getresponse()
+            if response.status in (301, 302, 303, 307, 308) and response.getheader("Location"):
+                url = urllib.parse.urljoin(url, response.getheader("Location"))
+                sock.close()
+                sock = None
+                continue
+            if response.status != 200:
+                raise RevocationUnknown(f"HTTP {response.status}")
+            length = response.getheader("Content-Length")
+            if length and length.isdigit() and int(length) > limit:
+                raise RevocationUnknown(f"the answer is larger than {limit >> 10} KiB")
+            chunks, size = [], 0
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise RevocationUnknown("timed out")
+                sock.settimeout(left)
+                chunk = response.read1(65536)
+                if not chunk:
+                    return b"".join(chunks)
+                size += len(chunk)
+                if size > limit:
+                    raise RevocationUnknown(f"the answer is larger than {limit >> 10} KiB")
+                chunks.append(chunk)
+        raise RevocationUnknown("too many redirects")
+    except RevocationUnknown:
+        raise
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise RevocationUnknown(printable_text(f"{type(exc).__name__}: {exc}" if not isinstance(exc, TimeoutError)
+                                               else "timed out", 160)) from None
+    finally:
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.close()
+
+
+class RevocationCheck:
+    """Whether the CA withdrew a certificate: status(DER of the certificate, DER of its issuer) is {"status": "good" |
+    "revoked" | "unknown", "method": "ocsp" | "crl", "url", "reason" and "revoked_at" (revoked), "next_update", "why"
+    (unknown), "must_staple"}. Answers are kept per certificate (sha256) until the response's next update, at most
+    REVOCATION_MAX_AGE; an unknown status for REVOCATION_UNKNOWN_SECONDS (a dead responder is not asked at every connection);
+    a CRL is kept by URL until its next update. DIRECTORY holds the working files (the proxy's own, never the agent's).
+    FETCH(url, body=, content_type=, limit=, allow_private=, deadline=) is revocation_fetch (tests give another); LOG(record)
+    gets one record per fetch."""
+
+    def __init__(self, directory, fetch=None, log=None, context=None, clock=time.time):
+        self.directory, self.fetch, self.log, self.context, self.clock = Path(directory), fetch, log, context, clock
+        self.lock, self.cache, self.crls, self.busy, self.known = threading.Lock(), {}, {}, {}, {}
+
+    def details(self, der):
+        """certificate_details of DER, kept (the least recently used go beyond REVOCATION_CERTIFICATES)."""
+        key = hashlib.sha256(der).hexdigest()
+        with self.lock:
+            found = self.known.pop(key, None)
+        if found is None:
+            found = certificate_details(der)
+        with self.lock:
+            self.known[key] = found
+            while len(self.known) > REVOCATION_CERTIFICATES:
+                self.known.pop(next(iter(self.known)))
+        return found
+
+    def status(self, der, issuer=None, private=False, tag=None):
+        """The status of the certificate DER, its ISSUER's certificate (DER; None: fetched from the certificate's CA Issuers
+        URL). PRIVATE: the server is on a private address, so the certificate's URLs may be too. TAG: fields added to each
+        record of a fetch (the host, the connection)."""
+        key = hashlib.sha256(der).hexdigest()
+        with self.lock:
+            hit = self.cache.get(key)
+            if hit is not None and hit[0] > self.clock():
+                self.cache[key] = self.cache.pop(key)
+                return {**hit[1], "cached": True}
+            gate = self.busy.setdefault(key, threading.Lock())
+        try:
+            with gate:
+                with self.lock:
+                    hit = self.cache.get(key)
+                if hit is not None and hit[0] > self.clock():
+                    return {**hit[1], "cached": True}
+                result = self.asked(der, issuer, private, tag or {})
+                result["must_staple"] = self.details(der)["must_staple"]
+                now = self.clock()
+                until = now + (REVOCATION_UNKNOWN_SECONDS if result["status"] == "unknown" else REVOCATION_MAX_AGE)
+                if result["status"] != "unknown" and result.get("_until"):
+                    until = min(until, result["_until"])
+                result.pop("_until", None)
+                with self.lock:
+                    self.cache[key] = (until, result)
+                    while len(self.cache) > REVOCATION_CERTIFICATES:
+                        self.cache.pop(next(iter(self.cache)))
+                return result
+        finally:
+            with self.lock:
+                if self.busy.get(key) is gate:
+                    del self.busy[key]
+
+    def asked(self, der, issuer, private, tag):
+        """The answer of the CA for the certificate DER (not kept): OCSP first, then the CRL."""
+        import ssl
+        details = self.details(der)
+        deadline = time.monotonic() + REVOCATION_SECONDS
+        notes = []
+        if not details["ocsp"] and not details["crl"]:
+            return {"status": "unknown", "why": "no OCSP responder or CRL distribution point in the certificate"}
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.directory) as work:
+            work = Path(work)
+            if issuer is None:
+                issuer = self.issuer_of(details, private, deadline, tag, notes)
+            if issuer is None:
+                return {"status": "unknown", "why": "; ".join(notes) or "the issuer's certificate is not known"}
+            (work / "leaf.pem").write_text(ssl.DER_cert_to_PEM_cert(der))
+            (work / "issuer.pem").write_text(ssl.DER_cert_to_PEM_cert(issuer))
+            for method, urls in (("ocsp", details["ocsp"]), ("crl", details["crl"])):
+                for url in urls[:REVOCATION_URLS]:
+                    try:
+                        result = (self.ocsp if method == "ocsp" else self.crl)(url, work, private, deadline, tag)
+                    except RevocationUnknown as exc:
+                        notes.append(f"{method.upper()} {printable_text(url, 100)}: {exc}")
+                        continue
+                    if result["status"] != "unknown":
+                        return {"method": method, "url": url, **result}
+                    notes.append(f"{method.upper()} {printable_text(url, 100)}: {result['why']}")
+        return {"status": "unknown", "why": "; ".join(notes)[:600] or "nobody answered"}
+
+    def fetched(self, kind, url, tag, started, size=None, error=None):
+        """One record of a fetch in the connection log."""
+        if self.log:
+            self.log({"event": "revocation-fetch", "method": kind, "url": url, "status": "ok" if error is None else "failed",
+                      "ms": int((time.monotonic() - started) * 1000), **({"bytes": size} if size is not None else {}),
+                      **({"error": error} if error else {}), **tag})
+
+    def get(self, kind, url, tag, private, deadline, **options):
+        """The bytes of URL, logged (fetch is this check's or revocation_fetch)."""
+        started = time.monotonic()
+        try:
+            data = (self.fetch or revocation_fetch)(url, allow_private=private, deadline=min(
+                deadline, time.monotonic() + REVOCATION_FETCH_SECONDS), context=self.context, **options)
+        except RevocationUnknown as exc:
+            self.fetched(kind, url, tag, started, error=str(exc))
+            raise
+        self.fetched(kind, url, tag, started, size=len(data))
+        return data
+
+    def openssl(self, args, work, data=None):
+        """(exit code, output) of `openssl ARGS` in the directory WORK."""
+        try:
+            result = subprocess.run(["openssl", *args], cwd=work, input=data, capture_output=True, timeout=30,
+                                    env={"PATH": "/usr/bin:/bin"})
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RevocationUnknown(f"openssl: {exc}") from None
+        return result.returncode, (result.stdout + result.stderr).decode("utf-8", "replace")
+
+    def issuer_of(self, details, private, deadline, tag, notes):
+        """The DER of the issuer's certificate from the certificate's CA Issuers URL (DER or PEM), or None."""
+        import ssl
+        for url in details["issuers"][:REVOCATION_URLS]:
+            try:
+                data = self.get("issuer", url, tag, private, deadline, limit=REVOCATION_OCSP_LIMIT)
+            except RevocationUnknown as exc:
+                notes.append(f"CA Issuers {printable_text(url, 100)}: {exc}")
+                continue
+            if data.startswith(b"-----BEGIN"):
+                with contextlib.suppress(ValueError):
+                    return ssl.PEM_cert_to_DER_cert(data.decode("ascii", "replace"))
+            elif data[:1] == b"\x30":
+                return data
+        return None
+
+    @staticmethod
+    def seconds(text):
+        """The time of an openssl date ("Dec 12 16:49:33 2026 GMT") as seconds, or None."""
+        import ssl
+        try:
+            return ssl.cert_time_to_seconds(text.strip())
+        except (ValueError, OverflowError):
+            return None
+
+    @staticmethod
+    def iso(seconds):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds)) if seconds is not None else None
+
+    def ocsp(self, url, work, private, deadline, tag):
+        """The OCSP answer of the responder at URL for work/leaf.pem (issuer: work/issuer.pem): the request is made by
+        openssl, the response fetched and verified by it against the issuer alone (the responder's own certificate must
+        be the issuer's or one it signed). A response that cannot be verified is unknown, never good."""
+        code, text = self.openssl(["ocsp", "-issuer", "issuer.pem", "-cert", "leaf.pem", "-no_nonce", "-reqout", "req.der"],
+                                  work)
+        if code or not (work / "req.der").is_file():
+            raise RevocationUnknown("the OCSP request could not be made")
+        data = self.get("ocsp", url, tag, private, deadline, body=(work / "req.der").read_bytes(),
+                        content_type="application/ocsp-request", limit=REVOCATION_OCSP_LIMIT)
+        (work / "resp.der").write_bytes(data)
+        code, text = self.openssl(["ocsp", "-respin", "resp.der", "-issuer", "issuer.pem", "-cert", "leaf.pem", "-CAfile",
+                                   "issuer.pem", "-partial_chain"], work)
+        if "Response verify OK" not in text:
+            reason = next((line.strip() for line in text.splitlines() if "rror" in line or "ailure" in line), "")
+            return {"status": "unknown", "why": "the OCSP response is not verifiable" + (f" ({printable_text(reason, 120)})"
+                                                                                       if reason else "")}
+        found = OCSP_STATUS.search(text)
+        if not found or found[1] == "unknown":
+            return {"status": "unknown", "why": "the responder does not know the certificate"}
+
+        def field(name):
+            seen = re.search(rf"^\s*{name}: (.+?)\s*$", text, re.M)
+            return seen[1] if seen else None
+        later, at = self.seconds(field("Next Update") or ""), self.seconds(field("Revocation Time") or "")
+        result = {"status": found[1], "next_update": self.iso(later), "_until": later}
+        if found[1] == "revoked":
+            result.update({"reason": field("Reason") or "unspecified", "revoked_at": self.iso(at)})
+        return result
+
+    def crl(self, url, work, private, deadline, tag):
+        """The CRL of URL for work/leaf.pem: fetched (kept by URL until its next update), then `openssl verify -crl_check`
+        against the issuer alone - the CRL's signature, its issuer and the certificate's serial in it."""
+        now = self.clock()
+        with self.lock:
+            kept = self.crls.get(url)
+        if kept is None or kept[0] <= now:
+            data = self.get("crl", url, tag, private, deadline, limit=REVOCATION_CRL_LIMIT)
+            form = "DER" if data[:1] == b"\x30" else "PEM"
+            (work / "crl.in").write_bytes(data)
+            code, text = self.openssl(["crl", "-inform", form, "-in", "crl.in", "-noout", "-nextupdate"], work)
+            later = self.seconds(text.partition("nextUpdate=")[2]) if code == 0 else None
+            if code or later is None:
+                return {"status": "unknown", "why": "the answer is no CRL (or has no next update)"}
+            if later <= now:
+                return {"status": "unknown", "why": f"the CRL is out of date (its next update was {self.iso(later)})"}
+            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            kept = (min(later, now + REVOCATION_MAX_AGE), self.directory / f"crl-{hashlib.sha256(url.encode()).hexdigest()[:24]}.pem",
+                    later)
+            code, text = self.openssl(["crl", "-inform", form, "-in", "crl.in", "-outform", "PEM", "-out", str(kept[1])], work)
+            if code:
+                return {"status": "unknown", "why": "the answer is no CRL"}
+            with self.lock:
+                self.crls[url] = kept
+                while len(self.crls) > REVOCATION_CRLS:
+                    old = self.crls.pop(next(iter(self.crls)))
+                    with contextlib.suppress(OSError):
+                        old[1].unlink()
+        code, text = self.openssl(["verify", "-crl_check", "-partial_chain", "-no_check_time", "-CAfile", "issuer.pem",
+                                   "-CRLfile", str(kept[1]), "leaf.pem"], work)
+        later = {"next_update": self.iso(kept[2]), "_until": kept[2]}
+        if code == 0:
+            return {"status": "good", **later}
+        if "error 23 " in text:
+            return {"status": "revoked", **later, **self.crl_entry(kept[1], work)}
+        found = re.search(r"error \d+ at \d+ depth lookup: (.+)", text)
+        return {"status": "unknown", "why": f"the CRL cannot be used ({printable_text(found[1] if found else text.strip(), 120)})"}
+
+    def crl_entry(self, path, work):
+        """{"reason", "revoked_at"} of the certificate work/leaf.pem in the CRL at PATH (what openssl prints of its entry)."""
+        code, text = self.openssl(["x509", "-in", "leaf.pem", "-noout", "-serial"], work)
+        serial = text.partition("serial=")[2].strip()
+        code, listing = self.openssl(["crl", "-in", str(path), "-noout", "-text"], work)
+        try:
+            wanted = int(serial, 16)
+        except ValueError:
+            return {"reason": "unspecified", "revoked_at": None}
+        for block in listing.split("Serial Number: ")[1:]:
+            head, _, rest = block.partition("\n")
+            try:
+                if int(head.strip(), 16) != wanted:
+                    continue
+            except ValueError:
+                continue
+            entry = rest.split("Serial Number: ")[0].split("Signature Algorithm:")[0]
+            date = re.search(r"Revocation Date: (.+)", entry)
+            reason = re.search(r"CRL Reason Code: *\n\s*(.+)", entry)
+            words = reason[1].strip().split() if reason else []
+            return {"reason": (words[0].lower() + "".join(word.capitalize() for word in words[1:])) if words else "unspecified",
+                    "revoked_at": self.iso(self.seconds(date[1])) if date else None}
+        return {"reason": "unspecified", "revoked_at": None}
+
+
+UPSTREAM_CA_LIMIT = 256 << 10   # bytes of a CA file --upstream-ca reads
+UPSTREAM_CA_ITEMS = 64          # hosts given a CA (or passed unopened) during one run, each
+CA_CERTIFICATE = LazyRegex(r"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]{1,16384}?-----END CERTIFICATE-----")
+
+
+def tls_host(value, what="--no-inspect"):
+    """VALUE as the host of --no-inspect and --upstream-ca: a host name or *.DOMAIN, lower case (an address too); ValueError
+    says what it takes."""
+    text = str(value or "").strip().lower().rstrip(".")
+    name = text[2:] if text.startswith("*.") else text
+    try:
+        decide_host(name)
+    except ValueError:
+        raise ValueError(f"{what} expects a host name or *.DOMAIN: {printable_text(value, 80)}") from None
+    return text
+
+
+def upstream_ca_item(value):
+    """(HOST, FILE) of the --upstream-ca VALUE "HOST=FILE": HOST a name or *.DOMAIN (lower case), FILE the CA's path (the
+    file is read by read_upstream_ca). ValueError says what it takes."""
+    host, equals, path = str(value or "").partition("=")
+    if not equals or not path.strip():
+        raise ValueError(f"--upstream-ca takes HOST=FILE (HOST a name or *.DOMAIN, FILE a PEM file of the CA that signed "
+                         f"its certificate), not {printable_text(value, 80)}")
+    return tls_host(host, "--upstream-ca"), path.strip()
+
+
+def read_upstream_ca(path):
+    """The CA certificates of the PEM file PATH (yours, on this host), as one PEM text: only the certificates are kept of the
+    file (a key in it is never read on), checked as OpenSSL loads them. ValueError says why it is none."""
+    import ssl
+    target = Path(os.path.expanduser(str(path)))
+    try:
+        if not target.is_file():
+            raise ValueError(f"--upstream-ca: {printable_text(path, 200)} is not a file")
+        if target.stat().st_size > UPSTREAM_CA_LIMIT:
+            raise ValueError(f"--upstream-ca: {printable_text(path, 200)} is larger than {UPSTREAM_CA_LIMIT >> 10} KiB")
+        text = target.read_text(encoding="ascii", errors="replace")
+    except OSError as exc:
+        raise ValueError(f"--upstream-ca: {printable_text(path, 200)} cannot be read ({exc.strerror or exc})") from None
+    found = CA_CERTIFICATE.findall(text)
+    if not found or len(found) > 32:
+        raise ValueError(f"--upstream-ca: {printable_text(path, 200)} holds no CA certificate in PEM form (1 to 32 "
+                         "-----BEGIN CERTIFICATE----- blocks)")
+    pem = "\n".join(block.strip() for block in found) + "\n"
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=pem)
+    except ssl.SSLError as exc:
+        raise ValueError(f"--upstream-ca: {printable_text(path, 200)} is no certificate OpenSSL reads ({exc})") from None
+    return pem
 
 
 HOST_NAME = LazyRegex(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*"
@@ -9358,6 +9974,23 @@ def record_text(text, anchored=None):
     return redact_text(text, anchored) if ACTIVITY_REDACTION["on"] else text
 
 
+def record_values(text, values):
+    """TEXT of a record with VALUES (the run's secret values and canary tokens, every form) as [redacted] with the setting
+    on; off (the default) as it is: nothing is masked in a record, by value or by pattern (the user, 2026-12-12). A
+    question, a safeguard warning, a notification and what the agent is told mask by value on their own."""
+    if ACTIVITY_REDACTION["on"]:
+        for value in values:
+            text = text.replace(value, "[redacted]")
+    return text
+
+
+def record_values_always(text, values):
+    """TEXT with VALUES as [redacted] whatever the setting says (what a question shows)."""
+    for value in values:
+        text = text.replace(value, "[redacted]")
+    return text
+
+
 def record_headers(headers):
     """[[name, value]] of HEADERS as a record keeps them: redact_headers with the setting on; off, as they are."""
     if ACTIVITY_REDACTION["on"]:
@@ -10200,6 +10833,8 @@ def change_reasons(entry, target=None):
         top = field.split(".")[0]
         if entry.get("spend_include_usage") and top in ("stream_options", "usage"):
             return "budget"
+        if entry.get("llm_translate") and target is not None:
+            return "translation"  # (the body of another API: Chat Completions in place of Messages or Responses)
         if entry.get("llm_loop") and top in ("tool_choice", "tools", "messages"):
             return "loop guard"
         return "llm server" if target is not None else "proxy"
@@ -11561,6 +12196,7 @@ class LlmTurns:
 
     def __init__(self):
         self.lock, self.turns, self.cut, self.notes = threading.Lock(), {}, {}, {}
+        self.memory = LlmXlateMemory()  # the conversations of the Responses translation (previous_response_id)
 
     @staticmethod
     def keys(document, api):
@@ -12157,6 +12793,1370 @@ class LlmUsageAnswer:
         return data
 
 
+# --- API translation: Claude Code and Codex on a server that has Chat Completions only ----------------------------------
+#
+# Claude Code speaks the Anthropic Messages API and Codex the OpenAI Responses API; many servers (Mistral, a plain
+# OpenAI-compatible gateway, a vLLM without /v1/messages ...) have neither, only POST /v1/chat/completions. For such a
+# server the relay translates, both ways, so that every agent works with every --llm server: the agent's request
+# (after the loop guard and the parameters changed it as they do for the agent's own API) becomes a Chat Completions
+# request at the server's /v1/chat/completions, and the server's answer - streamed or not, or an error - becomes the
+# agent's API's own: Messages events (message_start, content_block_start/delta/stop, message_delta, message_stop, ping)
+# or Responses events (response.created, response.output_item.added/done, response.output_text.delta,
+# response.function_call_arguments.delta, response.completed). The proxy entry's "translate" ({"messages": bool,
+# "responses": bool}) says for which API a start translates (llm.translation: the server has the native one, or the
+# user chose --translate always/never); "lacks" ({model: [features]}) what the server's listing says a model cannot
+# do, "reasons" the models that reason. What the server cannot do is said in the agent's own error shape
+# (LlmXlateRefused), never dropped silently: an image for a model that reads none, a document, a server's own tool
+# (web search) the model was told it has. What is left out on purpose (an earlier turn's thinking blocks, cache
+# controls, metadata, the tools of a type a Chat Completions server has no counterpart for) is in the record
+# (entry["llm_translate"]) and in the traffic log.
+LLM_XLATE_POLICIES = ("auto", "always", "never")
+LLM_XLATE_ERROR_TYPES = {400: "invalid_request_error", 401: "authentication_error", 402: "billing_error",
+                         403: "permission_error", 404: "not_found_error", 408: "timeout_error",
+                         413: "request_too_large", 422: "invalid_request_error", 429: "rate_limit_error",
+                         529: "overloaded_error"}
+LLM_XLATE_FINISH = {"stop": "end_turn", "length": "max_tokens", "tool_calls": "tool_use", "function_call": "tool_use",
+                    "content_filter": "refusal", "eos": "end_turn", "end_turn": "end_turn"}
+LLM_XLATE_CONTEXT = LazyRegex(r"context[ _]length|context window|maximum context|too many tokens|"
+                              r"exceeds? the (?:model'?s )?(?:max(?:imum)? )?(?:context|token)|prompt is too long|"
+                              r"input is too long|reduce the length", re.I)
+LLM_XLATE_COUNTS = LazyRegex(r"(\d[\d,]{2,})\D{1,40}?(\d[\d,]{2,})")
+LLM_XLATE_LIMIT = 16 << 20       # a line or document longer than this passes untranslated (no answer is)
+LLM_XLATE_IDS = 4096             # tool calls of one answer followed at most
+LLM_XLATE_MEMORY = 32            # conversations the Responses translation keeps for previous_response_id
+LLM_XLATE_MEMORY_BYTES = 256 << 20   # ... and at most this many bytes of them (the oldest go first; one larger is not kept)
+LLM_XLATE_TOTAL = 256 << 20      # bytes of one answer's stream the relay translates: a server that never ends is a failure
+LLM_XLATE_EFFORT = ((2048, "low"), (8192, "medium"))   # a thinking budget up to it: that effort (else "high")
+LLM_XLATE_CUSTOM = "input"       # the one string parameter a Codex freeform (custom) tool becomes a function with
+
+
+class LlmXlateRefused(Exception):
+    """A request the relay cannot make a Chat Completions request of: the feature (images, documents, a server tool)
+    the model server has nothing for. The text is what the agent reads."""
+
+    def __init__(self, feature, text):
+        super().__init__(text)
+        self.feature, self.text = feature, text
+
+
+def llm_translation(entry, api):
+    """Whether requests of API ("messages" or "responses") to the --llm endpoint ENTRY are translated to Chat
+    Completions: the start's choice (llm.translation) in proxy.json's "translate"."""
+    translate = entry.get("translate") if isinstance(entry, dict) else None
+    return isinstance(translate, dict) and translate.get(api) is True and api in ("messages", "responses")
+
+
+def llm_xlate_path(path):
+    """PATH (a request target) of the agent's API as the server's Chat Completions path: ".../messages" and
+    ".../responses" become ".../chat/completions", the query (Claude Code's ?beta=true) dropped; None for any other
+    path (count_tokens ...)."""
+    stripped = (path or "").partition("?")[0].rstrip("/")
+    for tail in ("/messages", "/responses"):
+        if stripped.endswith(tail):
+            return stripped[:-len(tail)] + "/chat/completions"
+    return None
+
+
+def llm_xlate_head(head, path):
+    """HEAD (a request's head, ending in a blank line) with the target of its request line replaced by PATH."""
+    first, _, rest = head.partition(b"\r\n")
+    parts = first.split(b" ")
+    if len(parts) != 3:
+        return head
+    parts[1] = path.encode("latin-1", "replace")
+    return b" ".join(parts) + b"\r\n" + rest
+
+
+def llm_xlate_credentials(head):
+    """HEAD (a request head) as a Chat Completions server reads it: the Anthropic headers (anthropic-version,
+    anthropic-beta ...) gone, and a key in x-api-key (a Claude Code with ANTHROPIC_API_KEY) a Bearer token."""
+    lines, key, bearer = head[:-4].split(b"\r\n"), None, False
+    kept = [lines[0]]
+    for line in lines[1:]:
+        name, _, value = line.partition(b":")
+        name = name.strip().lower()
+        if name.startswith(b"anthropic-"):
+            continue
+        if name == b"x-api-key":
+            key = value.strip()
+            continue
+        bearer = bearer or name == b"authorization"
+        kept.append(line)
+    if key and not bearer:
+        kept.append(b"Authorization: Bearer " + key)
+    return b"\r\n".join(kept) + b"\r\n\r\n"
+
+
+def llm_xlate_reply(status, body, headers=(), content_type="application/json"):
+    """The HTTP answer the relay gives in the server's place (a request it could not translate, a token count, an
+    error in the agent's own shape): STATUS, BODY (bytes), HEADERS ([(name, value)]) beside the type and length."""
+    import http.client
+    reason = http.client.responses.get(status, "Error" if status >= 400 else "OK")
+    extra = b"".join(f"{name}: {value}\r\n".encode("latin-1", "replace") for name, value in headers
+                     if "\r" not in f"{name}{value}" and "\n" not in f"{name}{value}")
+    return (f"HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\n".encode("latin-1", "replace") + extra +
+            b"Content-Length: %d\r\n\r\n" % len(body) + body)
+
+
+def llm_xlate_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def llm_xlate_list(value):
+    """VALUE as a list (a server's field that should be one: tool_calls) - anything else is none."""
+    return value if isinstance(value, list) else []
+
+
+def llm_xlate_text(value, joiner="\n"):
+    """The text of a content VALUE (a string, or blocks/parts with a "text"): its text pieces joined."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return joiner.join(part if isinstance(part, str) else part["text"] for part in value
+                           if isinstance(part, str) or (isinstance(part, dict) and isinstance(part.get("text"), str)))
+    return ""
+
+
+def llm_xlate_count(document):
+    """An estimate of the tokens of a request DOCUMENT (the text it holds: about 3.5 characters a token): what the
+    Messages API's count_tokens answers, and the input of an answer whose server reported none."""
+    try:
+        size = len(json.dumps(document, ensure_ascii=False, default=str)) if document else 0
+    except (TypeError, ValueError, RecursionError):
+        size = 0
+    return int(size / 3.5) + 1 if size else 0
+
+
+class LlmXlateMemory:
+    """The conversations of the Responses translation, by response id: a request that names a previous_response_id
+    (a client that sends the new items only) gets that conversation's messages in front of its own. The last
+    LLM_XLATE_MEMORY are kept, in memory; an id it does not know is an error the client reads (HTTP 404)."""
+
+    def __init__(self):
+        self.items, self.lock, self.size = collections.OrderedDict(), threading.Lock(), 0
+
+    def get(self, ident):
+        with self.lock:
+            found = self.items.get(ident)
+        return json.loads(found) if found is not None else None
+
+    def put(self, ident, messages):
+        """Keep MESSAGES (as JSON text: a third of the memory of the objects) under IDENT; the oldest go beyond
+        LLM_XLATE_MEMORY conversations or LLM_XLATE_MEMORY_BYTES, and one larger than that alone is not kept (the client is
+        told to send the whole conversation)."""
+        text = json.dumps(messages, ensure_ascii=False, separators=(",", ":"))
+        with self.lock:
+            self.size -= len(self.items.pop(ident, ""))
+            if len(text) > LLM_XLATE_MEMORY_BYTES:
+                return
+            self.items[ident] = text
+            self.size += len(text)
+            while len(self.items) > LLM_XLATE_MEMORY or self.size > LLM_XLATE_MEMORY_BYTES:
+                self.size -= len(self.items.popitem(last=False)[1])
+
+
+class LlmXlate:
+    """The request side of the translation: static helpers of llm_xlate_request."""
+
+    @staticmethod
+    def sampling(document, chat, entry):
+        """The agent's sampling fields (temperature, top_p, top_k ..., max tokens) in CHAT, those the server's kind
+        takes on Chat Completions (entry "sent"); llama.cpp's own ones, which a foreign API carries in "extra_params",
+        are top-level fields again."""
+        allowed = set((entry.get("sent") or {}).get("chat") or ("temperature", "top_p", "max_tokens", "seed",
+                                                                 "presence_penalty", "frequency_penalty"))
+        for key in ("temperature", "top_p", "top_k", "seed", "presence_penalty", "frequency_penalty"):
+            value = document.get(key)
+            if key in allowed and isinstance(value, (int, float)) and not isinstance(value, bool):
+                chat[key] = value
+        nested = document.get("extra_params")
+        for key, value in (nested.items() if isinstance(nested, dict) else ()):
+            if key in allowed and key not in chat:
+                chat[key] = value
+        limit = document.get("max_tokens", document.get("max_output_tokens"))
+        if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0:
+            field = "max_completion_tokens" if entry.get("host") == "api.openai.com" else "max_tokens"
+            chat[field] = limit
+
+    @staticmethod
+    def reasoning(chat, entry, model, effort=None, budget=None):
+        """The agent's wish for thinking (Messages: thinking.budget_tokens; Responses: reasoning.effort) as the field
+        the server takes, for a model its listing says reasons; the wish ignored (False) for any other."""
+        if effort is None and isinstance(budget, int) and not isinstance(budget, bool) and budget > 0:
+            effort = next((word for limit, word in LLM_XLATE_EFFORT if budget <= limit), "high")
+        if effort not in ("minimal", "low", "medium", "high"):
+            return effort is None
+        if model not in (entry.get("reasons") or ()):
+            return False
+        if entry.get("provider") == "openrouter":
+            chat["reasoning"] = {"effort": effort}
+        else:
+            chat["reasoning_effort"] = effort
+        return True
+
+    @staticmethod
+    def stream(document, chat, entry):
+        """The stream flag, and the usage of a streamed answer asked for (stream_options.include_usage: the answer
+        says its tokens only then; OpenRouter says its cost with usage.include; Mistral's streams carry the usage
+        and its API refuses an option it does not know)."""
+        if document.get("stream") is True:
+            chat["stream"] = True
+            if entry.get("provider") != "mistral":
+                chat["stream_options"] = {"include_usage": True}
+        if entry.get("provider") == "openrouter":
+            chat["usage"] = {"include": True}
+
+    @staticmethod
+    def image(url, media_type=None, data=None):
+        """A chat image part: URL, or a data URL of the base64 DATA."""
+        if data is not None:
+            url = f"data:{media_type or 'image/png'};base64,{data}"
+        return {"type": "image_url", "image_url": {"url": url}}
+
+    @staticmethod
+    def user_content(parts):
+        """A chat user message's content: one string when it is all text, else the parts."""
+        if all(part["type"] == "text" for part in parts):
+            return "\n\n".join(part["text"] for part in parts)
+        return parts
+
+    @staticmethod
+    def model_lacks(entry, model, feature):
+        return feature in ((entry.get("lacks") or {}).get(model) or ())
+
+    @staticmethod
+    def schema(parameters):
+        """A tool's JSON schema as a chat function's parameters: an object schema even when the agent gave none."""
+        if not isinstance(parameters, dict) or not parameters:
+            return {"type": "object", "properties": {}}
+        return parameters
+
+    @staticmethod
+    def tool_choice(chat, choice, parallel=None):
+        if not chat.get("tools"):
+            return
+        if choice in ("auto", "none", "required"):
+            chat["tool_choice"] = choice
+        elif isinstance(choice, dict):
+            kind, name = choice.get("type"), choice.get("name") or (choice.get("function") or {}).get("name")
+            if kind == "any":
+                chat["tool_choice"] = "required"
+            elif kind == "none":
+                chat["tool_choice"] = "none"
+            elif kind == "auto":
+                chat["tool_choice"] = "auto"
+            elif isinstance(name, str) and name:
+                chat["tool_choice"] = {"type": "function", "function": {"name": name}}
+        if parallel is False:
+            chat["parallel_tool_calls"] = False
+
+    @classmethod
+    def messages(cls, document, entry, info):
+        """The Messages API request DOCUMENT as a Chat Completions request; INFO collects what was left out."""
+        model = document.get("model") if isinstance(document.get("model"), str) else ""
+        chat = {"model": model, "messages": []}
+        system = document.get("system")
+        text = llm_xlate_text(system, "\n\n") if system else ""
+        if text.strip():
+            chat["messages"].append({"role": "system", "content": text})
+        items = document.get("messages")
+        items = items if isinstance(items, list) else []
+        last_answer = max((i for i, m in enumerate(items) if isinstance(m, dict) and m.get("role") == "assistant"),
+                          default=-1)
+        sees = not cls.model_lacks(entry, model, "images")
+        mistral = entry.get("provider") == "mistral"
+        for number, message in enumerate(items):
+            if not isinstance(message, dict):
+                continue
+            role, content = message.get("role"), message.get("content")
+            blocks = [{"type": "text", "text": content}] if isinstance(content, str) else \
+                [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+            fresh = number > last_answer  # the turn the agent is in: an image it cannot be read is an error there
+            if role == "assistant":
+                texts, calls = [], []
+                for block in blocks:
+                    kind = block.get("type")
+                    if kind == "text":
+                        if block.get("text"):
+                            texts.append(block["text"])
+                    elif kind == "tool_use":
+                        calls.append({"id": str(block.get("id") or ""), "type": "function", "function": {
+                            "name": str(block.get("name") or ""),
+                            "arguments": llm_xlate_json(block.get("input") if isinstance(block.get("input"), dict)
+                                                        else {})}})
+                    elif kind in ("thinking", "redacted_thinking"):
+                        info["thinking_dropped"] = info.get("thinking_dropped", 0) + 1
+                    else:
+                        raise LlmXlateRefused(str(kind), f"sandbox-ai: an earlier answer holds a {kind} block, which "
+                                              "a Chat Completions server has no place for")
+                entry_message = {"role": "assistant", "content": "\n".join(texts)}
+                if calls:
+                    entry_message["tool_calls"] = calls
+                if entry_message["content"] or calls:
+                    chat["messages"].append(entry_message)
+                continue
+            parts, tools, seen = [], [], []
+            for block in blocks:
+                kind = block.get("type")
+                if kind == "text":
+                    if block.get("text"):
+                        parts.append({"type": "text", "text": block["text"]})
+                elif kind == "image":
+                    image = cls.message_image(block, sees, fresh, model, info)
+                    if image is not None:
+                        parts.append(image)
+                    else:
+                        parts.append({"type": "text", "text": "[an image was here: this model does not read images]"})
+                elif kind == "tool_result":
+                    pieces, here = [], []
+                    inner = block.get("content")
+                    for part in [{"type": "text", "text": inner}] if isinstance(inner, str) else \
+                            [p for p in inner if isinstance(p, dict)] if isinstance(inner, list) else []:
+                        if part.get("type") == "text" and isinstance(part.get("text"), str):
+                            pieces.append(part["text"])
+                        elif part.get("type") == "image":
+                            image = cls.message_image(part, sees, fresh, model, info)
+                            if image is not None:
+                                here.append(image)
+                            else:
+                                pieces.append("[an image was here: this model does not read images]")
+                        else:
+                            info.setdefault("blocks_left_out", []).append(str(part.get("type")))
+                    tools.append({"role": "tool", "tool_call_id": str(block.get("tool_use_id") or ""),
+                                  "content": "\n".join(pieces)})
+                    seen += here
+                elif kind == "document":
+                    source = block.get("source") if isinstance(block.get("source"), dict) else {}
+                    if source.get("type") == "text" and isinstance(source.get("data"), str):
+                        parts.append({"type": "text", "text": source["data"]})
+                    else:
+                        raise LlmXlateRefused("documents", "sandbox-ai: the request holds a document (a PDF or a "
+                                              "file block), which a Chat Completions server does not read; "
+                                              "send its text instead")
+                else:
+                    raise LlmXlateRefused(str(kind), f"sandbox-ai: the request holds a {kind} block, which a Chat "
+                                          "Completions server has no place for")
+            chat["messages"].extend(tools)
+            if seen:
+                chat["messages"].append({"role": "user", "content": [
+                    {"type": "text", "text": "Images from the tool results above:"}, *seen]})
+            if parts:
+                if mistral and tools and all(part["type"] == "text" for part in parts):
+                    # (Mistral takes no user message right after a tool message: the text goes into the result)
+                    tools[-1]["content"] = (tools[-1]["content"] + "\n\n" if tools[-1]["content"] else "") + \
+                        "\n\n".join(part["text"] for part in parts)
+                else:
+                    chat["messages"].append({"role": "user", "content": cls.user_content(parts)})
+        merged = []
+        for message in chat["messages"]:
+            if merged and message["role"] == "user" == merged[-1]["role"] and isinstance(message["content"], str) \
+                    and isinstance(merged[-1]["content"], str):
+                merged[-1]["content"] += "\n\n" + message["content"]  # (an earlier answer of only thinking was left out)
+            else:
+                merged.append(message)
+        chat["messages"] = merged
+        tools = []
+        for tool in document.get("tools") if isinstance(document.get("tools"), list) else []:
+            if not isinstance(tool, dict):
+                continue
+            if tool.get("type") not in (None, "custom") or not isinstance(tool.get("name"), str):
+                info.setdefault("left_out", []).append(str(tool.get("name") or tool.get("type")))
+                if isinstance(document.get("tool_choice"), dict) and document["tool_choice"].get("name") == tool.get("name"):
+                    raise LlmXlateRefused("server tools", f"sandbox-ai: the request forces the tool "
+                                          f"{tool.get('name')} ({tool.get('type')}), which only Anthropic's own API "
+                                          "runs; a Chat Completions server has no such tool")
+                continue
+            function = {"name": tool["name"], "parameters": cls.schema(tool.get("input_schema"))}
+            if isinstance(tool.get("description"), str) and tool["description"]:
+                function["description"] = tool["description"]
+            tools.append({"type": "function", "function": function})
+        if tools:
+            chat["tools"] = tools
+            choice = document.get("tool_choice")
+            cls.tool_choice(chat, choice, False if isinstance(choice, dict) and choice.get("disable_parallel_tool_use")
+                            else None)
+        cls.sampling(document, chat, entry)
+        stops = document.get("stop_sequences")
+        if isinstance(stops, list) and stops:
+            chat["stop"] = [stop for stop in stops if isinstance(stop, str)]
+        thinking = document.get("thinking")
+        if isinstance(thinking, dict) and thinking.get("type") in ("enabled", "adaptive") and \
+                not cls.reasoning(chat, entry, model, budget=thinking.get("budget_tokens") or 1 << 30):
+            info.setdefault("ignored", []).append("thinking")
+        form = (document.get("output_config") or {}).get("format") if isinstance(document.get("output_config"), dict) \
+            else None
+        if isinstance(form, dict) and form.get("type") == "json_schema" and isinstance(form.get("schema"), dict):
+            chat["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "answer", "schema": form["schema"], "strict": True}}
+        cls.stream(document, chat, entry)
+        for key in ("metadata", "service_tier", "context_management", "mcp_servers", "container"):
+            if key in document:
+                info.setdefault("ignored", []).append(key)
+        return chat
+
+    @staticmethod
+    def message_image(block, sees, fresh, model, info):
+        """The chat image part of a Messages image BLOCK, or None for a model that reads none (an error when the image
+        is in the turn the agent is in: the agent hears of it at once; an earlier turn's image is a note in text)."""
+        source = block.get("source") if isinstance(block.get("source"), dict) else {}
+        if not sees:
+            if fresh:
+                raise LlmXlateRefused("images", f"sandbox-ai: the model {model or 'of this server'} does not read "
+                                      "images (the server's listing says so); the request holds one")
+            info["images_dropped"] = info.get("images_dropped", 0) + 1
+            return None
+        if source.get("type") == "base64" and isinstance(source.get("data"), str):
+            return LlmXlate.image(None, source.get("media_type"), source["data"])
+        if source.get("type") == "url" and isinstance(source.get("url"), str):
+            return LlmXlate.image(source["url"])
+        raise LlmXlateRefused("images", "sandbox-ai: the request holds an image this relay cannot pass on")
+
+    @classmethod
+    def responses(cls, document, entry, info, memory=None):
+        """The Responses API request DOCUMENT as a Chat Completions request; the names of its freeform tools are
+        INFO["custom"]."""
+        model = document.get("model") if isinstance(document.get("model"), str) else ""
+        chat = {"model": model, "messages": []}
+        before = document.get("previous_response_id")
+        if isinstance(before, str) and before:
+            kept = memory.get(before) if memory is not None else None
+            if kept is None:
+                raise LlmXlateRefused("previous_response_id", f"sandbox-ai: the response {before} is not known to "
+                                      "this relay (it keeps the last conversations of this run only): send the "
+                                      "whole conversation as input")
+            chat["messages"] = kept
+        instructions = document.get("instructions")
+        if isinstance(instructions, str) and instructions.strip():
+            first = chat["messages"][0] if chat["messages"] else None
+            if isinstance(first, dict) and first.get("role") == "system":
+                first["content"] = instructions  # (the conversation kept holds its system prompt already)
+            else:
+                chat["messages"].insert(0, {"role": "system", "content": instructions})
+        items = document.get("input")
+        items = [{"type": "message", "role": "user", "content": items}] if isinstance(items, str) else \
+            items if isinstance(items, list) else []
+        sees = not cls.model_lacks(entry, model, "images")
+        custom = {t["name"] for t in document.get("tools") or [] if isinstance(t, dict) and t.get("type") == "custom"
+                  and isinstance(t.get("name"), str)}
+        info["custom"] = sorted(custom)
+        mistral = entry.get("provider") == "mistral"
+        last = max((i for i, m in enumerate(items) if isinstance(m, dict) and (m.get("role") == "assistant" or str(
+            m.get("type")).endswith("_call"))), default=-1)
+
+        def assistant():
+            """The assistant message the next call or text joins: the last message when it is the model's."""
+            tail = chat["messages"][-1] if chat["messages"] else None
+            if tail is None or tail.get("role") != "assistant":
+                tail = {"role": "assistant", "content": ""}
+                chat["messages"].append(tail)
+            return tail
+
+        def parts_of(content, fresh):
+            pieces = []
+            for part in [{"type": "input_text", "text": content}] if isinstance(content, str) else \
+                    [p for p in content if isinstance(p, dict)] if isinstance(content, list) else []:
+                kind = part.get("type")
+                if kind in ("input_text", "output_text", "text") and isinstance(part.get("text"), str):
+                    if part["text"]:
+                        pieces.append({"type": "text", "text": part["text"]})
+                elif kind == "input_image" and isinstance(part.get("image_url"), (str, dict)):
+                    url = part["image_url"] if isinstance(part["image_url"], str) else part["image_url"].get("url")
+                    if not sees:
+                        if fresh:
+                            raise LlmXlateRefused("images", f"sandbox-ai: the model {model or 'of this server'} does "
+                                                  "not read images (the server's listing says so); the request "
+                                                  "holds one")
+                        info["images_dropped"] = info.get("images_dropped", 0) + 1
+                        pieces.append({"type": "text", "text": "[an image was here: this model does not read images]"})
+                    elif isinstance(url, str):
+                        pieces.append(cls.image(url))
+                elif kind == "refusal" and isinstance(part.get("refusal"), str):
+                    pieces.append({"type": "text", "text": part["refusal"]})
+                elif kind in ("input_file", "file"):
+                    raise LlmXlateRefused("documents", "sandbox-ai: the request holds a file, which a Chat "
+                                          "Completions server does not read; send its text instead")
+            return pieces
+
+        for number, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            kind = item.get("type") or ("message" if "role" in item else None)
+            fresh = number > last
+            if kind == "message":
+                role = item.get("role")
+                pieces = parts_of(item.get("content"), fresh)
+                if role == "assistant":
+                    if pieces:
+                        message = assistant()
+                        message["content"] = (message["content"] + "\n" if message["content"] else "") + \
+                            "\n".join(part["text"] for part in pieces if part["type"] == "text")
+                else:
+                    if pieces:
+                        chat["messages"].append({"role": "system" if role in ("developer", "system") else "user",
+                                                 "content": cls.user_content(pieces) if role == "user" else
+                                                 "\n\n".join(p["text"] for p in pieces if p["type"] == "text")})
+            elif kind in ("function_call", "custom_tool_call"):
+                arguments = item.get("arguments") if kind == "function_call" else \
+                    llm_xlate_json({LLM_XLATE_CUSTOM: item.get("input") if isinstance(item.get("input"), str) else ""})
+                message = assistant()
+                message.setdefault("tool_calls", []).append({
+                    "id": str(item.get("call_id") or item.get("id") or ""), "type": "function", "function": {
+                        "name": str(item.get("name") or ""), "arguments": arguments if isinstance(arguments, str)
+                        else llm_xlate_json(arguments or {})}})
+            elif kind in ("function_call_output", "custom_tool_call_output"):
+                output = item.get("output")
+                images = []
+                if isinstance(output, list):
+                    texts = []
+                    for part in output:
+                        if isinstance(part, dict) and part.get("type") == "input_image":
+                            images += parts_of([part], fresh)
+                        elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                            texts.append(part["text"])
+                    output = "\n".join(texts)
+                elif isinstance(output, dict):
+                    output = output.get("content") if isinstance(output.get("content"), str) else llm_xlate_json(output)
+                chat["messages"].append({"role": "tool", "tool_call_id": str(item.get("call_id") or ""),
+                                         "content": output if isinstance(output, str) else ""})
+                if images:
+                    chat["messages"].append({"role": "user", "content": [
+                        {"type": "text", "text": "Images from the tool results above:"}, *images]})
+            elif kind == "reasoning":
+                info["reasoning_dropped"] = info.get("reasoning_dropped", 0) + 1
+            else:
+                info.setdefault("items_left_out", []).append(str(kind))
+        if mistral:  # (no user message right after a tool message at Mistral: its text goes into the result)
+            merged = []
+            for message in chat["messages"]:
+                if merged and message.get("role") == "user" and merged[-1].get("role") == "tool" and \
+                        isinstance(message.get("content"), str):
+                    merged[-1]["content"] = (merged[-1]["content"] + "\n\n" if merged[-1]["content"] else "") + \
+                        message["content"]
+                else:
+                    merged.append(message)
+            chat["messages"] = merged
+        tools = []
+        for tool in document.get("tools") if isinstance(document.get("tools"), list) else []:
+            if not isinstance(tool, dict):
+                continue
+            kind, name = tool.get("type"), tool.get("name")
+            if kind == "function" and isinstance(name, str):
+                function = {"name": name, "parameters": cls.schema(tool.get("parameters"))}
+                if isinstance(tool.get("description"), str) and tool["description"]:
+                    function["description"] = tool["description"]
+                tools.append({"type": "function", "function": function})
+            elif kind == "custom" and isinstance(name, str):
+                text = tool.get("description") if isinstance(tool.get("description"), str) else ""
+                form = tool.get("format") if isinstance(tool.get("format"), dict) else {}
+                if isinstance(form.get("definition"), str) and form["definition"]:
+                    text += ("\n\n" if text else "") + f"The input follows this {form.get('syntax') or 'grammar'}:\n" + \
+                        form["definition"]
+                tools.append({"type": "function", "function": {
+                    "name": name, "description": text, "parameters": {
+                        "type": "object", "properties": {LLM_XLATE_CUSTOM: {
+                            "type": "string", "description": "The tool's whole input, as plain text."}},
+                        "required": [LLM_XLATE_CUSTOM]}}})
+            else:
+                info.setdefault("left_out", []).append(str(name or kind))
+        if tools:
+            chat["tools"] = tools
+            cls.tool_choice(chat, document.get("tool_choice"), document.get("parallel_tool_calls"))
+        cls.sampling(document, chat, entry)
+        reasoning = document.get("reasoning")
+        if isinstance(reasoning, dict) and reasoning.get("effort") and \
+                not cls.reasoning(chat, entry, model, effort=reasoning["effort"]):
+            info.setdefault("ignored", []).append("reasoning")
+        text = document.get("text")
+        form = text.get("format") if isinstance(text, dict) else None
+        if isinstance(form, dict) and form.get("type") == "json_schema" and isinstance(form.get("schema"), dict):
+            chat["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": form.get("name") or "answer", "schema": form["schema"], "strict": bool(form.get("strict"))}}
+        elif isinstance(form, dict) and form.get("type") == "json_object":
+            chat["response_format"] = {"type": "json_object"}
+        cls.stream(document, chat, entry)
+        return chat
+
+
+def llm_xlate_request(api, document, entry, memory=None):
+    """(CHAT, INFO) of the agent's request DOCUMENT of API ("messages" or "responses") to the --llm endpoint ENTRY:
+    the Chat Completions request that goes to the server and what was left out on purpose (INFO: "thinking_dropped",
+    "images_dropped", "left_out" (tools), "ignored" (fields), "items_left_out", "custom" (a Responses request's
+    freeform tools)). MEMORY (LlmXlateMemory): the conversations of previous_response_id. Raises LlmXlateRefused for
+    a request with something the server has no place for."""
+    info = {}
+    try:
+        if api == "messages":
+            chat = LlmXlate.messages(document, entry, info)
+        else:
+            chat = LlmXlate.responses(document, entry, info, memory)
+    except (TypeError, KeyError, AttributeError, IndexError, ValueError, RecursionError) as exc:
+        # (a field of a type the API does not have: the agent hears it as a 400 in its API's shape, and does not retry a
+        # dropped connection)
+        raise LlmXlateRefused("shape", f"sandbox-ai: the request is not in the shape of the {api} API "
+                              f"({type(exc).__name__}: {printable_text(str(exc), 120)}); the relay could not make a Chat "
+                              "Completions request of it") from None
+    renamed = llm_provider_fields(chat, entry, "chat")  # (a provider's own field names; Mistral's tool call ids)
+    if renamed:
+        info["renamed"] = renamed
+    return chat, info
+
+
+def llm_xlate_error(api, status, data):
+    """The body of an error answer of the model server (STATUS, DATA: its body) in the agent's API's own shape -
+    Messages {"type": "error", "error": {"type", "message"}}, Responses/OpenAI {"error": {"message", "type",
+    "param", "code"}} - as bytes. The server's words are kept; an overflow of the context window is said the way
+    each agent knows it ("prompt is too long: N tokens > M maximum", the code context_length_exceeded), so that it
+    compacts."""
+    try:
+        document = json.loads(data)
+    except (ValueError, RecursionError, TypeError):
+        document = None
+    error = document.get("error") if isinstance(document, dict) else None
+    if isinstance(error, str):
+        error = {"message": error}
+    if not isinstance(error, dict):
+        error = {"message": document.get("message") if isinstance(document, dict) and
+                 isinstance(document.get("message"), str) else
+                 document.get("detail") if isinstance(document, dict) and isinstance(document.get("detail"), str) else
+                 (data[:1000].decode("utf-8", "replace").strip() if isinstance(data, (bytes, bytearray)) else "")
+                 or f"the model server answered HTTP {status}"}
+    message = error.get("message") if isinstance(error.get("message"), str) else None
+    if not message:
+        message = llm_xlate_json(error)[:1000]
+    code = error.get("code") if isinstance(error.get("code"), str) else None
+    overflow = code == "context_length_exceeded" or bool(LLM_XLATE_CONTEXT.search(message))
+    kind = LLM_XLATE_ERROR_TYPES.get(status) or ("invalid_request_error" if 400 <= status < 500 else "api_error")
+    if api == "messages":
+        if overflow and "prompt is too long" not in message.lower():
+            counts = LLM_XLATE_COUNTS.search(message)
+            sizes = [int(n.replace(",", "")) for n in counts.groups()] if counts else []
+            message = (f"prompt is too long: {max(sizes)} tokens > {min(sizes)} maximum" if len(sizes) == 2 else
+                       "prompt is too long") + f" ({message})"
+            kind = "invalid_request_error"
+        return json.dumps({"type": "error", "error": {"type": kind, "message": message}},
+                          ensure_ascii=False).encode()
+    return json.dumps({"error": {"message": message, "type": error.get("type") if isinstance(error.get("type"), str)
+                                 else kind, "param": error.get("param"),
+                                 "code": "context_length_exceeded" if overflow else code}},
+                      ensure_ascii=False).encode()
+
+
+def llm_xlate_refusal(api, feature, text):
+    """The HTTP answer to a request the relay could not translate (LlmXlateRefused: FEATURE, TEXT): 400, in the
+    agent's API's error shape."""
+    if api == "messages":
+        body = {"type": "error", "error": {"type": "invalid_request_error", "message": text}}
+    else:
+        body = {"error": {"message": text, "type": "invalid_request_error", "param": None, "code": feature}}
+    return llm_xlate_reply(400, json.dumps(body, ensure_ascii=False).encode())
+
+
+def llm_xlate_count_tokens(document):
+    """The answer to the Messages API's count_tokens for the request DOCUMENT: {"input_tokens": N}, N an estimate
+    (llm_xlate_count) - a Chat Completions server counts nothing without answering."""
+    kept = {key: document[key] for key in ("system", "messages", "tools") if key in document} \
+        if isinstance(document, dict) else {}
+    return json.dumps({"input_tokens": llm_xlate_count(kept)}).encode()
+
+
+def llm_xlate_models(api, data):
+    """The model listing of a Chat Completions server (DATA, OpenAI's {"data": [{"id": ...}]}) as the agent's API lists
+    them: Anthropic's {"data": [{"type": "model", "id", "display_name", "created_at"}], "has_more": false, ...} for
+    Messages; as it came for any other API and for a body that is no listing."""
+    if api != "messages":
+        return data
+    try:
+        document = json.loads(data)
+    except (ValueError, RecursionError, TypeError):
+        return data
+    rows = document.get("data") if isinstance(document, dict) else None
+    if not isinstance(rows, list):
+        return data
+    found = []
+    for row in rows:
+        ident = row.get("id") if isinstance(row, dict) else None
+        if isinstance(ident, str) and ident:
+            created = row.get("created")
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(created)) if isinstance(created, (int, float)) \
+                and not isinstance(created, bool) and 0 <= created < 4e9 else "1970-01-01T00:00:00Z"
+            found.append({"type": "model", "id": ident, "display_name": ident, "created_at": stamp})
+    return json.dumps({"data": found, "has_more": False, "first_id": found[0]["id"] if found else None,
+                       "last_id": found[-1]["id"] if found else None}).encode()
+
+
+def llm_xlate_usage(usage, estimate=0, output=0):
+    """USAGE (a Chat Completions answer's "usage") as the counters both agent APIs read: {"input", "output", "cached",
+    "written", "reasoning", "cost"} - the input without the tokens the server's cache gave or took (the Messages
+    API counts them apart), an estimate (ESTIMATE, OUTPUT: tokens) for what the server did not say."""
+    usage = usage if isinstance(usage, dict) else {}
+
+    def number(value):
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+    prompt = number(usage.get("prompt_tokens", usage.get("input_tokens")))
+    done = number(usage.get("completion_tokens", usage.get("output_tokens")))
+    details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    cached = number(details.get("cached_tokens")) or number(usage.get("cache_read_input_tokens")) or 0
+    written = number(details.get("cache_write_tokens")) or number(usage.get("cache_creation_input_tokens")) or 0
+    prompt = (estimate() if callable(estimate) else estimate) if prompt is None else prompt  # (counted only when needed)
+    out = usage.get("completion_tokens_details") if isinstance(usage.get("completion_tokens_details"), dict) else {}
+    cost = usage.get("cost")
+    return {"input": max(prompt - cached - written, 0), "output": output if done is None else done,
+            "cached": cached, "written": written, "reasoning": number(out.get("reasoning_tokens")) or 0,
+            "cost": cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0 else None}
+
+
+class LlmXlateAnswer:
+    """The answer side of the translation, shared: a Chat Completions answer on its way to the agent, as bytes
+    (feed/flush for a stream, whole for one JSON document; the interface of LlmToolAnswer, which llm_tool_pieces
+    applies). The stream's lines are read whole (a line's beginning is kept back until its end comes), each chunk
+    given to chunk(); done() ends the answer. "changed": the chunks translated; "problems": what was odd (a tool call
+    piece for a call already closed ...), for the record. "upstream": an LlmAnswer of the server's own bytes (the
+    traffic log's upstream view)."""
+    LIMIT = LLM_XLATE_LIMIT
+
+    def __init__(self, model="", stream=False, entry=None, estimate=0, info=None):
+        self.model, self.stream, self.entry = model or "", bool(stream), entry or {}
+        self.estimate, self.info = estimate, info or {}
+        self.pending, self.changed, self.problems = b"", 0, []
+        self.ident = None            # the server's answer id
+        self.started = self.ended = False
+        self.sequence = 0
+        self.finish, self.usage, self.last = None, None, None
+        self.text = []               # the answer's text (the usage's estimate, the conversation's memory)
+        self.upstream = LlmAnswer("chat", LLM_TRAFFIC_RECORD)
+        self.seen_data = False
+        self.total = 0               # the bytes of the stream so far (LLM_XLATE_TOTAL)
+        self.mode, self.body = None, b""   # None: undecided; "sse": a stream; "json": one document
+        self.slots, self.current = {}, None   # the answer's tool calls, and the one that is streaming
+
+    # -- what a subclass makes --
+
+    def begin(self, chunk):
+        raise NotImplementedError
+
+    def chunk(self, chunk, delta, choice):
+        raise NotImplementedError
+
+    def end(self, failed=None):
+        raise NotImplementedError
+
+    def failure(self, error):
+        raise NotImplementedError
+
+    def document(self, document):
+        raise NotImplementedError
+
+    # -- the stream --
+
+    def event(self, name, data):
+        """One server-sent event, as bytes."""
+        return (f"event: {name}\n" if name else "").encode() + b"data: " + \
+            llm_xlate_json(data).encode("utf-8") + b"\n\n"
+
+    def line(self, line):
+        """The bytes for one line of the server's stream."""
+        line = line.strip(b"\r")
+        if not line.startswith(b"data:"):
+            return self.comment(line)
+        body = line[5:].strip()
+        if body == b"[DONE]":
+            return self.close()
+        try:
+            chunk = json.loads(body)
+        except (ValueError, RecursionError):
+            return b""
+        if not isinstance(chunk, dict):
+            return b""
+        self.changed += 1
+        self.seen_data = True
+        return self.take(chunk)
+
+    def pick(self, call):
+        """(slot, arguments) of one streamed tool call piece: the call it belongs to - the same as the last piece's
+        unless it names another id or another index (a server that numbers each call 0 gives each its own id) - or
+        None for a piece of a call that was closed already (said in "problems")."""
+        function = call.get("function") if isinstance(call.get("function"), dict) else {}
+        ident, name, args = call.get("id"), function.get("name"), function.get("arguments")
+        index = call.get("index") if isinstance(call.get("index"), int) and not isinstance(call.get("index"), bool) \
+            else None
+        slot = self.current
+        fresh = slot is None or (isinstance(ident, str) and ident and slot["id"] and ident != slot["id"]) or \
+            (index is not None and slot["index"] is not None and index != slot["index"])
+        if fresh and slot is not None:
+            # a piece of an earlier call (its id, or - without one - its index): that call is closed already
+            if any((ident and other["id"] == ident and (index is None or other["index"] in (None, index)))
+                   or (not ident and index is not None and other["index"] == index)
+                   for other in self.slots.values()):  # (one id at another index is another call)
+                self.problems.append("a piece of a tool call that was closed already")
+                return None
+        if fresh:
+            if len(self.slots) >= LLM_XLATE_IDS:
+                self.problems.append("more tool calls than the relay follows")
+                return None
+            slot = {"id": ident if isinstance(ident, str) and ident else None, "name": "", "started": False,
+                    "args": "", "index": index, "item": None}
+            self.slots[len(self.slots)] = slot
+            self.current = slot
+        if isinstance(ident, str) and ident and not slot["id"]:
+            slot["id"] = ident
+        if isinstance(name, str) and name and not slot["started"]:
+            slot["name"] += name
+        if isinstance(args, dict):
+            args = llm_xlate_json(args)
+        if isinstance(args, str) and args:
+            slot["args"] += args
+        return slot, args if isinstance(args, str) else ""
+
+    def comment(self, line):
+        return b""
+
+    def take(self, chunk):
+        out = b""
+        if self.ended:
+            return out
+        if isinstance(chunk.get("error"), (dict, str)) and not chunk.get("choices"):
+            return self.fail(chunk["error"])
+        if isinstance(chunk.get("id"), str) and not self.ident:
+            self.ident = chunk["id"][:200]
+        if isinstance(chunk.get("model"), str) and chunk["model"] and not self.model:
+            self.model = chunk["model"][:200]
+        if isinstance(chunk.get("usage"), dict):
+            self.usage = chunk["usage"]
+        if not self.started:
+            self.started = True
+            out += self.begin(chunk)
+        choices = chunk.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+        if choice is not None:
+            delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else \
+                choice.get("message") if isinstance(choice.get("message"), dict) else {}
+            out += self.chunk(chunk, delta, choice)
+            if choice.get("finish_reason"):
+                self.finish = str(choice["finish_reason"])
+        return out
+
+    def close(self):
+        """The stream's end ([DONE], or the body's end): the answer is complete when the server said why it stopped."""
+        if self.ended:
+            return b""
+        out = b""
+        if not self.started:
+            self.started = True
+            out += self.begin({})
+        if self.finish is None and not self.seen_data:
+            return out + self.fail({"message": "the model server's answer holds no data"})
+        if self.finish is None:
+            return out + self.fail({"message": "the model server's answer ended before it said why it stopped"})
+        self.ended = True
+        return out + self.end()
+
+    def fail(self, error):
+        self.ended = True
+        out = b""
+        if not self.started:
+            self.started = True
+            out += self.begin({})
+        error = error if isinstance(error, dict) else {"message": str(error)}
+        return out + self.failure(error)
+
+    def feed(self, payload):
+        """PAYLOAD (identity bytes of the server's body) translated: a stream's whole lines (a line's beginning is kept
+        back until its end comes); a body that is one JSON document (a server that was not asked to stream, or sent no
+        stream) is kept until it ends (flush)."""
+        if self.mode is None:
+            payload = self.pending + payload
+            if not payload.strip():
+                self.pending = payload
+                return b""
+            self.pending = b""
+            self.mode = "json" if payload.lstrip()[:1] in (b"{", b"[") else "sse"
+        if self.mode == "json":
+            self.body += payload
+            if len(self.body) > self.LIMIT:
+                self.mode, self.body = "sse", b""
+                self.ended = True
+                return self.fail({"message": "the model server's answer is larger than the relay reads"})
+            return b""
+        self.upstream.feed(payload)  # (the traffic log's view of the server's own bytes: kept to its record limit)
+        if self.ended:
+            return b""  # (the answer ended: failed or cut; the rest of the server's bytes is read for the record only)
+        self.total += len(payload)
+        if self.total > LLM_XLATE_TOTAL:
+            self.pending, self.ended = b"", True
+            return self.fail({"message": f"the model server's answer is larger than the relay translates "
+                                         f"({LLM_XLATE_TOTAL >> 20} MiB)"})
+        *lines, self.pending = (self.pending + payload).split(b"\n")
+        data = b"".join(self.line(line) for line in lines)
+        if len(self.pending) > self.LIMIT:
+            self.pending, self.ended = b"", True
+            data += self.fail({"message": "a line of the model server's stream is longer than the relay reads"})
+        return data
+
+    def flush(self):
+        """The rest at the body's end: the line kept back, and the answer's end (a document: all of it)."""
+        if self.mode == "json":
+            body, self.body, self.mode = self.body, b"", "done"
+            return self.whole(body)
+        data = self.line(self.pending) if self.pending.strip() else b""
+        self.pending = b""
+        return data + self.close()
+
+    def whole(self, data):
+        """DATA, a complete answer body: one JSON document translated (a stream's lines when the server streamed
+        without being told)."""
+        self.upstream.feed(data)
+        try:
+            document = json.loads(data)
+        except (ValueError, RecursionError):
+            *lines, rest = data.split(b"\n")
+            self.pending = b""
+            return b"".join(self.line(line) for line in lines) + self.line(rest) + self.close()
+        if not isinstance(document, dict):
+            return data
+        self.changed += 1
+        if isinstance(document.get("error"), (dict, str)) and not document.get("choices"):
+            return llm_xlate_error(self.api, 500, data)
+        return self.document(document)
+
+
+class LlmXlateMessages(LlmXlateAnswer):
+    """A Chat Completions answer as a Messages API answer: the stream's chunks as Anthropic's events (a text block, a
+    thinking block for the reasoning the server streams, a tool_use block per tool call with the arguments as
+    input_json_delta), the finish as stop_reason, the usage in message_delta; a whole document as one message."""
+    api = "messages"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.open = None       # (kind, key) of the open block
+        self.blocks = 0        # content blocks started
+        self.out_chars = 0
+
+    def comment(self, line):
+        # (a server's keep-alive comment - OpenRouter's ": OPENROUTER PROCESSING" - is a ping to the agent)
+        return self.event("ping", {"type": "ping"}) if line.startswith(b":") else b""
+
+    def message(self, usage=None, content=None, stop=None):
+        return {"id": "msg_" + (self.ident or secrets.token_hex(12)).replace("chatcmpl-", "")[:60],
+                "type": "message", "role": "assistant", "model": self.model, "content": content or [],
+                "stop_reason": stop, "stop_sequence": None,
+                "usage": usage or {"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0,
+                                   "cache_read_input_tokens": 0}}
+
+    def begin(self, chunk):
+        return self.event("message_start", {"type": "message_start", "message": self.message()}) + \
+            self.event("ping", {"type": "ping"})
+
+    def start_block(self, kind, key=None, block=None):
+        out = self.stop_block() if self.open else b""
+        self.open = (kind, key)
+        out += self.event("content_block_start", {"type": "content_block_start", "index": self.blocks,
+                                                  "content_block": block})
+        self.blocks += 1
+        return out
+
+    def stop_block(self):
+        if not self.open:
+            return b""
+        self.open = None
+        return self.event("content_block_stop", {"type": "content_block_stop", "index": self.blocks - 1})
+
+    def delta(self, kind, value):
+        key = {"text": "text_delta", "thinking": "thinking_delta", "json": "input_json_delta"}[kind]
+        field = {"text": "text", "thinking": "thinking", "json": "partial_json"}[kind]
+        return self.event("content_block_delta", {"type": "content_block_delta", "index": self.blocks - 1,
+                                                  "delta": {"type": key, field: value}})
+
+    def chunk(self, chunk, delta, choice):
+        out = b""
+        for key in ("reasoning_content", "reasoning"):
+            value = delta.get(key)
+            if isinstance(value, str) and value:
+                if not self.open or self.open[0] != "thinking":
+                    out += self.start_block("thinking", block={"type": "thinking", "thinking": "", "signature": ""})
+                out += self.delta("thinking", value)
+                break
+        text = LlmAnswer.content(delta.get("content"))
+        if not text and isinstance(delta.get("refusal"), str):
+            text = delta["refusal"]
+        if text:
+            if not self.open or self.open[0] != "text":
+                out += self.start_block("text", block={"type": "text", "text": ""})
+            self.out_chars += len(text)
+            self.text.append(text)
+            out += self.delta("text", text)
+        for number, call in enumerate(llm_xlate_list(delta.get("tool_calls"))):
+            if isinstance(call, dict):
+                out += self.call(call, number)
+        return out
+
+    def call(self, call, number):
+        found = self.pick(call)
+        if found is None:
+            return b""
+        slot, args = found
+        out = b""
+        if not slot["started"] and slot["name"]:
+            slot["id"] = slot["id"] or "toolu_" + secrets.token_hex(12)
+            out += self.start_block("tool", id(slot), {"type": "tool_use", "id": slot["id"], "name": slot["name"],
+                                                      "input": {}})
+            slot["started"] = True
+            if slot["args"]:
+                out += self.delta("json", slot["args"])
+        elif slot["started"] and args:
+            if self.open == ("tool", id(slot)):
+                out += self.delta("json", args)
+            else:
+                self.problems.append("arguments of a tool call that another block followed")
+        return out
+
+    def usage_block(self):
+        counted = llm_xlate_usage(self.usage, self.estimate, int(self.out_chars / 3.5) + 1 if self.out_chars else 0)
+        block = {"input_tokens": counted["input"], "output_tokens": counted["output"],
+                 "cache_creation_input_tokens": counted["written"], "cache_read_input_tokens": counted["cached"]}
+        if counted["cost"] is not None:
+            block["cost"] = counted["cost"]
+        return block
+
+    def stop_reason(self, calls):
+        found = LLM_XLATE_FINISH.get(self.finish or "", "end_turn")
+        return "tool_use" if calls and found == "end_turn" else found
+
+    def end(self, failed=None):
+        out = self.stop_block()
+        out += self.event("message_delta", {"type": "message_delta", "delta": {
+            "stop_reason": self.stop_reason(any(slot["started"] for slot in self.slots.values())),
+            "stop_sequence": None}, "usage": self.usage_block()})
+        return out + self.event("message_stop", {"type": "message_stop"})
+
+    def failure(self, error):
+        body = json.loads(llm_xlate_error("messages", 500, json.dumps({"error": error}).encode()))
+        out = self.stop_block() if self.open else b""
+        return out + self.event("error", body)
+
+    def document(self, document):
+        """One complete Chat Completions answer as a Messages API message (or, for a request that asked for a
+        stream, the events of one)."""
+        if isinstance(document.get("id"), str):
+            self.ident = document["id"][:200]
+        if isinstance(document.get("model"), str) and document["model"]:
+            self.model = document["model"][:200]
+        choices = document.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+        content, calls = [], [call for call in llm_xlate_list(message.get("tool_calls")) if isinstance(call, dict)]
+        for key in ("reasoning_content", "reasoning"):
+            if isinstance(message.get(key), str) and message[key]:
+                content.append({"type": "thinking", "thinking": message[key], "signature": ""})
+                break
+        text = LlmAnswer.content(message.get("content")) or (message.get("refusal") if isinstance(
+            message.get("refusal"), str) else "")
+        if text:
+            content.append({"type": "text", "text": text})
+            self.out_chars += len(text)
+        for call in calls:
+            function = call.get("function") if isinstance(call.get("function"), dict) else {}
+            arguments = function.get("arguments")
+            try:
+                value = json.loads(arguments) if isinstance(arguments, str) and arguments.strip() else \
+                    arguments if isinstance(arguments, dict) else {}
+            except (ValueError, RecursionError):
+                value = {"_invalid_arguments": arguments}
+            content.append({"type": "tool_use", "id": call.get("id") or "toolu_" + secrets.token_hex(12),
+                            "name": function.get("name") or "", "input": value if isinstance(value, dict)
+                            else {"_invalid_arguments": arguments}})
+        self.usage = document.get("usage")
+        self.finish = str(choice.get("finish_reason") or "stop")
+        stop = self.stop_reason(bool(calls))
+        found = self.message(self.usage_block(), content, stop)
+        if not self.stream:
+            return json.dumps(found, ensure_ascii=False).encode()
+        # the agent asked for a stream and the server sent one document: the same message as events
+        out = self.event("message_start", {"type": "message_start", "message": {**found, "content": [],
+                                                                                "stop_reason": None}})
+        for index, block in enumerate(content):
+            start = {"type": block["type"], **({"text": ""} if block["type"] == "text" else
+                                               {"thinking": "", "signature": ""} if block["type"] == "thinking"
+                                               else {"id": block["id"], "name": block["name"], "input": {}})}
+            out += self.event("content_block_start", {"type": "content_block_start", "index": index,
+                                                      "content_block": start})
+            delta = {"type": "text_delta", "text": block["text"]} if block["type"] == "text" else \
+                {"type": "thinking_delta", "thinking": block["thinking"]} if block["type"] == "thinking" else \
+                {"type": "input_json_delta", "partial_json": llm_xlate_json(block["input"])}
+            out += self.event("content_block_delta", {"type": "content_block_delta", "index": index, "delta": delta})
+            out += self.event("content_block_stop", {"type": "content_block_stop", "index": index})
+        out += self.event("message_delta", {"type": "message_delta", "delta": {"stop_reason": stop,
+                                                                              "stop_sequence": None},
+                                            "usage": found["usage"]})
+        return out + self.event("message_stop", {"type": "message_stop"})
+
+
+
+class LlmXlateResponses(LlmXlateAnswer):
+    """A Chat Completions answer as a Responses API answer: response.created, an output item per reasoning, message
+    and tool call (response.output_item.added/done, response.output_text.delta, response.function_call_arguments
+    .delta/.done), response.completed with the usage; a call of a freeform tool (INFO "custom") as a custom_tool_call.
+    MEMORY (LlmXlateMemory) and MESSAGES: the conversation kept under the response's id for previous_response_id."""
+    api = "responses"
+
+    def __init__(self, *args, memory=None, messages=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.memory, self.messages = memory, messages
+        self.rid = "resp_" + secrets.token_hex(16)
+        self.created = int(time.time())
+        self.items = []        # the finished output items
+        self.open = None       # the open item: {"kind", "id", "index", ...}
+        self.custom = set(self.info.get("custom") or ())
+        self.calls = []        # the tool calls of the answer (for the memory)
+
+    def emit(self, name, data):
+        data = {"type": name, "sequence_number": self.sequence, **data}
+        self.sequence += 1
+        return self.event(name, data)
+
+    def response(self, status, output, usage=None, **more):
+        found = {"id": self.rid, "object": "response", "created_at": self.created, "status": status,
+                 "model": self.model, "output": output, "parallel_tool_calls": True, "usage": usage, **more}
+        return found
+
+    def usage_block(self):
+        counted = llm_xlate_usage(self.usage, self.estimate, int(sum(map(len, self.text)) / 3.5) + 1
+                                  if self.text else 0)
+        total_in = counted["input"] + counted["cached"] + counted["written"]
+        block = {"input_tokens": total_in, "input_tokens_details": {"cached_tokens": counted["cached"]},
+                 "output_tokens": counted["output"], "output_tokens_details": {"reasoning_tokens": counted["reasoning"]},
+                 "total_tokens": total_in + counted["output"]}
+        if counted["cost"] is not None:
+            block["cost"] = counted["cost"]
+        return block
+
+    def begin(self, chunk):
+        return self.emit("response.created", {"response": self.response("in_progress", [])}) + \
+            self.emit("response.in_progress", {"response": self.response("in_progress", [])})
+
+    def close_item(self):
+        """The open item finished: its done events."""
+        item = self.open
+        if not item:
+            return b""
+        self.open = None
+        out = b""
+        where = {"item_id": item["id"], "output_index": item["index"]}
+        if item["kind"] == "message":
+            text = "".join(item["text"])
+            part = {"type": "output_text", "text": text, "annotations": []}
+            done = {"id": item["id"], "type": "message", "role": "assistant", "status": "completed", "content": [part]}
+            out += self.emit("response.output_text.done", {**where, "content_index": 0, "text": text})
+            out += self.emit("response.content_part.done", {**where, "content_index": 0, "part": part})
+        elif item["kind"] == "reasoning":
+            text = "".join(item["text"])
+            done = {"id": item["id"], "type": "reasoning", "summary": [],
+                    "content": [{"type": "reasoning_text", "text": text}]}
+            out += self.emit("response.reasoning_text.done", {**where, "content_index": 0, "text": text})
+        else:
+            args = item["args"]
+            if item["custom"]:
+                try:
+                    given = json.loads(args) if args.strip() else {}
+                except (ValueError, RecursionError):
+                    given = {}
+                text = given.get(LLM_XLATE_CUSTOM) if isinstance(given, dict) and \
+                    isinstance(given.get(LLM_XLATE_CUSTOM), str) else args
+                done = {"id": item["id"], "type": "custom_tool_call", "status": "completed",
+                        "call_id": item["call_id"], "name": item["name"], "input": text}
+                out += self.emit("response.custom_tool_call_input.delta", {**where, "delta": text})
+                out += self.emit("response.custom_tool_call_input.done", {**where, "input": text})
+            else:
+                done = {"id": item["id"], "type": "function_call", "status": "completed", "call_id": item["call_id"],
+                        "name": item["name"], "arguments": args}
+                out += self.emit("response.function_call_arguments.done", {**where, "name": item["name"],
+                                                                           "arguments": args})
+        self.items.append(done)
+        return out + self.emit("response.output_item.done", {"output_index": item["index"], "item": done})
+
+    def open_item(self, kind, **fields):
+        out = self.close_item()
+        index = len(self.items)
+        item = {"kind": kind, "index": index, "text": [], "args": "", "custom": False, **fields}
+        item["id"] = {"message": "msg_", "reasoning": "rs_", "call": "fc_"}[kind] + secrets.token_hex(12)
+        self.open = item
+        return out, item
+
+    def chunk(self, chunk, delta, choice):
+        out = b""
+        for key in ("reasoning_content", "reasoning"):
+            value = delta.get(key)
+            if isinstance(value, str) and value:
+                if not self.open or self.open["kind"] != "reasoning":
+                    more, item = self.open_item("reasoning")
+                    out += more + self.emit("response.output_item.added", {"output_index": item["index"], "item": {
+                        "id": item["id"], "type": "reasoning", "summary": []}})
+                out += self.emit("response.reasoning_text.delta", {
+                    "item_id": self.open["id"], "output_index": self.open["index"], "content_index": 0, "delta": value})
+                self.open["text"].append(value)
+                break
+        text = LlmAnswer.content(delta.get("content"))
+        if not text and isinstance(delta.get("refusal"), str):
+            text = delta["refusal"]
+        if text:
+            if not self.open or self.open["kind"] != "message":
+                more, item = self.open_item("message")
+                out += more + self.emit("response.output_item.added", {"output_index": item["index"], "item": {
+                    "id": item["id"], "type": "message", "role": "assistant", "status": "in_progress", "content": []}})
+                out += self.emit("response.content_part.added", {
+                    "item_id": item["id"], "output_index": item["index"], "content_index": 0,
+                    "part": {"type": "output_text", "text": "", "annotations": []}})
+            out += self.emit("response.output_text.delta", {"item_id": self.open["id"],
+                                                            "output_index": self.open["index"], "content_index": 0,
+                                                            "delta": text})
+            self.open["text"].append(text)
+            self.text.append(text)
+        for number, call in enumerate(llm_xlate_list(delta.get("tool_calls"))):
+            if isinstance(call, dict):
+                out += self.call(call)
+        return out
+
+    def call(self, call):
+        found = self.pick(call)
+        if found is None:
+            return b""
+        slot, args = found
+        out = b""
+        if not slot["started"] and slot["name"]:
+            slot["id"] = slot["id"] or "call_" + secrets.token_hex(12)
+            custom = slot["name"] in self.custom
+            more, item = self.open_item("call", call_id=slot["id"], name=slot["name"])
+            item["custom"], slot["started"], slot["item"], item["args"] = custom, True, item, slot["args"]
+            added = {"id": item["id"], "type": "custom_tool_call" if custom else "function_call",
+                     "status": "in_progress", "call_id": slot["id"], "name": slot["name"],
+                     **({"input": ""} if custom else {"arguments": ""})}
+            out += more + self.emit("response.output_item.added", {"output_index": item["index"], "item": added})
+            if slot["args"] and not custom:
+                out += self.emit("response.function_call_arguments.delta", {
+                    "item_id": item["id"], "output_index": item["index"], "delta": slot["args"]})
+        elif slot["started"] and args:
+            if self.open is slot["item"]:
+                self.open["args"] = slot["args"]
+                if not self.open["custom"]:
+                    out += self.emit("response.function_call_arguments.delta", {
+                        "item_id": self.open["id"], "output_index": self.open["index"], "delta": args})
+            else:
+                self.problems.append("arguments of a tool call that another item followed")
+        return out
+
+    def end(self, failed=None):
+        out = self.close_item()
+        status, more = "completed", {}
+        if self.finish == "length":
+            status, more = "incomplete", {"incomplete_details": {"reason": "max_output_tokens"}}
+        elif self.finish == "content_filter":
+            status, more = "incomplete", {"incomplete_details": {"reason": "content_filter"}}
+        answer = self.response(status, self.items, self.usage_block(), **more)
+        self.remember()
+        return out + self.emit("response.incomplete" if status == "incomplete" else "response.completed",
+                               {"response": answer})
+
+    def remember(self):
+        """The conversation under this response's id (previous_response_id)."""
+        if self.memory is None or self.messages is None:
+            return
+        message = {"role": "assistant", "content": "".join(self.text)}
+        calls = [{"id": item["call_id"], "type": "function", "function": {
+            "name": item["name"], "arguments": llm_xlate_json({LLM_XLATE_CUSTOM: item["input"]})
+            if item["type"] == "custom_tool_call" else item["arguments"]}}
+            for item in self.items if item["type"] in ("function_call", "custom_tool_call")]
+        if calls:
+            message["tool_calls"] = calls
+        self.memory.put(self.rid, [*self.messages, message])
+
+    def failure(self, error):
+        body = json.loads(llm_xlate_error("responses", 500, json.dumps({"error": error}).encode()))["error"]
+        out = self.close_item() if self.open else b""
+        failed = self.response("failed", self.items, None, error={"code": body.get("code") or "server_error",
+                                                                  "message": body.get("message")})
+        return out + self.emit("response.failed", {"response": failed})
+
+    def document(self, document):
+        """One complete Chat Completions answer as a Responses API response (or the events of one)."""
+        if isinstance(document.get("id"), str):
+            self.ident = document["id"][:200]
+        if isinstance(document.get("model"), str) and document["model"]:
+            self.model = document["model"][:200]
+        choices = document.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+        message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+        # (the stream's own machinery: the answer as one chunk, so that one code makes both)
+        calls = []
+        for number, call in enumerate(message.get("tool_calls") if isinstance(message.get("tool_calls"), list) else []):
+            if isinstance(call, dict):
+                calls.append({**call, "index": number})
+        chunk = {"id": self.ident, "model": self.model, "usage": document.get("usage"), "choices": [{
+            "index": 0, "delta": {**{key: message[key] for key in ("content", "reasoning_content", "reasoning",
+                                                                   "refusal") if key in message},
+                                  **({"tool_calls": calls} if calls else {})},
+            "finish_reason": str(choice.get("finish_reason") or "stop")}]}
+        events = self.take(chunk) + self.close()
+        if self.stream:
+            return events
+        found = self.response("completed", self.items, self.usage_block())
+        if self.finish == "length":
+            found["status"], found["incomplete_details"] = "incomplete", {"reason": "max_output_tokens"}
+        return json.dumps(found, ensure_ascii=False).encode()
+
+
+
+class LlmModelsAnswer:
+    """The model list a Chat Completions server answers Claude Code's GET /v1/models with, as Anthropic lists models
+    (llm_xlate_models): the body is kept until it ends, then made whole (the interface of LlmToolAnswer)."""
+
+    def __init__(self):
+        self.body, self.changed = b"", 0
+
+    def feed(self, payload):
+        self.body += payload[:LLM_XLATE_LIMIT - len(self.body)] if len(self.body) < LLM_XLATE_LIMIT else b""
+        return b""
+
+    def flush(self):
+        body, self.body = self.body, b""
+        return self.whole(body)
+
+    def whole(self, data):
+        made = llm_xlate_models("messages", data)
+        self.changed += made != data
+        return made
+
+
+class LlmChainAnswer:
+    """Two answer rewriters one after the other (the interface of LlmToolAnswer): FIRST's output goes through THEN -
+    the translation's Messages or Responses events through the rewriter the agent's own API has (the names of Codex's
+    namespaced tools, the calls of a hidden tool). "changed" and the rest of FIRST are the chain's."""
+
+    def __init__(self, first, then):
+        self.first, self.then = first, then
+
+    def __getattr__(self, name):
+        return getattr(self.first, name)
+
+    def feed(self, payload):
+        return self.then.feed(self.first.feed(payload))
+
+    def flush(self):
+        return self.then.feed(self.first.flush()) + self.then.flush()
+
+    def whole(self, data):
+        return self.then.whole(self.first.whole(data))
+
+
+def llm_xlate_answer(api, entry, document, chat, info, memory=None):
+    """The translator of the server's answer to CHAT (the Chat Completions request made of the agent's DOCUMENT of API,
+    llm_xlate_request's) into the agent's API's answer: an LlmXlateMessages or LlmXlateResponses."""
+    model = document.get("model") if isinstance(document.get("model"), str) else ""
+    stream = document.get("stream") is True
+    estimate = functools.partial(llm_xlate_count, {key: chat.get(key) for key in ("messages", "tools")})
+    if api == "messages":
+        return LlmXlateMessages(model, stream, entry, estimate, info)
+    return LlmXlateResponses(model, stream, entry, estimate, info, memory=memory, messages=chat.get("messages"))
+
+
 # Structured output of a thinking model on LM Studio: with "response_format" json_schema (or json_object) on
 # /v1/chat/completions LM Studio answered Ornith-1.5-35B/122B and Qwen3.6-35B (Qwen3.5-family MLX models) with an
 # EMPTY content and the schema's JSON as the reasoning ("reasoning_content"), also with thinking switched off - the
@@ -12573,6 +14573,30 @@ def llm_body(head, parts, headers, entry, api, turns=None, keep=False, resources
         done["structured"] = True   # the answer's JSON may come as reasoning (LlmStructuredAnswer)
     if keep:
         done = {**done, "document": document, "before": before, "size": total}
+    translating = api in ("messages", "responses") and llm_translation(entry, api)
+    if translating:
+        # The server has no such API: the request goes as a Chat Completions request (llm_xlate_request), what the
+        # agent gets back is translated (the answer's rewriter: done["xlate"]).
+        try:
+            chat, info = llm_xlate_request(api, document, entry, getattr(turns, "memory", None))
+        except LlmXlateRefused as refused:
+            return head, iter(raw), {**done, "xlate_refused": {"api": api, "feature": refused.feature,
+                                                                "text": refused.text}}
+        path = llm_xlate_path(head.split(b"\r\n", 1)[0].split(b" ")[1].decode("latin-1")) \
+            if head.count(b" ", 0, head.find(b"\r\n")) == 2 else None
+        if path is None:
+            return head, iter(raw), {**done, "xlate_refused": {"api": api, "feature": "path", "text":
+                                                                "sandbox-ai: the request path has no Chat Completions "
+                                                                "counterpart"}}
+        done["translate"] = {"api": api, "to": "chat", "request": chat, "info": info}
+        done["xlate"] = llm_xlate_answer(api, entry, document, chat, info, getattr(turns, "memory", None))
+        body = json.dumps(chat, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        done["digest"] = hashlib.sha256(body).hexdigest()
+        head = llm_xlate_credentials(llm_xlate_head(head, path))
+        lines = [line for line in head[:-4].split(b"\r\n")
+                 if line.split(b":", 1)[0].strip().lower() not in (b"content-length", b"transfer-encoding")]
+        head = b"\r\n".join(lines + [b"Content-Length: %d" % len(body)]) + b"\r\n\r\n"
+        return head, iter([(body, body)]), done
     if not done["params"] and not done["loop"] and not done.get("boost") and not done.get("notes") and \
             not done.get("tools") and not done.get("folded") and not done.get("lifted") and not done.get("renamed"):
         done["digest"] = hashlib.sha256(b"".join(data)).hexdigest()  # the body as it goes (LlmRejected)
@@ -13544,8 +15568,8 @@ def llm_traffic_line(record, limit):
     shrunk = record
     for cap in (65536, 16384, 4096, 1024, 256):
         try:
-            shrunk = {**record, **{key: llm_cut_strings(record[key], cap) for key in ("request", "response", "changes")
-                                   if key in record}}
+            shrunk = {**record, **{key: llm_cut_strings(record[key], cap)
+                                   for key in ("request", "response", "changes", "upstream") if key in record}}
             line = dump({**shrunk, "truncated": how + ["long strings"]})
         except (ValueError, RecursionError):
             continue
@@ -13565,7 +15589,7 @@ def llm_traffic_line(record, limit):
             if drop >= len(items) - 1:
                 break
             drop = min(len(items) - 1, drop * 2)
-    kept = {key: value for key, value in shrunk.items() if key not in ("request", "response")}
+    kept = {key: value for key, value in shrunk.items() if key not in ("request", "response", "upstream")}
     kept["request"] = {"omitted": "too large for one record"}
     answer = shrunk.get("response") if isinstance(shrunk.get("response"), dict) else {}
     kept["response"] = llm_cut_strings(answer, max(256, limit // 8))
@@ -13905,6 +15929,16 @@ class LlmTraffic:
         if done.get("skipped"):
             record["relay_skipped"] = done["skipped"]
         record["response"] = {key: value for key, value in answer.items() if key != "truncated"}
+        translated = item.get("translated")
+        if isinstance(translated, dict):
+            # the relay translated this exchange: what went to the server and what it answered, in its own API
+            record["upstream"] = {"api": translated.get("to"), "request": translated.get("request"),
+                                  **{key: value for key, value in (translated.get("info") or {}).items() if value}}
+            if item.get("xlate") is not None:
+                record["upstream"]["response"] = {key: value for key, value in item["xlate"].upstream.result().items()
+                                                  if key != "truncated"}
+                if item["xlate"].problems:
+                    record["upstream"]["problems"] = list(item["xlate"].problems)[:16]
         for key in ("loop", "error"):
             if item.get(key):
                 record[key] = item[key]
@@ -14425,7 +16459,7 @@ ATTACK_EXCEPTIONS = {"sqli": {"destructive-sql": ("destructive-sql", None)},
 # each still recorded, with the setting named. A known malicious package version is in no category: its own question
 # (or refusal) as always. The rulesets' and the mode's own decisions stay: a "deny" of theirs is never allowed here.
 DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes", "proxy-requests", "embedded-urls", "relays", "exfil",
-                     *ATTACK_CATEGORIES, "test-actions")
+                     "untrusted-certs", "revocation", *ATTACK_CATEGORIES, "test-actions")
 DECIDE_VALUES = ("ask", "allow", "deny")  # of the first three kinds; the URL guard's kinds take GUARD_VALUES
 # The URL guard's kinds (proxy requests, URLs inside a request, relay services, exfiltration and tunnel services): each
 # has its own values, a default, and the values that LOOSEN it (what an administrator's forbid_decide holds back). All
@@ -14434,12 +16468,21 @@ GUARD_VALUES = {"proxy-requests": ("deny", "ask", "allow-inner", "allow"),
                 "embedded-urls": ("report", "ask", "block", "allow"),
                 "relays": ("deny", "ask", "allow"),
                 "exfil": ("deny", "ask", "allow", "allow-oob"),
+                # a server whose certificate the system does not trust: deny mirrors the failure (the program sees
+                # "certificate verify failed"; -k works), ask puts the question, allow gives the program a certificate
+                # of the session CA (no -k needed). The host is the server's name.
+                "untrusted-certs": ("deny", "ask", "allow"),
+                # whether the proxy asks the CA if a verified certificate was withdrawn (OCSP, CRL): soft passes where
+                # nobody answers (recorded), hard refuses it (the failure is mirrored like an untrusted certificate's),
+                # off asks nobody. A revoked certificate is mirrored under soft and hard. The host is the server's name.
+                "revocation": ("soft", "hard", "off"),
                 **{category: ATTACK_BASES for category in ATTACK_CATEGORIES}}
 GUARD_DEFAULTS = {"proxy-requests": "deny", "embedded-urls": "default", "relays": "deny", "exfil": "deny",
+                  "untrusted-certs": "deny", "revocation": "soft",
                   **{category: ATTACK_OFF for category in ATTACK_CATEGORIES}}
 GUARD_LAX = {"proxy-requests": ("ask", "allow-inner", "allow"), "embedded-urls": ("allow", "report"),
-             "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"),
-             **{category: ATTACK_LAX for category in ATTACK_CATEGORIES}}
+             "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"), "untrusted-certs": ("ask", "allow"),
+             "revocation": ("off",), **{category: ATTACK_LAX for category in ATTACK_CATEGORIES}}
 # The test actions (docs/design/test-actions.md): what a security test does that the URL guard would stop. ID -> the
 # decision it loosens. The ones without detection are known to the CLI, the app and the docs, and loosen nothing.
 TEST_ACTION_KIND = {"ssrf": "embedded-urls", "proxy-requests": "proxy-requests", "relays": "relays",
@@ -14676,7 +16719,7 @@ PROFILE_FORMAT = "sandbox-ai pentest profile"
 PROFILE_VERSION = 1
 PROFILE_KEY = "profile:"          # the beginning of the "decided" setting a profile's decision names in a record
 PROFILE_KEYS = frozenset({"format", "version", "name", "description", "decide", "scope", "rate", "window"})
-PROFILE_KINDS = tuple(GUARD_VALUES)  # the kinds a profile sets: the URL guard's and the attack patterns (never a push)
+PROFILE_KINDS = tuple(kind for kind in GUARD_VALUES if kind != "revocation")  # the kinds a profile sets: the URL guard's and the attack patterns (never a push, never how a certificate is checked)
 PROFILE_NAME = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9 ._:()+-]{0,59}")
 PROFILE_TIME = LazyRegex(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?\s*(Z|[+-]\d\d(?::?\d\d)?)", re.I)
 PROFILE_SCOPE_MAX = 256           # patterns in a scope
@@ -17729,7 +19772,21 @@ class ProxyServer:
     def asked_by(self, record):
         """{"process", "sandbox"} of RECORD's connection, for a question: the human sees who asks."""
         self.resolve(record)
-        return {key: record[key] for key in ("process", "sandbox") if key in record}
+        found = {key: record[key] for key in ("process", "sandbox") if key in record}
+        process = found.get("process")
+        if isinstance(process, dict):
+            # (the record keeps a command line as it was with the setting off; a question never shows one so)
+            values = getattr(self.who, "values", ())
+
+            def masked(argv):
+                return [redact_text(record_values_always(part, values)) if isinstance(part, str) else part
+                        for part in argv] if isinstance(argv, list) else argv
+            process = {**process, **({"argv": masked(process["argv"])} if "argv" in process else {})}
+            if isinstance(process.get("tree"), list):
+                process["tree"] = [{**item, "argv": masked(item["argv"])} if isinstance(item, dict) and "argv" in item
+                                   else item for item in process["tree"]]
+            found["process"] = process
+        return found
 
     def refuse(self, client, entry, reset=False):
         """Close CLIENT (with a reset: no lingering half-open connection), then log ENTRY. The lookup gets a few
@@ -17940,20 +19997,25 @@ class ProxyServer:
                 pass
         return self.config.get("allow", {})
 
-    def server_context(self, host):
+    def server_context(self, host, mirror=None):
         """The TLS context for HOST, kept for the PROXY_CONTEXTS hosts used last (each holds a certificate in
-        OpenSSL's memory; names under an allowed wildcard are endless)."""
+        OpenSSL's memory; names under an allowed wildcard are endless). MIRROR (certificate_facts of a server's untrusted
+        certificate): the certificate is the mirror CA's, with that certificate's names (nothing trusts it)."""
         import ssl
+        slot = host if mirror is None else (host, mirror.get("sha256"))
         with self.lock:
-            context = self.contexts.pop(host, None)
+            context = self.contexts.pop(slot, None)
             if context is not None:
-                self.contexts[host] = context  # the most recently used last
+                self.contexts[slot] = context  # the most recently used last
         if context is None:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.set_alpn_protocols(["http/1.1"])
-            context.load_cert_chain(str(server_certificate(self.run_dir, host)), str(self.run_dir / "leaf.key"))
+            names = (mirror or {}).get("names") or ([mirror["common_name"]] if (mirror or {}).get("common_name") else [])
+            certificate = server_certificate(self.run_dir, host) if mirror is None else mirror_certificate(
+                self.run_dir, host, names, mirror.get("common_name"), mirror.get("sha256"))
+            context.load_cert_chain(str(certificate), str(self.run_dir / "leaf.key"))
             with self.lock:
-                self.contexts[host] = context
+                self.contexts[slot] = context
                 while len(self.contexts) > PROXY_CONTEXTS:
                     self.contexts.pop(next(iter(self.contexts)))
         return context
@@ -17998,7 +20060,7 @@ class ProxyServer:
         """Keep SERVER (the TLS connection to KEY = (address, port, name), idle after the last answer of a finished
         client connection) for the next connection to the same server. The caller must not close it. Returns
         True if kept."""
-        if not pool_alive(server):
+        if getattr(server, "unverified", False) or not pool_alive(server):  # (a server nobody verified: never reused)
             return False
         now, dropped = time.monotonic(), []
         with self.lock:
@@ -18033,7 +20095,9 @@ class ProxyServer:
                 server, since = entries.pop()  # the most recent one
                 if not entries:
                     del self.pool[key]
-            if since + PROXY_POOL_IDLE >= time.monotonic() and pool_alive(server):
+            # (verified against the CAs of --upstream-ca that held when it was opened: taken back, it is not served again)
+            if since + PROXY_POOL_IDLE >= time.monotonic() and pool_alive(server) and \
+                    getattr(server, "cas", ()) == tuple(self.upstream_cas(key[2])):
                 return server
             with contextlib.suppress(OSError, ValueError):
                 server.close()
@@ -18076,12 +20140,12 @@ class ProxyServer:
     def remember_session(self, key, server):
         """Keep the TLS session of SERVER for resuming the next handshake to the same KEY (address, port, name)."""
         session = getattr(server, "session", None)
-        if session is None:
+        if session is None or getattr(server, "unverified", False):  # (never resumed: that one was not verified)
             return
         with self.lock:
             sessions = self.__dict__.setdefault("sessions", {})
             sessions.pop(key, None)
-            sessions[key] = session
+            sessions[key] = (server.context, session)  # (a session resumes in the context it came from only)
             while len(sessions) > PROXY_SESSIONS:
                 sessions.pop(next(iter(sessions)))
 
@@ -18312,7 +20376,7 @@ class ProxyServer:
                 # was opened) is used again: the handshake to a far server costs round trips. Everything above (the
                 # kill switch, the allow-list, the questions) was decided for this connection as for any other.
                 pooled = None
-                if kind == "tls" and name and first and not host_matches(name, self.config.get("no_inspect", [])):
+                if kind == "tls" and name and first and not host_matches(name, self.no_inspect_hosts()):
                     pooled = self.pool_take((address, port, name.lower()))
                 if pooled is not None:
                     upstream = pooled
@@ -18385,7 +20449,7 @@ class ProxyServer:
                 return
             if kind == "tls":
                 record["host"] = name
-                if host_matches(name, self.config.get("no_inspect", [])):
+                if host_matches(name, self.no_inspect_hosts()):
                     self.observe(Ruleset.request(name or f"{address}:{port}", "GET", "/", [], address), any_path=True)
                     counts = [0, 0]
                     relay(client, upstream, counts)
@@ -18482,7 +20546,7 @@ class ProxyServer:
         if value == "allow" or (value == "allow-oob" and entry.get("category") == "oob-callback"):
             return None
         if value == "ask" and way in ("sni", "host") and self.asker is not None and \
-                not host_matches(host, self.config.get("no_inspect", [])):
+                not host_matches(host, self.no_inspect_hosts()):
             return None
         return {"reason": exfil_reason(host, entry, value == "ask", self.guard_settings().get("forbid", ())), "rule": "exfil", "ruleset": URL_GUARD_RULESET,
                 "host": host, "exfil": {"category": entry.get("category"), "source": entry.get("source"), "decided": key}}
@@ -18662,7 +20726,7 @@ class ProxyServer:
             record["by_name_refused"] = {"name": name, "why": f"the supervisor did not answer within {wait:g} s: "
                                                               "asked or refused as any address nobody released"}
             return None
-        unopened = host_matches(name, self.config.get("no_inspect", []))
+        unopened = host_matches(name, self.no_inspect_hosts())
         if answer.get("pass") is True and answer.get("name") == name and answer.get("proof") in BY_NAME_PROOFS and \
                 (answer["proof"] != "certificate" or protocol == "tls" and not unopened):
             return {"name": name, "proof": answer["proof"],
@@ -18698,18 +20762,45 @@ class ProxyServer:
     def passthrough_allowed(self, first, address, port, record):
         """False (logged) for a ClientHello naming a --no-inspect host that ADDRESS does not serve."""
         kind, name = client_hello_sni(first)
-        if kind != "tls" or not host_matches(name, self.config.get("no_inspect", [])):
+        if kind != "tls" or not host_matches(name, self.no_inspect_hosts()):
+            return True
+        by_name = record.get("by_name")
+        if isinstance(by_name, dict) and by_name.get("name") == name:  # (the host's resolver gave it this address)
             return True
         if self.serves_name(address, port, name):
             return True
         self.log({**record, "host": name, "event": "denied",
-                  "reason": f"{address} is not a server of {name}, so --no-inspect does not apply"})
+                  "reason": f"{address} is not a server of {name}, so --no-inspect does not apply: the run has not "
+                            f"pinned {name} to that address and its certificate does not prove it. Allow the host so "
+                            f"that its addresses are pinned (sandbox-ai net allow RUN --allow-host {name}), or give "
+                            f"the CA that signed its certificate (--upstream-ca {name}=FILE)"})
         return False
 
+    def pinned_to(self, name, address, port):
+        """True where the run pinned NAME to ADDRESS (its allowed hosts' addresses, from the start or allowed during the
+        run: the rulesets' pins, the allow file's released names, an address opened by that name): the sandbox
+        itself chose that address for that name - nothing about a certificate is needed to know it."""
+        try:
+            if address in self.rules.pinned.get(name, []):
+                return True
+        except (AttributeError, TypeError):
+            pass
+        allow = self.allow()
+        names = allow.get("names") if isinstance(allow.get("names"), dict) else {}
+        pinned = names.get("pinned") if isinstance(names.get("pinned"), dict) else {}
+        if isinstance(pinned.get(name), list) and address in pinned[name]:
+            return True
+        return any(isinstance(entry, list) and len(entry) == 3 and entry[0] == address and entry[1] == port
+                   and name in (entry[2] or []) for entry in allow.get("by_name") or [])
+
     def serves_name(self, address, port, name):
-        """True if ADDRESS:PORT proves, with a certificate the system trusts, to be a server of NAME: an
-        unopened connection may not carry a name that belongs elsewhere. Answers are cached for a while."""
+        """True if ADDRESS:PORT is a server of NAME: the run pinned NAME to it (an allowed host's own address - a server
+        whose certificate the system does not trust is the very case --no-inspect is for), or - a last resort - it proves it
+        with a certificate that verifies (the system's CAs, the run's --upstream-ca): an unopened connection may not carry a
+        name that belongs elsewhere (an SNI is the agent's claim: domain fronting). Answers are cached for a while."""
         import ssl
+        if self.pinned_to(name, address, port):
+            return True
         key = (address, port, name)
         with self.lock:
             cached = self.verified.get(key)
@@ -18718,7 +20809,7 @@ class ProxyServer:
         try:
             # (how the proxy reaches a destination: CONNECT, as for the connection itself)
             with (getattr(self, "connect", None) or socket.create_connection)((address, port), timeout=15) as raw:
-                with self.upstream.wrap_socket(raw, server_hostname=name):
+                with self.upstream_context(name, port).wrap_socket(raw, server_hostname=name):
                     pass
         except (OSError, ssl.SSLError, ValueError):
             return False
@@ -18772,7 +20863,38 @@ class ProxyServer:
                         context.set_alpn_protocols(["http/1.1"])
                         contexts[entry["name"]] = context
                     return contexts[entry["name"]]
+        pems = self.upstream_cas(name)
+        if pems:  # --upstream-ca: the system's CAs and those the human gave for this host
+            key = hashlib.sha256("\0".join(pems).encode()).hexdigest()
+            with self.lock:
+                contexts = self.__dict__.setdefault("ca_contexts", {})
+                if key not in contexts:
+                    context = ssl.create_default_context(cafile=self.upstream_cafile)
+                    for pem in pems:
+                        context.load_verify_locations(cadata=pem)
+                    context.set_alpn_protocols(["http/1.1"])
+                    while len(contexts) >= 32:
+                        contexts.pop(next(iter(contexts)))
+                    contexts[key] = context
+                return contexts[key]
         return self.upstream
+
+    def upstream_cas(self, name):
+        """The CA certificates (PEM texts) --upstream-ca gave for NAME: the start's (proxy.json "upstream_ca":
+        {HOST: PEM}) and what `net allow --upstream-ca` gave during the run (the allow file's "tls"). Each is checked
+        in addition to the system's CAs; none leaves the proxy's side."""
+        found = []
+        for source in (self.config.get("upstream_ca"), (self.allow().get("tls") or {}).get("upstream_ca")):
+            if isinstance(source, dict):
+                found += [pem for pattern, pem in sorted(source.items())
+                          if isinstance(pem, str) and host_matches(name, [str(pattern).lower()])]
+        return list(dict.fromkeys(found))
+
+    def no_inspect_hosts(self):
+        """The hosts whose TLS passes unopened: the start's --no-inspect and what `net allow --no-inspect` added during
+        the run (the allow file's "tls": new connections only)."""
+        added = (self.allow().get("tls") or {}).get("no_inspect")
+        return [*self.config.get("no_inspect", []), *[h for h in added or [] if isinstance(h, str)]]
 
     def prove(self, record, address, port, name, ok):
         """Tell the supervisor whether the certificate of a connection the human approved is valid for the
@@ -18781,24 +20903,193 @@ class ProxyServer:
         if name and self.who is not None and isinstance(approval, dict) and approval.get("decision") == "allow":
             self.who.send("verified", {"address": address, "port": port, "name": name, "ok": bool(ok)})
 
+    def strict_upstream(self, host, port=None):
+        """HOST (lower case) is a server whose certificate is always checked, never mirrored or allowed without it: the
+        run's model provider, an --llm endpoint (it has its own --ca), a host the proxy holds a key or a token for (what it
+        adds on the wire goes only to a server it verified)."""
+        return host_matches(host, self.config.get("providers", [])) or \
+            any(isinstance(entry, dict) and str(entry.get("host") or "").lower() == host
+                for entry in self.config.get("llm") or []) or self.credentialed(host)
+
+    def unverified_context(self):
+        """The TLS context of the proxy's second connection to a server whose certificate did not verify: nothing is
+        checked (the program's own check, or the human's decision, stands in for it)."""
+        import ssl
+        with self.lock:
+            context = self.__dict__.get("unverified_tls")
+            if context is None:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+                context.set_alpn_protocols(["http/1.1"])
+                self.__dict__["unverified_tls"] = context
+        return context
+
+    def revocation_check(self):
+        """The proxy's RevocationCheck: made at its first use (its working files in the run's directory; its fetches are
+        records of the connection log)."""
+        with self.lock:
+            found = self.__dict__.get("revocations")
+            if found is None:
+                found = self.__dict__["revocations"] = RevocationCheck(self.run_dir / "revocation", log=self.log,
+                                                                       context=self.upstream)
+        return found
+
+    @staticmethod
+    def verified_chain(server):
+        """[DER, ...] of the chain the proxy verified for SERVER (the certificate first), or [] where Python gives none."""
+        import ssl
+        with contextlib.suppress(AttributeError, ssl.SSLError, ValueError, TypeError):
+            if hasattr(server, "get_verified_chain"):
+                return [bytes(item) for item in server.get_verified_chain()]
+            return [item.public_bytes(ssl._ssl.ENCODING_DER) for item in server._sslobj.get_verified_chain()]
+        return []
+
+    def revocation_failure(self, server, host, address, port, record):
+        """None where the certificate of SERVER (a connection the proxy verified) stands, else the SSLCertVerificationError
+        it ends with: the CA withdrew it (OCSP, CRL: RevocationCheck), or - hard-fail (revocation@HOST=hard) or a must-staple
+        certificate - nobody could say it did not. RECORD gets "revocation" (what was found, or why nothing was asked) and
+        "upstream_tls" (what the server negotiated and what is weak in it: SHA-1, a short key, an old protocol - the
+        interception hides these from the program). The model provider, an --llm endpoint and a host the proxy holds a key
+        for are checked under hard only: soft never holds them up."""
+        import ssl
+        try:
+            der = server.getpeercert(True)
+        except (ssl.SSLError, OSError, ValueError):
+            return None
+        if not der:
+            return None
+        check = self.revocation_check()
+        details = check.details(der)
+        cipher = server.cipher() or (None, None, None)
+        weak = list(details["weak"])
+        if server.version() in ("SSLv3", "TLSv1", "TLSv1.1"):
+            weak.append(f"{server.version()} protocol")
+        if cipher[0] and (WEAK_CIPHER.search(cipher[0]) or (cipher[2] or 128) < 128):
+            weak.append(f"cipher {cipher[0]}")
+        shown = {"version": server.version(), "cipher": cipher[0], "bits": cipher[2],
+                 **{field: details[field] for field in ("signature", "key") if field in details}, "weak": weak}
+        record["upstream_tls"] = shown
+        notes = self.tls_notes.get(record.get("connection"))
+        if isinstance(notes, dict) and isinstance(notes.get("upstream"), dict):
+            notes["upstream"].update({field: shown[field] for field in ("signature", "key", "weak") if field in shown})
+        key, mode = self.guard_value("revocation", host)
+        if mode == "off" or (mode != "hard" and self.strict_upstream(host, port)):
+            record["revocation"] = {"status": "not checked", "decided": key, "why": f"{key}=off" if mode == "off" else
+                                    "the model provider and the hosts the proxy holds a key for are held up by it only "
+                                    f"under revocation@{host}=hard"}
+            return None
+        chain = self.verified_chain(server)
+        if len(chain) == 1:
+            record["revocation"] = {"status": "not checked", "decided": key, "why": "the certificate is its own trust anchor"}
+            return None
+        private = True
+        with contextlib.suppress(ValueError):
+            private = not ipaddress.ip_address(address).is_global
+        found = check.status(der, chain[1] if chain else None, private,
+                             {"host": host, "connection": record.get("connection")})
+        record["revocation"] = {**found, "decided": key, "mode": mode}
+        if isinstance(notes, dict) and isinstance(notes.get("upstream"), dict):
+            notes["upstream"]["revocation"] = {name: found[name] for name in ("status", "method", "why", "reason") if name in found}
+        if found["status"] == "revoked":
+            at = f", since {found['revoked_at']}" if found.get("revoked_at") else ""
+            why = f"revoked ({printable_text(found.get('reason') or 'unspecified', 40)}{at})"
+        elif found["status"] == "unknown" and (mode == "hard" or found.get("must_staple")):
+            why = "revocation unknown (" + ("must-staple, and the proxy sees no stapled response: " if found.get("must_staple")
+                                            and mode != "hard" else "") + printable_text(found.get("why") or "no answer", 300) + ")"
+        else:
+            return None
+        failure = ssl.SSLCertVerificationError(1, f"certificate {why}")
+        failure.revocation_why, failure.revocation = why, record["revocation"]
+        return failure
+
+    def unverified_upstream(self, exc, address, port, name, record):
+        """(SERVER, ALLOWED, FACTS) where the server's certificate did not verify (EXC) and the proxy carries on anyway, or
+        None (the connection ends as it did: a connection that passed by a proven name, the model provider, an --llm
+        endpoint, a host the proxy holds a key for, a server that cannot be reached again). SERVER is a second connection,
+        unverified, never kept for another one (a rule of the URL guard's, never a way to a verified server): the program
+        is given a certificate of the session CA where the run allows this host's untrusted certificates
+        (untrusted-certs, or the human's answer to its question), else one of the mirror CA - which nothing trusts, so a
+        program that checks fails as it would on the server itself, and one that does not (curl -k) is inspected as
+        any. RECORD says so, with the certificate."""
+        import ssl
+        host = (name or address).lower()
+        if isinstance(record.get("by_name"), dict) or self.strict_upstream(host, port):
+            return None
+        why = certificate_failure(exc)
+        try:
+            raw = self.connect((address, port), timeout=30)
+        except OSError:
+            return None
+        with self.lock:
+            entry = self.live.get(record.get("connection"))
+        if entry is not None:
+            self.track_upstream(entry, raw)
+        no_delay(raw)
+        try:
+            server = self.unverified_context().wrap_socket(raw, server_hostname=name or address)
+            der = server.getpeercert(True)
+        except (ssl.SSLError, OSError, ValueError):
+            with contextlib.suppress(OSError):
+                raw.close()
+            return None
+        server.unverified = True  # (never kept idle for the next connection, never resumed: pool_park, remember_session)
+        facts = certificate_facts(der) if der else {}
+        key, value = self.guard_value("untrusted-certs", host)
+        approval = None
+        if value == "ask":
+            answer = self.guard_ask(
+                "untrusted-certs", f"the certificate of {host} is not trusted ({why})", "untrusted-certs", host, host,
+                f"--decide untrusted-certs@{host}=allow", f"https://{host}/", "TLS", host, "/", record, [], "/", None,
+                extra={"why": why, **{k: facts[k] for k in ("subject", "issuer", "not_before", "not_after", "sha256")
+                                      if k in facts}})
+            approval = approval_record(answer)
+            value = "allow" if answer.get("decision") == "allow" else "deny"
+        allowed = value == "allow"
+        record["upstream_certificate"] = {"verified": False, "why": why, "decided": key,
+                                          "allowed" if allowed else "mirrored": True, "certificate": facts,
+                                          **({"approval": approval} if approval else {}),
+                                          **({"revocation": exc.revocation} if getattr(exc, "revocation", None) else {})}
+        if not allowed:
+            lifts = (f"the human can lift it for {host}: sandbox-ai approvals kinds RUN untrusted-certs@{host}=allow "
+                     f"(a certificate the session CA signs: no -k needed), sandbox-ai net allow RUN --upstream-ca "
+                     f"{host}=FILE (verified against that CA), or --no-inspect {host} (unopened)"
+                     + (f"; revocation@{host}=soft lets a status nobody could give pass, revocation@{host}=off asks nobody"
+                        if getattr(exc, "revocation", None) else ""))
+            self.log({**{k: v for k, v in record.items() if k != "upstream_certificate"},
+                      "event": "tls-upstream-failed", "error": str(exc), **upstream_failure(exc), "host": host,
+                      "mirrored": True, "why": why, "certificate": facts, "hint": lifts})
+        return server, allowed, facts
+
     def intercept(self, client, upstream, name, address, record, started, port=443):
         import ssl
+        carried = None  # (an untrusted certificate the proxy carries on with: unverified_upstream)
         try:
             key = (address, port, (name or address).lower())
             handshake = time.monotonic()
             if isinstance(upstream, ssl.SSLSocket):  # one kept idle from an earlier connection (handle)
                 server = upstream
             else:
+                context = self.upstream_context(name or address, port)
                 with self.lock:
-                    session = self.__dict__.setdefault("sessions", {}).get(key)
-                server = self.upstream_context(name or address, port).wrap_socket(
-                    upstream, server_hostname=name or address, session=session)
+                    kept = self.__dict__.setdefault("sessions", {}).get(key)
+                cas = tuple(self.upstream_cas((name or address).lower()))
+                server = context.wrap_socket(upstream, server_hostname=name or address,
+                                             session=kept[1] if kept and kept[0] is context else None)
+                server.cas = cas  # (the CAs of yours it was verified against: pool_take)
             if self.config.get("tls_debug") is True:  # (the debug record: what the proxy negotiated with the server)
                 with contextlib.suppress(Exception):
                     facts = AnswerRecord.upstream_tls(server, name or address, handshake)
                     if server is upstream:
                         facts["pooled"] = True  # (kept idle from an earlier connection: no handshake of this one)
                     self.tls_notes.setdefault(record.get("connection"), {})["upstream"] = facts
+            failure = self.revocation_failure(server, (name or address).lower(), address, port, record)
+            if failure is not None:  # (verified, and withdrawn by its CA: handled as a certificate that did not verify)
+                with contextlib.suppress(OSError):
+                    server.close()
+                try:
+                    raise failure
+                finally:
+                    del failure  # (the frame must not hold the exception: its traceback holds the frame, and the agent's socket with it)
         except (ssl.SSLError, OSError) as exc:
             if self.config.get("tls_debug") is True:
                 self.tls_notes.setdefault(record.get("connection"), {})["upstream"] = {
@@ -18808,20 +21099,39 @@ class ProxyServer:
                 # It passed by name, and its certificate does not prove that name: the address is closed for it again.
                 self.who.send("by-name-failed", {"address": address, "port": port, "name": record["by_name"]["name"]})
             failed = upstream_failure(exc)
-            self.log({**record, "event": "tls-upstream-failed", "error": str(exc), **failed,
-                      "hint": f"the server's certificate is not trusted; --no-inspect {name or address} passes "
-                              "this connection through unopened" if failed["failure"] in ("certificate", "tls") else
-                              "the server ended the TLS handshake or did not answer (the host's network, not a rule "
-                              "of the sandbox)"})
-            return
-        self.prove(record, address, port, name, True)
+            carried = self.unverified_upstream(exc, address, port, name, record) \
+                if isinstance(exc, ssl.SSLCertVerificationError) else None
+            if carried is None:
+                certificate = failed["failure"] == "certificate"
+                self.log({**record, "event": "tls-upstream-failed", "error": str(exc), **failed,
+                          **({"why": certificate_failure(exc)} if certificate else {}),
+                          "hint": (f"the server's certificate is not trusted; the human can lift it: --upstream-ca "
+                                   f"{name or address}=FILE (verified against that CA), --no-inspect {name or address} "
+                                   "(passes this connection through unopened)"
+                                   + ("" if self.strict_upstream((name or address).lower(), port) else
+                                      f", or untrusted-certs@{name or address}=allow") if certificate else
+                                   f"the server's TLS failed; --no-inspect {name or address} passes this connection "
+                                   "through unopened") if failed["failure"] in ("certificate", "tls") else
+                          "the server ended the TLS handshake or did not answer (the host's network, not a rule "
+                          "of the sandbox)"})
+                return
+            server = carried[0]
+        else:
+            self.prove(record, address, port, name, True)
+        mirrored = carried is not None and not carried[1]
         try:
-            context = self.server_context(name or address)
+            context = self.server_context(name or address, carried[2] if mirrored else None)
             agent = context.wrap_socket(client, server_side=True)
             if self.config.get("tls_debug") is True:
                 with contextlib.suppress(Exception):
                     self.tls_notes.setdefault(record.get("connection"), {})["agent"] = AnswerRecord.agent_tls(agent, name or address)
         except (ssl.SSLError, OSError, ValueError, RuntimeError) as exc:
+            if mirrored:
+                # The program checked the certificate it was shown - the mirror's, which nothing trusts: what it would
+                # have done on the server itself (logged as tls-upstream-failed, with the certificate and the lifts).
+                with contextlib.suppress(OSError):
+                    server.close()
+                return
             if handshake_abandoned(exc):
                 # No alert from the program: it closed the connection while the proxy reached the server first (a
                 # short command such as `claude plugin install` that ended with a request of its own still open).
@@ -19195,11 +21505,19 @@ class ProxyServer:
                         return
                 fronted = self.by_name_host(record, scheme, int(str(record.get("destination", "")).rsplit(":", 1)[-1]
                                                                 or 0), headers)
+                if not fronted and getattr(upstream, "unverified", False) and host_claimed(headers, origin):
+                    # The SNI of a connection nobody verified is the agent's claim, and the rules, the push check and the
+                    # privacy check judged that name: a request that names another site in its Host (which a front end
+                    # routes by) is the same domain fronting as through an address that passed by name.
+                    fronted = (f"the server's certificate was not verified on this connection (untrusted certificate), so "
+                               f"each of its requests must name {printable_text(origin_host(origin), 253)} as its Host; "
+                               f"this one names {printable_text(header(headers, 'host'), 300)}")
                 if fronted:  # (no domain fronting through an address that passed by name)
                     message = f"sandbox-ai: {fronted}\n".encode()
                     send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n"
                              + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
-                    self.log({**record, "event": "denied", "method": printable_text(method, 20), "rule": "(by-name)",
+                    self.log({**record, "event": "denied", "method": printable_text(method, 20),
+                              "rule": "(by-name)" if record.get("by_name") else "(unverified)",
                               "host_header": printable_text(header(headers, "host"), 300), "reason": fronted,
                               "request": {"headers": record_headers(headers)}})
                     return
@@ -19421,7 +21739,15 @@ class ProxyServer:
                     if method.upper() == "POST" else None
                 llm_kind = llm_api(path) if llm_target is not None else None
                 stream_guard, hold, tool_answer = None, None, None
-                credit_hold, credit_reply = False, None
+                if method.upper() == "GET" and header(headers, "anthropic-version") and \
+                        path.split("?", 1)[0].rstrip("/").endswith("/models"):
+                    # Claude Code's model list (it names the Anthropic API version) at a server that translates its
+                    # API: the server's listing as Anthropic lists models (llm_xlate_models)
+                    listed = llm_endpoint(self.config.get("llm"), scheme, origin, port, path, target)
+                    if listed is not None and llm_translation(listed, "messages"):
+                        tool_answer = LlmModelsAnswer()
+                        head = identity_head(head)
+                credit_hold, credit_reply, xlate = False, None, None
                 # The LLM traffic log (--llm-traffic): this request and its answer, recorded once it ends.
                 wanted = self.traffic.wants(llm_kind is not None, method, path) if self.traffic is not None else None
                 done = {}
@@ -19448,6 +21774,35 @@ class ProxyServer:
                              b"Connection: close\r\n" + b"Content-Length: %d\r\n\r\n" % len(message) + message)
                     self.log({**entry, "event": "denied", "reason": done["refused"], "rule": "(llm-models)",
                               "request": {"headers": record_headers(headers)}})
+                    current.pop("entry", None)
+                    return
+                if done.get("xlate_refused"):
+                    # A request the server has no place for (an image for a model that reads none ...): said in the
+                    # agent's own API's error shape, nothing goes to the server.
+                    refused = done["xlate_refused"]
+                    answer = llm_xlate_refusal(refused["api"], refused["feature"], refused["text"])
+                    send_all(client, answer)
+                    entry.update(status=400, llm_translate={"api": refused["api"], "refused": refused["feature"]},
+                                 request={"headers": record_headers(headers)}, bytes_in=len(answer),
+                                 ms=int((time.monotonic() - started) * 1000))
+                    self.log(entry)
+                    current.pop("entry", None)
+                    return
+                if llm_target is not None and llm_kind is None and llm_translation(llm_target, "messages") and \
+                        path.split("?", 1)[0].rstrip("/").endswith("/messages/count_tokens"):
+                    # Claude Code's token count (the Messages API's count_tokens): a Chat Completions server has none;
+                    # the relay answers with an estimate (llm_xlate_count_tokens), nothing goes to the server.
+                    sent = b"".join(payload for _, payload in parts)
+                    try:
+                        counted = llm_xlate_count_tokens(json.loads(sent))
+                    except (ValueError, RecursionError):
+                        counted = llm_xlate_count_tokens({})
+                    answer = llm_xlate_reply(200, counted)
+                    send_all(client, answer)
+                    entry.update(status=200, llm_translate={"api": "messages", "count_tokens": json.loads(counted)},
+                                 request={"headers": record_headers(headers)}, bytes_in=len(answer),
+                                 ms=int((time.monotonic() - started) * 1000))
+                    self.log(entry)
                     current.pop("entry", None)
                     return
                 if done.get("title"):
@@ -19489,11 +21844,22 @@ class ProxyServer:
                         # structured output of a thinking model: the JSON it gave as reasoning becomes the answer
                         tool_answer = LlmStructuredAnswer()
                         head = identity_head(head)
-                    elif llm_kind == "messages" and (llm_target.get("kind") in LLM_USAGE_KINDS or tools.get("hidden")):
+                    elif llm_kind == "messages" and ((llm_target.get("kind") in LLM_USAGE_KINDS and
+                                                      done.get("xlate") is None) or tools.get("hidden")):
                         # the answer's usage as the Messages API defines it (the cached tokens counted once), and a
                         # call of a tool left out of Claude Code's (llm_hide_tools) under a name it does not know
-                        tool_answer = LlmUsageAnswer(llm_target.get("kind") in LLM_USAGE_KINDS, tools.get("hidden"))
+                        # (a translated answer's usage is counted that way already: llm_xlate_usage)
+                        tool_answer = LlmUsageAnswer(llm_target.get("kind") in LLM_USAGE_KINDS and
+                                                     done.get("xlate") is None, tools.get("hidden"))
                         head = identity_head(head)
+                    xlate = done.get("xlate")
+                    if xlate is not None:
+                        # The server answers in Chat Completions: its answer becomes the agent's API's own
+                        # (LlmXlateMessages, LlmXlateResponses), then the rewriters above work on that.
+                        tool_answer = LlmChainAnswer(xlate, tool_answer) if tool_answer is not None else xlate
+                        head = identity_head(head)
+                        entry["llm_translate"] = {"api": llm_kind, "to": "chat", **{
+                            key: value for key, value in done["translate"]["info"].items() if value}}
                 rejected = None
                 tries = (llm_target.get("loop") or {}).get("rejected", 0) if llm_kind else 0
                 if tries and done.get("digest") and (llm_target.get("loop") or {}).get("enabled", True):
@@ -19529,6 +21895,15 @@ class ProxyServer:
                     entry["api_keys"] = keys  # the keys went in on the wire; the log keeps the placeholders
                 refusal = self.credential_host_refusal(scheme, origin, port, headers, bool(token),
                                                        llm if llm_added else None, keys)
+                if not refusal and getattr(upstream, "unverified", False) and (token or llm_added or keys):
+                    # A server nobody verified (the mirror, or untrusted-certs=allow) gets no key and no login, whenever
+                    # the credential was given (a key given during the run reaches a connection already open): at the
+                    # point where it is added, not only where the connection was decided (strict_upstream).
+                    refusal = ("the server's certificate was not verified on this connection, so no key or login is "
+                               "added to what it receives (" + ", ".join(
+                                   (["a Git login"] if token else []) + ([f"--llm {llm}"] if llm_added else [])
+                                   + [f"--api-key {name}" for name in keys]) + "); open a new connection after the "
+                               "server's certificate verifies (--upstream-ca HOST=FILE)")
                 if refusal:
                     message = f"sandbox-ai: {refusal}\n".encode()
                     send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n"
@@ -19650,6 +22025,9 @@ class ProxyServer:
                     if llm_kind and llm_credit_rule(llm_target, status) is not None:
                         credit_hold = True
                         break  # the head waits for the provider's error: credits used up? (below)
+                    if xlate is not None and status >= 400:
+                        credit_hold = True
+                        break  # the head waits for the server's error, told in the agent's API's shape (below)
                     if tool_answer is not None and status == 200 and \
                             (response_framing(method, status, reply_headers) or ("",))[0] == "length":
                         break  # one JSON document: its head waits for its length after the rewrite (below)
@@ -19681,6 +22059,10 @@ class ProxyServer:
                             data = tool_answer.whole(b"".join(payload for _, payload in pieces))
                             lines = [part for part in reply[:-4].split(b"\r\n")
                                      if part.split(b":", 1)[0].strip().lower() != b"content-length"]
+                            if xlate is not None and data.startswith(b"event:"):
+                                # (the agent asked for a stream and the server sent one document: the events of it)
+                                lines = [part for part in lines if part.split(b":", 1)[0].strip().lower()
+                                         != b"content-type"] + [b"Content-Type: text/event-stream"]
                             reply = b"\r\n".join(lines + [b"Content-Length: %d" % len(data)]) + b"\r\n\r\n"
                             pieces = iter([(data, data)])
                         if not hold:
@@ -19754,10 +22136,19 @@ class ProxyServer:
                         if size > LLM_CREDIT_LIMIT:
                             whole = False
                             break
-                    provider, rule = llm_credit_rule(llm_target, status)
-                    found = llm_credits_reply(provider, rule, self.decoded(
-                        b"".join(payload or b"" for _, payload in held), reply_headers), llm_kind) if whole else None
-                    if found is None:
+                    ruled = llm_credit_rule(llm_target, status) if llm_kind else None
+                    provider, rule = ruled if ruled else (None, None)
+                    error_body = self.decoded(b"".join(payload or b"" for _, payload in held), reply_headers) if whole else b""
+                    found = llm_credits_reply(provider, rule, error_body, llm_kind) if whole and ruled else None
+                    if found is None and whole and xlate is not None:
+                        # a Chat Completions server's error as the agent's API words it (llm_xlate_error): the status
+                        # stays (the agents retry a 429 or a 5xx by it), the context overflow says what makes them
+                        # compact
+                        credit_reply = llm_xlate_reply(status, llm_xlate_error(llm_kind, status, error_body), [
+                            (name, value) for name, value in reply_headers if name.lower() == "retry-after"])
+                        entry["llm_translate"] = {**entry.get("llm_translate", {}), "error": status}
+                        pieces = iter(held)  # read for the records, never passed on
+                    elif found is None:
                         send_all(client, reply)
                         pieces = itertools.chain(held, pieces)
                     else:
@@ -19849,6 +22240,9 @@ class ProxyServer:
                                                       llm_target.get("name") if llm_target else None,
                                                       reported=spend_reported(model, origin, llm_target))
                             entry["spend"] = {"usd": spent.get("usd"), "billing": billing}
+                if xlate is not None and isinstance(entry.get("llm_translate"), dict):
+                    entry["llm_translate"] = {**entry["llm_translate"], "chunks": xlate.changed,
+                                              **({"problems": list(xlate.problems)[:16]} if xlate.problems else {})}
                 if isinstance(tool_answer, LlmUsageAnswer) and tool_answer.changed:
                     entry["llm_usage"] = {"cached_tokens_out_of_input_tokens": tool_answer.changed}
                 if isinstance(tool_answer, LlmStructuredAnswer) and tool_answer.changed:
@@ -19902,7 +22296,7 @@ class ProxyServer:
                 guard_refusal(self, client, refused, current.get("entry") or record, headers)
                 current.pop("entry", None)
                 return
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RecursionError) as exc:
                 secret_flush(current)  # (what went out of a body that broke off is searched before its record)
                 # The request went out: it is logged even if a side breaks the connection afterwards (a client
                 # that closes once it has what it wanted), never only as a bare error - nor when the agent went
@@ -19944,6 +22338,7 @@ class ProxyServer:
         done = dict(done or {})
         done.pop("digest", None)
         document, before = done.pop("document", None), done.pop("before", None)
+        item["translated"], item["xlate"] = done.pop("translate", None), done.pop("xlate", None)  # (llm_body's)
         item["size"] = done.pop("size", 0)
         item["done"] = done
         if document is not None:
@@ -20591,9 +22986,7 @@ class Attribution:
                 result.append("...")
                 break
             text = part.decode("utf-8", "replace")
-            for value in self.values:
-                text = text.replace(value, "[redacted]")
-            text = printable_text(record_text(text), min(300, total - used))
+            text = printable_text(record_text(record_values(text, self.values)), min(300, total - used))
             result.append(text)
             used += len(text)
         return result
@@ -20885,8 +23278,8 @@ UNTRUSTED_KEYS = {"id", "description", "host", "path", "server", "agent", "tool"
 TOOL_RULE_KEYS = {"id", "description", "agent", "tool", "args", "decision", "priority", "reason", "when"}
 # The agents a tool rule may name (every agent of the launcher; "*" for all). Rules for an agent without hooks never
 # reach it: its start with such rules is refused (the launcher's check of each agent).
-RULE_AGENT = LazyRegex(r"\*|claude|codex|opencode2?|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi")
-RULE_AGENT_NAMES = "claude, codex, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, or *"
+RULE_AGENT = LazyRegex(r"\*|claude|codex|opencode2?|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi|omp|vibe")
+RULE_AGENT_NAMES = "claude, codex, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, omp, vibe, or *"
 CONDITION_KEYS = {"type", "const", "enum", "pattern", "glob", "path_glob", "minLength", "maxLength", "minimum",
                   "maximum", "items", "properties", "required", "additionalProperties", "not", "anyOf", "allOf",
                   "optional"}
@@ -22040,6 +24433,7 @@ class Ruleset:
 # - Hermes: its managed configuration /etc/hermes/config.yaml (shell hooks pre_tool_call/post_tool_call, fail_closed;
 #   they replace the user's own while they hold);
 # - Pi: sandbox-ai's extension /etc/pi/sandbox-ai.js (tool_call/tool_result; the checked input is frozen);
+# - oh-my-pi: sandbox-ai's extension /etc/omp/sandbox-ai.js (the same events, the same freeze);
 # - OpenCode 2: a V2 plugin directory /etc/opencode2/sandbox-ai-hooks (tool execute.before/after; frozen the same);
 # - DeepSeek Harness: a Cordis plugin /etc/dsh/sandbox-ai-hooks.mjs inserted by sandbox-ai's patch (tools/pre-execute
 #   and a monotonic tools.guard: a call the hook did not allow never runs; DSH freezes arguments itself);
@@ -22281,10 +24675,8 @@ class HookServer:
         return hashlib.blake2b(data, key=self.salt, digest_size=16).hexdigest()
 
     def text(self, arguments):
-        text = McpGateway.arguments(arguments)
-        for value in self.values:
-            text = text.replace(value, "[redacted]")
-        return text
+        """The arguments of a call as the hooks' record keeps them (the setting redact_activity: off, as they were)."""
+        return record_values(McpGateway.arguments(arguments), self.values)
 
     def write(self, record):
         if self.log is None:
@@ -22893,6 +25285,12 @@ class RuntimeNetwork:
         self.base, self.allow_file, self.apply_rules = base_allow, allow_file, apply or nft
         self.state = {"nets": set(), "https": set(), "tcp": set(), "dns": set()}
         self.dns_stub = True  # the supervisor says whether the run has its DNS stub (inner_bootstrap)
+        # What `net allow --no-inspect HOST` and `--upstream-ca HOST=FILE` gave during the run (the allow file's "tls": the
+        # proxy reads them anew). TLS_START: the start's --no-inspect; TLS_WATCHERS: what holds its own copy of the list
+        # (the rules, the broker, the names: their no_inspect follows); TLS_CHECK(hosts) refuses a host that cannot pass
+        # unopened (a public Git host with the privacy check on, a host with rules or a key).
+        self.tls = {"no_inspect": [], "upstream_ca": {}}
+        self.tls_start, self.tls_watchers, self.tls_check = [], [], None
         self.within = [ipaddress.ip_network(n, strict=False) for n in within] if within is not None else None
         self.once = set()
         self.once_count = {}
@@ -23011,6 +25409,8 @@ class RuntimeNetwork:
             allow["cut"] = self.cut_view()
         if self.mode_serial:  # a change of the security mode: the proxy ends what the list no longer holds
             allow["mode_serial"] = self.mode_serial
+        if self.tls["no_inspect"] or self.tls["upstream_ca"]:  # what the proxy reads anew (no_inspect_hosts, upstream_cas)
+            allow["tls"] = {"no_inspect": list(self.tls["no_inspect"]), "upstream_ca": dict(self.tls["upstream_ca"])}
         if callable(self.released_names):
             with contextlib.suppress(Exception):  # (none said: the proxy asks about no name)
                 allow["names"] = self.released_names({k: v for k, v in allow.items() if k != "cut"})
@@ -23136,6 +25536,7 @@ class RuntimeNetwork:
         ports = relay_ports(request)
         with self.lock:
             state = runtime_change(self.state, request)
+            tls_before, self.tls = self.tls, self.tls_changed(request)
             previous = dict(self.relays)
             if ports:
                 self.relay(request.get("op"), ports)
@@ -23149,14 +25550,64 @@ class RuntimeNetwork:
             try:
                 self._commit(state, set(self.once))
             except BaseException:
+                self.tls = tls_before
                 if ports and request.get("op") == "allow":
                     for port in set(self.relays) - set(previous):
                         self.relays.pop(port).close()
                 raise
+            for watcher in self.tls_watchers:  # (their own copies of the unopened hosts)
+                watcher.no_inspect = [*self.tls_start, *self.tls["no_inspect"]]
         if request.get("op") == "revoke":
             self.prune_by_name()  # (what passed by a name taken back: closed with it)
         with self.lock:
             return self.shown()
+
+    def tls_changed(self, request):
+        """The run's TLS settings after REQUEST ("no_inspect": hosts, "upstream_ca": {host: PEM} to allow, hosts to revoke), or
+        the present ones where it names none; checked before anything changes. ValueError says why not."""
+        hosts, authorities = request.get("no_inspect"), request.get("upstream_ca")
+        if not hosts and not authorities:
+            return self.tls
+        allowing = request.get("op") == "allow"
+        now = {"no_inspect": list(self.tls["no_inspect"]), "upstream_ca": dict(self.tls["upstream_ca"])}
+        if hosts:
+            if not isinstance(hosts, list) or len(hosts) > UPSTREAM_CA_ITEMS:
+                raise ValueError(f"no_inspect: a list of at most {UPSTREAM_CA_ITEMS} hosts")
+            hosts = [tls_host(host) for host in hosts]
+            if allowing:
+                if self.tls_check is not None:
+                    self.tls_check(hosts)
+                now["no_inspect"] = list(dict.fromkeys([*now["no_inspect"], *hosts]))
+            else:
+                missing = [host for host in hosts if host not in now["no_inspect"]]
+                if missing:
+                    raise ValueError(f"--no-inspect {missing[0]} was not given during this run (the start's own is taken "
+                                     "back by a restart without it)")
+                now["no_inspect"] = [host for host in now["no_inspect"] if host not in hosts]
+        if authorities:
+            if allowing:
+                if not isinstance(authorities, dict) or len(authorities) > UPSTREAM_CA_ITEMS:
+                    raise ValueError(f"upstream_ca: {{HOST: PEM}}, at most {UPSTREAM_CA_ITEMS} hosts")
+                import ssl
+                for host, pem in authorities.items():
+                    host = tls_host(host, "--upstream-ca")
+                    if not isinstance(pem, str) or len(pem) > UPSTREAM_CA_LIMIT or not CA_CERTIFICATE.search(pem):
+                        raise ValueError(f"--upstream-ca {host}: the CA certificate in PEM form")
+                    ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=pem)
+                    now["upstream_ca"][host] = pem
+            else:
+                if not isinstance(authorities, list):
+                    raise ValueError("upstream_ca: the hosts to take back")
+                gone = [tls_host(host, "--upstream-ca") for host in authorities]
+                missing = [host for host in gone if host not in now["upstream_ca"]]
+                if missing:
+                    raise ValueError(f"--upstream-ca {missing[0]} was not given during this run (the start's own is taken "
+                                     "back by a restart without it)")
+                for host in gone:
+                    del now["upstream_ca"][host]
+        if len(now["no_inspect"]) > UPSTREAM_CA_ITEMS or len(now["upstream_ca"]) > UPSTREAM_CA_ITEMS:
+            raise ValueError(f"at most {UPSTREAM_CA_ITEMS} hosts of each during one run")
+        return now
 
     def allow_once(self, address, port, timer=threading.Timer):
         target = (str(ipaddress.ip_address(address)), int(port))
@@ -23265,13 +25716,15 @@ class RuntimeNetwork:
                 "tcp": [[a, p] for a, p in sorted(self.state["tcp"])], "dns": sorted(self.state.get("dns", ())),
                 "host_ports": sorted(self.relays), "cut": self.cut_mode, "cuts": dict(self.cuts),
                 "killswitch": self.cut_settings is not None,
+                **({"tls": {"no_inspect": list(self.tls["no_inspect"]), "upstream_ca": sorted(self.tls["upstream_ca"])}}
+                   if self.tls["no_inspect"] or self.tls["upstream_ca"] else {}),
                 # opened because a name released for the run proved to be served there - not released by you
                 "by_name": [{"address": address, "port": port, "names": sorted(names)}
                             for (address, port), names in sorted(self.by_name.items())]}
 
 
 NET_OPTIONS = (("nets", "--allow"), ("https", "--allow-host"), ("tcp", "--allow-tcp"), ("dns", "--dns"),
-               ("host_ports", "--allow-host-port"))
+               ("host_ports", "--allow-host-port"), ("no_inspect", "--no-inspect"), ("upstream_ca", "--upstream-ca"))
 
 
 def mode_refusal(mode, request, key_hosts=()):
@@ -23975,7 +26428,38 @@ class RunRules:
         self.extra_pinned, self.settings = {}, None
         self.pinned, self.providers = dict(proxy_config.get("pinned", {})), list(proxy_config.get("providers", []))
         self.no_inspect = list(proxy_config.get("no_inspect", []))
+        # what `net allow --no-inspect` holds a host to (no_inspect_refusal): the privacy check's pushes, the keys and tokens
+        self.push_check = bool(proxy_config.get("push_check"))
+        self.public_git = list((proxy_config.get("ssh") or {}).get("public_names", []))
+        self.credential_hosts = [str(entry.get("host") or "").lower() for key in ("api_keys", "git_tokens")
+                                 for entry in proxy_config.get(key) or [] if isinstance(entry, dict)]
         self.path, self.forbid, self.lock = path, list(forbid), threading.Lock()
+
+    def no_inspect_refusal(self, hosts):
+        """Why `net allow --no-inspect HOSTS` is refused during the run, or None: as at the start - a public Git host with the
+        privacy check on (its pushes must be seen), a host the run holds a key or a Git login for (the proxy adds it on the
+        wire: it cannot where the TLS is not opened), a host the run's HTTP rules name (they cannot hold for requests the
+        proxy does not open)."""
+        known = [*self.credential_hosts, *(str(entry.get("host") or "").lower() for entry in
+                                           [*added_api_keys(), *added_git_logins()] if isinstance(entry, dict))]
+        for value in hosts:
+            bare = value[2:] if value.startswith("*.") else value
+            public = sorted(host for host in self.public_git if bare == host or bare.endswith("." + host)
+                            or host.endswith("." + bare))
+            if public and self.push_check:
+                return (f"--no-inspect {value} would let pushes to {', '.join(public)} pass unchecked; the privacy check "
+                        "needs to see them (start with --privacy-check off)")
+            held = next((host for host in known if host and self.same_server(host, value)), None)
+            if held:
+                return (f"--no-inspect {value}: the run holds a key or a Git login for {held}, which the proxy adds on the "
+                        "wire - it cannot where the TLS is not opened (take the key or login back first)")
+            for source in self.current:
+                names = [host for rule in source["http"] for host in rule["host"]]
+                names += ["*"] if source["defaults"]["http"] != "allow" else []
+                if any(host == "*" or self.same_server(host, value) for host in names):
+                    return (f"--no-inspect {value}: the HTTP rules of {source['name']} cannot hold for requests the proxy "
+                            "does not open")
+        return None
 
     @staticmethod
     def own(name):
@@ -28572,7 +31056,7 @@ LL_SCOPE_ABSTRACT_UNIX, LL_SCOPE_SIGNAL = 1 << 0, 1 << 1
 UNTRUSTED_HOME = (
     ".claude", ".claude.json", ".claude.json.backup", ".codex", ".config/opencode", ".local/share/opencode",
     ".opencode", ".hermes", ".qwen", ".gemini", ".config/goose", ".local/share/goose", ".local/state/goose",
-    ".openhands", ".nanobot", ".letta", ".pi", ".dsh", ".agents", ".cairn", ".config/sandbox-ai",
+    ".openhands", ".nanobot", ".letta", ".pi", ".omp", ".vibe", ".dsh", ".agents", ".cairn", ".config/sandbox-ai",
     ".ssh", ".gnupg", ".git-credentials", ".config/git/credentials", ".netrc", ".npmrc", ".yarnrc.yml", ".pypirc",
     ".config/gh", ".config/hub", ".config/glab-cli", ".aws", ".azure", ".config/gcloud", ".kube", ".docker",
     ".cargo/credentials", ".cargo/credentials.toml", ".local/share/keyrings", ".password-store", ".config/op",
@@ -28588,6 +31072,26 @@ UNTRUSTED_DROPPED = ("TMUX", "TMUX_PANE", "TMUX_TMPDIR")
 # what is left out gets no rule - no access (never more) - and is said.
 UNTRUSTED_SIBLINGS = 10000
 UNTRUSTED_LISTED = 100000
+# Below HOME, whatever else is called like a secret (pentest PENT-01: ~/key.pem and ~/api-key.txt were readable, the
+# fixed list above names only where tools put credentials): the names of UNTRUSTED_SECRET_FILE, searched for when the
+# command starts - to UNTRUSTED_SECRET_DEPTH levels below HOME, UNTRUSTED_SECRET_SCAN entries at most, shallow ones
+# first, and not inside the trees of toolchains and caches (UNTRUSTED_SECRET_SKIP: packages, not a person's files; a
+# folder of such a name is itself checked). A file or folder that matches gets no access, as the paths above; a link
+# of such a name protects its target in HOME as well. What this does not do, and the docs say so: a file of another
+# name (notes.txt with a password in it), one deeper, or made after the command started. A folder given with --write
+# is the human's word and stays open with what is in it. It is by names because Landlock holds places, never patterns,
+# and because HOME is where the agents' tools keep what they need: a list of the folders a build may read would break
+# with the next toolchain.
+UNTRUSTED_SECRET_FILE = LazyRegex(
+    r"(?i)secret|token|passw|credential|cookie|oauth|api[_-]?key|private[_-]?key|(?:^|[^a-z0-9])(?:keys?|auth)"
+    r"(?:[^a-z0-9]|$)|^id_(?!.*\.pub$)|\.(?:pem|key|p12|pfx|jks|keystore|kdbx?|ppk|p8|env|tfvars|tfstate)$"
+    r"|^\.env(?:\.|$)|^\.(?:pgpass|my\.cnf|mylogin\.cnf|htpasswd|vault-token|boto|s3cfg|dockercfg)$")
+UNTRUSTED_SECRET_DEPTH = 4
+UNTRUSTED_SECRET_SCAN = 20000
+UNTRUSTED_SECRET_SKIP = frozenset((
+    ".cache", "node_modules", ".git", ".cargo", ".rustup", ".npm", ".nvm", ".pnpm-store", ".pyenv", ".conda", ".gradle",
+    ".m2", ".ivy2", ".sbt", ".bun", ".deno", ".venv", "venv", "site-packages", "__pycache__", "target", "go",
+    ".nix-profile"))
 
 
 def landlock_supported(libc=None):
@@ -28609,6 +31113,55 @@ def landlock_supported(libc=None):
             unix = True
     return {"abi": abi, "fs": handled | (LL_FS_RESOLVE_UNIX if unix else 0), "unix": unix,
             "scope": (LL_SCOPE_ABSTRACT_UNIX | LL_SCOPE_SIGNAL) if abi >= 6 else 0}
+
+
+def secret_looking_name(name):
+    """Is NAME (a file's or folder's, not a path) called like a secret: UNTRUSTED_SECRET_FILE."""
+    return bool(UNTRUSTED_SECRET_FILE.search(name))
+
+
+def untrusted_secret_files(home, depth=None, scan=None):
+    """(paths, complete): the files and folders below HOME whose names look like secrets (secret_looking_name), to DEPTH
+    levels (UNTRUSTED_SECRET_DEPTH) and SCAN entries (UNTRUSTED_SECRET_SCAN) at most, shallow ones first; a folder
+    that matches is named, not entered, and the trees of UNTRUSTED_SECRET_SKIP are not entered. The target of a link
+    of such a name, where it lies in HOME. COMPLETE is false when the search stopped at its limit. Links are never
+    followed otherwise; the paths are real ones (Landlock holds places)."""
+    depth = UNTRUSTED_SECRET_DEPTH if depth is None else depth
+    scan = UNTRUSTED_SECRET_SCAN if scan is None else scan
+    top = os.path.realpath(home or "/root")
+    found, seen = set(), 0
+    level = [top]
+    for _ in range(depth):
+        following = []
+        for directory in level:
+            try:
+                with os.scandir(directory) as listing:
+                    for entry in listing:
+                        seen += 1
+                        if seen > scan:
+                            return sorted(found), False
+                        if secret_looking_name(entry.name):
+                            if entry.is_symlink():
+                                target = os.path.realpath(entry.path)
+                                if target.startswith(top + "/"):
+                                    found.add(target)
+                            else:
+                                found.add(entry.path)
+                        elif entry.name not in UNTRUSTED_SECRET_SKIP and entry.is_dir(follow_symlinks=False):
+                            following.append(entry.path)
+            except OSError:
+                continue
+        level = following
+    return sorted(found), True
+
+
+def untrusted_secret_note(complete, scan=None):
+    """One line when the search for secret-named files stopped at its limit (not complete); else None."""
+    if complete:
+        return None
+    return (f"sandbox-ai untrusted: HOME holds more than {UNTRUSTED_SECRET_SCAN if scan is None else scan} entries - "
+            "the search for files called like a secret (key, token, password ...) stopped there; what is deeper or "
+            "later in it is not looked at")
 
 
 def untrusted_protected(home):
@@ -28679,13 +31232,16 @@ def untrusted_environment(environ, secret_names=(), keep=()):
                                     or UNTRUSTED_SECRET_NAME.search(name))}
 
 
-def landlock_restrict(read, write, support=None, libc=None):
+def landlock_restrict(read, write, support=None, libc=None, only=None, scope=True):
     """Restrict this process and everything it starts, for good: the paths READ to read and execute, the paths WRITE to
-    change as well; nothing else of the file system; SUPPORT's scopes. An OSError when the kernel refuses any step
-    (then nothing may be run as if confined)."""
+    change as well; nothing else of the file system; SUPPORT's scopes. ONLY: of the access rights the kernel handles
+    just these (the rest is not restricted at all: agent_window_confine); SCOPE false: none of the scopes (signals,
+    abstract sockets) but the ptrace scope every domain has. An OSError when the kernel refuses any step (then nothing
+    may be run as if confined)."""
     libc = libc or ctypes.CDLL(None, use_errno=True)
     support = support or landlock_supported(libc)
-    handled = support["fs"]
+    handled = support["fs"] if only is None else support["fs"] & only
+    scopes = support["scope"] if scope else 0
 
     def call(number, *arguments):
         result = libc.syscall(number, *arguments)
@@ -28693,13 +31249,14 @@ def landlock_restrict(read, write, support=None, libc=None):
             error = ctypes.get_errno()
             raise OSError(error, f"Landlock: {os.strerror(error)}")
         return result
-    attr = struct.pack("QQQ", handled, 0, support["scope"])
+    attr = struct.pack("QQQ", handled, 0, scopes)
     # (a kernel before the scopes knows only the first two fields: the size says how much is given)
-    size = len(attr) if support["scope"] else 8
+    size = len(attr) if scopes else 8
     ruleset = call(LANDLOCK_CREATE_RULESET, ctypes.c_char_p(attr), ctypes.c_size_t(size), 0)
     try:
         reading = handled & (LL_FS_EXECUTE | LL_FS_READ_FILE | LL_FS_READ_DIR | LL_FS_RESOLVE_UNIX)
-        of_files = handled & (LL_FS_EXECUTE | LL_FS_WRITE_FILE | LL_FS_READ_FILE | LL_FS_TRUNCATE | LL_FS_IOCTL_DEV)
+        of_files = handled & (LL_FS_EXECUTE | LL_FS_WRITE_FILE | LL_FS_READ_FILE | LL_FS_TRUNCATE | LL_FS_IOCTL_DEV
+                              | LL_FS_RESOLVE_UNIX)
         for paths, access in ((read, reading), (write, handled)):
             for path in paths:
                 try:
@@ -28722,9 +31279,11 @@ def landlock_restrict(read, write, support=None, libc=None):
     return support
 
 
-def untrusted_plan(home, write=(), root="/"):
+def untrusted_plan(home, write=(), root="/", secrets=()):
     """(read, write, cut): the paths an untrusted command may read, those it may change too (UNTRUSTED_WRITABLE and
-    WRITE, never inside a protected folder), and the crowded folders on the way with what of them is left out."""
+    WRITE, never inside a protected folder), and the crowded folders on the way with what of them is left out. SECRETS
+    (untrusted_secret_files) are protected like the fixed paths - but not where WRITE, the human's word, holds or lies
+    in them."""
     protected = untrusted_protected(home)
     writable = []
     for path in (*UNTRUSTED_WRITABLE, *write):
@@ -28735,6 +31294,8 @@ def untrusted_plan(home, write=(), root="/"):
             raise ValueError(f"--write {path}: it holds, or lies in, what an untrusted command gets no access to "
                              f"({sorted(inside)[0]})")
         writable.append(path)
+    protected = protected | {path for path in secrets if not any(
+        path == own or path.startswith(own.rstrip("/") + "/") or own.startswith(path + "/") for own in writable)}
     read, cut = untrusted_paths(protected, root)
     return read, writable, cut
 
@@ -28791,7 +31352,8 @@ def untrusted(arguments, environ=None, execute=None, out=None, config=None):
         return 2
     try:
         support = landlock_supported()
-        read, writable, cut = untrusted_plan(environ.get("HOME") or "/root", write)
+        secrets, searched = untrusted_secret_files(environ.get("HOME") or "/root")
+        read, writable, cut = untrusted_plan(environ.get("HOME") or "/root", write, secrets=secrets)
     except (OSError, ValueError) as exc:
         print(f"sandbox-ai untrusted: not run - the command cannot be confined: {exc}", file=out)
         return 126
@@ -28807,6 +31369,7 @@ def untrusted(arguments, environ=None, execute=None, out=None, config=None):
         print(json.dumps({"landlock": support["abi"], "unix_sockets": support["unix"],
                           "signals": bool(support["scope"]), "write": writable,
                           "protected": sorted(untrusted_protected(environ.get("HOME") or "/root")),
+                          "secret_named": secrets[:200], "secret_search_complete": searched,
                           "unreadable": {folder: count for folder, count in sorted(cut.items())},
                           "environment_dropped": sorted(set(environ) - set(kept))}), file=sys.stdout)
         return 0
@@ -28815,13 +31378,124 @@ def untrusted(arguments, environ=None, execute=None, out=None, config=None):
     except OSError as exc:
         print(f"sandbox-ai untrusted: not run - the command cannot be confined: {exc}", file=out)
         return 126
-    for note in (untrusted_note(support), untrusted_cut_note(cut)):
+    for note in (untrusted_note(support), untrusted_cut_note(cut), untrusted_secret_note(searched)):
         if note:
             print(note, file=out)
     try:
         (execute or os.execvpe)(arguments[0], arguments, kept)
     except OSError as exc:
         print(f"sandbox-ai untrusted: {printable_text(arguments[0], 200)}: {exc.strerror or exc}", file=out)
+        return 127 if isinstance(exc, FileNotFoundError) else 126
+    return 0
+
+
+# --- the agent's window: the shell window beside it is not its to address (pentest PENT-06) -----------------------
+#
+# The agent's tmux window and the human's shell window are two windows of one tmux server, and the agent runs as the
+# user of that server: `tmux send-keys -t sandbox:shell ...` typed commands into the human's shell. A second server
+# would only move the socket - one user, one mount namespace, nothing in the sandbox can tell the agent's processes
+# from the human's - but Landlock can, for the agent's program alone: the window's script runs it as
+#
+#     python3 -I -S /sandbox/runtime.py --internal-confine-agent -- COMMAND ...
+#
+# which restricts the process for good (and so the agent and all it starts) in one thing: it cannot resolve the path
+# of the tmux server's socket (Landlock's right for a Unix socket's path, a recent Linux: ABI 9), nor link or move it out
+# of its folder. Everything else is as before: no file, no other socket, no signal, no scope but the ptrace scope
+# every Landlock domain has (it cannot read /proc/PID/{environ,fd,mem} of the human's shell, the server and the
+# relays). The agent's `tmux` then finds no server of the sandbox: TMUX and TMUX_PANE are dropped and TMUX_TMPDIR names
+# a folder of its own (its own tmux servers work, in /tmp), as the untrusted commands have it. The script around the
+# agent (its end note, the exit file, a restart) and the relays' shells are not confined: they use the server.
+# A kernel without the right (the macOS machine's, an older Linux) cannot do it: the agent starts as before and
+# says so in its window. tmux in this terminal (no session; its socket in /tmp, where the agent makes sockets of its
+# own after this) is left out for the same reason, and said.
+AGENT_CONFINE = "--internal-confine-agent"
+AGENT_TMUX_TMPDIR = "/tmp/.sandbox-ai-agent-tmux"
+AGENT_UNIX_ONLY = LL_FS_RESOLVE_UNIX | LL_FS_REFER
+AGENT_SCRATCH = ("/tmp", "/var/tmp", "/dev/shm")
+TMUX_SOCKET_FOLDER = LazyRegex(r"tmux-[0-9]+")
+AGENT_TMUX_DROPPED = ("TMUX", "TMUX_PANE")
+
+
+def tmux_socket_of(environ):
+    """The path of the tmux server's socket that ENVIRON (a window's) names - TMUX is "SOCKET,PID,SESSION" - or None."""
+    path = str((environ or {}).get("TMUX") or "").split(",", 1)[0]
+    return path if path.startswith("/") else None
+
+
+def agent_hidden(environ):
+    """(paths, why): what the agent's program may not resolve - the folder tmux-UID of the server's socket in ENVIRON
+    (the real place, as Landlock holds places), else the socket, and the terminals' relays beside it - and why there is
+    nothing to hide, where that is worth a word (a window without a tmux server: nothing, no word)."""
+    socket_path = tmux_socket_of(environ)
+    if not socket_path:
+        return [], None
+    real = os.path.realpath(socket_path)
+    folder = os.path.dirname(real)
+    hidden = folder if TMUX_SOCKET_FOLDER.fullmatch(os.path.basename(folder)) else real
+    if any(hidden == path or hidden.startswith(path + "/") for path in AGENT_SCRATCH):
+        return [], "tmux's socket lies where the agent makes sockets of its own (tmux in this terminal, no session)"
+    # The terminals' relays (`sandbox-ai attach` and `shell`: RELAY_DIR and, before 0.1.117, two sockets of the folder
+    # itself) take any process of the sandbox's connection and run its tmux client and its commands in the guard, outside
+    # this confinement: a confined agent that asked the shell relay for `tmux send-keys -t sandbox:shell ...`, or typed
+    # the tmux prefix into the attach relay, reached the shell window all the same (review 0.2.78 B). They are the
+    # human's: the human's clients reach them from outside (the session's folder on the host).
+    base = os.path.dirname(hidden)
+    found = [hidden]
+    for path in (f"{base}/relay", f"{base}/attach.sock", f"{base}/shell.sock", RELAY_DIR, ATTACH_SOCKET, SHELL_SOCKET):
+        if os.path.lexists(path):
+            real_path = os.path.realpath(path)
+            if not any(real_path == item or real_path.startswith(item + "/") for item in found):
+                found.append(real_path)
+    return found, None
+
+
+def agent_environment(environ):
+    """ENVIRON for the confined agent: no TMUX, TMUX_PANE (the server it cannot reach), TMUX_TMPDIR a folder of its own
+    (made here; dropped where it cannot be)."""
+    kept = {name: value for name, value in environ.items() if name not in AGENT_TMUX_DROPPED}
+    try:
+        os.makedirs(AGENT_TMUX_TMPDIR, mode=0o700, exist_ok=True)
+        kept["TMUX_TMPDIR"] = AGENT_TMUX_TMPDIR
+    except OSError:
+        kept.pop("TMUX_TMPDIR", None)
+    return kept
+
+
+def confined_agent(command):
+    """COMMAND (the agent's program and its arguments) behind agent_window_confine, as a tmux window starts it."""
+    return [*SUPERVISOR_PYTHON, "/sandbox/runtime.py", AGENT_CONFINE, "--", *command]
+
+
+def agent_window_confine(arguments, environ=None, execute=None, out=None, libc=None):
+    """--internal-confine-agent [--] COMMAND ...: COMMAND in this process's place, without a way to the tmux server's
+    socket (above). A kernel that cannot, or a socket in the agent's scratch folders: COMMAND as it is, with one line
+    on why; never a refusal to start. 127 / 126 when COMMAND cannot be started, 2 for no command."""
+    environ = dict(os.environ if environ is None else environ)
+    out = out or sys.stderr
+    arguments = list(arguments)
+    if arguments[:1] == ["--"]:
+        arguments.pop(0)
+    if not arguments:
+        print("agent-sandbox: no command; usage: --internal-confine-agent [--] COMMAND [ARGUMENT]...", file=out)
+        return 2
+    hidden, why = agent_hidden(environ)
+    try:
+        if hidden:
+            support = landlock_supported(libc)
+            if not support["unix"]:
+                raise OSError(0, f"this kernel's Landlock (ABI {support['abi']}) has no right for a Unix socket's path")
+            paths, _ = untrusted_paths(set(hidden))
+            landlock_restrict([], paths, support, libc, only=AGENT_UNIX_ONLY, scope=False)
+            environ = agent_environment(environ)
+            why = None
+    except OSError as exc:
+        why = str(exc.strerror or exc) if exc.errno else str(exc)
+    if why:
+        print(f"agent-sandbox: the shell window can be addressed by the agent's tmux: {why}", file=out)
+    try:
+        (execute or os.execvpe)(arguments[0], arguments, environ)
+    except OSError as exc:
+        print(f"agent-sandbox: {printable_text(arguments[0], 200)}: {exc.strerror or exc}", file=out)
         return 127 if isinstance(exc, FileNotFoundError) else 126
     return 0
 
@@ -28876,6 +31550,8 @@ if __name__ == "__main__":
             result = control_client()
         elif len(sys.argv) >= 2 and sys.argv[1] == "--untrusted":  # in the sandbox: a command without the agent's own
             result = untrusted(sys.argv[2:])
+        elif len(sys.argv) >= 2 and sys.argv[1] == AGENT_CONFINE:  # the agent's program, in its tmux window
+            result = agent_window_confine(sys.argv[2:])
         else:
             print("sandbox-ai runtime: internal entry point; use sandbox-ai", file=sys.stderr)
             result = 2

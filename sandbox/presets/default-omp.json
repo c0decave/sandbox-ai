@@ -1,0 +1,29 @@
+{
+  "format": "sandbox-ai preset",
+  "version": 1,
+  "id": "default-omp",
+  "title": "oh-my-pi (default)",
+  "description": "oh-my-pi on your project with sandbox-ai's defaults and nothing more: only its model is reachable, everything else is refused or asked; its telemetry is always off.",
+  "translations": {
+    "de": {
+      "title": "oh-my-pi (Standard)",
+      "description": "oh-my-pi an Ihrem Projekt mit den Voreinstellungen von sandbox-ai und nichts weiter: nur sein Modell ist erreichbar, alles andere wird abgelehnt oder nachgefragt; seine Telemetrie ist immer aus."
+    }
+  },
+  "category": "agents",
+  "agents": [
+    "omp"
+  ],
+  "options": [
+    "--api-key",
+    "api.anthropic.com=ANTHROPIC_API_KEY",
+    "--model",
+    "anthropic/claude-sonnet-4-5"
+  ],
+  "notes": [
+    "The model: Anthropic's API with your key (sandbox-ai secrets set ANTHROPIC_API_KEY once). oh-my-pi sees a placeholder, the connection proxy puts the key in on the wire; --model names provider/model. Another provider: --api-key api.openai.com=OPENAI_API_KEY or openrouter.ai=OPENROUTER_API_KEY with its --model, or a model server of yours with --llm (the preset omp-local-llm).",
+    "Nothing else is open: package registries, GitHub and every other host are refused or asked (--ask). For more: the preset coding-omp or sandbox-ai net allow during the run.",
+    "Its telemetry is always off and cannot be turned on.",
+    "Its image first: sandbox-ai build omp (a start builds it when it is missing)."
+  ]
+}

@@ -150,6 +150,8 @@ COLUMNS = (N_("Name"), N_("Type"), N_("Size"), N_("Modified"), N_("Points to (no
            N_("Mode"))
 LINK_COLUMN = 4
 PROGRESS_INTERVAL = 250  # ms
+PROJECT_FILE = ".sandbox-ai.json"  # the project file Edit project file… opens (launcher.CONFIG_NAME)
+PROJECT_FILE_KEY = "Ctrl+Shift+J"  # (J for JSON: the keyboard's way to the project file's editor)
 ROOTS_TIMEOUT = 60  # s: the folders of the sandboxes are waited for no longer (refresh_roots: then said, and the folders chosen alone)
 SANDBOX_PATHS_FRESH = 2.0  # s: the running sandboxes' paths read this lately are not read again for Copy path in the sandbox
 # A folder is listed in a thread (a slow or hung file system never holds up the window), its rows made there too; it
@@ -2510,6 +2512,8 @@ class FilesPage(QWidget):
         self.searches = {}
         QShortcut(QKeySequence("Ctrl+Shift+F"), self, context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
                   activated=lambda: self.search_dialog())
+        QShortcut(QKeySequence(PROJECT_FILE_KEY), self, context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
+                  activated=lambda: self.edit_project_file())
         # The keyboard's way to what a click reaches (Tab in a list swaps the panes, so neither the path bar nor the
         # chooser was on its chain): Ctrl+L the active pane's path bar, as in file managers (from there Tab and Shift+Tab
         # walk its buttons and the filter), Alt+F1 and Alt+F2 the left and the right pane's chooser.
@@ -4068,6 +4072,11 @@ class FilesPage(QWidget):
         menu.addSeparator()
         add(tr("New folder…"), lambda: self.mkdir_dialog(pane), "F7", has_root and not busy)
         add(tr("New file…"), lambda: self.new_file_dialog(pane), "Shift+F4", has_root and not busy)
+        project_why = self.project_file_why(pane, one if entries else None, entries)
+        add(tr("Edit project file (.sandbox-ai.json)…"), lambda: self.edit_project_file(pane, one if entries else None),
+            PROJECT_FILE_KEY, has_root and project_why is None,
+            project_why or tr("The .sandbox-ai.json of this folder in an editor that shows errors as you type and "
+                              "suggests options (Ctrl+Space); one is made where there is none"))
         add(tr("Copy path"), lambda: self.copy_path(pane, entries), None, has_root)
         add(tr("Copy relative path"), lambda: self.copy_path(pane, entries, "relative"), "Ctrl+Shift+C", has_root,
             tr("Relative to the sandbox's folder (its workspace: the agent's /work, or its HOME)"))
@@ -4806,6 +4815,40 @@ class FilesPage(QWidget):
             return True
         return self.root_job(where.root, lambda _cancelled: where.root.make_folder(where.relative, name), made,
                              tr("Creating the folder {name}…", name=printable(name)))
+
+    def project_file_why(self, pane, entry, entries=()):
+        """Why Edit project file… is not for what is chosen in PANE, or None: a folder (the one chosen, or the one shown
+        when nothing is) or a .sandbox-ai.json is."""
+        if pane.root is None:
+            return tr("Choose a folder first.")
+        if len(entries) > 1:
+            return tr("Choose one folder or one {name}.", name=PROJECT_FILE)
+        if entry is not None and entry.kind != "dir" and entry.name != PROJECT_FILE:
+            return tr("Choose a folder or a {name}.", name=PROJECT_FILE)
+        return None
+
+    def edit_project_file(self, pane=None, entry=None):
+        """Edit project file… (Ctrl+Shift+J): the .sandbox-ai.json of the folder PANE shows - or of the folder ENTRY, or the
+        one ENTRY is - in the project file's editor (project_editor.py); a new one with a skeleton where there is none. It is
+        read and written through the pane's root as every file of the manager, trusted as the launcher's own trust says."""
+        from . import project_editor
+        pane = pane or self.active
+        if entry is None and pane is self.active:
+            chosen = pane.chosen()
+            entry = chosen[0] if len(chosen) == 1 else None
+        why = self.project_file_why(pane, entry, pane.chosen() if entry is None else [entry])
+        if why is not None:
+            self.message.setText(why)
+            return None
+        folder_entry = entry if entry is not None and entry.kind == "dir" else None
+        relative = pane.path_of(folder_entry) if folder_entry is not None else pane.relative
+        folder = pane.path_at(relative)
+        if pane.remote():
+            host = self.sandbox_host_name(pane.root)
+        else:
+            host = "local"
+        return project_editor.open_for_folder(self.window(), self, self.sai, pane.root, relative, host, folder,
+                                              shown=pane.path_at(relative).rstrip("/") + "/" + PROJECT_FILE)
 
     def new_file_dialog(self, pane=None):
         """Shift+F4: the name of a new empty file in the folder PANE (the active one) shows, then make_file."""

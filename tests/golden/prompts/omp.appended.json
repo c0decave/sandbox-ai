@@ -1,0 +1,8 @@
+{
+  "command": [],
+  "env": {},
+  "files": {
+    "agent-note.md": "Answer in German, one line.",
+    "omp/sandbox-ai.json": "{\n  \"instructions\": \"Answer in German, one line.\"\n}\n"
+  }
+}

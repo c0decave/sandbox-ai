@@ -310,6 +310,11 @@ KEPT = {
     # empty lists and placeholders: what is (not) there
     "Nothing is waiting for an answer.": "empty list",
     "No LLM tunnel is open.": "empty list",
+    "No SSH session of a running sandbox.": "empty list (the SSH sessions box; its second sentence says what fills it)",
+    # the question at a restart about what you kept always (stop_keep.kept_dialog): what is asked and what the answer does
+    "These {count} allowances you chose 'always' for": "the question itself (what is asked)",
+    "This allowance you chose 'always' for": "the question itself (what is asked)",
+    "Taken in, they hold for this start only;": "what the answer does (a fact the choice depends on), read before it",
     "No devices given to it.": "empty list",
     "No LLM tunnel is open.": "empty list (the open tunnels' dialog)",
     # the secret question (secret_ask.py): the state of the host's store and what each answer means - read before answering
@@ -373,7 +378,6 @@ KEPT = {
     "Which browser replaces the {kind} of {start}? That one ends": "the question of the dialog, and what the replacing ends",
     "tor's warnings and errors (newest last)": "the heading of the list below it (what the list is), not an explanation",
     "Only in a Tor start (a Tor profile as its VPN)": "why a choice is greyed out (in place of its line)",
-    "The videos about the app's pages are not on this computer": "status and where to put them",
 }
 
 # Labels a test builds from these calls: a function whose call makes a label of its first argument.

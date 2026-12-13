@@ -32,6 +32,7 @@ from . import (
     reading_fonts, theme,
 )
 from .board_view import PathEdit
+from .decide_field import EXAMPLE_CA, EXAMPLE_HOST
 from . import limits_text
 from .files import printable, printable_text
 from .i18n import tr
@@ -472,7 +473,7 @@ class SettingsDialog(QDialog):
 
         # window and notifications
         page, form = self.tab(tr("Window"))
-        self.check(form, "tray", tr("Keep answering in the system tray when the window is closed"), current)
+        self.check(form, "tray", tr("Keep answering in the tray when the window is closed"), current)
         self.autostart = WrapCheckBox(tr("Start at login, in the tray"))
         self.autostart.setChecked(backend.autostart_enabled())
         self.autostart.toggled.connect(self.choose_autostart)
@@ -849,6 +850,8 @@ class SettingsDialog(QDialog):
                                    "resolver) proves the name, never a private one. Ask: each such address is a "
                                    "question (address_by_name in {path}; --address-by-name wins).",
                                    path=breakable(printable(str(sai.sandbox_defaults_file()))))))
+
+        self.build_certificates(form, defaults, problem)
 
         # storage: the storage check (sandbox-ai gc --check) and its automatic rules - sandbox-ai's own defaults, also
         # read by the command line's gc (storage.py); each rule off unless set
@@ -1336,6 +1339,60 @@ class SettingsDialog(QDialog):
             warn(self, tr("New projects"), printable_text(exc))
             return
         self.changed.emit("agent_intro")
+
+    def build_certificates(self, form, defaults, problem):
+        """Settings > Privacy: servers whose certificate the system does not trust, for every start: the hosts whose untrusted
+        certificate is allowed (the default decide's untrusted-certs@HOST=allow) and the CA file of a host (upstream_ca:
+        HOST=FILE per line). A start's own --decide and --upstream-ca come after them."""
+        sai = self.sai
+        known = all(key in getattr(sai.launcher, "DEFAULTS_KEYS", ()) for key in ("decide", "upstream_ca"))
+        decide = defaults.get("decide") if isinstance(defaults.get("decide"), dict) else {}
+        authorities = defaults.get("upstream_ca") if isinstance(defaults.get("upstream_ca"), dict) else {}
+        self.cert_default_hosts = QPlainTextEdit()
+        self.cert_default_hosts.setPlaceholderText(EXAMPLE_HOST)
+        self.cert_default_hosts.setMaximumHeight(70)
+        self.cert_default_hosts.setPlainText("\n".join(k.partition("@")[2] for k, v in decide.items()
+                                                       if k.startswith("untrusted-certs@") and v == "allow"))
+        self.cert_default_cas = QPlainTextEdit()
+        self.cert_default_cas.setPlaceholderText(EXAMPLE_HOST + EXAMPLE_CA)
+        self.cert_default_cas.setMaximumHeight(70)
+        self.cert_default_cas.setPlainText("\n".join(f"{host}={path}" for host, path in authorities.items()))
+        save = QPushButton(tr("Save"))
+        for widget in (self.cert_default_hosts, self.cert_default_cas, save):
+            widget.setEnabled(known and not problem)
+        save.clicked.connect(lambda _=False: self.save_certificates())
+        self.fields["untrusted_certs_hosts"], self.fields["upstream_ca"] = self.cert_default_hosts, self.cert_default_cas
+        form.addRow(tr("Untrusted certificates allowed for"), self.cert_default_hosts)
+        form.addRow(tr("CA file of a host (HOST=FILE)"), self.cert_default_cas)
+        form.addRow("", save)
+        form.addRow(explanation(tr("A server whose certificate the system does not trust: its programs fail as on the "
+                                   "server, curl -k works. First box, one host per line: its programs get a "
+                                   "certificate of the session CA and work without -k (saved in {path}). Second box: "
+                                   "a host's CA file (PEM). A running sandbox: Certificates and TLS….",
+                                   path=breakable(printable(str(sai.sandbox_defaults_file()))))))
+
+    def save_certificates(self):
+        """Save the two boxes: the hosts into the default decide (its other decisions stay), the CA files into upstream_ca."""
+        decide = dict(self.sai.sandbox_defaults()[0].get("decide") or {})
+        decide = {k: v for k, v in decide.items() if not (k.startswith("untrusted-certs@") and v == "allow")}
+        hosts = [line.strip().lower() for line in self.cert_default_hosts.toPlainText().splitlines() if line.strip()]
+        decide.update({f"untrusted-certs@{host}": "allow" for host in hosts})
+        authorities = {}
+        for line in self.cert_default_cas.toPlainText().splitlines():
+            host, equals, path = line.strip().partition("=")
+            if line.strip() and not (equals and host.strip() and path.strip()):
+                warn(self, tr("Privacy"), tr("A CA for a host is 'HOST=FILE', e.g. 'grid.example.org=/home/me/ca.pem': {value}",
+                                             value=printable(line.strip())))
+                return
+            if equals:
+                authorities[host.strip().lower()] = path.strip()
+        try:
+            self.sai.save_sandbox_default("decide", decide or None)
+            self.sai.save_sandbox_default("upstream_ca", authorities or None)
+        except (OSError, ValueError) as exc:
+            warn(self, tr("Privacy"), printable_text(exc))
+            return
+        self.changed.emit("decide")
 
     def save_redact_activity(self, on):
         try:

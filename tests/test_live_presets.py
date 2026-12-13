@@ -50,8 +50,9 @@ LLM_REFUSED = {**{name: "--mode high" for name in ("canary-course", "code-audit"
                "sand-chess": "--with", "tor": "a Tor profile of the check's own",
                "showcase-vpn": "a Tor profile of the check's own",
                "tor-browser": "a Tor profile of the check's own",
-               **{name: "--model" for name in ("coding-letta", "coding-openhands", "coding-pi", "default-letta",
-                                               "default-openhands", "default-pi")}}
+               **{name: "--model" for name in ("coding-letta", "coding-openhands", "coding-pi", "coding-omp", "coding-vibe",
+                                               "default-letta", "default-openhands", "default-pi", "default-omp",
+                                               "default-vibe")}}
 
 
 # --- the check and every preset's plan -------------------------------------------------------------------------------

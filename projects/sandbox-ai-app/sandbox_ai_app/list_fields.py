@@ -112,7 +112,7 @@ OPTION_CHECKS = {"--nameserver": check_ip, "--allow": check_network, "--allow-ho
 EXAMPLES = {"--allow-host": "pypi.org, *.example.com", "--allow-domain": "example.org",
             "--allow-shared-wildcard": "*.blob.core.windows.net", "--allow": "192.0.2.0/24",
             "--allow-tcp": "192.0.2.10:5432", "--allow-host-port": "11434", "--nameserver": "192.0.2.53",
-            "--no-inspect": "*.example.com", "--vpn-bypass-tcp": "192.168.1.20:11434", "--env": "NAME",
+            "--no-inspect": "*.example.com", "--upstream-ca": "grid.example.org=/home/me/ca.pem", "--vpn-bypass-tcp": "192.168.1.20:11434", "--env": "NAME",
             "--secret-env": "NAME[=SECRET]", "--api-key": "HOST=NAME[=SECRET]",
             "--git-token-env": "https://git.example.org=NAME", "--git-token-file": "https://git.example.org=FILE",
             "--git-token-secret": "https://git.example.org=SECRET", "--device": "/dev/ttyUSB0"}

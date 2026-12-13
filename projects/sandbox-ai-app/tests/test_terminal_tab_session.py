@@ -103,6 +103,7 @@ def test_the_tab_menu_offers_the_sessions_actions_with_their_reasons(page, sai):
                                 ("Logs", False),  # (no window whose Sessions page lists its logs, in this page alone)
                                 ("New from this sandbox", False),  # (no window whose Sessions page builds it, here alone)
                                 ("Notes…", False),  # (no window to open the notes from, in this page alone)
+                                ("Edit project file (.sandbox-ai.json)…", False),  # (no window to open its editor from)
                                 ("Open shell", False),  # (no window to open a shell tab from, in this page alone)
                                 ("Session HOST Shell", True),  # (the page's own: it needs no window, the session runs)
                                 ("Add folder…", False),  # (no window to add a folder from, in this page alone)

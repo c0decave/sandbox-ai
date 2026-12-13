@@ -61,6 +61,7 @@ class Extension:
     def __init__(self, tools=COMMUNITY, sse=False):
         self.tools, self.sse = list(tools), sse
         self.sessions, self.opened, self.seen, self.deleted = set(), 0, [], []
+        self.connections, self.request_lines = [], []  # (what a failure says: who connected, what was asked)
         self.release = threading.Event()
         self.port = None  # (the port is the server's own, bound below: not one found free first and bound later)
         owner = self
@@ -68,6 +69,10 @@ class Extension:
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
+
+            def handle_one_request(self):
+                super().handle_one_request()
+                owner.request_lines.append(self.requestline)
 
             def do_DELETE(self):  # noqa: N802
                 owner.deleted.append(self.headers.get("Mcp-Session-Id"))
@@ -115,7 +120,13 @@ class Extension:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(http.server.ThreadingHTTPServer):
+            def get_request(self):
+                found = super().get_request()
+                owner.connections.append(found[1])
+                return found
+
+        self.httpd = Server(("127.0.0.1", 0), Handler)
         self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
@@ -298,12 +309,15 @@ def test_host_mode_is_the_default_and_checks_the_endpoint(tmp_path):
         said = []
         definition = m.add("burp", catalogs=tm.catalog(tmp_path, [BURP]), pull=False, out=said.append,
                            probe_url=fake.url, burp={"url": fake.url})
+        listening = B.listeners(fake.port)  # (while the fake still listens: a second listener on its port shows here)
     finally:
         fake.close()
     text = " ".join(said)
     assert definition["endpoint"] == fake.url and definition["network"] == "none"
     # (the text and what reached the fake say what went wrong when the check did not find the edition)
-    text += f" [reached the fake on port {fake.port}: {[body.get('method') for _, body in fake.seen]}]"
+    text += (f" [reached the fake on port {fake.port}: {[body.get('method') for _, body in fake.seen]}; "
+             f"connections {fake.connections}, requests {fake.request_lines}; "
+             f"listening on that port: {listening}]")
     assert definition["burp"]["mode"] == "host" and definition["burp"]["edition"] == "professional", text
     assert not definition.get("mounts") and not m.variables_of(definition), "no folders, no variables: no container"
     assert definition["image"].endswith(DIGEST) and definition["signed_by"], "the signed image: the extension's jar"

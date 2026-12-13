@@ -1535,6 +1535,7 @@ def test_codex_restarted_in_its_sandbox_sees_the_server_attached_live(live, tmp_
     # The restart script, run as kits restart-agent runs it, hands Codex those words before its own.
     script = (session / s.AGENT_RESTART_FILE).read_text().replace(m.LIVE_ARGS_TARGET, str(session / m.LIVE_ARGS_FILE))
     script = script.replace(s.RUNTIME.AGENT_EXIT, str(tmp_path / "agent-exit"))
+    script = script.replace("/sandbox/runtime.py", s.RUNTIME.__file__)  # (the checkout's, not the sandbox's)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "codex").write_text(f'#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done > {tmp_path / "argv"}\n')

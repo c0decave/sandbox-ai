@@ -545,8 +545,10 @@ def parser():
     showing = commands.add_parser("show", help="the rulesets of a start here, or what a running start holds",
                                   allow_abbrev=False)
     showing.add_argument("name", nargs="?", metavar="NAME", help="a running start (sandbox-ai list)")
-    showing.add_argument("-a", "--agent", choices=("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi"),
-                         help="the agent of the start (default: the project file's, else claude)")
+    agents = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
+              "pi", "omp", "vibe")
+    showing.add_argument("-a", "--agent", choices=agents, metavar="AGENT",
+                         help="the agent of the start (default: the project file's, else claude): " + ", ".join(agents))
     showing.add_argument("-p", "--project", metavar="DIR", help="the project folder (default: here)")
     showing.add_argument("-j", "--json", action="store_true", help="as JSON")
     showing.epilog = "Launcher options of the start follow -- (--rules FILE, --allow-http ..., --mode ...)."
@@ -579,7 +581,7 @@ def project_agent(directory):
     except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
     agent = document.get("agent") if isinstance(document, dict) else None
-    return agent if agent in ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi") else None
+    return agent if agent in ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe") else None
 
 
 def main(argv, out=print):

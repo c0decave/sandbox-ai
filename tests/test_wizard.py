@@ -1045,7 +1045,9 @@ def registered(monkeypatch, models):
     module = w.llm()
     module.save_store({"version": 1, "endpoints": {
         "gpu": {"kind": "vllm", "url": "http://10.0.0.5:8000", "models": ["listed-earlier"]},
-        "gw": {"kind": "openai-compatible", "url": "https://gw.example.org", "model": "gpt-oss-20b"}}})
+        # (gw: no Anthropic API, and no API translation either: Claude Code cannot use it)
+        "gw": {"kind": "openai-compatible", "url": "https://gw.example.org", "model": "gpt-oss-20b",
+               "translate": "never"}}})
     monkeypatch.setattr(module, "endpoint_models", lambda endpoint: models(endpoint))
     return module
 

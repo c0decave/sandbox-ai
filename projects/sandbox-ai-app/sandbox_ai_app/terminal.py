@@ -345,6 +345,7 @@ class TerminalView(QWidget):
         self.view = TerminalWebView(self)
         self.page = TerminalPage(profile(web), page_url, self.view)
         lock_down(self.page.settings())
+        self.page_theme, self.recolour_queued = theme.terminal_theme(), False  # (what the page was given at load)
         self.paint_background()  # (before the page loads: its first frame is the theme's, not Chromium's white)
         self.channel = QWebChannel(self.page)
         self.channel.registerObject("pty", self.bridge)
@@ -397,6 +398,27 @@ class TerminalView(QWidget):
         super().changeEvent(event)
         if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange) and hasattr(self, "page"):
             self.paint_background()
+            self.recolour_soon()
+
+    def recolour_soon(self):
+        """The open page's colours follow the theme too (xterm.js sets its own at load): once the events of the change
+        are over (theme.apply sets palette, then style sheet, one theme after the other), the new colours go to the page
+        when they differ from the ones it has - no reload, so no flash."""
+        if not self.recolour_queued:
+            self.recolour_queued = True
+            QTimer.singleShot(0, self.recolour)
+
+    def recolour(self):
+        from shiboken6 import isValid
+        self.recolour_queued = False
+        if not isValid(self) or not isValid(self.page):
+            return
+        colours = theme.terminal_theme()
+        if colours == self.page_theme:
+            return
+        self.page_theme = colours
+        self.run_js(f"window.sandboxTerminal && window.sandboxTerminal.setTheme({json.dumps(colours)})",
+                    lambda _value: None)
 
     def output_seen(self, _encoded):
         if self.watch_screen:
@@ -1001,11 +1023,11 @@ def attach_key(argv):
     return None
 
 
-AGENT_NAMES = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+AGENT_NAMES = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 # Their names on a tab (an agent's own terminal beside its start's: "web: Codex"), as sandbox-ai names them.
 AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
                 "hermes": "Hermes Agent", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
-                "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi"}
+                "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
 
 
 # hosts.neutral_command (sandbox-ai 0.1.228 on): the line ssh hands the login shell is /bin/sh -c '...' with the POSIX
@@ -2432,7 +2454,7 @@ class TerminalsPage(QWidget):
                        done=done)
         # This restart runs in the background, without a terminal to ask on: what the run released for the run is asked
         # about here (stop_keep.again_before), and the answer goes to the command (user 2026-12-01).
-        stop_keep.again_before(self, self.sai, host, name, restart_with, runner=background)
+        stop_keep.again_before(self, self.sai, host, name, restart_with, runner=background, kept=True)
         return True
 
     @staticmethod
@@ -2586,6 +2608,7 @@ class TerminalsPage(QWidget):
                 self.logs_entry(instance),
                 self.new_from_entry(instance),
                 self.notes_entry(instance),
+                self.project_file_entry(instance),
                 self.shell_entry(instance),
                 self.host_shell_entry(instance, view),
                 self.workspace_entry(instance),
@@ -2647,6 +2670,16 @@ class TerminalsPage(QWidget):
         why = None if request is not None and instance is not None else \
             tr("Not a session the app knows (yet): see Sessions")
         return (tr("Notes…"), why is None, why, lambda: request(instance))
+
+    def project_file_entry(self, instance):
+        """The tab menu's "Edit project file…" (user 2026-12-12): the session's .sandbox-ai.json in the editor with the
+        parser and the completion, restart offered after a save (the window: project_file_request; project_editor.py)."""
+        from . import project_editor
+        request = getattr(self, "project_file_request", None)
+        why = tr("Not a session the app knows (yet): see Sessions") if request is None or instance is None else \
+            project_editor.why_not(instance)
+        return (tr("Edit project file (.sandbox-ai.json)…"), why is None, why,
+                (lambda: request(instance)) if request is not None else None)
 
     def new_from_entry(self, instance):
         """The tab menu's "New from this sandbox" submenu: a new sandbox with this session's settings, a new project on

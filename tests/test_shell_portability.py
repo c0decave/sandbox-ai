@@ -8,7 +8,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 SHELL_FILES = ["install.sh", "scripts/build_macos_app.sh", "scripts/build_appimage.sh", "scripts/e2e_package.sh",
                "scripts/release_key.sh", "scripts/live_check.sh", "packaging/macos-app", "packaging/macos-cli",
-               "packaging/AppRun", "sandbox-ai"]
+               "packaging/AppRun", "packaging/macos-sign.sh", "sandbox-ai"]
 # Arrays that start empty but are assigned a non-empty list before the line that expands them.
 FILLED_BEFORE_USE = {("install.sh", "want"), ("install.sh", "commands")}
 UNGUARDED = re.compile(r'(?<![+\w])"\$\{([A-Za-z_][A-Za-z0-9_]*)\[@\]\}"')

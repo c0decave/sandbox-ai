@@ -102,6 +102,23 @@ _launcher = None
 _llm = None
 
 
+_projectfile = None
+
+
+def projectfile():
+    """sandbox/projectfile.py: the checks and the completion data of a project file's editors (check, options)."""
+    global _projectfile
+    if _projectfile is None:
+        spec = importlib.util.spec_from_file_location("sandbox_projectfile_for_wizard", HERE / "projectfile.py")
+        with LOADING:
+            if _projectfile is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                loaded.use_launcher(launcher())  # (the one parser)
+                _projectfile = loaded
+    return _projectfile
+
+
 def llm():
     """sandbox/llm.py: registered LLM endpoints and the model listing of every server kind."""
     global _llm
@@ -1281,7 +1298,7 @@ def ask_new(p, project, fetch, tokens):
     extra = p.ask("Additional workspaces, comma-separated (mounted at /workspaces/<name>)")
     workspaces = [str(Path(value.strip()).expanduser().absolute()) for value in extra.split(",") if value.strip()]
     agent = p.choose("Agent", ["codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
-                               "pi"])
+                               "pi", "omp", "vibe"])
     answers = {"agent": agent, "backend": p.choose("Backend", ["podman", "bwrap"], "podman"),
                "workspaces": workspaces, "network": "default", "local": None, "llm": None, "llm_only": False,
                "danger": False, "gui": False,
@@ -1341,8 +1358,8 @@ def config_problem(document):
     if not isinstance(document, dict) or document.get("version") != 1 or set(document) - l.CONFIG_KEYS:
         return f"expected version 1 with keys {sorted(l.CONFIG_KEYS)}"
     if document.get("agent") not in ("codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands",
-                                     "nanobot", "letta", "pi"):
-        return "agent must be codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta or pi"
+                                     "nanobot", "letta", "pi", "omp", "vibe"):
+        return "agent must be codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi or omp"
     for key in ("options", "agent_args", "workspaces"):
         values = document.get(key, [])
         if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
@@ -1416,7 +1433,7 @@ def edit_part(p, choice, answers, project, fetch, tokens):
         p.out("  The options are checked against the mode before saving.")
     elif choice == "1":
         agent = p.choose("Agent", ["codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
-                                   "pi"],
+                                   "pi", "omp", "vibe"],
                          answers["agent"])
         if agent != "opencode" and answers["local"]:
             p.out("  A local LLM server is for OpenCode only; dropped it (network: default)")
@@ -1821,6 +1838,22 @@ def cli(argv):
                               help="Trust only if the file's SHA-256 is exactly this (what was reviewed); no question")
     trust_parser.add_argument("--list", action="store_true", help="The trusted project configurations")
     trust_parser.add_argument("-j", "--json", action="store_true", help="with --show or --list: as JSON")
+    check_parser = commands.add_parser("check", help="Check a project file: every problem with its line and column",
+                                       description="Check the text of a project file as a start reads it: JSON syntax, "
+                                                   "then the keys and each option (unknown, without its value, refused). "
+                                                   "Exit status 1 when there is an error; nothing is trusted or written.")
+    check_parser.add_argument("path", type=Path, nargs="?", default=Path("-"),
+                              help=f"The file ({launcher().CONFIG_NAME}); - reads standard input (default)")
+    check_parser.add_argument("--remote", action="store_true",
+                              help="The file is another machine's: leave out what depends on this machine's files")
+    check_parser.add_argument("-j", "--json", action="store_true", help="As JSON: {ok, errors, warnings, problems}")
+    options_parser = commands.add_parser("options", help="The options and keys a project file may hold, with help and an example",
+                                         description="The options a project file's \"options\" list may hold, each with its "
+                                                     "one-line help, its value and an example, and the keys of the file: "
+                                                     "what the editors of the app and the web interface complete.")
+    options_parser.add_argument("prefix", nargs="?", default="", help="Only those starting with PREFIX (--a: every --a...)")
+    options_parser.add_argument("--values", metavar="OPTION", help="Instead: the names this machine has for OPTION's value")
+    options_parser.add_argument("-j", "--json", action="store_true", help="As JSON: {options, keys, agents, modes, categories}")
     forget_parser = commands.add_parser("forget", help="Remove a configuration from the trusted list")
     forget_parser.add_argument("path", type=Path)
     models = commands.add_parser("models", help="list the models of a local LLM server",
@@ -1866,6 +1899,10 @@ def cli(argv):
         if a.json:
             parser.error("--json goes with --show or --list")
         return trust(a.path, a.yes, digest=a.digest)
+    if a.command == "check":
+        return projectfile().check_command(a.path, a.remote, a.json)
+    if a.command == "options":
+        return projectfile().options_command(a.prefix, a.values, a.json)
     if a.command == "forget":
         return forget(a.path)
     if a.command == "models":

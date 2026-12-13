@@ -105,7 +105,7 @@ def launch_log():
 
 
 LOG = launch_log()
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 LABEL = "sandbox-ai.agent-version"
 HASH_LABEL = "sandbox-ai.extension-hash"
 BASE_LABEL = "sandbox-ai.base-id"
@@ -426,7 +426,7 @@ def variant_dir(name, agent):
     return own
 
 
-BUILD_TARGETS = ("codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi",
+BUILD_TARGETS = ("codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe",
                  "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser", "ssh")  # what `sandbox-ai build NAME` means
 
 
@@ -2309,11 +2309,13 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
                             "includes, apt, npm, pip, files, fragment)")
     # (a file of yours that is wrong stays a choice: recipe() says what is wrong with it, not argparse's "invalid choice")
     cooked.add_argument("name", choices=sorted({*all_recipes(), *user_recipe_problems()}))
-    cooked.add_argument("--from", dest="agent", required=True, choices=AGENTS, help="the agent whose extension it starts from")
+    cooked.add_argument("--from", dest="agent", required=True, choices=AGENTS, metavar="AGENT",
+                        help="the agent whose extension it starts from: " + ", ".join(AGENTS))
     cooked.add_argument("--as", dest="variant", metavar="VARIANT", help="the variant's name (default: the recipe's)")
     new = sub.add_parser("new", help="a new variant: localhost/AGENT-sandbox-NAME")
     new.add_argument("name")
-    new.add_argument("--from", dest="agent", required=True, choices=AGENTS, help="the agent whose extension it starts from")
+    new.add_argument("--from", dest="agent", required=True, choices=AGENTS, metavar="AGENT",
+                     help="the agent whose extension it starts from: " + ", ".join(AGENTS))
     new.add_argument("--empty", action="store_true", help="start empty instead of from the agent's extension")
     new.add_argument("--base", metavar="IMAGE", help="build it on your image IMAGE (sandbox-ai images pull|build-image; "
                                                      "Debian 12) instead of the agent's own base; unchecked")
@@ -2398,7 +2400,7 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
     plan = sub.add_parser("build-plan", help=argparse.SUPPRESS)  # for sandbox-ai build
     plan.add_argument("target")
     hashed = sub.add_parser("build-hash", help=argparse.SUPPRESS)  # for sandbox-ai build: BUILD_HASH_LABEL's value
-    hashed.add_argument("agent", choices=AGENTS)
+    hashed.add_argument("agent", choices=AGENTS, metavar="AGENT", help="one of " + ", ".join(AGENTS))
     layer = sub.add_parser("layer", help=argparse.SUPPRESS)  # for sandbox-ai build: the extension layers after the base
     layer.add_argument("target")
     layer.add_argument("--variants", action="store_true", help="build the layers of the variants, not of the agents")

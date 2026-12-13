@@ -17,7 +17,7 @@ from docs_text import docs  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 s = fm.s
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-          "letta", "pi")
+          "letta", "pi", "omp", "vibe")
 DOCS = ("README.md", "README_DE.md", "QUICKSTART.md", "QUICKSTART_DE.md")
 AGENT_LINE = re.compile(r"^(?:\./)?sandbox-ai (" + "|".join(AGENTS) + r") (.*)$")
 
@@ -67,7 +67,7 @@ def test_the_git_server_examples_are_urls_the_launcher_takes(name):
 
 def test_every_agents_skill_names_the_features_that_reach_the_agent():
     """The agent is told, in its copy of the sandbox-ai skill, about what the human can do beside it (a shell, a
-    bridge to another session), its telemetry rule and the loop guard's notes - for all twelve agents."""
+    bridge to another session), its telemetry rule and the loop guard's notes - for all thirteen agents."""
     skills = sorted((ROOT / "sandbox/builtin").glob("*/skills/sandbox-ai/SKILL.md"))
     assert len(skills) == len(AGENTS)
     for path in skills:

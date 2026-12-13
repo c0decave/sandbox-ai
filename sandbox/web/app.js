@@ -21,15 +21,15 @@ const state = {
   // safeguards: the records seen per host (the first look only notes them), every other poll asks the host
   safeguardsSeen: new Set(), safeguardsPrimed: new Set(), safeguardTick: 0, safeguardsNotifier: null, safeguardMuted: {},
 };
-const AGENTS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi"];
+const AGENTS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"];
 const PAGES = [
   ["starts", N_("Sessions")], ["approvals", N_("Approvals")], ["terminals", N_("Terminals")],
-  ["doctor", N_("Doctor")], ["logs", N_("Logs")], ["llm", N_("LLM servers")], ["vpn", N_("VPN profiles")], ["bridges", N_("Bridges")], ["kits", N_("Kits")], ["canaries", N_("Canaries")], ["safeguards", N_("Safeguards")], ["dns-lists", N_("DNS blocklists")], ["reviews", N_("Workspace review")], ["pins", N_("MCP tool pins")], ["secrets", N_("Secrets")], ["logins", N_("Logins")], ["projects", N_("Projects")], ["mcp", N_("MCP servers")],
+  ["doctor", N_("Doctor")], ["logs", N_("Logs")], ["llm", N_("LLM servers")], ["vpn", N_("VPN profiles")], ["bridges", N_("Bridges")], ["ssh", N_("SSH sessions")], ["kits", N_("Kits")], ["canaries", N_("Canaries")], ["safeguards", N_("Safeguards")], ["dns-lists", N_("DNS blocklists")], ["reviews", N_("Workspace review")], ["pins", N_("MCP tool pins")], ["secrets", N_("Secrets")], ["logins", N_("Logins")], ["projects", N_("Projects")], ["mcp", N_("MCP servers")],
   ["presets", N_("Presets")], ["teams", N_("Teams")], ["images", N_("Images and tools")], ["activity", N_("Activity")], ["monitor", N_("System monitor")], ["settings", N_("Defaults")], ["hosts", N_("Hosts")],
   ["help", N_("Help")],
 ];
 // The pages that show one host's things: the address names the host too (#doctor@ct101).
-const HOST_PAGES = ["starts", "doctor", "logs", "llm", "vpn", "kits", "canaries", "reviews", "pins", "secrets", "logins", "projects", "mcp", "presets", "teams", "images", "activity", "monitor", "settings"];
+const HOST_PAGES = ["starts", "doctor", "logs", "llm", "vpn", "ssh", "kits", "canaries", "reviews", "pins", "secrets", "logins", "projects", "mcp", "presets", "teams", "images", "activity", "monitor", "settings"];
 
 // --- small helpers ---------------------------------------------------------------------------------------
 
@@ -2246,6 +2246,11 @@ function moreCard(main, s) {
         if (released === null) return;
         if (released !== undefined) body.again = released;
       }
+      if (live && body.restart) {  // what you kept 'always' that its new start does not read: asked too
+        const kept = await askKept(main, Object.assign({}, s, { name }), trigger, true);
+        if (kept === null) return;
+        if (kept !== undefined) body.take_kept = kept;
+      }
       // (again after a server was built: its HOME was reviewed already)
       const again = async () => {
         try { done(await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/resume`, host), body)); }
@@ -2389,6 +2394,35 @@ async function askAgain(main, s, button, restart) {
   });
 }
 
+// What you kept 'always' for the project that the start's next start does not read (GET .../kept: sandbox-ai keep NAME
+// --kept-always --json: a session started with --no-config, another --config, or resumed with --last-config lacks what its
+// project file kept), asked once before a resume or restart: "These N allowances you chose 'always' for are not part of
+// this start (why): take them in now?" - Take them in, Start without, Cancel. Resolves with the resume's "take_kept"
+// (true or false), undefined when nothing is lacking (or an older host), null on Cancel.
+async function askKept(main, s, button, restart) {
+  let found;
+  const read = () => api("GET", hostPath(`/starts/${encodeURIComponent(s.name)}/kept`, s.host));
+  try { found = await (button ? busy(button, read) : read()); }
+  catch (e) { return undefined; }
+  const items = found && Array.isArray(found.items) ? found.items.filter(i => i && typeof i === "object" && i.offered === true && i.applied !== true) : [];
+  if (!items.length) return undefined;
+  const why = String((items.find(i => i.why) || {}).why || t("it does not read the project file"));
+  return new Promise((resolve) => {
+    const old = document.getElementById("kept-card");
+    if (old) dropCard(old);
+    const close = (value) => { const card = document.getElementById("kept-card"); if (card) dropCard(card); resolve(value); };
+    openCard(main, el("div", { class: "card", id: "kept-card" },
+      el("h2", {}, t("{name} on {host}: take in what you kept always?", { name: s.name, host: s.host })),
+      el("p", {}, items.length === 1 ? t("This allowance you chose 'always' for is not part of this start ({why}): take it in now?", { why })
+        : t("These {count} allowances you chose 'always' for are not part of this start ({why}): take them in now?", { count: items.length, why })),
+      el("ul", {}, items.map(i => el("li", { class: "mono" }, `${String(i.kind)} ${String(i.value)}`))),
+      el("p", { class: "hint" }, t("Taken in, they hold for this start only; the project file is not changed. sandbox-ai net show lists what was kept.")),
+      el("div", { class: "row" }, el("button", { class: "primary", onclick: () => close(true) }, t("Take them in")),
+        el("button", { onclick: () => close(false) }, restart ? t("Restart without them") : t("Start without")),
+        el("button", { onclick: () => close(null) }, t("Cancel")))), s);
+  });
+}
+
 async function reviewThenResume(main, s, button, withMore) {
   const host = s.host;
   const old = document.getElementById("review-card");
@@ -2397,7 +2431,10 @@ async function reviewThenResume(main, s, button, withMore) {
     try {
       const again = await askAgain(main, s, button);
       if (again === null) return;
-      const body = Object.assign({}, withMore ? withMore.body : {}, again === undefined ? {} : { again, confirm: true });
+      const kept = await askKept(main, s, button);
+      if (kept === null) return;
+      const body = Object.assign({}, withMore ? withMore.body : {}, again === undefined ? {} : { again, confirm: true },
+        kept === undefined ? {} : { take_kept: kept, confirm: true });
       const r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/resume`, host), body);
       const card = document.getElementById("review-card");
       if (card) dropCard(card);
@@ -4286,7 +4323,7 @@ function resourcesCard(main, s) {
   const mcpTable = el("table", {}, el("caption", { class: "sr-only" }, t("MCP servers of {where}", { where })), head([t("Server"), ""]), mcpBody);
   const mcpChoice = el("select", { id: "mcp-live-server" });
   const mcpActions = el("div", { class: "row" });
-  const helperOf = (server) => { const m = /^helper-(claude|codex|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi)-[0-9a-f]{8}$/.exec(server); return m ? m[1] : null; };
+  const helperOf = (server) => { const m = /^helper-(claude|codex|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi|omp)-[0-9a-f]{8}$/.exec(server); return m ? m[1] : null; };
   const which = (value) => (value.startsWith("helper:") ? { helper: value.slice("helper:".length) } : { server: value });
   const shownServer = (body) => (body.helper ? t("{agent} as a helper", { agent: body.helper }) : body.server);
   const restartAgent = () => {
@@ -4297,6 +4334,9 @@ function resourcesCard(main, s) {
         const released = await askAgain(main, { name, host }, again, true);  // (this run's releases for the run, asked first)
         if (released === null) return;
         if (released !== undefined) body.again = released;
+        const kept = await askKept(main, { name, host }, again, true);  // (what you kept 'always' that its new start does not read)
+        if (kept === null) return;
+        if (kept !== undefined) body.take_kept = kept;
         const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/resume`, host), body);
         toast("success", t("{name} on {host} restarted", { name, host }), (r && r.output) || "");
         holder.hidden = true;  // done: what the question put back stays out of sight
@@ -4446,7 +4486,7 @@ function resourcesCard(main, s) {
   // agent in this sandbox (a companion: what it opens is said first; one that only a restart gives is offered as
   // that, asked first) or as a helper in a sandbox of its own; the start made the lead of a team, its members added
   // and removed. docs/AGENTS_LIVE_API.md.
-  const AG_AGENTS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi"];
+  const AG_AGENTS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"];
   const AG_KINDS = { lead: N_("the sandbox's own agent"), companion: N_("in this sandbox"), helper: N_("a helper"), member: N_("a member") };
   const agStatus = el("div"), agBody = el("tbody"), agResult = el("div");
   const agTable = el("table", {}, el("caption", { class: "sr-only" }, t("Agents of {where}", { where })), head([t("Agent"), t("Where"), t("State"), ""]), agBody);
@@ -6129,6 +6169,73 @@ function privacyCard(main, host) {
     }) }, t("Check")), result)));
 }
 
+// --- SSH sessions (sandbox-ai ssh-keys sessions | replay) ----------------------------------------------------------
+// What the agent's ssh, scp, sftp and git did through the SSH proxy of a start with a key of mode proxy, on the chosen host:
+// every session, live and ended, and a replay of each shell and command (its recording: typed input and output, nothing
+// redacted). Typing into a live session and ending it are done in the app or with sandbox-ai ssh-keys inject and kill.
+const SSH_KINDS = { shell: N_("shell"), exec: N_("command"), sftp: N_("SFTP"), scp: N_("scp"), forward: N_("forward") };
+// The recorded output as plain text: no sequence of a terminal draws or does anything on this page.
+function sshPlain(text) {
+  return String(text).replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "").replace(/\x1b[P_^X][^\x1b]*(?:\x1b\\)?/g, "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\x1b[()][A-Z0-9]/g, "").replace(/\x1b./g, "")
+    .replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+}
+// [{ at, who, text }] of a recording's events: what was printed ("output"), what the agent typed ("agent") and what a human
+// injected ("human": a "m human" marker comes before its input).
+function sshSteps(events) {
+  const steps = [];
+  let human = false;
+  for (const e of Array.isArray(events) ? events : []) {
+    if (!Array.isArray(e) || e.length !== 3) continue;
+    const [at, code, text] = e;
+    if (code === "m") { human = text === "human"; continue; }
+    if (code === "o") steps.push({ at, who: "output", text: sshPlain(text) });
+    else if (code === "i") { steps.push({ at, who: human ? "human" : "agent", text: sshPlain(text) }); human = false; }
+  }
+  return steps;
+}
+pages.ssh = async (main) => {
+  const live = pageLive();
+  let rows = [], problem = null;
+  main.append(el("h1", {}, t("SSH sessions on {host}", { host: state.host })), el("p", { class: "hint" }, t("Loading…")));
+  try { rows = await api("GET", hostPath("/ssh/sessions")); } catch (e) { problem = e; }
+  if (!live()) return;
+  clear(main).append(el("h1", {}, t("SSH sessions on {host}", { host: state.host })),
+    el("p", { class: "hint" }, t("What the agent's ssh, scp, sftp and git did through the SSH proxy of a key of mode proxy, live and ended. Everything is recorded and not redacted. Typing into a live session and ending it: the app's Sessions page, or sandbox-ai ssh-keys inject and kill.")));
+  if (problem) main.append(errorNotice(problem));
+  const shown = el("div");
+  const list = (Array.isArray(rows) ? rows : []).filter(s => s && typeof s.id === "string");
+  const trs = list.map(s => {
+    const actions = el("td", { class: "actions" });
+    if (s.recording) actions.append(rowButton(t("Replay"), s.id, state.host, { onclick: (event) => busy(event.target, async () => {
+      try {
+        const cast = await api("GET", hostPath(`/ssh/recording/${encodeURIComponent(s.run || "-")}/${encodeURIComponent(s.id)}`));
+        const steps = sshSteps(cast.events);
+        const text = el("pre", { class: "mono" });
+        const label = { output: "", agent: t("agent typed: "), human: t("human typed: ") };
+        const lines = steps.map(step => step.who === "output" ? step.text : `\n[${numberText(step.at, 1)} s] ${label[step.who]}${JSON.stringify(step.text)}\n`);
+        text.textContent = lines.join("");
+        const play = el("button", { class: "secondary", onclick: async () => {
+          play.disabled = true; text.textContent = "";
+          let before = 0;
+          for (let i = 0; i < steps.length && play.isConnected; i += 1) {
+            await new Promise(done => setTimeout(done, Math.min(2000, Math.max(0, (steps[i].at - before) * 1000))));
+            before = steps[i].at;
+            text.textContent += lines[i];
+          }
+          play.disabled = false;
+        } }, t("Play"));
+        clear(shown).append(el("h3", {}, t("Recording of {id}", { id: s.id })), play, text);
+      } catch (e) { clear(shown).append(errorNotice(e)); } }) }));
+    const kind = SSH_KINDS[s.kind] ? t(SSH_KINDS[s.kind]) : String(s.kind || "");
+    return el("tr", {}, el("td", { class: "mono" }, s.run || ""), el("td", { class: "mono" }, s.id), el("td", {}, kind),
+      el("td", {}, `${s.user || ""}@${s.target || ""}`), el("td", { class: "mono" }, s.command || ""),
+      el("td", {}, s.live ? t("live") : (s.reason ? t("ended: {reason}", { reason: s.reason }) : t("ended"))),
+      el("td", { class: "num" }, String(s.bytes_in || 0)), el("td", { class: "num" }, String(s.bytes_out || 0)), actions);
+  });
+  main.append(table([t("Run"), t("Session"), t("Kind"), t("Target"), t("What"), t("State"), t("In"), t("Out"), ""], trs, t("No SSH session of a running sandbox on this host.")), shown);
+};
+
 // --- session bridges ----------------------------------------------------------------------------------------------
 // The bridges of the service's machine and of its hosts (sandbox-ai bridge list --hosts there; each bridge once,
 // HOST:ID for one of a host): Show, Resume (a suspended one) and Revoke act where the bridge is. New bridge: two
@@ -6355,6 +6462,12 @@ const LLM_PROVIDER_NAMES = { openrouter: "OpenRouter", mistral: "Mistral", melio
 const own = (table, key) => typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key);  // (a host's word "constructor" is no key of a table)
 const providerLabel = (id) => (typeof id === "string" && id ? (own(LLM_PROVIDER_NAMES, id) ? LLM_PROVIDER_NAMES[id] : id) : "");
 const PROVIDER_STATUS = { ok: N_("works|ok"), note: N_("works|note"), no: N_("works|cannot") };
+// Where the connection proxy translates the agent's API to Chat Completions (llm providers --json: "via": "translation")
+// the agent works all the same: said so, never "cannot".
+const PROVIDER_VIA = { ok: N_("works|via translation"), note: N_("works|note, via translation") };
+const providerStatusWords = (row) => (row && row.via === "translation" && own(PROVIDER_VIA, row.status) ? PROVIDER_VIA : PROVIDER_STATUS)[row.status];
+// API translation (llm add|set --translate, a start's --llm-translate)
+const LLM_TRANSLATE = { auto: N_("translate|Automatic"), always: N_("translate|Always"), never: N_("translate|Never") };
 const PROVIDER_API = { chat: N_("Chat Completions"), responses: N_("Responses"), messages: N_("Messages") };
 
 // A model's abilities and prices as `llm models --json` gives them (a cloud provider's listing): "tools, vision,
@@ -6419,6 +6532,7 @@ function llmBodyOf(view, changes) {
   if (headers.length) body.header_secrets = headers;
   if (v.vpn) body.vpn = v.vpn;
   if (v.anthropic) body.anthropic = true;
+  if (v.translate === "always" || v.translate === "never") body.translate = v.translate;
   if (v.insecure_http) body.insecure_http = true;
   if (typeof v.memory_gb === "number" && v.memory_gb > 0) body.memory_gb = v.memory_gb;
   return Object.assign(body, changes || {});
@@ -6896,6 +7010,9 @@ pages.llm = async (main) => {
   const headerSecrets = el("input", { id: "llm-headers", class: "mono", placeholder: "X-Gateway-Key=GW_KEY" }), ca = el("input", { id: "llm-ca", class: "mono", placeholder: "/home/you/ca.pem" });
   const caNote = el("div", { class: "wide hint", id: "llm-ca-note" });
   const vpn = offerNames(el("input", { id: "llm-vpn", class: "mono", placeholder: "home" }), "vpn", host);
+  // how Claude Code's Messages API and Codex's Responses API reach the server: the connection proxy translates them to
+  // Chat Completions where the server has no such API (auto), always, or never
+  const translate = el("select", { id: "llm-translate", "aria-describedby": "llm-translate-help" }, Object.entries(LLM_TRANSLATE).map(([key, words]) => el("option", { value: key }, t(words))));
   const anthropic = el("input", { id: "llm-anthropic", type: "checkbox" }), replace = el("input", { id: "llm-replace", type: "checkbox" }), insecure = el("input", { id: "llm-insecure", type: "checkbox" });
   // the server's memory for what fits it (llm recommend, a start's --use-case); empty: not said (its own host's for
   // a server on that host's loopback)
@@ -6926,7 +7043,7 @@ pages.llm = async (main) => {
       body.provider = provider.value; delete body.kind;
       if (!body.url || body.url === preset.url) delete body.url;
     }
-    const more = { header_secrets: headers.length ? headers : null, ca: textOf(ca), vpn: textOf(vpn), anthropic: anthropic.checked && !provider.value, replace: replace.checked, insecure_http: insecure.checked };
+    const more = { header_secrets: headers.length ? headers : null, ca: textOf(ca), vpn: textOf(vpn), anthropic: anthropic.checked && !provider.value, translate: translate.value !== "auto" || replace.checked ? translate.value : null, replace: replace.checked, insecure_http: insecure.checked };
     for (const [key, value] of Object.entries(more)) if (value) body[key] = value;
     const gb = String(memory.value || "").trim();
     if (gb && !(Number(gb) >= 1 && Number(gb) <= 65536)) { status.append(notice(t("The server's memory: 1 to 65536 GB, or empty."), "error")); return null; }
@@ -6949,7 +7066,7 @@ pages.llm = async (main) => {
     if (preset.secret && (!keySecret.value.trim() || (before && keySecret.value.trim() === before.secret))) keySecret.value = preset.secret;
     if (found.example_model) model.placeholder = found.example_model;
     const rows = Object.entries(found.agents || {}).filter(([, row]) => row && own(PROVIDER_STATUS, row.status)).map(([agent, row]) => el("tr", { class: `llm-agent-${row.status}`, "data-agent": agent, title: row.note || null },
-      el("td", { class: "mono" }, agent), el("td", {}, t(own(PROVIDER_API, row.api) ? PROVIDER_API[row.api] : PROVIDER_API.chat)), el("td", { class: row.status === "no" ? "llm-cannot" : null }, t(PROVIDER_STATUS[row.status]))));
+      el("td", { class: "mono" }, agent), el("td", {}, t(own(PROVIDER_API, row.api) ? PROVIDER_API[row.api] : PROVIDER_API.chat)), el("td", { class: row.status === "no" ? "llm-cannot" : null }, t(providerStatusWords(row)))));
     clear(providerInfo).append(el("p", { class: "hint", id: "llm-provider-data" }, String(found.data || ""), found.docs ? ` ${t("Documentation: {url}", { url: String(found.docs) })}` : ""),
       table([t("Agent"), t("API"), t("Works")], rows, "", t("What each agent can do at this provider")));
     providerInfo.hidden = false;
@@ -6995,6 +7112,7 @@ pages.llm = async (main) => {
     name.value = view.name; kind.value = view.kind || "openai-compatible"; url.value = view.url || ""; model.value = view.model || "";
     keySecret.value = view.api_key_secret || ""; headerSecrets.value = (body.header_secrets || []).map(h => `${h.header}=${h.secret}`).join(" ");
     ca.value = ""; vpn.value = view.vpn || ""; anthropic.checked = Boolean(view.anthropic); insecure.checked = Boolean(view.insecure_http); replace.checked = true;
+    translate.value = own(LLM_TRANSLATE, view.translate) ? view.translate : "auto";
     memory.value = typeof view.memory_gb === "number" ? String(view.memory_gb) : "";
     fillModels(Array.isArray(view.models) ? view.models.map(m => ({ name: m })) : []);
     clear(status); clear(testBox); checkName();
@@ -7100,6 +7218,7 @@ pages.llm = async (main) => {
   const cancelEdit = el("button", { onclick: () => {
     for (const input of [name, url, model, keySecret, keyValue, headerSecrets, ca, vpn]) input.value = "";
     for (const box of [anthropic, replace, insecure]) box.checked = false;
+    translate.value = "auto";
     provider.value = ""; preset = null; kind.disabled = false; anthropic.disabled = false; clear(providerInfo); providerInfo.hidden = true;
     clear(status); clear(testBox); fillModels([]); checkName(); setEditing(null);
   } }, t("Stop editing"));
@@ -7112,6 +7231,7 @@ pages.llm = async (main) => {
     el("label", { for: "llm-key-value" }, t("API key (the value, optional)")), keyField,
     el("label", { for: "llm-headers" }, t("Headers from secrets (HEADER=SECRET)")), headerSecrets, el("label", { for: "llm-ca" }, t("CA certificate")), ca, caNote,
     el("label", { for: "llm-vpn" }, t("VPN profile")), vpn, el("label", { for: "llm-anthropic" }, t("Also the Anthropic Messages API")), anthropic,
+    el("label", { for: "llm-translate" }, t("API translation")), translate, el("div", { class: "wide hint", id: "llm-translate-help" }, t("How Claude Code's Anthropic Messages API and Codex's Responses API reach this server. Automatic: the connection proxy translates them to Chat Completions where the server has no such API of its own, and passes them as they are where it has. Always: translate even then (a server whose own API works badly). Never: never (Claude Code is then refused where the server has no Messages API). A start can choose another way (--llm-translate).")),
     el("label", { for: "llm-memory", title: t("For what fits the server: the model's size and a quarter more against three quarters of it (sandbox-ai llm set NAME --memory GB)") }, t("Memory (GB)")), memory,
     el("label", { for: "llm-replace" }, t("Replace one of that name")), replace, el("label", { for: "llm-insecure" }, t("Plain http outside the local networks")), insecure,
     el("span"), addRow, status, testBox),
@@ -11038,7 +11158,7 @@ pages.teams = async (main) => {
 
 // Images and tools: the images (sandbox-ai images) with their extensions and variants (packages, files, a
 // Containerfile fragment; checked, changed, removed), a build in a terminal, the demo device.
-const BUILD_TARGETS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser"];
+const BUILD_TARGETS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser"];
 const IMAGE_STATES = { current: N_("current"), outdated: N_("extension changed: rebuild"), "base-changed": N_("base rebuilt: rebuild"),
   rebuild: N_("sandbox-ai's Containerfile changed: rebuild"),
   invalid: N_("extension has errors"), "not-built": N_("not built") };

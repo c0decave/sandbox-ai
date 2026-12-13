@@ -101,12 +101,12 @@ CODEX_SKIP = "--dangerously-bypass-approvals-and-sandbox"
 # The harnesses a worker may be (the launcher's agents): claude and codex through Cairn's own drivers, every other
 # through the claudecode driver, mapped by the relay (harness_argv).
 HARNESSES = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-             "letta", "pi")
+             "letta", "pi", "omp", "vibe")
 WORKER_VARIABLE = "SANDBOX_AI_CAIRN_WORKER"  # in Cairn's container: the harness a worker is (the dispatcher's env)
 # Each mapped harness's own switch to work without asking (agent_mcp.SKIP; the variables: the launcher's DANGER_ENV
 # and agent_mcp.SKIP_ENV) - Cairn gives Claude Code --dangerously-skip-permissions, the others get theirs. A test keeps
 # them the same as the launcher's.
-SKIP_ARGS = {"opencode2": ["--auto"], "qwen": ["--yolo"], "letta": ["--yolo"]}
+SKIP_ARGS = {"opencode2": ["--auto"], "qwen": ["--yolo"], "letta": ["--yolo"], "vibe": ["--auto-approve"]}
 SKIP_ENV = {"opencode": {"OPENCODE_PERMISSION": '{"*":"allow"}'}, "hermes": {"HERMES_YOLO_MODE": "1"},
             "dsh": {"DSH_PERMISSION_MODE": "danger-full-access"}, "goose": {"GOOSE_MODE": "auto"}}
 DSH_PATCH = "/etc/dsh/sandbox-ai.patch.yml"  # dsh.py's PATCH (agent_mcp.DSH_PATCH)
@@ -181,6 +181,11 @@ def harness_argv(agent, prompt, own, session=None, cwd=None):
     if agent == "pi":
         # (a leading "@" would make it a file to read: a space keeps it text)
         return ["pi", "-p", *own, "--", " " + prompt if prompt.startswith("@") else prompt], None
+    if agent == "omp":
+        return ["omp", "-p", *own, "--", " " + prompt if prompt.startswith("@") else prompt], None
+    if agent == "vibe":
+        # The prompt as the option's own value (--prompt=...): one that starts with "-" stays the prompt.
+        return ["vibe", *skip, *own, "--prompt=" + prompt], None
     raise ValueError(f"{agent}: no one-shot run known")
 
 

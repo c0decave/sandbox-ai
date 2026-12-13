@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import html
 import json
 import os
 import posixpath
@@ -31,7 +32,7 @@ from PySide6.QtWidgets import (
     QGraphicsItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
     QScrollArea, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
-    QToolButton, QVBoxLayout, QWidget,
+    QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
 from . import l10n
@@ -78,7 +79,8 @@ LIST_GROUPS = {
                                                     "--allow", "--allow-tcp", "--allow-host-port", "--nameserver")),
     "agent": (N_("Variables, keys, features"), ("--env", "--secret-env", "--api-key", "--hermes-enable", "--qwen-enable",
                                              "--goose-enable", "--openhands-enable", "--nanobot-enable",
-                                             "--letta-enable", "--opencode2-enable", "--pi-enable")),
+                                             "--letta-enable", "--opencode2-enable", "--pi-enable",
+                                             "--omp-enable", "--vibe-enable")),
     "git": (N_("Push tokens"), ("--git-token-env", "--git-token-file", "--git-token-secret")),
     "proxy": ("", ("--no-inspect",)),  # (one kind: its own label names the row)
     "vpn": ("", ("--vpn-bypass-tcp",)),
@@ -1125,27 +1127,69 @@ class PartsDelegate(QStyledItemDelegate):
                                                                 painter.device().devicePixelRatioF()))
 
     def title_room(self, option, index):
-        """How wide the title of INDEX may be in a row as wide as the list's view: the style's text rectangle, less
-        the (?) at the row's end."""
+        """How wide the title of INDEX may be in a row as wide as the list's view: what the style draws its text in -
+        its text rectangle less the text margins it keeps at both ends (a title that just fitted the rectangle broke at
+        its hyphen into a second line the row had no room for: "SSH-…") - and less the (?) at the row's end."""
         row = QStyleOptionViewItem(option)
         row.rect = QRect(0, 0, self.parts.viewport().width(), max(option.rect.height(), help_view.SIZE + 6))
         self.initStyleOption(row, index)
-        room = self.parts.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, row, self.parts).width()
+        style = self.parts.style()
+        room = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, row, self.parts).width()
+        room -= 2 * (style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, row, self.parts) + 1)
         mark = self.mark(row.rect)
-        return room - (row.rect.right() - mark.left() + 4 if not mark.isNull() else 0)
+        return room - (row.rect.width() - (mark.left() - 4) if not mark.isNull() else 0)  # (paint(): as wide as that)
+
+    @staticmethod
+    def wrapped(title, room, font):
+        """(lines, widest) of TITLE laid out in ROOM px as the style does (QTextLayout, word wrap: a hyphen is a place
+        to break, a word wider than ROOM stays whole on a line of its own and is elided there)."""
+        layout = QTextLayout(title, font)
+        option = QTextOption()
+        option.setWrapMode(QTextOption.WrapMode.WordWrap)
+        layout.setTextOption(option)
+        layout.beginLayout()
+        lines, widest = 0, 0.0
+        while True:
+            line = layout.createLine()
+            if not line.isValid():
+                break
+            line.setLineWidth(max(1, room))
+            lines += 1
+            widest = max(widest, line.naturalTextWidth())
+        layout.endLayout()
+        return max(1, lines), widest
 
     def sizeHint(self, option, index):  # noqa: N802
         """One line, or as many as the title needs at the list's width: a part's title longer than the room wraps
         (Finnish "Työkalupakit, muisti, laajennukset" in a palette of 170 px), never cut."""
         hint = super().sizeHint(option, index)
         title = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
-        metrics = QFontMetrics(option.font)
         room = self.title_room(option, index)
-        if title and room > 0 and metrics.horizontalAdvance(title) > room:
-            lines = metrics.boundingRect(QRect(0, 0, room, 100000), int(Qt.TextFlag.TextWordWrap), title).height()
-            hint.setHeight(hint.height() + lines - metrics.height())
+        if title and room > 0:
+            lines, _widest = self.wrapped(title, room, option.font)
+            hint.setHeight(hint.height() + (lines - 1) * QFontMetrics(option.font).lineSpacing())
         hint.setHeight(max(hint.height(), help_view.SIZE + 6))
         return hint
+
+    def cut(self, option, index):
+        """Whether the title of INDEX has a word wider than the row (it cannot wrap: it is elided)."""
+        title = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        room = self.title_room(option, index)
+        return bool(title) and room > 0 and self.wrapped(title, room, option.font)[1] > room + 0.5
+
+    def tooltip_of(self, option, index):
+        """The row's tooltip; its whole title first when the row elides it."""
+        tip = str(index.data(Qt.ItemDataRole.ToolTipRole) or "")
+        if self.cut(option, index):
+            title = html.escape(str(index.data(Qt.ItemDataRole.DisplayRole) or ""), quote=False)
+            return f"<b>{title}</b>" + tip
+        return tip
+
+    def helpEvent(self, event, view, option, index):  # noqa: N802
+        if event.type() == QEvent.Type.ToolTip and index.isValid() and self.cut(option, index):
+            QToolTip.showText(event.globalPos(), self.tooltip_of(option, index), view, option.rect)
+            return True
+        return super().helpEvent(event, view, option, index)
 
     def editorEvent(self, event, model, option, index):  # noqa: N802
         kinds = (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick)
@@ -1814,7 +1858,7 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         self.copy_button.setToolTip(tr("Copy the command line of this board's start (to run it in a terminal); the "
                                        "Expert view shows it and takes a line typed or pasted"))
         self.copy_button.clicked.connect(lambda _=False: self.copy_command())
-        # The project and its folder are named at the top of the window (its project chooser): not again here, the
+        # The project and its folder are named in the window's header row and tabs: not again here, the
         # row keeps its room for the buttons. (self.folder is still the board's record of its folder.)
         # What belongs together wraps together (user 2026-11-18): Undo with Redo, the zoom buttons, and Arrange beside
         # Fit - the zoom buttons right before them.
@@ -3876,6 +3920,7 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
             self.inspector.addRow(tr("Agent"), agent)
             self.llm_server_row(node)
             self.use_case_row()
+            self.prompt_rows(node)
             self.model_row(node)
             self.effort_row(node)
             self.thinking_row(node)
@@ -3963,7 +4008,8 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         options = B._options(self.sai)
         shown = [option for option in B.KINDS[kind].options
                  # (--no-intro, --intro: the Agent part's check box "Tell the agent what its sandbox has", intro_row)
-                 if option not in ("--allow-http", "--no-llm-profile", "--use-case", "--no-intro", "--intro")
+                 if option not in ("--allow-http", "--no-llm-profile", "--use-case", "--no-intro", "--intro",
+                                   "--instructions", "--prompt")
                  and option in options
                  # (the part HOME and login: its "Login from" sets these, login_rows)
                  and not (kind == "home" and option in ("--no-auth", "--auth-file", "--auth-from-session"))
@@ -4699,14 +4745,20 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
             warn(self, tr("Not started"), printable_text(exc))
             return False
         title = f"sandbox-ai team start {values['name']}" + ("" if host == LOCAL else f" ({printable(host)})")
-        applog.log("INFO", "board", f"the board's team {values['name']} starts on {printable(host)} in a terminal "
-                                    f"({', '.join(values['agents'])}), options: "
-                                    f"{applog.argv_text(values['options'], 2000)}")
-        self.terminal(argv, title, embedded=embedded, cwd=None)
-        self.start_continued(title)  # (a start promised to go on: it did)
-        self.team_shown = None  # (its board is read anew: the team is made now)
-        self.show_notice(tr("Team {name} starts in the terminal on {host}; the Team part shows its task board.",
-                            name=B.team_label(values["name"], host), host=printable(host)))
+
+        def launch():
+            applog.log("INFO", "board", f"the board's team {values['name']} starts on {printable(host)} in a terminal "
+                                        f"({', '.join(values['agents'])}), options: "
+                                        f"{applog.argv_text(values['options'], 2000)}")
+            self.terminal(argv, title, embedded=embedded, cwd=None)
+            self.start_continued(title)  # (a start promised to go on: it did)
+            self.team_shown = None  # (its board is read anew: the team is made now)
+            self.show_notice(tr("Team {name} starts in the terminal on {host}; the Team part shows its task board.",
+                                name=B.team_label(values["name"], host), host=printable(host)))
+        from . import secret_copy  # (the secrets its members' servers and profiles name, that the host lacks: asked first)
+        if not secret_copy.gate(self, host, secret_copy.team_words(values["options"], member_options=values.get(
+                "member_options")), launch, runner=lambda *args, **kwargs: background(*args, **kwargs)):
+            launch()
         return True
 
     def bridge_entries(self, name, host=LOCAL):
@@ -6637,6 +6689,99 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         background(lambda: self.sai.host_default_values(host), timeout=90, done=self.while_alive(done),
                    what=f"reading the defaults of {host} (sandbox-ai defaults show)")
 
+    def prompt_names(self):
+        """{"instructions": [names], "task": [names]} of the prompt library of the board's host (`prompts list -j`: the
+        built-in templates and yours), read once for the board (None until it answered; {} where the host has no library)."""
+        found = getattr(self, "prompt_library", None)
+        if found is not None and found[0] == self.host():
+            return found[1]
+        host = self.host()
+        self.prompt_library = (host, {})
+
+        def read():
+            return self.sai.call("prompts", "list", "-j", timeout=60) if host == LOCAL else \
+                self.sai.host_run(host, "prompts", "list", "-j", timeout=90)
+
+        def done(result, error):
+            names = {}
+            if error is None and result and result[0] == 0:
+                try:
+                    for entry in json.loads(result[1]):
+                        names.setdefault(entry["kind"], []).append(entry["name"])
+                except (ValueError, KeyError, TypeError, RecursionError):
+                    names = {}
+            self.prompt_library = (host, names)
+            if names and self.board.first("agent") is not None and self.inspector_node_kind() == "agent":
+                self.prompt_fill(names)
+        background(read, owner=self, timeout=120, done=done)
+        return {}
+
+    def inspector_node_kind(self):
+        node = self.board.node(self.inspected) if self.inspected else None
+        return getattr(node, "kind", None)
+
+    def prompt_fill(self, names):
+        """The library's names into the Agent part's two choosers (they were made before the host answered)."""
+        for combo, kind in ((getattr(self, "instructions_combo", None), "instructions"),
+                            (getattr(self, "first_prompt_combo", None), "task")):
+            if combo is None:
+                continue
+            try:
+                current = combo.currentText() if combo.isEditable() else combo.currentData()
+                known = {combo.itemText(index) for index in range(combo.count())}
+                for name in names.get(kind, []):
+                    if name not in known:
+                        combo.addItem(name, name)
+                if combo.isEditable():
+                    combo.setCurrentText(current)
+                else:
+                    combo.setCurrentIndex(max(0, combo.findData(current)))
+            except RuntimeError:  # (the inspector closed meanwhile)
+                continue
+
+    def prompt_rows(self, node):
+        """The Agent part's Instructions and First prompt, beside the use case (the prompt library, sandbox-ai prompts): a
+        prompt of the library - the instructions the agent is told for every turn (--instructions NAME; appended to its
+        built-in prompt, or replacing it where the prompt says so and the agent can), the first prompt (--prompt NAME or any
+        text). One step of Undo each; greyed out with why for a sandbox-ai without the library."""
+        node_id = node.id
+        knows = B.launcher_knows(self.sai, "--instructions")
+        names = self.prompt_names() if knows else {}
+        instructions = self.instructions_combo = QComboBox()
+        instructions.setAccessibleName(tr("Instructions"))
+        instructions.addItem(tr("(none)"), "")
+        for name in names.get("instructions", []):
+            instructions.addItem(name, name)
+        current = str(node.props.get("--instructions") or "")
+        if current and instructions.findData(current) < 0:
+            instructions.addItem(current, current)  # (a file, or a name the library does not have now: kept as it is)
+        instructions.setCurrentIndex(max(0, instructions.findData(current)))
+        instructions.setEnabled(knows)
+        instructions.setToolTip(safe_tooltip(
+            tr("What the agent is told for every turn: a prompt of your library (the Prompts page), appended to its "
+               "built-in prompt beside sandbox-ai's own note - or replacing it, where the prompt says so and the agent has a "
+               "way. --instructions") if knows else tr("This sandbox-ai has no prompt library yet: update it")))
+        instructions.activated.connect(lambda _index: self.set_prop(node_id, "--instructions", instructions.currentData() or ""))
+        self.inspector.addRow(tr("Instructions"), instructions)
+        self.option_fields["--instructions"] = instructions
+        first = self.first_prompt_combo = QComboBox()
+        first.setEditable(True)
+        first.setAccessibleName(tr("First prompt"))
+        first.lineEdit().setPlaceholderText(tr("a task of your library, or your own text"))
+        first.addItem("")
+        for name in names.get("task", []):
+            first.addItem(name, name)
+        first.setCurrentText(str(node.props.get("--prompt") or ""))
+        first.setEnabled(knows)
+        first.setToolTip(safe_tooltip(
+            tr("The first prompt of the start, in the agent's own form: a task of your library (the Prompts page), or any "
+               "text you type. A resume of a stopped session does not give it again. --prompt") if knows
+            else tr("This sandbox-ai has no prompt library yet: update it")))
+        first.activated.connect(lambda _index: self.set_prop(node_id, "--prompt", first.currentText().strip()))
+        first.lineEdit().editingFinished.connect(lambda: self.set_prop(node_id, "--prompt", first.currentText().strip()))
+        self.inspector.addRow(tr("First prompt"), first)
+        self.option_fields["--prompt"] = first
+
     def intro_row(self, node):
         """The Agent part's check box "Tell the agent what its sandbox has": on by default (--no-intro when it is
         cleared; --intro when it is ticked over a default of off). One step of Undo."""
@@ -8408,7 +8553,7 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
     # -- New project…: on this machine (the wizard) or in a folder of a host (todos.txt board 10) --
 
     def new_project(self, ask=True):
-        """New project… (its button, the canvas's menu, File > New project…, the project switcher): where the project
+        """New project… (its button, the canvas's menu, File > New project…, the tabs' +): where the project
         is - this machine or a host of sandbox-ai hosts, asked only while there is such a host -; this machine: the
         wizard (ASK: the board's unapplied changes asked about first), a host: new_project_on."""
         self.host_choice.reload()  # (a host added meanwhile is offered)

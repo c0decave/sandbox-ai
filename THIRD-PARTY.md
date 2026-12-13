@@ -73,6 +73,23 @@ Mozilla Public License 2.0 (Firefox ESR and the Tor Project's changes) with the 
   torbrowser-launcher 0.3.9-2 (deb.debian.org, signed by Debian's archive key) and Kicksecure's tb-updater
   (`usr/share/torbrowser-updater-keys.d/tbb-team.asc`, commit `afdee2f424`).
 
+## The SSH image's proxy (sandbox/Containerfile.ssh, `sandbox-ai build ssh`)
+
+The SSH proxy (mode proxy of `sandbox-ai ssh-keys`, sandbox/ssh_proxy_server.py) is sandbox-ai's own code on these libraries,
+installed when you build the image, nothing of them is part of a release file. Each is pinned to a release uploaded at least 14
+days before it was pinned (2026-12-12), by the SHA-256 of every wheel in `sandbox/Containerfile.ssh.lock` (`pip install
+--require-hashes --no-deps --only-binary=:all:`):
+
+| Component | Version (uploaded) | Licence | Use |
+|---|---|---|---|
+| asyncssh (https://github.com/ronf/asyncssh) | 2.24.2 (2026-11-27) | EPL-2.0 OR GPL-2.0-or-later (sandbox-ai uses it as a library, under the EPL-2.0: unchanged; a change to asyncssh's own files would have to be published) | the proxy's SSH server (the agent's side) and client (the target's side) |
+| cryptography (https://github.com/pyca/cryptography) | 50.0.2 (2026-09-30) | Apache-2.0 OR BSD-3-Clause | ciphers (ChaCha20-Poly1305, AES-GCM), key exchange (X25519, ML-KEM-768), keys |
+| cffi, pycparser, typing_extensions | 2.1.1 (2026-08-03), 3.12 (2026-10-22), 4.16.0 (2026-07-02) | MIT-0, BSD-3-Clause, PSF-2.0 | what cryptography and asyncssh need |
+| liboqs (https://github.com/open-quantum-safe/liboqs) | 0.16.0 (2026-07-09), commit `5a1a854b0dc9f2141bdc771c555ee60c37950183` | MIT (its sntrup761 code: public domain / CC0-1.0, Streamlined NTRU Prime reference implementation) | built from source in a stage of its own with only the KEM sntrup761 (post-quantum key exchange sntrup761x25519-sha512 that OpenSSH 9.0-9.8 and Debian 12's sshd offer); the compiler and git are not in the image |
+
+The upstream test servers of the proxy's tests (tests/ssh_proxy_upstream.py) use asyncssh the same way; no OpenSSH server is
+involved.
+
 ## Fonts (projects/sandbox-ai-app/sandbox_ai_app/typefaces, sandbox/web/fonts)
 
 Bundled unchanged, each from its family's official repository at a pinned commit (older than 14 days when pinned on

@@ -1,0 +1,9 @@
+{
+  "command": [
+    "model_instructions_file=\"/sandbox/session/instructions.md\""
+  ],
+  "env": {},
+  "files": {
+    "instructions.md": "Answer in German, one line."
+  }
+}

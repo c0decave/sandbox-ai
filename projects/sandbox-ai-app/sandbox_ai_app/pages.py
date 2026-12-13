@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from . import applog
 from . import backend, theme, widgets
+from .approvals_bulk import BulkMixin
 from .approvals_sections import AllowedSection, BlockedSection, ContextHeader, run_for_tab
 from .files import printable, printable_text
 from .state import choose_folder
@@ -25,7 +26,7 @@ from .i18n import N_, language as i18n_language, tr
 from .widgets import (
     MONO, SORT_ROLE, AsyncCommand, ago, ask_first, background, bars, compact_combo, confirm, disclosure, explanation,
     fill, find_row, fit_columns, flow, outcome,
-    plain_label, row_key, safe_tooltip, selected, selected_rows, set_enabled, table, warn,
+    plain_label, row_key, safe_tooltip, selected, selected_rows, set_enabled, table, together, warn,
 )
 
 
@@ -1248,7 +1249,7 @@ class QuestionsWindow(QDialog):
                          open_here=decision == "allow" and remote_browser(entry))
 
 
-class ApprovalsPage(QWidget):
+class ApprovalsPage(BulkMixin, QWidget):
     """Open questions of every running sandbox, on this machine and on every host of `sandbox-ai hosts`, answered
     through `sandbox-ai approvals` (there: over SSH); the history (of this machine).
 
@@ -1276,7 +1277,6 @@ class ApprovalsPage(QWidget):
         self.url.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.url.hide()  # (in the room below the answers: info_area)
         # Whose questions are listed: every host's, this machine's or one host's (Hosts › Show questions).
-        filter_row = QHBoxLayout()
         self.host_filter = QComboBox()
         self.host_filter.setAccessibleName(tr("Questions from:"))
         self.host_filter.setToolTip(tr("Whose questions are listed: every host's, this machine's or one host's"))
@@ -1285,15 +1285,14 @@ class ApprovalsPage(QWidget):
         self.host_filter.currentIndexChanged.connect(lambda _=0: self.show_all())
         questions_of = QLabel(tr("Questions from:"))
         questions_of.setBuddy(self.host_filter)
-        filter_row.addWidget(questions_of)
-        filter_row.addWidget(self.host_filter)
         from .host_choice import follow_note
         self.follow_note = follow_note()  # whose questions, when the window's pages follow the Sessions page's host
-        filter_row.addWidget(self.follow_note)
-        filter_row.addStretch()
-        open_layout.addLayout(filter_row)
+        # ... and which sandbox's (all, or one of the host's: the buttons below the answers act on it). A row that wraps.
+        open_layout.addWidget(flow(together(questions_of, self.host_filter), self.make_sandbox_filter(),
+                                   self.follow_note))
         # One table for every state, its tabs above it with their counts: Open | Allowed | Refused | Timed out | All.
         self.state_tabs = widgets.ArrowTabBar()  # (the app's one kind of tab row)
+        self.state_tabs.setObjectName("stateTabs")  # (theme.CHROME_BUTTONS: narrower tabs: five in a small window)
         self.state_tabs.setAccessibleName(tr("Which questions"))
         self.state_tabs.setExpanding(False)
         self.state_tabs.setDrawBase(False)
@@ -1387,6 +1386,9 @@ class ApprovalsPage(QWidget):
         open_layout.addWidget(flow(self.allow_button, self.allow_run_button, self.allow_always_button,
                                    self.allow_name_button, self.deny_button, self.deny_once_button, self.block_button,
                                    self.ask_again_button, self.kind_button))
+        # The answers for a whole sandbox (the one chosen above, else every one of the host): allow all, deny all,
+        # block everything new, ask again (approvals_bulk.py).
+        open_layout.addWidget(self.make_bulk_buttons())
         PressClock(self, answers_of(self))  # (a click pressed as its question appeared answers nothing: fresh_click)
         # (the right click in the buttons' own order: the allows, the name, the denials)
         # (Release more stands where the Allow the name button's entry stood, after the three allows: its first entry,
@@ -1394,11 +1396,12 @@ class ApprovalsPage(QWidget):
         widgets.list_menu(self.open, lambda: [self.allow_button, self.allow_run_button, self.allow_always_button,
                                               release_group(self, self, self.menu_entry()), self.deny_button,
                                               self.deny_once_button, None, self.kind_button, None, self.block_button,
-                                              self.ask_again_button])
+                                              self.ask_again_button, None, *self.bulk_buttons])
         # Tab goes from whose questions to the questions and the answers, in the order they are read.
-        order = (self.host_filter, self.state_tabs, self.open, self.allow_button, self.allow_run_button,
-                 self.allow_always_button, self.allow_name_button, self.deny_button, self.deny_once_button,
-                 self.block_button, self.ask_again_button, self.kind_button)
+        order = (self.host_filter, self.sandbox_filter, self.state_tabs, self.open, self.allow_button,
+                 self.allow_run_button, self.allow_always_button, self.allow_name_button, self.deny_button,
+                 self.deny_once_button, self.block_button, self.ask_again_button, self.kind_button,
+                 *self.bulk_buttons)
         for first, second in zip(order, order[1:]):
             QWidget.setTabOrder(first, second)
         # What was done (with Undo for a few seconds) and what failed (also a short notice that goes by itself).
@@ -1553,6 +1556,7 @@ class ApprovalsPage(QWidget):
         self.blocked.counted.connect(lambda count: self.show_all())
         self.allowed.counted.connect(lambda count: self.count_section(self.allowed, count))
         self.header.changed.connect(self.context_changed)
+        self.header.changed.connect(self.mirror_header)  # (a sandbox chosen in the header is the chooser's too)
         self.sections.currentChanged.connect(lambda _=0: self.section_shown())
         self.page_tabs.currentChanged.connect(lambda _=0: self.section_shown())
         layout.addWidget(self.page_tabs, 1)
@@ -1713,6 +1717,8 @@ class ApprovalsPage(QWidget):
         read, previous = (pending, answered, self.max_scope), self.local_read
         self.local_read = read
         if read == previous and not any(entry_state(q) == "open" for _, q, _ in self.questions.values()):
+            if self.sandboxes_changed():  # (a sandbox that runs now and has asked nothing yet: the chooser lists it)
+                self.show_all(now)
             return  # nothing new, and no question anywhere whose time runs: the page stays as it is
         self.local_pending, self.local_answered = pending, answered
         if previous is None or answered != previous[1]:
@@ -1728,6 +1734,7 @@ class ApprovalsPage(QWidget):
             (host, q.get("run", ""), {}, q) for host in sorted(self.remote) for q in self.remote[host]]
         known = {(host, run, q.get("id")) for host, run, _, q in rows}
         rows += [entry for entry in self.blocked_rows() if (entry[0], entry[1], entry[3].get("question_id")) not in known]
+        self.refresh_sandboxes(rows)
         self.show_open(rows, now)
         pending = [row for row in rows if entry_state(row[3]) == "open"]
         keys = {(host, run, q.get("id")) for host, run, _, q in pending}
@@ -1823,6 +1830,7 @@ class ApprovalsPage(QWidget):
         self.show_all()
 
     def drop_host(self, name):
+        self.sandbox_memory.pop(name, None)
         for store in (self.remote, self.remote_problems, self.remote_seen, self.remote_failures, self.remote_next):
             store.pop(name, None)
         for key in [key for key in self.answered_there if key[0] == name]:
@@ -1867,6 +1875,10 @@ class ApprovalsPage(QWidget):
         self.show_questions()
         if self.host_filter.currentData() not in (None, key[0]):
             self.host_filter.setCurrentIndex(0)  # every host's: the question must be seen
+        if self.sandbox_filter.currentData() is not None and \
+                not self.in_sandbox((key[0], key[1], {}, self.questions[key][1])):
+            self.sandbox_filter.setCurrentIndex(0)  # every sandbox's, for the same reason
+            self.sandbox_memory.pop(self.host_filter.currentData(), None)
         self.show_all()
         row = find_row(self.open, key)
         if row < 0:
@@ -2185,6 +2197,7 @@ class ApprovalsPage(QWidget):
         # The table lists the questions of the host and the tab chosen (all are counted, announced and offered).
         chosen = self.host_filter.currentData()
         pending = [entry for entry in pending if chosen is None or entry[0] == chosen]
+        pending = [entry for entry in pending if self.in_sandbox(entry)]  # (the sandbox chosen: approvals_bulk)
         counts = {key: 0 for key, _ in STATE_TABS}
         for entry in pending:
             counts[entry_state(entry[3])] += 1
@@ -2473,6 +2486,7 @@ class ApprovalsPage(QWidget):
         update_kind_button(self, self, entry if len(chosen) == 1 else None)
         arrange_answers(self, self, entry, self.open)
         answers_for(self, tuple(self.key_of(one) for one in chosen))
+        self.update_bulk()
         if self.questions_window is not None:
             self.questions_window.update_buttons()
 

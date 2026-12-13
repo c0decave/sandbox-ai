@@ -89,7 +89,7 @@ def test_confirm_belongs_to_the_mode_agent_only():
 
 def test_a_replaced_key_forgets_nothing_else_and_the_record_stays_variant_twos():
     add_agent()
-    run("add", "web", "--secret", "K", "--for", "www.example.org")
+    run("add", "web", "--secret", "K", "--for", "www.example.org", "--mode", "mcp")  # (0.2.78: proxy is the default)
     data = json.loads(keys.path().read_text())
     assert data["version"] == 1 and [entry["name"] for entry in data["keys"]] == ["ag", "web"]
     assert all("confirm" in entry for entry in data["keys"])
@@ -97,7 +97,7 @@ def test_a_replaced_key_forgets_nothing_else_and_the_record_stays_variant_twos()
 
 def test_attach_of_an_agent_key_is_refused_with_its_reason_and_the_other_kind_still_attaches(monkeypatch, capsys):
     add_agent()
-    run("add", "web", "--secret", "K", "--for", "www.example.org")
+    run("add", "web", "--secret", "K", "--for", "www.example.org", "--mode", "mcp")  # (0.2.78: proxy is the default)
     called = []
     monkeypatch.setattr(keys, "mcp_module", lambda: type("M", (), {"attach_live": staticmethod(
         lambda name, start, out=print, ssh_key=None, **more: called.append(name) or {"server": name})}))
@@ -151,7 +151,7 @@ def L_start_checks(name):
 
 def test_a_key_of_mode_agent_is_no_mcp_server_but_a_key_the_launcher_starts(tmp_path):
     add_agent()
-    run("add", "web", "--secret", "K", "--for", "www.example.org")
+    run("add", "web", "--secret", "K", "--for", "www.example.org", "--mode", "mcp")  # (0.2.78: proxy is the default)
     a = start(tmp_path, "--ssh-key", "ag", "--ssh-key", "web")
     L.add_helpers(a)
     assert a.ssh_agent_names == ["ag"] and a.ssh_key_servers == {"web": "ssh-web"}

@@ -566,6 +566,7 @@ def find_side(name):
             else None, "directory": record["directory"], "workspace": record.get("workspace"),
             "workspace_mode": main.get("mode") if main.get("mode") in ("ro", "rw") else None,
             "agent": record.get("agent"), "agent_home": record.get("agent_home"), "log_dir": record.get("log_dir"),
+            "redact_activity": record.get("redact_activity") is True,
             "session": record.get("session"), "pid": record.get("pid"), "pid_start": record.get("pid_start")}
 
 
@@ -748,7 +749,8 @@ def activity_event(side, summary, details=None):
         activity = module("activity")
         record = activity.finalize(activity.raw("bridge", summary, activity.stamp(time.time()), details or {},
                                                 source="sandbox-ai"),
-                                   side["run"], side.get("name"), side.get("agent"), activity.Redactor())
+                                   side["run"], side.get("name"), side.get("agent"),
+                                   activity.Redactor(patterns=side.get("redact_activity") is True))
         activity.append(Path(log_dir) / activity.ACTIVITY_FILE, [record])
 
 
@@ -2510,9 +2512,10 @@ class Broker:
         activity = module("activity")
         records = activity.read_records(Path(peer["log_dir"]) / activity.ACTIVITY_FILE,
                                         keep=lambda r: r.get("run") == peer["run"], tail=limit)
+        redact = activity.Redactor(patterns=True)   # (what an agent is told is masked whatever the peer's redact_activity says)
         lines, total = [], 0
         for record in records:
-            line = f"{record.get('time')} {record.get('kind')}: {record.get('summary')}"
+            line = f"{record.get('time')} {record.get('kind')}: {redact(str(record.get('summary')))}"
             total += len(line)
             if total > WATCH_BYTES:
                 lines.append("... (more left out: too long)")
@@ -2534,11 +2537,13 @@ class Broker:
             return self.framed(side, "the peer has no LLM traffic log (sandbox-ai logs it with --llm-traffic or "
                                      "--llm)"), 0
         lines, total = [], 0
+        redact = module("activity").Redactor(patterns=True)   # (as watch_activity: the peer's setting does not reach an agent)
         for record in traffic.tail_records(found["paths"], limit):
             info = traffic.summary(record)
-            line = json.dumps({key: info.get(key) for key in ("n", "time", "model", "status", "tokens_in",
-                                                              "tokens_out", "finish_reason", "tool_calls", "error",
-                                                              "preview")}, ensure_ascii=False)
+            shown = {key: info.get(key) for key in ("n", "time", "model", "status", "tokens_in", "tokens_out",
+                                                    "finish_reason", "tool_calls", "error", "preview")}
+            line = json.dumps({key: redact(value) if isinstance(value, str) else value for key, value in shown.items()},
+                              ensure_ascii=False)
             total += len(line)
             if total > WATCH_BYTES:
                 lines.append("... (more left out: too long)")

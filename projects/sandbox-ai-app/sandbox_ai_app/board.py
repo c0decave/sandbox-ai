@@ -41,10 +41,10 @@ from . import remote_source
 from .files import printable, printable_text
 from .i18n import N_, tr
 
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 # The agents a model server gives only the start's model (sandbox-ai's llm.ONE_MODEL; a test keeps both the same):
 # --llm-models offers no other in them.
-ONE_MODEL_AGENTS = ("openhands", "nanobot", "letta", "pi")
+ONE_MODEL_AGENTS = ("openhands", "nanobot", "letta", "pi", "omp", "vibe")
 LAYOUT_NAME = ".sandbox-ai.board.json"  # node positions only; the options live in .sandbox-ai.json
 LAYOUT_LIMIT = 256 << 10
 # Requests per host, as the launcher checks them (agent_sandbox.HTTP_RULE).
@@ -89,17 +89,20 @@ KINDS = {kind.key: kind for kind in (
                                 "--api-key", "--hermes-enable", "--qwen-enable",
                                 "--goose-enable", "--openhands-enable", "--nanobot-enable", "--letta-enable",
                                 "--opencode2-enable",
-                                "--pi-enable",
+                                "--pi-enable", "--omp-enable", "--vibe-enable",
                                 # The agent's intro (/sandbox/session/INTRO.md: what its sandbox has): on unless the
                                 # part says no (--no-intro), or yes over a default of no (--intro).
-                                "--no-intro", "--intro"),
+                                "--no-intro", "--intro",
+                                # the prompt library (sandbox-ai prompts): the instructions it is told for every turn, and
+                                # its first prompt - chosen beside the use case (prompt_rows)
+                                "--instructions", "--prompt"),
          required=True, column=1, help=N_("Which coding agent runs in the sandbox, its model and effort, and "
                                           "whether it asks before it runs a tool")),
     Kind("approvals", N_("Approvals and rules"), ("--ask", "--decide", "--rules", "--hide"), column=1,
          help=N_("What happens when the agent wants more than its options allow: you are asked, or it is refused. "
                  "Rulesets decide each request and MCP tool call; hidden files (.env ...) stay invisible to the "
                  "agent")),
-    Kind("proxy", N_("Connection proxy"), ("--no-inspect", "--allow-http", "--privacy-check", "--privacy-rules",
+    Kind("proxy", N_("Connection proxy"), ("--no-inspect", "--upstream-ca", "--allow-http", "--privacy-check", "--privacy-rules",
                                             "--privacy-writes", "--address-by-name"),
          required=True, column=2,
          help=N_("Every connection of the agent passes the connection proxy: it opens and logs TLS, checks pushes "
@@ -121,7 +124,8 @@ KINDS = {kind.key: kind for kind in (
          help=N_("A container of one of your images (a database, a cache, a search engine, a test target) beside the "
                  "agent, in the sandbox's pod: reached at localhost:PORT, behind the same firewall and proxy. Its image "
                  "is unchecked: nobody reviewed it")),
-    Kind("llm", N_("LLM server"), ("--llm", "--use-case", "--llm-models", "--llm-tools", "--no-llm-profile"), column=2,
+    Kind("llm", N_("LLM server"), ("--llm", "--use-case", "--llm-models", "--llm-tools", "--llm-translate",
+                                   "--no-llm-profile"), column=2,
          help=N_("A model on your own server (sandbox-ai llm): only its address is opened, its key stays with "
                  "the proxy")),
     Kind("network", N_("Network"), ("--profile", *PRESET_OPTIONS, "--frontier", "--no-provider-defaults",
@@ -2374,6 +2378,13 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
                                       sai.launcher.token_proxy_target(value, kind), git)
     if values_.get("--no-inspect") and not proxy_on:
         add("warning", tr("--no-inspect has no effect without the connection proxy."), proxy)
+    if values_.get("--upstream-ca") and not proxy_on:
+        add("error", tr("--upstream-ca needs the connection proxy (it verifies the server's certificate)."), proxy)
+    for value in values_.get("--upstream-ca", []):
+        host, _, path = str(value).partition("=")
+        if not host.strip() or not path.strip():
+            add("error", tr("A CA for a host is 'HOST=FILE', e.g. 'grid.example.org=/home/me/ca.pem': {value}",
+                            value=printable(value)), proxy)
     for rule in values_.get("--allow-http", []):
         match = HTTP_RULE.fullmatch(str(rule).strip())
         if not match:
@@ -2428,6 +2439,10 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
         add("error", tr("--opencode2-enable is for OpenCode 2 only."), agent_node)
     if values_.get("--pi-enable") and agent != "pi":
         add("error", tr("--pi-enable is for Pi only."), agent_node)
+    if values_.get("--omp-enable") and agent != "omp":
+        add("error", tr("--omp-enable is for oh-my-pi only."), agent_node)
+    if values_.get("--vibe-enable") and agent != "vibe":
+        add("error", tr("--vibe-enable is for Mistral Vibe only."), agent_node)
     extra_words = [str(t).partition("=")[0] for t in board.extra]
     if "--no-dns-lists" in extra_words and "--dns-lists" in extra_words:  # (no part owns them: Other options)
         add("warning", tr("--dns-lists and --no-dns-lists together: --no-dns-lists wins, no DNS blocklist is "
@@ -3252,6 +3267,9 @@ def capabilities(board, launcher=None, definitions=None, bases=None):
         add("reach", "ok", tr("Connection proxy: TLS inspected, every request logged"), proxy)
     for host in values_.get("--no-inspect", []):
         add("reach", "warn", tr("TLS not inspected for {host}", host=printable(host)), proxy, 5)
+    for value in values_.get("--upstream-ca", []):
+        add("reach", "ok", tr("{host}: its certificate is checked against a CA of yours",
+                              host=printable(str(value).partition("=")[0])), proxy)
     if values_.get("--allow-http"):
         add("reach", "ok", tr("Requests narrowed per host ({count} rules)", count=len(values_["--allow-http"])), proxy)
     if values_.get("--privacy-check") == "off":
@@ -3427,6 +3445,18 @@ def capabilities(board, launcher=None, definitions=None, bases=None):
         # the sandbox, share uploads the session. Its telemetry is never one of them.
         level = "warn" if {"packages", "share"} & set(str(value).split(",")) else "info"
         add("reach", level, tr("Pi: {features} turned on (their hosts open)", features=printable(value)),
+            agent_node, 5 if level == "warn" else 2)
+    for value in values_.get("--omp-enable", []):
+        # oh-my-pi's features each open their own hosts (omp.py); packages installs code from npm and GitHub that
+        # runs in the sandbox, collab shares the session. Its telemetry is never one of them.
+        level = "warn" if {"packages", "collab"} & set(str(value).split(",")) else "info"
+        add("reach", level, tr("oh-my-pi: {features} turned on (their hosts open)", features=printable(value)),
+            agent_node, 5 if level == "warn" else 2)
+    for value in values_.get("--vibe-enable", []):
+        # Mistral Vibe's features each open their own hosts (vibe.py); account lets the Mistral account's lookups and
+        # sign-in through, connectors Mistral's web search. Its telemetry is never one of them.
+        level = "warn" if {"account", "connectors"} & set(str(value).split(",")) else "info"
+        add("reach", level, tr("Mistral Vibe: {features} turned on (their hosts open)", features=printable(value)),
             agent_node, 5 if level == "warn" else 2)
     # Services: containers of images nobody reviewed, beside the agent (on its network, behind its firewall)
     for node in board.included():

@@ -487,3 +487,54 @@ def test_make_dist_packs_the_videos_the_app_installs(tmp_path, signing):
     assert len(names) == 6
     with pytest.raises(SystemExit):
         make_dist.videos_archive(tmp_path / "nothing-here", tmp_path / "three")
+
+
+# -- what can be played, what can be downloaded (the film button shows only then) --
+
+def test_the_pages_that_have_a_video_by_file_names_alone(tmp_path):
+    series(tmp_path / "a", pages=(("launch", 1), ("kits", 7)), languages=("de", "en"))
+    series(tmp_path / "b", pages=(("help", 18),))
+    (tmp_path / "a" / "notes.mp4").write_bytes(b"x")
+    (tmp_path / "a" / "sandbox-ai-app-03-files-de.vtt").write_text("WEBVTT\n")  # subtitles without a video
+    assert V.installed_pages([tmp_path / "a", tmp_path / "b", tmp_path / "nothing"]) == {"launch", "kits", "help"}
+    assert V.installed_pages([]) == set()
+
+
+def test_the_size_of_the_archive_over_http_with_a_redirect(tmp_path, signing, monkeypatch):
+    _module, key, _other, _trusted = signing
+    release = Release(tmp_path / "release", key, archive_of(GOOD))
+    server = Server(tmp_path / "release")
+    monkeypatch.setattr(V, "LOOPBACK_OK", True)
+    try:
+        repository = f"http://127.0.0.1:{server.port}/c0decave/sandbox-ai"
+        assert V.release_size(repository, "0.1.94") == len((tmp_path / "release" / V.ARCHIVE).read_bytes())
+        with pytest.raises(V.VideoError) as raised:
+            V.release_size(repository, "0.1.95")
+        assert raised.value.missing, "a release that is not published: missing"
+    finally:
+        server.close()
+    assert release.asked == []
+
+
+def test_the_size_from_a_range_answer_and_an_address_that_is_not_https(monkeypatch):
+    with pytest.raises(V.VideoError, match="is not https"):
+        V.release_size("http://github.example/c0decave/sandbox-ai", "0.1.94")
+
+
+def test_what_can_be_downloaded_this_version_else_the_newest_else_nothing():
+    def sizer(published):
+        def size(repository, version):
+            if version not in published:
+                raise V.VideoError("no", missing=True)
+            return published[version]
+        return size
+    assert V.find_offer("r", "0.2.77", sizer({"0.2.77": 5}), lambda r: "0.2.70") == ("0.2.77", 5)
+    assert V.find_offer("r", "0.2.77", sizer({"0.2.70": 7}), lambda r: "0.2.70") == ("0.2.70", 7)
+    assert V.find_offer("r", "0.2.77", sizer({}), lambda r: "0.2.70") is None, "the newest has none either"
+    assert V.find_offer("r", "0.2.77", sizer({}), lambda r: None) is None, "no release published at all"
+    assert V.find_offer("r", "0.2.77", sizer({}), lambda r: "0.2.77") is None
+
+    def offline(repository, version):
+        raise V.VideoError("Cannot download: no network")
+    with pytest.raises(V.VideoError, match="no network"):
+        V.find_offer("r", "0.2.77", offline, lambda r: "0.2.70")

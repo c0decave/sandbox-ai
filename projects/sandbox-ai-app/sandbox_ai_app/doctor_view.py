@@ -14,7 +14,7 @@ import re
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QHBoxLayout, QHeaderView, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem,
+    QCheckBox, QHeaderView, QMenu, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem,
     QVBoxLayout, QWidget,
 )
 
@@ -190,7 +190,6 @@ class DoctorView(QWidget):
         self.version_line.setFont(font)
         self.version_line.setVisible(False)
         layout.addWidget(self.version_line)
-        top = QHBoxLayout()
         self.summary = plain_label(tr("Not checked yet: press Check."), role="secondary")
         self.only_problems = QCheckBox(tr("Only problems and warnings"))
         self.only_problems.toggled.connect(lambda _=False: self.show_checks())
@@ -198,10 +197,8 @@ class DoctorView(QWidget):
         self.copy_button.setToolTip(tr("Copies the command of the selected check; run it in a terminal yourself"))
         self.copy_button.setEnabled(False)
         self.copy_button.clicked.connect(lambda _=False: self.copy_selected())
-        top.addWidget(self.summary, 1)
-        top.addWidget(self.only_problems)
-        top.addWidget(self.copy_button)
-        layout.addLayout(top)
+        layout.addWidget(widgets.flow(self.summary, self.only_problems, self.copy_button))  # (rows that wrap: the status
+        # line squeezed beside the two others was cut in German at the smallest window, 2026-12-12)
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels([tr("column|Check"), tr("What was found"), tr("How to fix")])
         self.tree.setAccessibleName(tr("The doctor's checks"))

@@ -25,7 +25,8 @@ Members: any of AGENTS (every agent of sandbox-ai), each started with its first 
 interactive where the agent has a first prompt there; OpenHands, nanobot and Letta Code run it as one long task that
 waits for the board's tasks in it) and the board as its --mcp server.
 
-Per member: --role AGENT=TEXT adds its role to its first prompt (what it is there for: "reviews every change"); its
+Per member: --role AGENT=TEXT adds its role to its first prompt (what it is there for: "reviews every change"; TEXT can be
+the name of a prompt of your library, sandbox-ai prompts list: its text is the role); its
 own model, LLM server and security mode (--member-model, --member-llm, --member-mode) take the place of the --model,
 --llm and --mode of the options after -- for that member only. The record keeps them; `team show --json` shows them.
 
@@ -75,12 +76,13 @@ LazyRegex = _lazy_regex()
 
 HERE = Path(__file__).resolve().parent
 AGENTS = ("claude", "codex", "opencode", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2",
-          "pi")
+          "pi", "omp", "vibe")
 TEAM_NAME = LazyRegex(r"[a-z0-9][a-z0-9_-]{0,19}")  # NAME-opencode stays a session name; team-NAME an MCP name
 # A member's own launcher options (--member-model, --member-llm, --member-mode): each replaces the team's for it.
 MEMBER_OPTIONS = {"--member-model": "--model", "--member-llm": "--llm", "--member-mode": "--mode"}
 MEMBER_VALUE = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9._:/@+,=-]{0,199}")  # a model, SERVER[:MODEL[,...]] or a mode
 ROLE_LIMIT = 1000  # characters of a member's role (one line, added to its first prompt)
+ROLE_PROMPT_LIMIT = 8000  # characters of a role that is a prompt of the prompt library (its text, any number of lines)
 BOARD_SCRIPT = HERE / "team_board.py"
 BOARD_TARGET = "/opt/sandbox-ai/team_board.py"
 
@@ -321,8 +323,9 @@ def prompt_args(agent, prompt):
         # Its terminal UI takes no first prompt: headless (one task, in which the member waits for the board's tasks;
         # a restart goes on interactively in the same conversation); after "--" a text that starts with "-" stays it.
         return ["-p", "--", prompt]
-    if agent == "pi":
-        # Pi's terminal UI starts with it as its first message and stays interactive (after "--"; "@" would be a file).
+    if agent in ("pi", "omp", "vibe"):
+        # Pi's, oh-my-pi's and Mistral Vibe's terminal UI start with it as the first message and stay interactive
+        # (after "--"; "@" would be a file for Pi and oh-my-pi).
         return ["--", " " + prompt if prompt.startswith("@") else prompt]
     if agent == "dsh":
         # sandbox-ai's chat for DSH (DSH has no chat in the terminal of its own): the prompt is its first message,
@@ -502,12 +505,38 @@ def parse_member_values(values, flag):
     return found
 
 
+def library_role(text):
+    """The text of the prompt of the prompt library (sandbox-ai prompts list) that TEXT names - one line that is the name
+    of a built-in or saved prompt, of either kind - else None. A role can be a saved prompt: its text, which may have
+    more than one line, is the role (kept with the team as it is now)."""
+    if not isinstance(text, str) or "\n" in text:
+        return None
+    prompts = load_module("sandbox_prompts_for_team", "prompts.py")
+    if not prompts.NAME.fullmatch(text.strip()):
+        return None
+    try:
+        return prompts.find(text.strip())["text"]
+    except ValueError:
+        return None
+
+
 def check_roles(roles):
-    """ROLES {agent: text} as a role may be: one line of printable text, at most ROLE_LIMIT characters."""
+    """ROLES {agent: text} as a role may be: one line of printable text, at most ROLE_LIMIT characters - or the name of a
+    prompt of the prompt library, which is then its text (at most ROLE_PROMPT_LIMIT characters)."""
+    checked = {}
     for agent, text in roles.items():
+        saved = library_role(text)
+        if saved is not None:
+            if len(saved) > ROLE_PROMPT_LIMIT:
+                raise ValueError(f"--role {agent}={text.strip()}: the prompt is longer than {ROLE_PROMPT_LIMIT} characters "
+                                 "(a role is added to the member's first prompt)")
+            checked[agent] = saved
+            continue
         if not isinstance(text, str) or not text.strip() or not text.isprintable() or len(text) > ROLE_LIMIT:
-            raise ValueError(f"--role {agent}=...: one line of text, at most {ROLE_LIMIT} characters")
-    return {agent: text.strip() for agent, text in roles.items()}
+            raise ValueError(f"--role {agent}=...: one line of text, at most {ROLE_LIMIT} characters, or the name of a "
+                             "prompt of your library (sandbox-ai prompts list)")
+        checked[agent] = text.strip()
+    return checked
 
 
 def check_member_options(member_options):
@@ -1819,8 +1848,9 @@ def main(argv, out=print):
     begin.add_argument("--allow-shared-openvpn", action="store_true",
                        help="let one OpenVPN profile run in several members at once (your server must allow an "
                             "account or certificate twice: duplicate-cn)")
-    begin.add_argument("--role", action="append", default=[], metavar="AGENT=TEXT",
-                       help="a member's role, added to its first prompt (one line; repeatable)")
+    begin.add_argument("--role", action="append", default=[], metavar="AGENT=TEXT|NAME",
+                       help="a member's role, added to its first prompt: one line, or the name of a prompt of your library "
+                            "(sandbox-ai prompts list: its text; repeatable)")
     begin.add_argument("--member-model", action="append", default=[], metavar="AGENT=MODEL",
                        help="a member's own model, in place of the --model of the options (repeatable)")
     begin.add_argument("--member-llm", action="append", default=[], metavar="AGENT=SERVER[:MODEL]",
@@ -1841,7 +1871,7 @@ def main(argv, out=print):
     shown.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     posted = commands.add_parser("post", help="a task for a member, from you")
     posted.add_argument("name")
-    posted.add_argument("agent", choices=AGENTS)
+    posted.add_argument("agent", choices=AGENTS, metavar="AGENT", help="one of " + ", ".join(AGENTS))
     posted.add_argument("task")
     stopped = commands.add_parser("stop", help="stop every member and the board")
     stopped.add_argument("name")
@@ -1863,8 +1893,9 @@ def main(argv, out=print):
     made.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     joining = commands.add_parser("add-member", help="a member joins a running team: a sandbox of its own")
     joining.add_argument("name")
-    joining.add_argument("agent", choices=AGENTS)
-    joining.add_argument("--role", metavar="TEXT", help="its role, added to its first prompt (one line)")
+    joining.add_argument("agent", choices=AGENTS, metavar="AGENT", help="one of " + ", ".join(AGENTS))
+    joining.add_argument("--role", metavar="TEXT|NAME", help="its role, added to its first prompt: one line, or the name of "
+                                                              "a prompt of your library (sandbox-ai prompts list)")
     joining.add_argument("--model", metavar="MODEL", help="its own model, in place of the team's")
     joining.add_argument("--llm", metavar="SERVER[:MODEL]", help="its own LLM server (sandbox-ai llm)")
     joining.add_argument("--mode", metavar="MODE", help="its own security mode, in place of the team's")

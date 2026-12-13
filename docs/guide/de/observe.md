@@ -38,11 +38,11 @@ werden dann nicht protokolliert):
 - `processes.jsonl`: jeder Prozess, der in der Sandbox auftaucht, mit PID,
   Elternprozess und Kommandozeile (zweimal pro Sekunde abgefragt, sehr kurze
   Prozesse können fehlen). Geschrieben, sobald ein Log-Verzeichnis benutzt
-  wird, auch das Standardverzeichnis. Kommandozeilen werden wörtlich für jede
-  `--env`- und `--secret-env`-Variable maskiert und, mit
-  [`redact_activity`](#schwärzung-der-einträge) an, auch geschwärzt wie das
+  wird, auch das Standardverzeichnis. Mit [`redact_activity`](#schwärzung-der-einträge)
+  an werden Kommandozeilen wörtlich für jede `--env`- und `--secret-env`-Variable
+  und die Canary-Token maskiert und geschwärzt wie das
   Verbindungs-Log (Token-Formate, Passwörter in URLs, Optionen wie
-  `--token`/`--password`); während des Laufs bei 128 MiB rotiert
+  `--token`/`--password`); aus bleiben sie, wie der Prozess sie hatte; während des Laufs bei 128 MiB rotiert
   ([Speicherplatz](sessions.md#speicherplatz-was-sandbox-ai-aufbewahrt-und-gc)).
 - `files.jsonl`: `write`, `create`, `delete`, `move-from`, `move-to` je Datei
   in den Workspaces, `/root`, `/tmp` und allen Mounts (inotify; dieselbe Aktion
@@ -146,19 +146,26 @@ genauso erkannt.
   *Aktivitätseinträge schwärzen*; in der Weboberfläche: Standardwerte. Für einen
   Start: `--redact-activity`, oder `--no-redact-activity` gegen Ihren Standard.
   Die App gibt ihre Einstellung an einen Start auf einem anderen Host weiter.
-- Schwärzung aus heißt: **nichts** wird maskiert (seit 0.2.77), auch nicht die
+- Schwärzung aus heißt: **nichts** wird maskiert, in keinem Eintrag (seit 0.2.78
+  auch nicht in Zeitleiste und Prozess-Log), auch nicht die
   Schlüssel und Token, die der Proxy einsetzt (`--llm`, `--api-key`,
   `--publish`, Git-Anmeldungen - die Upstream-Ansicht zeigt sie, wie sie
   hinausgingen), die Geheimnisse des Starts (`--secret-env`, Git-Token, geheime
   MCP-Variablen, während des Laufs gegebene Anmeldungen), vom Geheimnis-Wächter
-  gefundene Token und die Canary-Token - im Verbindungs-Log, im LLM-Verkehr und
-  in den MCP-Aufrufen; die Aktivitätszeitleiste und `processes.jsonl` maskieren
-  weiter die Werte der Geheimnisse des Starts und die Canary-Token. Mit
+  gefundene Token und die Canary-Token - im Verbindungs-Log, im LLM-Verkehr, in
+  den MCP-Aufrufen (auch ihren Fehlertexten und dem Eintrag der Hooks), in der
+  Aktivitätszeitleiste (die Ereignisse einer Shell der Sitzung, eines Browsers oder
+  einer Brücke folgen der Einstellung des Laufs), in `processes.jsonl`, beim
+  Prozess hinter einer Verbindung und im Canary-Log. Mit
   Schwärzung werden sie in jeder Form maskiert, die der Geheimnis-Wächter sucht.
+  Die eigene Fehlerausgabe eines MCP-Servers (`supervisor.log`) bleibt maskiert.
 - Eine Änderung gilt ab dem nächsten Start. Bereits geschriebene Einträge
   bleiben, wie sie waren; wer die Schwärzung einschaltet, verbirgt ab dann
-  mehr, wer sie ausschaltet, zeigt ab dann mehr. Fragen, Safeguard-Warnungen
-  und das eigene Log des Launchers werden in jedem Fall geschwärzt.
+  mehr, wer sie ausschaltet, zeigt ab dann mehr. Nie ein Eintrag, daher in jedem
+  Fall geschwärzt: Fragen und Freigabetexte (auch die Kommandozeile des fragenden
+  Prozesses), Safeguard-Warnungen, Benachrichtigungen, das eigene Log des
+  Launchers, Fehlermeldungen, `sandbox-ai report` (ein Export, den Sie
+  weitergeben können) und was dem Agenten gesagt wird.
 - Die App (Aktivität, Verbindungen, LLM-Verkehr), die Weboberfläche und die
   Kommandozeile zeigen die Einträge, wie sie gespeichert sind.
 
@@ -380,7 +387,7 @@ Die Agenten können an ihre Hersteller melden: Nutzungsstatistiken,
 Fehlerberichte, Feedback und Fehlermeldungen mit Ihrem Gespräch, geteilte
 Sitzungen, OpenTelemetry-Exporte, Update-Prüfungen. In sandbox-ai ist das
 **immer aus, für jeden Agenten** - Claude Code, Codex, OpenCode, Hermes Agent,
-Qwen Code, DeepSeek Harness, Goose, OpenCode 2, OpenHands, nanobot, Letta Code und Pi; Hauptagent, die Agenten `--with` und
+Qwen Code, DeepSeek Harness, Goose, OpenCode 2, OpenHands, nanobot, Letta Code, Pi, oh-my-pi und Mistral Vibe; Hauptagent, die Agenten `--with` und
 Helfer - und nichts schaltet es ein: Es gibt kein `--telemetry on` (seit
 0.1.95). Die eigenen Schalter jedes Agenten werden gesetzt (geprüft in Claude
 Code 2.1.322, Codex 0.169 und OpenCode 1.19.5; Hermes, Qwen Code, DSH, Goose und die Agenten von 0.1.97
@@ -451,7 +458,7 @@ sandbox-ai claude --telemetry strict    # nur noch die Aufrufe des Modells
   Launchers. Darum ist in jedem Image, das sandbox-ai baut, der Befehl jedes
   Agenten bewacht (`telemetry_guard.py` von sandbox-ai, seine aktuelle Fassung
   vom Launcher schreibgeschützt eingebunden): die Einstiegsdatei von Codex,
-  Qwen Code, DSH, Letta Code und Pi (sein Bundle hinter dem `pi` des Images)
+  Qwen Code, DSH, Letta Code, Pi und oh-my-pi (ihre Bundles hinter dem `pi` und `omp` der Images)
   importiert den Wächter zuerst; `claude`, `opencode`, `goose` und `opencode2`
   (mit dem `opencode` seines Images, demselben Binary) sind ein
   Vorschaltprogramm, das prüft und dann zum Programm wird; OpenHands und nanobot
@@ -486,7 +493,7 @@ sandbox-ai claude --telemetry strict    # nur noch die Aufrufe des Modells
   der Start sagt es). Hermes hat einen eigenen Wächter (sein Abschnitt). Vor
   0.1.96 gebaute Images haben den Wächter noch nicht: `sandbox-ai build claude
   codex opencode qwen goose dsh team` (oder `build all`) erneut; vor 0.1.97
-  gebaute von OpenCode 2, Pi und Letta Code: `sandbox-ai build opencode2 pi letta`. Was bleibt,
+  gebaute von OpenCode 2, Pi und Letta Code: `sandbox-ai build opencode2 pi letta`; oh-my-pi und Mistral Vibe haben den Wächter ab ihrem ersten Bau. Was bleibt,
   offen gesagt: das Programm hinter dem Wächter über seinen eigenen Pfad zu
   starten (`node .../cli.js`, das Binary in `/usr/local/lib/sandbox-ai/real/`)
   umgeht den Wächter - die verwalteten Konfigurationen und der Proxy gelten für

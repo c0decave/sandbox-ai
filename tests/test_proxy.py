@@ -1683,6 +1683,7 @@ def test_the_proxys_caches_stay_bounded(monkeypatch, tmp_path):
     import threading as threads
     server = rt.ProxyServer.__new__(rt.ProxyServer)
     server.lock, server.contexts, server.verified, server.run_dir = threads.Lock(), {}, {}, tmp_path
+    server.pinned_to = lambda name, address, port: False  # (no run behind this server: nothing is pinned)
     made = []
 
     class Context:
@@ -1709,6 +1710,7 @@ def test_the_proxys_caches_stay_bounded(monkeypatch, tmp_path):
         def wrap_socket(self, raw, server_hostname):
             return contextlib.nullcontext()
     server.upstream = Upstream()
+    server.upstream_context = lambda name, port: server.upstream  # (no --upstream-ca, no --llm CA in this bare server)
     monkeypatch.setattr(rt.socket, "create_connection", lambda *a, **kw: contextlib.nullcontext())
     server.verified = {("1.1.1.1", 443, "old"): rt.time.monotonic() - 1}
     for name in ("a", "b", "c", "d"):

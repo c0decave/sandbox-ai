@@ -906,6 +906,8 @@ class Prerequisites:
         not built), a VPN profile, an MCP server: a preset's "investigation" identity, "media" variant and Tor profile,
         say - read in the background, then provided (provide()). THEN runs after it all is there (the start goes on);
         nothing is left for the launcher to refuse. True while that is under way."""
+        if why == "start" and then is not None and self.secrets_gate(then, why):
+            return True  # (the secrets the start names that its host lacks: asked about first, then this check again)
         needs = self.board_needs()
         host = self.host()
         if why == "start" and then is not None and hasattr(self.sai, "host_logged_in") and \
@@ -1172,6 +1174,22 @@ class Prerequisites:
         background(read, owner=self, timeout=180, done=done,
                    what=f"the prerequisites check: whether {host} has {needs_text(needs)}")
         return True
+
+    def secrets_gate(self, then, why="start"):
+        """Before the start goes on: the secrets it names that its host keeps none of are asked about - copied from this
+        machine on a yes (secret_copy) - and THEN this check runs again (and THEN after it, as a caller does when it
+        returns False). True while that is read or asked; False when the start names none, or it was answered just now."""
+        from . import secret_copy
+        if not secret_copy.names_something([str(word) for word in self.prerequisite_argv()]):
+            return False  # (nothing in the start names a secret: no look at the host)
+        context = self.prerequisite_context()
+        self.remember_start(context)
+
+        def go_on():
+            if not self.check_prerequisites(then=then, why=why):
+                then()
+        return secret_copy.gate(self, self.host(), self.prerequisite_argv(), go_on,
+                                still=lambda: self.still_ours(context), runner=lambda *a, **k: background(*a, **k))
 
     def drop_waiter(self, context, why):
         """A Start that waited for the preparation of CONTEXT (check_prerequisites kept it) is not started: nothing

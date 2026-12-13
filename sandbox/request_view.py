@@ -30,6 +30,7 @@ VIEW_FIELDS = ("time", "method", "url", "host_header", "host", "api", "model", "
 # What in a record of the connection log shows the proxy had a hand in the request (a record without "changes" that
 # has one of them cannot say which: an older sandbox-ai, or a change too large to keep).
 PROXY_MARKS = ("spend_include_usage", "llm_params", "llm_boost", "llm_params_skipped", "llm_loop", "llm_tools", "llm",
+               "llm_translate",
                "api_keys", "token_added")
 
 

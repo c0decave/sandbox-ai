@@ -1,0 +1,7 @@
+{
+  "command": [],
+  "env": {},
+  "files": {
+    "dsh/sandbox-ai.patch.yml": "[\n  {\n    \"id\": \"system-prompt\",\n    \"config\": {\n      \"personaPrefix\": \"Answer in German, one line.\",\n      \"includeHarnessIdentity\": false\n    }\n  },\n  {\n    \"id\": \"session-telemetry-otel\",\n    \"disabled\": true\n  },\n  {\n    \"id\": \"otel\",\n    \"disabled\": true\n  }\n]\n"
+  }
+}

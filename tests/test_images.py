@@ -329,7 +329,7 @@ def test_layers_are_built_on_the_base_and_labelled(config, tmp_path, capsys):
     assert status == {"claude": "outdated", "codex": "not-built", "opencode": "not-built", "opencode2": "not-built",
                       "hermes": "not-built",
                       "dsh": "not-built", "qwen": "not-built", "goose": "not-built", "openhands": "not-built",
-                      "nanobot": "not-built", "letta": "not-built", "pi": "not-built", "web": "not-built",
+                      "nanobot": "not-built", "letta": "not-built", "pi": "not-built", "omp": "not-built", "vibe": "not-built", "web": "not-built",
                       "other": "not-built"}
     capsys.readouterr()
     assert im.main(["layer", "claude", "--variants"], run=engine) == 0

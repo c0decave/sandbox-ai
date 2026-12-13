@@ -14,6 +14,8 @@ The guide behind the short README: one page per topic, each with a short summary
 | [Network, VPN and the proxy](network.md) | What the agent may reach: network policy, VPN and Tor, and the connection proxy that checks every request. | Network policy; VPN; Connection proxy |
 | [LLM servers](llm.md) | Local and remote LLM servers for the agents: registering, using and tuning them. | LLM servers: local and remote |
 | [MCP servers](mcp.md) | Local MCP servers: add, sign, start, limit and connect them to an agent. | Local MCP servers |
+| [SSH keys the agent never sees](ssh.md) | The SSH proxy (default), the MCP server and the key container: plain ssh for the agent, everything recorded, watched live, typed into and ended by you. | The three modes; Quick start; What is recorded; Watch, type, end; Shells and forwards; Host keys and cryptography; Limits |
+| [The prompt library](prompts.md) | Saved instructions and first prompts for your agents: templates and your own, appended to or replacing the built-in prompt, per start, project, preset or default. | Two kinds; Use them; Appended or replacing; Your own, templates, import and export; In the app and in teams |
 | [Other hosts](hosts.md) | Managing other machines and LXC containers over SSH. | Other hosts |
 | [Approvals, rulesets and safeguards](approvals.md) | How a blocked request becomes a question, the rulesets that allow, ask or deny, and the warnings. | Approvals and browser requests; Rulesets; Safeguard warnings |
 | [Logs, activity and privacy](observe.md) | What you can see of a run (logs, activity, reports), schedules, telemetry, and the privacy check before a push. | Egress and file access logs; Agent activity; Telemetry of the agents; Privacy check before publishing; Reports; Scheduled runs |

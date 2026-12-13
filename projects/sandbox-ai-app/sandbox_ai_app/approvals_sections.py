@@ -48,6 +48,7 @@ def kind_label(kind):
             "cut": tr("The kill switch"), "blocked": tr("Blocked always"), "taint": tr("Untrusted content"),
             "proxy-request": tr("A proxy request"), "embedded-url": tr("A URL in a request"),
             "relay": tr("A relay service"), "exfil": tr("An exfiltration service"),
+            "certificate": tr("An untrusted certificate"),
             "test-action": tr("A security test pattern"), "malformed": tr("A malformed request"),
             }.get(kind, tr("Other"))
 
@@ -60,6 +61,7 @@ def blocked_filters():
             (("cut",), tr("The kill switch")),
             (("proxy-request", "embedded-url", "relay", "exfil", "test-action"),
              tr("The URL guard (proxy requests, URLs, relays, exfiltration, security test patterns)")),
+            (("certificate",), tr("Untrusted certificates")),
             (("malformed",), tr("Malformed requests")), (("blocked", "taint", "other"), tr("Other reasons"))]
 
 
@@ -118,6 +120,15 @@ def why_text(entry):
                                    "{decision}={setting}); no restart.", decision=printable(guard.get("key")),
                                    setting=printable(guard.get("value")))
         return what
+    if kind == "certificate":
+        why = printable(entry.get("certificate_why") or "?")
+        if entry.get("mirrored"):
+            return tr("The server's certificate is not trusted ({why}). The program was shown a certificate nothing "
+                      "trusts, so it fails as it would on the server itself (curl -k goes on, inspected). It is yours to "
+                      "lift, no restart: Allow this… (a certificate of the session CA, no -k needed), Trust a CA… "
+                      "(verified for real) or Pass unopened…", why=why)
+        return tr("The server's certificate is not trusted ({why}), and this host is always checked (the model provider, "
+                  "an --llm server, a host the proxy holds a key for): give its CA with --upstream-ca HOST=FILE.", why=why)
     if kind == "malformed":
         return tr("The request or connection was not well formed (several Host headers, a broken request line, HTTP/2 "
                   "without TLS ...): refused, as a server could read it differently than the proxy did. There is "
@@ -393,6 +404,12 @@ class BlockedSection(QWidget):
         self.ask_again.setToolTip(tr("Forget what this run decided: its next try is asked again"))
         self.deny_run = QPushButton(tr("Deny for this run"))
         self.deny_run.setToolTip(tr("Refused until the sandbox ends, without a question"))
+        self.trust_ca = QPushButton(tr("Trust a CA…"))
+        self.trust_ca.setToolTip(tr("An untrusted certificate: give the CA file that signed it, so that the host is "
+                                    "verified for real (net allow --upstream-ca HOST=FILE; no restart)"))
+        self.pass_unopened = QPushButton(tr("Pass unopened…"))
+        self.pass_unopened.setToolTip(tr("An untrusted certificate: pass the host's TLS through the proxy unopened (net "
+                                         "allow --no-inspect HOST; no restart; nothing the proxy checks sees it)"))
         self.allow_guard = QPushButton(tr("Allow this…"))
         self.allow_guard.setToolTip(tr("A refusal of the URL guard (a proxy request, a URL in a request, a relay or "
                                        "exfiltration service): open Security test allowances for it, to allow it in this "
@@ -401,7 +418,8 @@ class BlockedSection(QWidget):
         self.refresh_button.setAccessibleName(tr("Refresh the blocked list"))
         self.refresh_button.clicked.connect(lambda: self.refresh(force=True))
         self.buttons = {"allow-run": self.allow_run, "allow-always": self.allow_always, "ask-again": self.ask_again,
-                        "deny-run": self.deny_run, "allow-guard": self.allow_guard}
+                        "deny-run": self.deny_run, "allow-guard": self.allow_guard, "trust-ca": self.trust_ca,
+                        "pass-unopened": self.pass_unopened}
         for action, button in self.buttons.items():
             button.setAccessibleName(button.text().rstrip("…"))
             button.clicked.connect(lambda _=False, a=action: self.act(a))
@@ -546,6 +564,18 @@ class BlockedSection(QWidget):
         if not chosen or self.acting is not None:
             return
         host = next((entry["host"] for entry in chosen if entry.get("host")), LOCAL)
+        if action in ("trust-ca", "pass-unopened") or (
+                action == "allow-guard" and (chosen[0].get("guard") or {}).get("category") == "untrusted-certs"):
+            # (an untrusted certificate: the window Certificates and TLS, on the tab for what was asked, the host chosen)
+            from . import certificates_window
+            entry = chosen[0]
+            guard = entry.get("guard") or {}
+            certificates_window.open_window(self.window(), self.sai, host, str(entry.get("run") or ""),
+                                            title=str(entry.get("run") or ""),
+                                            preselect={"tab": {"trust-ca": "ca", "pass-unopened": "unopened"}.get(
+                                                action, "certificates"), "host": entry.get("certificate_host") or guard.get("host"),
+                                                "value": guard.get("value")})
+            return
         if action == "allow-guard":  # (the URL guard's refusal: the window Security test allowances, preselected)
             from . import test_actions_window
             entry = chosen[0]
@@ -1035,7 +1065,8 @@ class AllowedSection(QWidget):
                 if len(self.rows) > added + by_name else "") + (
                 ", " + tr("{count} passed by name", count=by_name) if by_name else "") + (
                 "  " + tr("(the kill switch cuts them now: {mode})", mode=printable(shown["cut"]))
-                if shown.get("cut") else "") + taint_line(self.taint) + decide_line(shown.get("decide")) + (
+                if shown.get("cut") else "") + taint_line(self.taint) + decide_line(shown.get("decide")) +
+                kept_line(shown.get("kept")) + (
                 "  " + tr("Writes paused by the privacy check until {until}", until=printable(
                     self.pause.get("until") or "?")) if self.pause else ""))
         self.summary.setToolTip(safe_tooltip(self.summary.text()))  # (the whole of it where steady_text clips it)
@@ -1434,6 +1465,24 @@ def decide_line(decide):
     """What net show says of the run's decisions per kind, for the summary ("" when none)."""
     words = decide_words(decide)
     return "  " + tr("Decided without a question: {what}", what=words) if words else ""
+
+
+def kept_line(kept):
+    """What net show says of what was kept 'always' for the project (its "kept" list: {"kind", "value", "source",
+    "has", "why"}) and whether this run has it, for the summary ("" when nothing was kept): the count, and the ones this
+    run lacks - a start that reads its project file has them; --take-kept at a restart adds the others."""
+    items = [item for item in kept if isinstance(item, dict)] if isinstance(kept, list) else []
+    if not items:
+        return ""
+    lacking = [item for item in items if item.get("has") is False]
+    text = "  " + tr("Kept always for this project: {count}", count=len(items))
+    if lacking:
+        text += ", " + tr("{count} not in this run: {what}", count=len(lacking), what=", ".join(
+            printable(str(item.get("value"))) for item in lacking[:6]) + (" …" if len(lacking) > 6 else ""))
+        why = printable(str(lacking[0].get("why") or ""))
+        if why:
+            text += " (" + why + ")"
+    return text
 
 
 def row_identity(row):

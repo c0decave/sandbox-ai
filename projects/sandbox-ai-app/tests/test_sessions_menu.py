@@ -68,9 +68,10 @@ def test_the_right_click_is_grouped_with_lines_between_the_groups(window):  # no
                                                      "Swap agent…"]
         sub = {e[0]: e[1] for group in groups for e in group if not isinstance(e, str)}
         assert sub["Network"] == ["Allow…", "Revoke…", "What it may reach…", "Connection log", "Reload rules",
-                              "Security test allowances…"]  # (0.2.77: the URL guard and pentest test actions)
+                              "Security test allowances…", "Certificates and TLS…"]  # (0.2.77: the URL guard and pentest test actions; 0.2.78: certificates)
         assert sub["Look inside"] == ["Checkpoints…", "Memory…", "Session files…", "Storage…", "History…",
-                                      "Why…", "Report…", "Logs", "Open in the file manager", "Notes…"]  # (submenus;
+                                      "Why…", "Report…", "Logs", "Open in the file manager", "Notes…",
+                                      "Edit project file (.sandbox-ai.json)…"]  # (submenus;
         # 0.2.38: Why… - why it ended - beside the history and the report; 0.2.53: the session's notes)
         assert sub["Copy, move, export"][:2] == ["Copy to host…", "Move to host…"] and "Export…" in \
             sub["Copy, move, export"]

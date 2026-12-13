@@ -1,21 +1,55 @@
-# The SSH key container of sandbox-ai (`sandbox-ai build ssh`): the MCP server of an SSH key the agent never sees
-# (`sandbox-ai ssh-keys`, a start's --ssh-key). Debian's own packages of the base image's release - the OpenSSH client
-# (ssh, ssh-keyscan) and python3 for the server (sandbox/ssh_mcp.py, copied in below) - and nothing else: no agent, no
-# shell tools beyond the base, no package manager left, no key (the key comes at each start, from your secrets, into the
-# memory of the container: a file of its tmpfs, mode 0400). It runs rootless with a read-only root, no capabilities and a
-# network that reaches only the key's targets (mcp.image_command, mcp_egress). `sandbox-ai build ssh` pins the base by its
-# digest (DEBIAN_IMAGE=docker.io/library/debian@sha256:...) and labels the image with it and with the hash of the files
-# it was built from (sandbox-ai.build-hash): a sandbox-ai whose ssh_mcp.py differs says to build it again.
+# The SSH image of sandbox-ai (`sandbox-ai build ssh`): the MCP server of an SSH key the agent never sees (mode mcp: ssh_mcp.py),
+# and the SSH proxy beside the agent (mode proxy, the default: ssh_proxy_server.py), both for `sandbox-ai ssh-keys` and a start's
+# --ssh-key. Debian's own packages of the base image's release - the OpenSSH client (ssh, ssh-keyscan) and python3 for the
+# server (sandbox/ssh_mcp.py, copied in below) - plus, for the proxy, a virtual environment with asyncssh and cryptography
+# at the exact versions and hashes of Containerfile.ssh.lock (pip --require-hashes: nothing else is installed or resolved) and
+# liboqs, built here from its pinned release in a stage of its own (only the sntrup761 KEM: the post-quantum key exchange
+# sntrup761x25519-sha512 that OpenSSH 9.0-9.8 and Debian 12's sshd use; the compiler and git of that stage are not in the
+# image). No agent, no shell tools beyond the base, no package manager left, no key (the key comes at each start, from your
+# secrets, in the environment of the container: only its process holds it). It runs rootless with a read-only root, no
+# capabilities and - for mode mcp - a network that reaches only the key's targets (mcp.image_command, mcp_egress); the proxy
+# shares the agent's pod network (its firewall and allow-list hold for it too). `sandbox-ai build ssh` pins the base by its
+# digest (DEBIAN_IMAGE=docker.io/library/debian@sha256:...) and labels the image with it and with the hash of the files it was
+# built from (sandbox-ai.build-hash): a sandbox-ai whose ssh_mcp.py or ssh_proxy_server.py differs says to build it again.
 ARG DEBIAN_IMAGE=docker.io/library/debian:bookworm-slim
+
+# liboqs 0.16.0 (BSD-3-Clause/MIT, released 2026-07-09: more than 14 days old, see THIRD-PARTY.md). The tag is checked against its
+# commit: a moved tag stops the build.
+FROM ${DEBIAN_IMAGE} AS oqs
+ARG LIBOQS_VERSION=0.16.0
+ARG LIBOQS_COMMIT=5a1a854b0dc9f2141bdc771c555ee60c37950183
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake ninja-build git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone -q --depth 1 --branch "${LIBOQS_VERSION}" https://github.com/open-quantum-safe/liboqs /src \
+    && test "$(git -C /src rev-parse HEAD)" = "${LIBOQS_COMMIT}" \
+    && cmake -S /src -B /build -GNinja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DOQS_BUILD_ONLY_LIB=ON \
+       -DOQS_USE_OPENSSL=OFF -DOQS_DIST_BUILD=ON -DOQS_MINIMAL_BUILD=KEM_ntruprime_sntrup761 -DCMAKE_INSTALL_PREFIX=/opt/oqs \
+    && cmake --build /build && cmake --install /build \
+    && ls /opt/oqs/lib/liboqs.so*
 
 FROM ${DEBIAN_IMAGE}
 ARG DEBIAN_IMAGE
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    python3 openssh-client ca-certificates \
+    python3 python3-venv openssh-client ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=oqs /opt/oqs/lib/liboqs.so* /usr/local/lib/
+COPY Containerfile.ssh.lock /tmp/ssh-proxy.lock
+# The virtual environment's own pip installs the locked wheels (hashes required, no dependency resolved, no source build) and is
+# removed again; the check at the end fails the build when liboqs or ML-KEM is not there.
+RUN ldconfig \
+    && python3 -m venv /opt/sshproxy \
+    && /opt/sshproxy/bin/python -m pip install --no-cache-dir --require-hashes --no-deps --only-binary=:all: -r /tmp/ssh-proxy.lock \
+    && rm -rf /tmp/ssh-proxy.lock /opt/sshproxy/lib/python3*/site-packages/pip /opt/sshproxy/lib/python3*/site-packages/pip-* \
+       /opt/sshproxy/lib/python3*/site-packages/setuptools /opt/sshproxy/lib/python3*/site-packages/setuptools-* \
+       /opt/sshproxy/lib/python3*/site-packages/pkg_resources /opt/sshproxy/bin/pip* \
+    && /opt/sshproxy/bin/python -I -c 'import asyncssh, cryptography; from asyncssh.crypto import sntrup_available, mlkem_available; \
+print("asyncssh", asyncssh.__version__, "cryptography", cryptography.__version__, "sntrup", sntrup_available, "mlkem", mlkem_available); \
+assert sntrup_available and mlkem_available'
 RUN ssh -V 2>&1 && command -v ssh-keyscan && python3 --version
 COPY ssh_mcp.py /opt/sandbox-ai/ssh_mcp.py
-RUN chmod 0444 /opt/sandbox-ai/ssh_mcp.py && python3 -I -c 'import ast, sys; ast.parse(open("/opt/sandbox-ai/ssh_mcp.py").read())'
+COPY ssh_proxy_server.py /opt/sandbox-ai/ssh_proxy_server.py
+RUN chmod 0444 /opt/sandbox-ai/ssh_mcp.py /opt/sandbox-ai/ssh_proxy_server.py \
+    && python3 -I -c 'import ast, sys; [ast.parse(open(p).read()) for p in ("/opt/sandbox-ai/ssh_mcp.py", "/opt/sandbox-ai/ssh_proxy_server.py")]'
 LABEL sandbox-ai.role=ssh
 LABEL sandbox-ai.base=${DEBIAN_IMAGE}
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/sandbox-ai/ssh_mcp.py"]

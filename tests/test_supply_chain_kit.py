@@ -19,7 +19,7 @@ s = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(s)
 
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-          "letta", "pi")
+          "letta", "pi", "omp", "vibe")
 KIT = k.BUILTIN_KITS / "supply-chain"
 SKILL = KIT / "skills/supply-chain/SKILL.md"
 

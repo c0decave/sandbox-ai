@@ -90,6 +90,19 @@ def test_secrets_are_masked_and_mcp_calls_read_as_rows(tmp_path):
     assert rows[1] == "not json"
 
 
+def test_the_mcp_calls_view_shows_a_record_as_it_was_written_and_the_other_logs_masked(tmp_path):
+    """The user, 2026-12-12: a record follows redact_activity when it is written (off: nothing masked), so the view of
+    the mcp-calls record must not mask it again; the supervisor's own log (no record) stays masked."""
+    token = "ghp_" + "b" * 36
+    calls = tmp_path / "mcp-calls.jsonl"
+    calls.write_text(json.dumps({"time": "t", "server": "fetch", "event": "call", "tool": "get",
+                                 "arguments": json.dumps({"token": token})}) + "\n")
+    assert token in "\n".join(logs.tail(calls, rows=True)["lines"])
+    log = tmp_path / "supervisor.log"
+    log.write_text(f"GITHUB_TOKEN={token}\n")
+    assert token not in "\n".join(logs.tail(log)["lines"])
+
+
 def test_which_logs_a_start_has_and_why_not(state):
     kept = logs.start_logs(session(state))
     assert kept["supervisor"]["path"].endswith("sessions/auburn-kakapo/supervisor.log") and \

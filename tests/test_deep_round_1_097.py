@@ -238,7 +238,8 @@ def running_start(host):
     run = host.runtime / "sandbox-ai" / "runs" / "session-web"
     run.mkdir(parents=True)
     (run / "run.json").write_text(json.dumps({"run": "session-web", "agent": "codex", "kind": "agent",
-                                              "pid": supervisor.pid, "start": "web", "log_dir": str(logs)}))
+                                              "pid": supervisor.pid, "start": "web", "log_dir": str(logs),
+                                              "redact_activity": True}))  # (off masks nothing since 0.2.77)
     work = host.directory / "sandbox-work"
     work.mkdir()
     relay = subprocess.Popen([sys.executable, "-I", "-S", str(ROOT / "sandbox" / "runtime.py"),

@@ -1,0 +1,10 @@
+{
+  "command": [
+    "--system-prompt",
+    "/sandbox/session/instructions.md"
+  ],
+  "env": {},
+  "files": {
+    "instructions.md": "Answer in German, one line."
+  }
+}

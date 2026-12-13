@@ -542,13 +542,15 @@ sandbox-ai mcp endpoint x64dbg check                         # does it answer (i
 
 ### SSH keys the agent never sees (`sandbox-ai ssh-keys`)
 
+**Since 0.2.78 the default mode of a key is `proxy` (the agent uses plain `ssh`, `scp`, `sftp` and `git`, everything is recorded and you can watch, type and end its sessions): see [SSH keys the agent never sees](ssh.md).** This section is the mode `mcp` (`--mode mcp`; a key kept before keeps its mode).
+
 The connection proxy cannot put a key into SSH (it sees encrypted bytes only), so SSH worked only with a key you put *into* the sandbox, where the agent can read it. `sandbox-ai ssh-keys` keeps the key where the agent cannot: in your secrets, and at a start in the memory of an MCP server's container. The agent gets tools, never the key.
 
 - A secret is one line, so the key is kept as the base64 of its file (or its text with `\n` for line breaks). A key with a passphrase is refused (nobody could type it into a server).
 
 ```bash
 base64 -w0 ~/.ssh/deploy_ed25519 | sandbox-ai secrets set DEPLOY_KEY    # the private key, kept as a secret (no passphrase)
-sandbox-ai ssh-keys add deploy --secret DEPLOY_KEY --for deploy@www.example.org,192.0.2.10:2222 \
+sandbox-ai ssh-keys add deploy --secret DEPLOY_KEY --for deploy@www.example.org,192.0.2.10:2222 --mode mcp \
     --known-host "www.example.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample"
 sandbox-ai build ssh                                                # the container's image, once
 sandbox-ai claude --ssh-key deploy                                  # repeatable; also "options" of a project file
@@ -603,7 +605,7 @@ sandbox-ai ssh-keys log --refused                                   # what was r
 
 ### SSH keys, mode `agent`: a key container with an agent socket (opt-in)
 
-For tools that need a real `ssh`, `git` or `rsync` on the agent's side. The mode of a key is kept in its record (`sandbox-ai ssh-keys add NAME ... --mode agent`, default `mcp`); the key is kept as a secret as above, a start names it with `--ssh-key NAME` as for the other mode, and `--confirm` (a setting of the key, for this mode only) asks you before each signature.
+For tools that need a real `ssh`, `git` or `rsync` on the agent's side. The mode of a key is kept in its record (`sandbox-ai ssh-keys add NAME ... --mode agent`, default `proxy`); the key is kept as a secret as above, a start names it with `--ssh-key NAME` as for the other mode, and `--confirm` (a setting of the key, for this mode only) asks you before each signature.
 
 ```bash
 sandbox-ai ssh-keys add ops --secret OPS_KEY --for ops@192.0.2.20 --mode agent --confirm \
@@ -623,12 +625,12 @@ sandbox-ai ssh-keys log --refused        # what the key container signed or refu
 - **The firewall.** At the start the key's targets are allowed on their port (22, or the one given) as `--allow-tcp` entries (a name is resolved and pinned for that port alone); Approvals › Inspection › Allowed now shows each with its source "ssh key NAME".
 - **The log.** Every signature is a record of the run's connection log (`ssh-sign`: the target and its host key, the time, allowed) and every refusal one too (`ssh-refused`, with why), shown in the Activity, in the report and by `sandbox-ai ssh-keys log`. `--confirm` asks you before each signature as any question is asked (Approvals; one answer holds for one signature); no answer within the ask timeout is a refusal.
 - **Refusals are evidence here too.** What the agent does that no login needs (a bind with an unpinned host key or a bad signature, a signature without a bind or for other data, an attempt to add, remove or lock a key, a signature that `ssh-agent` itself refuses) is counted by the code that counts the MCP mode's refused calls: three within ten minutes are a **circumvention attempt** (`ssh-circumvention`: the safeguard, the notification, `sandbox-ai ssh-keys log --refused`), and every signature is refused for fifteen minutes. Your own "no", a rate limit and an `ssh-agent` that does not answer do not count.
-- **What it cannot do.** The SSH session itself is encrypted: sandbox-ai cannot see or limit what the agent does or transfers on the target once it is logged in, nor what it runs there. Only mode `mcp` (the default: SSH as an MCP server, every command a call that rules and approvals see) can. Choose `agent` only where you trust the agent with that server.
+- **What it cannot do.** The SSH session itself is encrypted: sandbox-ai cannot see or limit what the agent does or transfers on the target once it is logged in, nor what it runs there. Only mode `mcp` (SSH as an MCP server, every command a call that rules and approvals see) and mode `proxy` (the default: an [SSH proxy](ssh.md) that records everything) can. Choose `agent` only where you trust the agent with that server.
 - **Requirements:** one key of mode `agent` per start; `ssh-keys attach` cannot give a running sandbox its socket (a sandbox's mounts and environment are fixed at its start: start again with `--ssh-key NAME`); a Linux host (a socket does not cross a Podman machine); an OpenSSH key without a passphrase (Ed25519, ECDSA or RSA); an image with Python 3 and `ssh-agent` and `ssh-add` of OpenSSH 8.9 or later (the agent images carry `openssh-client`). A start with an image without them is refused, saying so, and nothing else is used instead.
 
 ### Another agent as a helper
 
-`--helper AGENT` gives the agent a second (or third) agent to hand tasks to. Every agent sandbox-ai starts (Claude Code, Codex, OpenCode, OpenCode 2, Hermes, DeepSeek Harness, Qwen Code, Goose, OpenHands, nanobot, Letta Code, Pi) can lead, and each can help, also from the app (*Add MCP server…* of a running sandbox):
+`--helper AGENT` gives the agent a second (or third) agent to hand tasks to. Every agent sandbox-ai starts (Claude Code, Codex, OpenCode, OpenCode 2, Hermes, DeepSeek Harness, Qwen Code, Goose, OpenHands, nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe) can lead, and each can help, also from the app (*Add MCP server…* of a running sandbox):
 
 ```bash
 sandbox-ai claude --workspace ~/src/app --helper codex --helper opencode
@@ -647,7 +649,7 @@ What narrows the lead narrows its helper too: `--workspace-ro`, the security mod
 **With a model server (`--llm`).** In a run with `--llm NAME[:MODEL]` a helper uses that server too: the run's model, or the one `--llm-for AGENT=MODEL` names.
 
 - Its sandbox opens the server and no provider host (`--no-provider-defaults`), gets no login, and reaches the server the way the lead does: behind the run's VPN, and of its ways past Tor exactly the one to that server (`--vpn-bypass-tcp ADDRESS:PORT`, or `--vpn-bypass-host-ports` for a server on this machine).
-- Claude Code needs a server with Anthropic's Messages API; on another one it is refused with the agents that can.
+- Claude Code speaks Anthropic's Messages API: on a server without it the connection proxy translates (`--llm-translate`); with translation switched off it is refused with the agents that can.
 - A helper may use its own provider instead (your choice, asked first): `--llm-for AGENT=provider` (then what it reads goes to that provider; behind Tor your account's login names you to it).
 - Another model on LM Studio unloads the lead's: asked first (`--yes` for scripts).
 - The plan, `sandbox-ai agents list` and the start's summary say where each agent's model runs ("local: NAME:MODEL" or "its provider: HOSTS").
@@ -689,7 +691,7 @@ sandbox-ai pi --with claude
 sandbox-ai build team --with hermes,qwen                # or build it yourself (--with all: every agent)
 ```
 
-**The image.** `localhost/team-sandbox:latest` holds Claude Code, Codex and OpenCode. The other agents (Hermes, DeepSeek Harness, Qwen Code, Goose, OpenHands, nanobot, Letta Code, OpenCode 2, Pi) come as layers on it: `localhost/team-hermes-qwen-sandbox:latest` is the team image with Hermes and Qwen Code.
+**The image.** `localhost/team-sandbox:latest` holds Claude Code, Codex and OpenCode. The other agents (Hermes, DeepSeek Harness, Qwen Code, Goose, OpenHands, nanobot, Letta Code, OpenCode 2, Pi, oh-my-pi, Mistral Vibe) come as layers on it: `localhost/team-hermes-qwen-sandbox:latest` is the team image with Hermes and Qwen Code.
 
 - Each layer is made from the agent's own Containerfile (`sandbox/team_image.py`): the same reviewed release, lock file, checks and telemetry guard as its own image, never a copy that could drift.
 - The layers come in one order, so images whose agents begin alike share those layers on disk, and every one shares the base. `sandbox-ai build team` builds the base again and then the team images with layers that are there, on it.
@@ -712,6 +714,8 @@ In the sandbox the lead gives an agent a task in its one-shot mode and reads the
 | nanobot | `nanobot agent --no-markdown --message="TASK"` (in a folder of its own: say the project is `/work`) |
 | Letta Code | `letta -p --new -- "TASK"` |
 | Pi | `pi -p -- "TASK"` |
+| oh-my-pi | `omp -p -- "TASK"` |
+| Mistral Vibe | `vibe --prompt="TASK"` |
 | DeepSeek Harness | `echo "TASK" \| dsh headless -` |
 
 Each agent `--with` gets:
@@ -720,7 +724,7 @@ Each agent `--with` gets:
 - **Its provider's hosts.** They count as this run's providers, for the rules and the taint.
 - **Its managed configuration,** as in its own image and read-only at the same place (`/etc/hermes`, `/etc/qwen-code`, `/etc/goose`, `/etc/openhands`, `/etc/nanobot`, `/etc/letta`, `/etc/opencode2`, `/etc/pi`, DSH's patch at `/etc/dsh`): the run's `--mcp` servers through the relay (Qwen Code's in its system settings; Letta Code's laid into its agents by its start script when the sandbox starts), the network note, `-D`, its variables. Its own feature switches work beside the lead too (`--qwen-enable`, `--hermes-enable` ...). Hermes' first-run question is answered before the lead starts.
 - **Telemetry always off:** its command's guard, its opt-out variables and the proxy's rules for its telemetry hosts, for every agent of the team image, also those the run did not ask for (they can be typed in its shell); a start that would open one of those hosts is refused.
-- **Rule hooks:** the rule hooks of the run's rules in its managed configuration, as a start of it has them (Claude Code, Codex, OpenCode, Qwen Code, Hermes, Pi, OpenCode 2, DeepSeek Harness, Goose; Letta Code's start script lays them in before the lead starts, and the sandbox does not start when it cannot), and the Codex version check; the kits' hooks stay the lead's. OpenHands and nanobot cannot enforce them: a start with such rules and one of them `--with` is refused, as it is for them as the lead.
+- **Rule hooks:** the rule hooks of the run's rules in its managed configuration, as a start of it has them (Claude Code, Codex, OpenCode, Qwen Code, Hermes, Pi, oh-my-pi, OpenCode 2, DeepSeek Harness, Goose; Letta Code's start script lays them in before the lead starts, and the sandbox does not start when it cannot), and the Codex version check; the kits' hooks stay the lead's. OpenHands and nanobot cannot enforce them: a start with such rules and one of them `--with` is refused, as it is for them as the lead.
 - **Codex:** `sandbox_mode = "danger-full-access"` in `~/.codex/config.toml` unless that file chooses otherwise, as the launcher gives the lead Codex.
 
 **What `--with` refuses and how a model server works with it**

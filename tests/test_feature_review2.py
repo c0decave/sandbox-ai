@@ -241,7 +241,17 @@ def test_an_mcp_call_s_question_and_record_hide_the_run_s_secret_values():
                             plain=True, values=[value])
     gateway.decide("post", {"text": f"my password is {value}"}, 1)
     assert value not in asked["arguments_full"] and "[redacted]" in asked["arguments_full"]
-    assert value not in asked["arguments"] and value not in out.getvalue()
+    assert value not in asked["arguments"]  # (the question: masked either way)
+    assert value in out.getvalue()  # (the record: as it was, redact_activity being off - the default)
+    rt.set_activity_redaction(True)
+    try:
+        out = io.StringIO()
+        again = rt.McpGateway({"server": "bsky", "rules": [tr.checked(rules, "rules.json")]}, out=out, asker=asker,
+                              plain=True, values=[value])
+        again.decide("post", {"text": f"my password is {value}"}, 2)
+        assert value not in out.getvalue() and "[redacted]" in out.getvalue()  # redact_activity on: masked
+    finally:
+        rt.set_activity_redaction(False)
     # The relays of a run hand the values to every gateway they open.
     relays = rt.McpRelays(secret_values=[value, "short"])
     assert relays.values == [value]

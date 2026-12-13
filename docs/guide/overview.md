@@ -31,14 +31,14 @@ In the app: open the project folder; on the **Board** drag the setup together, o
 and answer what the agent asks under **Approvals**. **Help → Tours ▸** walks you through
 your first start, your own preset, approvals and the rest; F1 starts the tour of the page you are on.
 
-Linux launchers that run each of the twelve agents (**Claude Code**, **Codex**, **OpenCode** and the others above)
+Linux launchers that run each of the fourteen agents (**Claude Code**, **Codex**, **OpenCode** and the others above)
 inside two sandbox layers, with a default-deny network:
 
 ```text
 Host user → rootless Podman pod or Bubblewrap → Firejail → agent
 ```
 
-`sandbox-ai AGENT` (each of the twelve agents) runs the host launcher `sandbox/agent_sandbox.py`; only
+`sandbox-ai AGENT` (each of the fourteen agents) runs the host launcher `sandbox/agent_sandbox.py`; only
 `sandbox/runtime.py` is mounted into the sandbox, read-only, as its bootstrap.
 Before the agent starts, a guard verifies that
 Firejail created additional mount and PID namespaces, dropped all five
@@ -61,7 +61,7 @@ destinations you name, and makes this checkable rather than promised:
 - **Ask instead of fail.** A connection the options do not allow becomes a
   question on your desktop (`sandbox-ai approvals`), naming the sandbox that
   asks; you allow it once, for the run or for the project.
-- **Your agent as it is.** Each of the twelve agents with its own
+- **Your agent as it is.** Each of the fourteen agents with its own
   login, plugins and MCP servers, in a terminal, a tmux session you can detach
   from, or the [desktop app](interfaces.md#desktop-app).
 

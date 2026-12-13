@@ -340,6 +340,14 @@
 
     // For tests and for the app: the visible text of the terminal, and what the menu and a sign-in do.
     window.sandboxTerminal = {
+      // Another theme while the tab is open: xterm.js's colours (no reload, no flash), the page's background and
+      // whether it is light (the hover box).
+      setTheme: function (value) {
+        const next = chooseTheme(value);
+        term.options.theme = Object.assign({}, next.colors);
+        document.body.style.background = next.colors.background;
+        document.body.className = next.light ? "light" : "";
+      },
       text: function () {
         const buffer = term.buffer.active;
         const lines = [];

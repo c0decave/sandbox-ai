@@ -169,6 +169,8 @@ The agent reads one line at its start that names the file, where its harness rea
 | Hermes | a skill loaded in every session |
 | OpenHands | system message suffix |
 | Pi | a section of its system prompt |
+| oh-my-pi | a section of its system prompt |
+| Mistral Vibe | a skill (`sandbox-ai-run`) beside the kits' |
 | nanobot | an always-loaded skill |
 | Letta Code | a mod of sandbox-ai's |
 
@@ -441,7 +443,7 @@ OpenCode 2 takes a kit's skills, agents and commands as OpenCode does; the other
 
 - The first start of an agent creates its default kit from sandbox-ai's templates: an example skill (`sandbox-example`, which explains the sandbox to the agent), a memory template and, for Claude, the official Anthropic marketplace and sandbox-ai's demo plugin. Edit or delete them; an existing default kit is never changed again, a deleted example stays deleted.
 - **Built-in skill `sandbox-ai`** in every sandbox (shipped in `sandbox/builtin/AGENT`, updated with sandbox-ai): how to work in the sandbox, what is shared, how network, security mode (also one changed while it runs), proxy, privacy check, canaries, hardware, displays, toolchains, MCP servers, other agents (also those added while it runs), bridges and sessions behave, and which start option or `sandbox-ai` command the human needs for what (the table at its end; every command line in it parses with sandbox-ai's own parsers). A skill named `sandbox-ai` in one of your kits replaces it.
-- The twelve agents' copies and example skills are written from one source, `scripts/skill_source/` (shared text once, each agent's facts in `agents.json`, its own section in `agents/AGENT.md`), by `scripts/gen_skills.py` (`--check` lists a copy that differs). The generated files are committed, at most 560 lines and 54 KiB each (an agent reads it at every start: short and precise).
+- The fourteen agents' copies and example skills are written from one source, `scripts/skill_source/` (shared text once, each agent's facts in `agents.json`, its own section in `agents/AGENT.md`), by `scripts/gen_skills.py` (`--check` lists a copy that differs). The generated files are committed, at most 560 lines and 54 KiB each (an agent reads it at every start: short and precise).
 
 ```bash
 sandbox-ai claude                             # default kit only
@@ -689,7 +691,7 @@ What each agent makes of an addition while it runs (from its documentation or so
 | OpenCode, OpenCode 2 | restart the agent | restart the agent | OpenCode 2: restart the sandbox |
 | Hermes | type `/reload-skills` (the conversation's skill index: `/new` or a restart) | - | - |
 | DeepSeek Harness, Qwen Code, nanobot, Letta Code | by themselves | - | - |
-| Goose | restart the agent | - | - |
+| Goose, oh-my-pi, Mistral Vibe | restart the agent | - | - |
 | OpenHands | start a new conversation (a resumed one keeps its skills) | - | - |
 | Pi | type `/reload` | - | - |
 
@@ -722,6 +724,8 @@ What is read, per agent (its own folder; `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `HER
 | DeepSeek Harness, Goose, OpenHands, Letta Code | `skills/`, `AGENTS.md` (Goose: also `.goosehints`) | |
 | nanobot (`~/.nanobot/workspace`) | `skills/`, `memory/MEMORY.md`, `AGENTS.md`, `USER.md`, `SOUL.md` | |
 | Pi (`~/.pi/agent`) | `skills/`, `prompts/`, `AGENTS.md`; `extensions/` modules (`.js`, `.mjs`) into the kit's hooks | |
+| oh-my-pi (`~/.omp/agent`) | `skills/`, `AGENTS.md` | |
+| Mistral Vibe (`~/.vibe`) | skills (into `~/.agents/skills`), `AGENTS.md` | |
 
 - **Nothing is imported unless named**, and listing changes nothing. Hooks, plugins, marketplaces and MCP servers run programs of this machine: they are shown with their commands, never imported (a kit's hook is added with `add-hook`; a marketplace with `import-marketplace`). A plugin module goes into the kit's hooks, which run only after `sandbox-ai kits trust-hooks`; a skill's, command's or subagent's own `hooks:` are taken out (a skill keeps them as `hooks.disabled.yaml`, which nothing runs). Skills that hold scripts say so.
 - **Symlinks:** an entry that is a symlink counts only when it leads to a place inside the same agent folder; one that leads out is listed as refused and never opened. Inside a part nothing is followed. The kit limits apply (5000 files, 64 MiB, 16 levels; a single file 1 MiB).
@@ -740,7 +744,7 @@ A kit can carry the agent's hooks in `AGENT/hooks/`. They run only after you hav
 | Claude Code, Codex | `hooks.json` in the format of the `"hooks"` object of Claude Code's settings, next to the scripts they run. A command names a file of the folder as `${HOOK_DIR}/FILE`. Only `"type": "command"` hooks run from a kit. |
 | Qwen Code, Letta Code, Goose, Hermes | the same `hooks.json`. Each agent gets the events it has (Hermes: `PreToolUse`, `PostToolUse`, `SessionStart`, `SessionEnd`, `SubagentStart`, `SubagentStop`, as its shell hooks `pre_tool_call` and so on). A `matcher` is the agent's own tool names (`run_shell_command`, `terminal`, `developer__shell`, `Bash`); each hook gets the agent's own hook input. |
 | OpenCode | plugin modules (`*.js`, `*.mjs`, `*.ts`) at the top of the folder, with their helper files beside them |
-| OpenCode 2, Pi | modules (`*.js`, `*.mjs`) at the top of the folder: an OpenCode 2 V2 plugin (`export default {id, setup}`) or a Pi extension (`export default function (pi)`); sandbox-ai's own plugin or extension loads them after its rule check |
+| OpenCode 2, Pi, oh-my-pi | modules (`*.js`, `*.mjs`) at the top of the folder: an OpenCode 2 V2 plugin (`export default {id, setup}`) or a Pi or oh-my-pi extension (`export default function (pi)`); sandbox-ai's own plugin or extension loads them after its rule check |
 | DeepSeek Harness, OpenHands, nanobot | no kit hooks (DSH's bridge for Claude Code hooks is experimental and not in its image; OpenHands takes hooks only per conversation from its client; nanobot only from programs using its SDK). Such a folder is an error that names this. |
 
 ```json
@@ -782,7 +786,7 @@ Approved hooks become part of the agent's managed configuration, the same place 
 | Hermes | its managed configuration `/etc/hermes/config.yaml` (shell hooks) |
 | Letta Code | `~/.letta/settings.json`, laid in by sandbox-ai's start, the kits' `PreToolUse` hooks before the rule hook |
 | Goose | sandbox-ai's plugin `/etc/goose/sandbox-ai-hooks` |
-| OpenCode 2, Pi | loaded by sandbox-ai's plugin or extension |
+| OpenCode 2, Pi, oh-my-pi | loaded by sandbox-ai's plugin or extension |
 
 - `${HOOK_DIR}` becomes the read-only copy in the run. The rule hooks come first, then the kits' hooks in kit order.
 - Kit hooks run whether or not there are tool rules: one mechanism. The agent's own settings run no hooks then (`allowManagedHooksOnly`, `allow_managed_hooks_only`; for Hermes every other shell-hook event is empty in its managed configuration).

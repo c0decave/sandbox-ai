@@ -42,7 +42,7 @@ def test_projects_open_in_tabs_and_the_pages_follow_the_tab(window, env, wait):
     assert window.launch.form.values()["--workspace"] == [str(one)]
     assert wait(lambda: window.files.roots.currentData() == str(one)), "the roots are read in the background"
     assert window.statistics.directory.currentData() == str(window.sai.launcher.default_log_dir(one))
-    assert window.project_bar.name() == "one"
+    assert window.tabs.tabText(window.tabs.currentIndex()) == "one"
     window.set_project(two)  # an open project is reused, not opened twice
     assert window.tabs.count() == 2 and window.tabs.currentIndex() == 1
     window.next_tab()
@@ -531,7 +531,7 @@ def test_switching_tabs_does_not_wait_for_a_slow_disk(window, env, monkeypatch, 
     began = time.monotonic()
     window.tabs.setCurrentIndex(0)
     assert time.monotonic() - began < 1, "the switch did not wait for the disk"
-    assert window.project == str(one) and window.project_bar.name() == "one"
+    assert window.project == str(one) and window.tabs.tabText(window.tabs.currentIndex()) == "one"
     assert wait(lambda: slow, 5) and gui not in slow, "read in a thread"
     assert wait(lambda: "no .sandbox-ai.json yet" in window.project_bar.state.toolTip(), 15)
     assert wait(lambda: "No .sandbox-ai.json in this project" in window.launch.project_note.text(), 15)

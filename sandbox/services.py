@@ -1670,16 +1670,33 @@ def prepare(a, l=None, run=None):
 def members(a):
     """The containers started beside the agent: the services (--service), Cairn's board (--cairn: cairn.check),
     ARTEX (--artex: artex.check) and the sandbox's browser (--browser: browser.check), the last three services of
-    sandbox-ai's own images. Cairn's before the browser, which starts on its board."""
+    sandbox-ai's own images, and the SSH proxies of the keys of mode proxy (--ssh-key: ssh_proxy.check; the same image as the SSH
+    key container's). Cairn's before the browser, which starts on its board."""
     cairn, browser = getattr(a, "cairn_container", None), getattr(a, "browser_container", None)
     artex = getattr(a, "artex_container", None)
     return [*(getattr(a, "services", None) or []), *([cairn] if cairn else []), *([artex] if artex else []),
-            *([browser] if browser else [])]
+            *(getattr(a, "ssh_proxy_members", None) or []), *([browser] if browser else [])]
 
 
 _browser = None
 _cairn = None
 _artex = None
+
+
+_ssh_proxy = None
+
+
+def ssh_proxy_module():
+    """ssh_proxy.py (the SSH proxy's container: its podman create line), loaded once."""
+    global _ssh_proxy
+    if _ssh_proxy is None:
+        spec = importlib.util.spec_from_file_location("ssh_proxy_for_services", HERE / "ssh_proxy.py")
+        with LOADING:
+            if _ssh_proxy is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _ssh_proxy = loaded
+    return _ssh_proxy
 
 
 _hostinit = None  # hostinit.py, loaded once
@@ -1866,7 +1883,8 @@ def prepare_member(a, pod, service, session, l, run, limits, readlink=None):
     # started: nothing of it ever runs outside the pod's user namespace or the VPN's network namespace.
     argv, env = (browser_module().create_command if service.get("browser") else
                  cairn_module().create_command if service.get("cairn") else
-                 artex_module().create_command if service.get("artex") else create_command)(
+                 artex_module().create_command if service.get("artex") else
+                 ssh_proxy_module().create_command if service.get("ssh_proxy") else create_command)(
         a, pod, service, session, l, limits)
     done = run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300,
                env={**os.environ, **env})

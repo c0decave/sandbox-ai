@@ -1,0 +1,8 @@
+{
+  "command": [
+    "--system-prompt",
+    "Answer in German, one line."
+  ],
+  "env": {},
+  "files": {}
+}

@@ -1,8 +1,9 @@
-"""The records of the supervisor (the process log, the MCP calls, the hooks) with redact_activity off (the default): the
+"""The records of the supervisor (the process log, the MCP calls, the hooks) and the timeline: with redact_activity ON the
 values of the run's secrets and its canary tokens are masked in every form a command line or a call carries them -
 plain, URL-encoded, JSON-escaped, hex, base64 (a Basic login's `user:SECRET` among them) - as the connection log
 masks them (SecretGuard.forms_text; canary.forms). Review 2026-12-11 (final A): they were masked in their plain form
-only (and an MCP call's in the JSON-escaped one), and the canary tokens not at all."""
+only (and an MCP call's in the JSON-escaped one), and the canary tokens not at all. OFF (the user, 2026-12-12: "nothing
+masked anywhere") no record masks any value."""
 import base64
 import importlib.util
 import json
@@ -19,6 +20,14 @@ ROOT = Path(__file__).resolve().parents[1]
 rt = tr.rt
 SECRET = "Sup3r" + "SecretValue-9x"           # (put together: no file of this repository holds a credential)
 CANARY = tr.CANARY
+
+
+@pytest.fixture(autouse=True)
+def _off_again():
+    """The flag is the process's: every test starts from the default and leaves it there."""
+    rt.set_activity_redaction(False)
+    yield
+    rt.set_activity_redaction(False)
 
 
 def canary_module():
@@ -52,8 +61,9 @@ def test_a_value_is_masked_in_every_form_by_the_supervisors_lists():
         assert "[redacted]" in masked and len(masked.replace("[redacted]", "")) <= len(form) // 2, (form, masked)
 
 
+@pytest.mark.parametrize("redact", [False, True])
 @pytest.mark.parametrize("kind", ["basic", "url", "hex", "b64", "json"])
-def test_the_process_log_masks_every_form_of_a_registered_secret_off(tmp_path, monkeypatch, kind):
+def test_the_process_log_masks_every_form_of_a_registered_secret_only_on(tmp_path, monkeypatch, kind, redact):
     form = encoded(SECRET)[kind]
     monkeypatch.setattr(rt, "LOG_DIR", tmp_path / "log")
     (tmp_path / "log").mkdir()
@@ -61,7 +71,7 @@ def test_the_process_log_masks_every_form_of_a_registered_secret_off(tmp_path, m
     (proc / "7").mkdir(parents=True)
     (proc / "7" / "stat").write_text("7 (x) S 1 " + " ".join(["0"] * 17) + " 100 0 0")
     (proc / "7" / "cmdline").write_bytes(b"\0".join([b"curl", b"-H", f"X-Login: {form}".encode(), b"https://x.test/"]) + b"\0")
-    rt.set_activity_redaction(False)
+    rt.set_activity_redaction(redact)
 
     class Stop:
         calls = 0
@@ -71,17 +81,18 @@ def test_the_process_log_masks_every_form_of_a_registered_secret_off(tmp_path, m
             return Stop.calls > 1
     rt.process_logger(Stop(), proc=proc, secret_values=rt.redaction_values([SECRET]))
     command = json.loads((tmp_path / "log/processes.jsonl").read_text().splitlines()[0])["command"]
-    assert form not in " ".join(command) if isinstance(command, list) else form not in command
+    assert (form not in command) is redact
 
 
-def test_the_canary_tokens_are_masked_in_the_process_log_off(tmp_path, monkeypatch):
+@pytest.mark.parametrize("redact", [False, True])
+def test_the_canary_tokens_are_masked_in_the_process_log_only_on(tmp_path, monkeypatch, redact):
     monkeypatch.setattr(rt, "LOG_DIR", tmp_path / "log")
     (tmp_path / "log").mkdir()
     proc = tmp_path / "proc"
     (proc / "7").mkdir(parents=True)
     (proc / "7" / "stat").write_text("7 (x) S 1 " + " ".join(["0"] * 17) + " 100 0 0")
     (proc / "7" / "cmdline").write_bytes(b"\0".join([b"curl", f"https://x.test/?k={CANARY}".encode()]) + b"\0")
-    rt.set_activity_redaction(False)
+    rt.set_activity_redaction(redact)
 
     class Stop:
         calls = 0
@@ -91,7 +102,7 @@ def test_the_canary_tokens_are_masked_in_the_process_log_off(tmp_path, monkeypat
             return Stop.calls > 1
     cfg = {"secret_names": [], "masked_values": [CANARY]}
     rt.process_logger(Stop(), proc=proc, secret_values=rt.masked_values(cfg, {}))
-    assert CANARY not in (tmp_path / "log/processes.jsonl").read_text()
+    assert (CANARY not in (tmp_path / "log/processes.jsonl").read_text()) is redact
 
 
 def test_the_supervisor_masks_the_start_secrets_and_the_canary_tokens_it_is_given():
@@ -101,12 +112,16 @@ def test_the_supervisor_masks_the_start_secrets_and_the_canary_tokens_it_is_give
     assert rt.masked_values({}, {}) == []
 
 
-def test_an_mcp_call_log_masks_a_registered_secret_in_every_form_off():
-    rt.set_activity_redaction(False)
+@pytest.mark.parametrize("redact", [False, True])
+def test_an_mcp_call_log_masks_a_registered_secret_in_every_form_only_on(redact):
+    rt.set_activity_redaction(redact)
     gate = rt.McpGateway({"server": "x"}, out=open("/dev/null", "w"), plain=True, values=rt.redaction_values([SECRET]))  # noqa: SIM115
     for form in encoded(SECRET).values():
-        shown = gate.hidden(json.dumps({"header": f"Authorization: Basic {form}", "q": form}))
-        assert form not in shown and SECRET not in shown
+        text = json.dumps({"header": f"Authorization: Basic {form}", "q": form})
+        shown = gate.recorded(text)  # the record
+        assert (form not in shown and SECRET not in shown) is redact
+        question = gate.hidden(text)  # a question's text: always
+        assert form not in question and SECRET not in question
 
 
 def test_a_secret_given_while_the_run_goes_on_is_masked_in_every_form_too():
@@ -132,11 +147,11 @@ def test_the_start_hands_the_canary_tokens_to_the_supervisor(monkeypatch):
 
 @pytest.mark.parametrize("patterns", [False, True])
 @pytest.mark.parametrize("kind", ["basic", "url", "hex", "json"])
-def test_the_timeline_masks_every_form_of_a_secret_and_of_a_canary_token_either_way(patterns, kind):
+def test_the_timeline_masks_every_form_of_a_secret_and_of_a_canary_token_only_on(patterns, kind):
     activity = tr.activity
     for secret in (SECRET, CANARY):
         form = encoded(secret)[kind]
         event = activity.raw("tool", "curl", details={"command": f"curl https://x.test/?login={form}"})
         record = activity.finalize(event, "run-1", "box", "claude", activity.Redactor([SECRET, CANARY], patterns=patterns))
         shown = json.dumps(record)
-        assert form not in shown and "[redacted]" in shown, (kind, patterns)
+        assert (form not in shown and "[redacted]" in shown) is patterns, (kind, patterns)

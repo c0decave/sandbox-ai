@@ -18,12 +18,11 @@ import weakref
 from PySide6.QtCore import QByteArray, QEvent, QObject, QPoint, QProcess, QRect, QSize, QStringListModel, Qt, QTimer, Signal, qVersion
 from PySide6.QtGui import QAction, QActionGroup, QBrush, QCloseEvent, QColor, QFont, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
-    QStyleOptionComboBox, QStylePainter,
     QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
     QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
     QPlainTextEdit, QProgressBar,
     QPushButton,
-    QDockWidget, QFrame, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QStyle, QSystemTrayIcon, QTabBar,
+    QDockWidget, QFrame, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QSystemTrayIcon, QTabBar,
     QTabWidget, QToolButton, QTreeView, QVBoxLayout, QWidget,
 )
 
@@ -76,6 +75,7 @@ lazy(globals(), "KitsPage", ".kits_page")
 lazy(globals(), "FilesPage", ".files_page")
 lazy(globals(), "CredentialsPage", ".credentials_page")
 lazy(globals(), "ImagesPage", ".images_page")
+lazy(globals(), "PromptsPage", ".prompts_page")
 lazy(globals(), "McpCopyDialog", ".mcp_copy_view")
 lazy(globals(), "copy_question", ".mcp_copy_view")
 
@@ -831,6 +831,22 @@ def without_file_values(options, values, file_values):
     return result
 
 
+class NoteLabel(QLabel):
+    """A line of notes (plain text, wrapped) that takes no room while it says nothing: an empty line above a page's
+    first row is height lost (user 2026-12-12: the pages should fit better)."""
+
+    def __init__(self):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+        self.setProperty("role", "secondary")
+        self.hide()
+
+    def setText(self, text):  # noqa: N802 - Qt's name
+        super().setText(text)
+        self.setVisible(bool(text))
+
+
 class LaunchPage(Prerequisites, SessionStart, QWidget):
     """Choose the agent and every option, see the command line and edit it, start. In the window this is the Expert
     view of the Board page: the same start as the Board view's board (self.link: start_link.StartLink, which keeps the
@@ -851,7 +867,7 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         self.file_values, self.seeding, self.switching = {}, None, False
         layout = QVBoxLayout(self)
         note = QHBoxLayout()
-        self.project_note = plain_label(role="secondary")
+        self.project_note = NoteLabel()
         self.review_button = QPushButton(tr("Review and trust…"))
         self.review_button.setToolTip(tr("Show the project's .sandbox-ai.json and trust exactly that content"))
         self.review_button.clicked.connect(lambda _=False: self.load_project(self.project))
@@ -2855,7 +2871,7 @@ class WorkspaceDialog(QDialog):
 HELPER_TITLES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "hermes": "Hermes Agent",
                  "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose", "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code",
                  "opencode2": "OpenCode 2",
-                 "pi": "Pi"}
+                 "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
 
 
 COPY_CHOICE = "copy:"  # LiveMcpDialog's choice of a server of another host (its data)
@@ -3015,7 +3031,8 @@ class LimitsDialog(QDialog):
 KIND_TITLES = {"run": N_("Run"), "session": N_("Session"), "mcp": N_("MCP server"), "unregistered": N_("Not registered")}
 # What asks a run's supervisor through its control socket (sandbox-ai net allow/revoke/show, workspace add/remove):
 # refused while the sandbox is paused.
-ASKS_SUPERVISOR = ("allow", "revoke", "allowed", "allowances", "add-workspace", "remove-workspace", "test-actions")
+ASKS_SUPERVISOR = ("allow", "revoke", "allowed", "allowances", "add-workspace", "remove-workspace", "test-actions",
+                   "certificates")
 STATE_TITLES = {"running": N_("running"), "paused": N_("paused"), "stopped": N_("stopped"), "damaged": N_("damaged"),
                 "starting": N_("starting"), "failed": N_("failed")}
 # Why a stopped start ended, in a few words (sandbox-ai list --json "ended_by": endcause.CAUSES; its "ended_evidence"
@@ -3889,6 +3906,7 @@ class SandboxesPage(SessionComponents, QWidget):
         # the window sets operator_request.
         self.operator_request = None
         self.notes_request = None  # (the window's: notes.open_notes - Look inside › Notes…)
+        self.project_file_request = None  # (the window's: open_project_editor - Look inside › Edit project file…)
         self.operator_button = button_icons.IconButton("operator", tr("Operator mode"))
         self.operator_button.setToolTip(tr("Open a window for this sandbox alone: its agents, shell, browser, files, "
                                            "network, questions and kill switch in panes you arrange"))
@@ -3917,6 +3935,12 @@ class SandboxesPage(SessionComponents, QWidget):
                     "in requests (SSRF), proxy requests, relay services, callback services - all, per kind, for this run "
                     "or for chosen hosts; a Pentest preset in one click (sandbox-ai approvals kinds)"),
                  self.show_test_actions),
+                ("certificates", tr("Certificates and TLS…"),
+                 tr("A server whose certificate the system does not trust, for the selected running sandbox, now and "
+                    "without a restart: allow it for a host (a certificate of the session CA: no -k needed) or deny it "
+                    "(the failure is mirrored), trust a CA file of yours for a host, pass a host's TLS unopened "
+                    "(sandbox-ai approvals kinds, net allow --upstream-ca, net allow --no-inspect)"),
+                 self.show_certificates),
                 ("add-device", tr("Add device…"), tr("Hand a host device to the selected sandbox until it ends"),
                  self.add_device),
                 ("allowances", tr("Network allowances…"), tr("A window with everything the selected sandbox may reach "
@@ -4009,6 +4033,12 @@ class SandboxesPage(SessionComponents, QWidget):
         supported = getattr(sai, "bridge_supported", None)
         layout.addWidget(self.bridges_box)  # (before it is shown: a widget shown without a parent is a window of its own)
         self.bridges_box.setVisible(bool(callable(supported) and supported()))
+        # The SSH sessions of the running sandboxes that have an SSH proxy (a key of mode proxy): watched live, typed into,
+        # ended and replayed in terminal tabs (sandbox-ai ssh-keys sessions|watch|inject|kill|replay); shown while one runs.
+        from .ssh_sessions_view import SshSessionsBox
+        self.ssh_box = SshSessionsBox(sai, lambda argv, title: self.terminal(argv, title, embedded=True))
+        layout.addWidget(self.ssh_box)
+        self.ssh_box.setVisible(False)  # (before it is shown: a widget shown without a parent is a window of its own)
         # The scheduled runs of this machine or a host (sandbox-ai schedule): an agent started on a timetable or a
         # trigger, with a report of each run; listed, added, run, paused and removed in the background.
         from .schedules_view import SchedulesBox
@@ -4429,8 +4459,13 @@ class SandboxesPage(SessionComponents, QWidget):
         if self.bridges_box.isVisibleTo(self):  # the bridges after each look (their marks follow when they change)
             self.bridges_box.refresh()
         self.bridges_box.update_buttons()  # (New bridge… follows the sessions that run)
+        self.refresh_ssh()  # the SSH sessions of a run with an SSH proxy
         self.updated.emit(local)  # the other pages act on this account's own
         self.fleet_changed.emit(self.fleet())
+
+    def refresh_ssh(self):
+        """The SSH sessions box after each look: read in the background, shown while a running sandbox has an SSH proxy."""
+        self.ssh_box.refresh()
 
     def set_project(self, path):
         self.project = path
@@ -4971,7 +5006,7 @@ class SandboxesPage(SessionComponents, QWidget):
                         None if host is not None else tr("Choose a host above (or select a start of the host to clean "
                                                          "up on)."))
 
-    def bulk(self, action, found=None, starts=None, again=None):
+    def bulk(self, action, found=None, starts=None, again=None, kept=None):
         """ACTION (BULK_ACTIONS) on every selected start it can act on: one question naming them (and those left
         out, with why), then one after the other in the background; what failed is said together at the end. A stop:
         what each got during its run that its project file lacks (FOUND, stop_keep.read_lists) read first, one list
@@ -4987,6 +5022,14 @@ class SandboxesPage(SessionComponents, QWidget):
                                  lambda lists: self.bulk(action, found, starts, lists),
                                  source=[self.stop_button, *self.session_buttons.values()], runner=background)
             return
+        if action == "resume" and able and kept is None:
+            # What you kept 'always' that their next start does not read (a start with --no-config, another --config):
+            # read next, asked in a question of its own after the one above.
+            stop_keep.with_kept(self, self.sai, [(getattr(i, "host", LOCAL), i.name) for i in able
+                                                 if i.kind == "session" and i.state == "stopped"],
+                                lambda lists: self.bulk(action, found, starts, again, lists),
+                                source=[self.stop_button, *self.session_buttons.values()], runner=background)
+            return
         if action == "stop" and able and found is None:
             stop_keep.with_lists(self, self.sai, [(getattr(i, "host", LOCAL), i.name) for i in able if i.kind != "mcp"],
                                  lambda lists: self.bulk(action, lists, starts),
@@ -4998,6 +5041,8 @@ class SandboxesPage(SessionComponents, QWidget):
             inform(self, title, tr("None of the selected can: {why}", why=self.bulk_why(starts[0], action))
                    if starts else self.no_start(), modal=False)
             return
+        if action == "resume" and self.secrets_for_all(able, lambda: self.bulk(action, found, starts, again)):
+            return  # (the secrets the stopped ones name that their hosts lack: asked about first, each in turn)
         names = [self.bulk_name(instance) for instance in able]
         self.log_asked(f"{action} of {len(able)} selected", detail="for " + ", ".join(names) + (
             "; left out: " + ", ".join(f"{self.bulk_name(i)} ({self.bulk_why(i, action)})" for i in starts
@@ -5026,6 +5071,11 @@ class SandboxesPage(SessionComponents, QWidget):
             asked = confirm(self, title, text, title)
         if not asked:
             return
+        if action == "resume" and kept:
+            taken = stop_keep.ask_kept(self, kept)
+            if taken is None:
+                return
+            released = {**(released or {}), **taken}
         wait = self.stop_wait.value()
         if action == "resume":
             for host in sorted({getattr(instance, "host", LOCAL) for instance in able} - {LOCAL}):
@@ -5362,11 +5412,33 @@ class SandboxesPage(SessionComponents, QWidget):
         self.update_transfer_buttons(instance)
         self.update_manage_buttons(instance, gone)
 
+    def secrets_first(self, host, name, go, extra=()):
+        """Before the kept start NAME on HOST starts again (a resume of a stopped one, a restart): the secrets its saved
+        options (and EXTRA, typed for this resume) name that HOST keeps none of are asked about - copied from this
+        machine on a yes (secret_copy) - and then GO runs. True while that is read or asked (GO runs later, or never:
+        Cancel); False: nothing to ask, the caller goes on itself."""
+        from . import secret_copy
+        return secret_copy.gate(self, host, list(extra), go, runner=lambda *args, **kwargs: background(*args, **kwargs),
+                                saved=name)
+
+    def secrets_for_all(self, instances, retry):
+        """secrets_first for each stopped kept start of INSTANCES, one after the other (RETRY runs again after each
+        answer, the next one is asked then). True while one is read or asked."""
+        for instance in instances:
+            host = getattr(instance, "host", LOCAL)
+            name = instance.session if host == LOCAL and instance.session else instance.name
+            if instance.kind == "session" and instance.state == "stopped" and self.secrets_first(host, name, retry):
+                return True
+        return False
+
     def remote_action(self, instance, action, wait=None, keep=None, again=()):
         """ACTION (pause, resume, stop, delete) on the start INSTANCE of another host, as `sandbox-ai ACTION NAME`
         there (a stop with --wait WAIT when it is not sandbox-ai's own 30 s); the hosts' starts are read again after
         it. KEEP (a stop): (answer, found, key) of the Stop question - what to save there first (stop_keep). AGAIN (a
         resume): the answer about what its last run released for the run (stop_keep.again_words)."""
+        if action == "resume" and instance.state == "stopped" and instance.kind == "session" and self.secrets_first(
+                instance.host, instance.name, lambda: self.remote_action(instance, action, wait, keep, again)):
+            return
         args = [action, *(again if action == "resume" else ()), instance.name] + (
             ["--yes"] if action == "delete" else [])
         if action == "stop" and wait not in (None, STOP_WAIT):
@@ -5448,12 +5520,12 @@ class SandboxesPage(SessionComponents, QWidget):
             *pick(session, "resume"), self.resume_with_button, self.restart_button, *pick(session, "pause"),
             self.stop_button,
             self.cut_button, self.mode_menu(), None,
-            group(tr("Network"), pick(run, "allow", "revoke", "allowed", "log", "rules", "test-actions")),
+            group(tr("Network"), pick(run, "allow", "revoke", "allowed", "log", "rules", "test-actions", "certificates")),
             *[group(tr(title), pick(run, *keys)) for _, title, keys in self.RUN_GROUPS],
             *pick(run, "limits"), self.credentials_button, None,
             group(tr("Look inside"), [*pick(transfer, "checkpoints", "memory", "files", "storage"),
                                       *pick(manage, "history", "why", "report"), self.logs_group(),
-                                      self.folders_group(), self.notes_entry()]),
+                                      self.folders_group(), self.notes_entry(), self.project_file_entry()]),
             group(tr("Copy, move, export"), pick(transfer, "copy", "move", "duplicate", "export", "export-state",
                                                  "import")),
             self.new_from_group(),
@@ -5632,6 +5704,20 @@ class SandboxesPage(SessionComponents, QWidget):
             tr("Not a session the app knows (yet): see Sessions")
         return (tr("Notes…"), why is None, why, lambda: self.notes_request(instance),
                 tr("The session's notes (Markdown), kept on this machine; each can be sent to one of its agents"))
+
+    def project_file_entry(self, instance=None):
+        """Look inside › Edit project file… (user 2026-12-12): the start's .sandbox-ai.json in the editor with the parser
+        and the completion (project_editor.py), on its host too; with the restart offered after a save."""
+        from . import project_editor
+        if instance is None:
+            instance = None if self.several() else self.current()
+        why = self.no_start() if instance is None else project_editor.why_not(instance)
+        if why is None and self.project_file_request is None:
+            why = tr("Not a session the app knows (yet): see Sessions")
+        return (tr("Edit project file (.sandbox-ai.json)…"), why is None, why,
+                lambda: self.project_file_request(instance),
+                tr("The project file of this start in an editor that shows errors as you type and suggests options "
+                   "(Ctrl+Space); after a save: restart the session with it"))
 
     def open_operator(self, instance=None):
         """Operator mode: the selected start's window of its own (the window's operator_request)."""
@@ -7250,12 +7336,14 @@ class SandboxesPage(SessionComponents, QWidget):
                 self.session("attach-app", instance)
 
         def restart_with(again):
+            if self.secrets_first(host, start, lambda: restart_with(again)):
+                return  # (the secrets its saved options name that the host lacks: asked about first)
             args = backend.resume_args(start, restart=True, again=again)
             background(lambda: self.sai.host_run(host, *args, timeout=300), owner=self, work=True,
                        source=self.run_buttons, timeout=330, done=done)
         # (no terminal to ask on: what the run released for the run is asked about here, the answer goes on)
         stop_keep.again_before(self, self.sai, host, start, restart_with, source=self.run_buttons,
-                               runner=background)
+                               runner=background, kept=True)
 
     def after_live_change(self, host):
         """The start's rows are read again: the server it reaches now shows below it."""
@@ -7598,6 +7686,25 @@ class SandboxesPage(SessionComponents, QWidget):
                                                title=getattr(instance, "name", None) or run, alive=running,
                                                preselect=preselect)
 
+    def show_certificates(self, preselect=None, target=None):
+        """Network › Certificates and TLS…: the window (certificates_window) that lifts a server's untrusted certificate for
+        the selected running sandbox live (sandbox-ai approvals kinds, net allow --upstream-ca / --no-inspect, on its host).
+        PRESELECT: {"tab", "host", "value"} (a refusal's action). TARGET: (host, run) where no row is selected."""
+        target = target or self.target()
+        if not target:
+            return None
+        from . import certificates_window
+        host, run = target
+        instance = self.current()
+        key = getattr(instance, "key", None)
+
+        def running():  # (None: not listed now - not known; False: listed and no longer running)
+            listed = self.instances.get(key) if key is not None else None
+            return None if listed is None else listed.state in ACTIVE_STATES
+        return certificates_window.open_window(self.window(), self.sai, host, run,
+                                               title=getattr(instance, "name", None) or run, alive=running,
+                                               preselect=preselect)
+
     def show_allowed(self):
         """What it may reach…: the Approvals page's Inspection › Allowed now for the selected running sandbox (the
         window opens it); its plain text (sandbox-ai net show) is copied from there."""
@@ -7679,7 +7786,7 @@ class SandboxesPage(SessionComponents, QWidget):
                 self.resume_checked(instance, lambda: stop_keep.again_before(
                     self, self.sai, instance.host, instance.name,
                     lambda words: self.remote_action(instance, "resume", again=words), restart=False,
-                    source=[self.stop_button, *self.session_buttons.values()], runner=background))
+                    source=[self.stop_button, *self.session_buttons.values()], runner=background, kept=True))
                 return
             self.remote_action(instance, action)
             return
@@ -7715,6 +7822,9 @@ class SandboxesPage(SessionComponents, QWidget):
         title = tr(ACTION_TITLES.get(action, action))
 
         def go(again=()):
+            if action == "resume" and instance.state == "stopped" and self.secrets_first(
+                    LOCAL, name, lambda: go(again)):
+                return  # (the secrets its saved options name that are not kept here: asked about first)
             background(self.sai.call, "session", action, *again, name, *(["--yes"] if action == "delete" else []),
                        owner=self, work=True, source=[self.stop_button, *self.session_buttons.values()], timeout=150,
                        done=lambda result, error: self.command_done(title, result, error))
@@ -7723,7 +7833,7 @@ class SandboxesPage(SessionComponents, QWidget):
             # several does - and the answer goes to the command)
             self.resume_checked(instance, lambda: stop_keep.again_before(
                 self, self.sai, LOCAL, instance.name, go, restart=False,
-                source=[self.stop_button, *self.session_buttons.values()], runner=background))
+                source=[self.stop_button, *self.session_buttons.values()], runner=background, kept=True))
             return
         go()
 
@@ -7825,6 +7935,10 @@ class SandboxesPage(SessionComponents, QWidget):
             return
 
         def go(again=()):
+            if (restart or instance.state == "stopped") and self.secrets_first(host, name, lambda: go(again),
+                                                                               extra=options):
+                return  # (the secrets its saved options and the new ones name that the host lacks: asked about first)
+
             def done(result, error):
                 if outcome(result, error)[0] == 0:
                     drafts.drop(key)  # resumed: what was typed is done with (refused: kept)
@@ -7842,7 +7956,7 @@ class SandboxesPage(SessionComponents, QWidget):
             # run's of a stopped session, the running one's before a restart - is asked about here)
             stop_keep.again_before(self, self.sai, host, name, go, restart=bool(restart),
                                    source=[self.stop_button, *self.session_buttons.values(), self.resume_with_button],
-                                   runner=background)
+                                   runner=background, kept=True)
         if instance.state == "stopped":
             self.resume_checked(instance, ask_again_then_go)
             return
@@ -8075,6 +8189,7 @@ class ConnectionsPage(QWidget):
             "with the share used, per-minute buckets with what is left, and when it resets (sandbox-ai llm limits)"),
             Qt.ItemDataRole.ToolTipRole)
         self.table.itemSelectionChanged.connect(self.details)
+        widgets.list_menu(self.table, self.certificate_menu_entries)  # (a refused certificate: the lifts, then Copy)
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
         self.detail.setFont(MONO)
@@ -8541,6 +8656,43 @@ class ConnectionsPage(QWidget):
         key = row_key(self.table, row)
         index = None if key is None else key - self.base
         return self.records[index] if index is not None and 0 <= index < len(self.records) else None
+
+    def log_run_name(self):
+        """The run the log shown is of (a log file connections-TIME-RUN.jsonl here; a host's start: its name), or None."""
+        if self.remote():
+            source = self.directory.currentData() or []
+            return str(source[-1]) if source and source[0] not in ("--log-dir", "--project") and \
+                backend.valid_run(str(source[-1])) else None
+        path = self.file.currentData()
+        return log_run(Path(path).name) if path else None
+
+    def certificate_menu_entries(self):
+        """The right-click menu of a record whose server certificate the proxy did not trust (tls-upstream-failed with a
+        certificate failure, or a request on a connection to such a server): what lifts it for the run that made it, now and
+        without a restart - each opens the window Certificates and TLS… on its tab, the host chosen. [] for any other."""
+        rows = selected_rows(self.table)
+        record = self.record_of(rows[0]) if rows else None
+        if not isinstance(record, dict):
+            return []
+        shown = record.get("upstream_certificate") if isinstance(record.get("upstream_certificate"), dict) else None
+        failed = record.get("event") == "tls-upstream-failed" and record.get("failure") == "certificate"
+        host = str(record.get("host") or "").strip().lower()
+        if not (failed or shown) or not host or not (shown or record.get("mirrored")):
+            return []
+        run, here = self.log_run_name(), self.host()
+
+        def open_tab(tab, value=None, keep=False):
+            from . import certificates_window
+            certificates_window.open_window(self.window(), self.sai, here, run, title=run,
+                                            preselect={"tab": tab, "host": host, "value": value, "keep": keep})
+        ok, why = bool(run), None if run else tr("The run this log belongs to is not known here.")
+        name = printable(host)
+        return [(tr("Allow untrusted certificate for {host} (this run)", host=name), ok, why,
+                 lambda: open_tab("certificates", "allow")),
+                (tr("Allow untrusted certificate for {host} (this run and keep)", host=name), ok, why,
+                 lambda: open_tab("certificates", "allow", True)),
+                (tr("Trust a CA for {host}…", host=name), ok, why, lambda: open_tab("ca")),
+                (tr("Pass {host} unopened…", host=name), ok, why, lambda: open_tab("unopened")), None]
 
     def details(self):
         """The chosen record in full; a body logged as a reference to one logged before ("same_as": sandbox-ai writes
@@ -10582,7 +10734,7 @@ class SystemPage(QWidget):
         form.addRow(tr("Theme"), self.theme)
         form.addRow(tr("Language"), self.language)
         form.addRow(tr("Commands such as builds and logins run"), self.terminal_mode)
-        self.tray_box = QCheckBox(tr("Keep answering in the system tray when the window is closed"))
+        self.tray_box = QCheckBox(tr("Keep answering in the tray when the window is closed"))
         self.tray_box.setChecked(bool(current.get("tray", True)))
         self.tray_box.toggled.connect(lambda on: self.sai.save_setting("tray", bool(on)))
         form.addRow(tr("Window"), self.tray_box)
@@ -10810,7 +10962,7 @@ SECTIONS = ((N_("Project"), (("launch", N_("Board")), ("board", N_("Board")), ("
             # Manage before Monitoring, the Files page first under Manage (it manages files; it watches nothing).
             (N_("Manage"), (("files", N_("File manager")), ("kits", N_("Kits & plugins")), ("mcp", N_("MCP servers")),
                             ("llm", N_("LLM servers")), ("images", N_("Images")), ("credentials", N_("Credentials")),
-                            ("team", N_("Teams")))),
+                            ("team", N_("Teams")), ("prompts", N_("Prompts")))),
             (N_("Monitoring"), (("connections", N_("Connections")), ("activity", N_("Activity")),
                              ("traffic", N_("LLM traffic")), ("statistics", N_("Statistics")),
                              ("monitor", N_("System monitor")))),
@@ -10924,46 +11076,9 @@ def middle(text, limit=90):
     return text if len(text) <= limit else text[:limit // 2 - 1] + "…" + text[-(limit // 2):]
 
 
-class ProjectCombo(QComboBox):
-    """The switcher, at the top left of the window: the current project's name, large (its path below it and in the
-    tooltip); its list, read again each time it opens, names each project with its path."""
-    opening = Signal()
-    NAME = Qt.ItemDataRole.UserRole + 7  # an entry's short name: what the closed switcher shows
-
-    def showPopup(self):  # noqa: N802
-        self.opening.emit()
-        # The list as wide as its entries (name and path), however narrow the name above it is.
-        view = self.view()
-        view.setMinimumWidth(min(max(self.width(), view.sizeHintForColumn(0) + 32), 900))
-        super().showPopup()
-
-    def shown_text(self):
-        """What the closed switcher shows: the current entry's name (not its path)."""
-        name = self.currentData(self.NAME)
-        return name if isinstance(name, str) else self.currentText()
-
-    def paintEvent(self, _event):  # noqa: N802
-        painter = QStylePainter(self)
-        option = QStyleOptionComboBox()
-        self.initStyleOption(option)
-        option.currentText = self.shown_text()
-        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
-        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
-
-    def sizeHint(self):  # noqa: N802 - as wide as the name shown, not as the longest entry of the list
-        option = QStyleOptionComboBox()
-        self.initStyleOption(option)
-        metrics = self.fontMetrics()
-        size = QSize(metrics.horizontalAdvance(self.shown_text()) + 8, metrics.height())
-        return self.style().sizeFromContents(QStyle.ContentsType.CT_ComboBox, option, size, self)
-
-    def minimumSizeHint(self):  # noqa: N802
-        return self.sizeHint()
-
-
 class KnownProjects(QObject):
     """SandboxAI.known_projects() as last read, read again in the background (it reads sandbox-ai's registry, which
-    may ask Podman, and the folders of sessions): the project switcher and the menus show at once what is known and
+    may ask Podman, and the folders of sessions): the "+" menu of the tabs and the menus show at once what is known and
     change when a newer read differs (changed)."""
     changed = Signal()
 
@@ -10988,14 +11103,11 @@ class KnownProjects(QObject):
 
 
 class ProjectBar(QWidget):
-    """The current project at the top of the window: its name, large, is the switcher (a drop-down: the projects
-    sandbox-ai and the app know, SandboxAI.known_projects, then Open folder… and New project (wizard)…); beside it an
-    icon for the state of its .sandbox-ai.json (its name and meaning on hover); below, what runs there and its
-    path. Shown once: no second "Project: name - path" at the right end."""
-    chosen = Signal(str)
-    open_folder = Signal()
-    new_project = Signal()
-    OPEN, NEW = ":open", ":new"  # never a project: those are absolute paths
+    """The header row at the top of the window: at its left what is known of the current project - the state of its
+    .sandbox-ai.json as an icon (its name and meaning on hover), what runs there and asks, its folder - in one line that
+    gives way to the buttons; at its right the buttons (the app's browser, the videos, the emergency stop, the
+    window's controls). The project itself is chosen with the tabs and their "+" (the user 2026-12-12: the project
+    drop-down at the top left "frisst nur Platz"); this row is as high as its buttons."""
 
     def __init__(self, sai):
         super().__init__()
@@ -11003,44 +11115,23 @@ class ProjectBar(QWidget):
         # A child of the bar: a QObject of Python's own whose signal is connected to a lambda that refers to the bar
         # would keep both alive for good (the connection is held in C++, where the cycle collector does not look).
         self.known = KnownProjects(sai, self)
-        self.known.changed.connect(lambda: self.fill(read=False))
         self.setObjectName("projectBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(18, 8, 18, 8)
-        self.icon = QLabel()
-        self.icon.setPixmap(theme.glyph("project", theme.colors()["title"], 26).pixmap(26, 26))
-        texts = QVBoxLayout()
-        texts.setSpacing(0)
-        first = QHBoxLayout()
-        self.combo = ProjectCombo()
-        self.combo.setObjectName("projectName")  # large, as the project's name
-        self.combo.setMaximumWidth(520)
-        self.combo.setAccessibleName(tr("Project"))
-        self.combo.opening.connect(self.fill)
-        self.combo.activated.connect(self.activated)
+        layout.setContentsMargins(12, 2, 12, 2)
         # The state of its .sandbox-ai.json as an icon (theme.TRUST_GLYPHS); hovering says which and what it means.
         self.state, self.state_key = QLabel(), None
         self.state.setFixedSize(QSize(20, 20))
         self.where = plain_label(word_wrap=False, role="secondary")
         self.where.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.where.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        first.addWidget(self.combo)
-        first.addSpacing(6)
-        first.addWidget(self.state)
-        first.addStretch()
-        texts.addLayout(first)
-        second = QHBoxLayout()
         # (one line that never asks for more room than about 60 characters: a project bar sets the window's least width)
         self.activity = widgets.ElidedLabel(about=60, role="secondary")
-        second.addWidget(self.activity)
-        second.addWidget(self.where, 1)
-        texts.addLayout(second)
-        layout.addWidget(self.icon)
-        layout.addLayout(texts, 1)
+        layout.addWidget(self.state)
+        layout.addWidget(self.activity)
+        layout.addWidget(self.where, 1)
         self.controls = layout
         self.show_state(None)
-        self.fill()
 
     def add_controls(self, buttons, window_buttons=()):
         """BUTTONS (the browser, the emergency stop) and the window's own WINDOW_BUTTONS (minimize, maximize, full
@@ -11057,56 +11148,7 @@ class ProjectBar(QWidget):
         self.control_row = holder
 
     def restyle(self):
-        self.icon.setPixmap(theme.glyph("project", theme.colors()["title"], 26).pixmap(26, 26))
         self.show_state(self.state_key, self.state_detail)
-
-    def fill(self, read=True):
-        """The known projects (as last read; READ: read again, in the background), the current one selected; then
-        the two actions."""
-        if read:
-            self.known.refresh()
-        known = self.known.value
-        self.combo.blockSignals(True)
-        self.combo.clear()
-        if self.path is None:
-            self.combo.addItem(tr("No project"), None)
-        paths = [path for path, _ in known]
-        if self.path and self.path not in paths:
-            known = [(self.path, set())] + list(known)
-        for path, sources in known:
-            name = printable(Path(path).name or path)
-            self.combo.addItem(f"{name}  —  {printable(middle(path, 60))}", path)
-            self.combo.setItemData(self.combo.count() - 1, middle(name, 40), ProjectCombo.NAME)
-            names = ", ".join(tr(PROJECT_SOURCES[s]) for s in sorted(sources) if s in PROJECT_SOURCES)
-            self.combo.setItemData(self.combo.count() - 1, safe_tooltip(printable(path) + ("\n" + tr(
-                "Known from: {list}", list=names) if names else "")), Qt.ItemDataRole.ToolTipRole)
-        self.combo.insertSeparator(self.combo.count())
-        self.combo.addItem(tr("Open folder…"), self.OPEN)
-        self.combo.addItem(tr("New project (wizard)…"), self.NEW)
-        self.select_current()
-        self.combo.blockSignals(False)
-
-    def select_current(self):
-        self.combo.blockSignals(True)
-        index = self.combo.findData(self.path)
-        self.combo.setCurrentIndex(max(0, index))
-        self.combo.blockSignals(False)
-        self.combo.updateGeometry()  # as wide as the name it shows now
-        self.combo.update()
-
-    def name(self):
-        """The project's name as the switcher shows it."""
-        return self.combo.shown_text()
-
-    def activated(self, index):
-        data = self.combo.itemData(index)
-        self.select_current()  # the window switches, then shows the project; a refusal leaves it as it was
-        if data == self.OPEN:
-            self.open_folder.emit()
-        elif data == self.NEW:
-            self.new_project.emit()
-        elif isinstance(data, str) and data != self.path:
-            self.chosen.emit(data)
 
     def show_project(self, path, state=None, detail=""):
         """PATH as the current project; STATE: of its .sandbox-ai.json (a key of PROJECT_STATES; None: not read
@@ -11115,9 +11157,6 @@ class ProjectBar(QWidget):
         self.show_state(state if path else None, detail)
         self.where.setText(printable(middle(path)) if path else tr("Choose a project folder to work in"))
         self.where.setToolTip(safe_tooltip(path) if path else "")
-        self.combo.setToolTip(safe_tooltip("\n".join(filter(None, [printable(path) if path else "", tr(
-            "Switch the project: the Board page, Connections, Statistics, the File manager and Approvals follow it")]))))
-        self.fill()
 
     def show_state(self, state, detail=""):
         """The icon of the .sandbox-ai.json's STATE (None: none shown); its tooltip and accessible name say the
@@ -11143,6 +11182,7 @@ STATE_COLORS = {"running": "ok", "paused": "warn", "starting": "warn", "stopped"
 # A session's or sandbox's tab in the window's tab row whose start ended normally closes by itself after this moment
 # (the human sees it end); one whose run failed (an exit status other than 0) stays, marked as failed.
 AUTO_CLOSE_MS = 3000
+VIDEO_PROBE_SECONDS = 4  # after the start: is there something to download? (probe_video_offer)
 ACTIVE_TAB_STATES = ("running", "paused", "starting", "orphaned")
 
 
@@ -11303,7 +11343,7 @@ UNSCROLLED_PAGES = ("board", "terminals")
 # a processor (waited for LAZY_PATIENCE steps at most).
 BUILD_ORDER = ("launch", "board", "sandboxes", "activity", "approvals", "connections", "statistics", "files", "kits",
                "mcp", "llm", "team", "images", "credentials", "terminals", "system", "hosts", "help", "traffic",
-               "monitor")
+               "monitor", "prompts")
 FIRST_PAGES = ("launch", "board", "sandboxes", "approvals")
 LAZY_START, LAZY_STEP, LAZY_FALLBACK, LAZY_QUIET, LAZY_BUSY, LAZY_PATIENCE = 1000, 50, 3000, 400, 0.25, 20
 PROJECT_PAGES = ("launch", "files", "approvals", "sandboxes", "kits", "statistics", "team")  # (set_project)
@@ -11628,6 +11668,9 @@ class MainWindow(QMainWindow):
 
     def __init__(self, sai, check_updates=True, approvals_interval=1000, risk=None, lazy=False):
         super().__init__()
+        # The videos that can be downloaded ((version, size), probe_video_offer) and the pages whose video the release
+        # turned out not to have (video_state).
+        self.video_offer, self.video_offer_missing, self.video_probe = None, set(), None
         labels.set_flags_shown(backend.setting("show_flags"))  # before the forms that show them are made
         widgets.set_explanations_shown(backend.setting("explanations"))  # the pages' info texts: before they are made
         button_icons.set_texts_shown(backend.setting("button_texts"))  # the icon buttons' texts: before they are made
@@ -11711,6 +11754,7 @@ class MainWindow(QMainWindow):
             "llm": lambda: make_llm_page(sai),  # the LLM servers of `sandbox-ai llm`, on this machine or a host
             "team": lambda: make_team_page(sai, self.in_terminal),  # the teams of `sandbox-ai team`, here or a host
             "images": lambda: ImagesPage(sai, self.in_terminal),
+            "prompts": lambda: PromptsPage(sai),  # the prompt library of `sandbox-ai prompts`
             "credentials": lambda: CredentialsPage(sai, self.in_terminal),
             "terminals": lambda: terminal.TerminalsPage(sai=sai, in_terminal=self.in_terminal),
             "system": lambda: SystemPage(sai, self.in_terminal),
@@ -11789,9 +11833,6 @@ class MainWindow(QMainWindow):
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(0)
         self.project_bar = ProjectBar(sai)
-        self.project_bar.chosen.connect(lambda path: self.set_project(path))
-        self.project_bar.open_folder.connect(self.choose_project_folder)
-        self.project_bar.new_project.connect(self.new_project)
         content_layout.addWidget(self.project_bar)
         # Open projects, sessions and sandboxes as tabs; "+" opens another.
         strip = QWidget()
@@ -11807,6 +11848,7 @@ class MainWindow(QMainWindow):
         self.tabs.tabMoved.connect(lambda *_: self.save_tabs())
         self.tabs.customContextMenuRequested.connect(self.tab_menu)
         self.add_tab_button = QToolButton()
+        self.add_tab_button.setObjectName("addTab")
         self.add_tab_button.setText("+")
         self.add_tab_button.setToolTip(tr("Open a project, session or running sandbox in a new tab"))
         self.add_tab_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -11824,15 +11866,6 @@ class MainWindow(QMainWindow):
         strip_layout.addWidget(self.view_switch, 0, Qt.AlignmentFlag.AlignVCenter)
         self.page_help = help_view.HelpButton("page.launch")  # explains the page shown (page_changed)
         strip_layout.addWidget(self.page_help, 0, Qt.AlignmentFlag.AlignVCenter)
-        # The video about the page shown (video_player.py; the videos are downloaded once when they are not here).
-        self.page_video = QToolButton()
-        self.page_video.setObjectName("pageVideo")
-        self.page_video.setAutoRaise(True)
-        self.page_video.setIcon(theme.glyph("video", theme.colors()["accent"], 18))
-        self.page_video.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.page_video.clicked.connect(lambda _=False: self.watch_video(self.current_page()))
-        strip_layout.addWidget(self.page_video, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.show_page_video("launch")
         content_layout.addWidget(strip)
         # The pages, with panels (the Board's parts and inspector, the open questions) that can be floated,
         # docked elsewhere, closed and brought back from View > Panels.
@@ -11843,7 +11876,7 @@ class MainWindow(QMainWindow):
                                       | QMainWindow.DockOption.AllowNestedDocks)
         holder = QWidget()
         holder_layout = QVBoxLayout(holder)
-        holder_layout.setContentsMargins(18, 14, 18, 10)
+        holder_layout.setContentsMargins(14, 6, 14, 4)
         holder_layout.addWidget(self.pages)
         self.workspace.setCentralWidget(holder)
         content_layout.addWidget(self.workspace, 1)
@@ -11861,6 +11894,7 @@ class MainWindow(QMainWindow):
         help_view.WINDOW[:] = [weakref.ref(self)]  # the Help's screenshots show this window's pages
         help_view.SHOW_ME = self.show_me
         help_view.VIDEO_OPENER = self.watch_video  # the videos about the pages (the Help page's list, the (?)s)
+        help_view.VIDEO_STATE = self.video_state  # (and whether a (?)'s button for one is shown)
         help_view.VIDEO_SAI[:] = [sai]
         help_view.set_shown(backend.setting("help_buttons"))  # the setting; the Help page and F1 stay either way
         short_notices.set_enabled(backend.setting("short_notices"))  # off: only the status bar and the log
@@ -11919,6 +11953,7 @@ class MainWindow(QMainWindow):
         if check_updates:
             QTimer.singleShot(1500, self.start_update_check)
             self.update_timer.start()
+            QTimer.singleShot(VIDEO_PROBE_SECONDS * 1000, self.probe_video_offer)
         # What runs here and has an update (sandbox-ai outdated --check, while the app runs): its count in the status
         # line (a click opens Settings › Updates), a notification once per new version, mode ask's question, what
         # mode auto took.
@@ -12083,6 +12118,7 @@ class MainWindow(QMainWindow):
             page.folder_request = self.show_local_folder  # a log viewer's Open in the file manager
             page.operator_request = self.open_operator  # its "Operator mode" (button and right-click menu)
             page.notes_request = self.open_notes  # Look inside › Notes…
+            page.project_file_request = self.open_project_editor  # Look inside › Edit project file…
             combo = page.host_filter
             combo.currentIndexChanged.connect(lambda _=0: self.host_follow.choose(combo.currentData()))
             page.open_log.connect(self.show_log)
@@ -12413,6 +12449,7 @@ class MainWindow(QMainWindow):
             self.window_buttons[key] = button
         # The emergency stop, always in sight (File menu and EMERGENCY_KEYS too).
         self.emergency_button = QPushButton(tr("Emergency stop"))
+        self.emergency_button.setObjectName("emergencyStop")
         self.emergency_button.setProperty("role", "danger")
         self.emergency_button.setAccessibleName(tr("Emergency stop: cut every sandbox's network"))
         self.emergency_button.setToolTip(safe_tooltip(tr(EMERGENCY_HELP) + f" ({EMERGENCY_KEYS})"))
@@ -12425,7 +12462,18 @@ class MainWindow(QMainWindow):
         self.browser_button.setToolTip(tr("Open the app's browser (Ctrl+Shift+O), to sign in to a cloud subscription"))
         self.browser_button.setAccessibleName(tr("Browser"))
         self.browser_button.clicked.connect(lambda _=False: self.open_browser())
-        self.project_bar.add_controls([self.browser_button, self.emergency_button], self.window_buttons.values())
+        # The video about the page shown (video_player.py), in the row of the emergency stop - there only while the video
+        # can be played or downloaded (show_page_video); a click always leads somewhere visible (watch_video).
+        self.page_video = QToolButton()
+        self.page_video.setObjectName("pageVideo")
+        self.page_video.setAutoRaise(True)
+        self.page_video.setIconSize(QSize(18, 18))
+        self.page_video.setIcon(theme.glyph("video", theme.colors()["accent"], 18))
+        self.page_video.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.page_video.clicked.connect(lambda _=False: self.watch_video(self.current_page()))
+        self.project_bar.add_controls([self.browser_button, self.page_video, self.emergency_button],
+                                      self.window_buttons.values())
+        self.show_page_video(self.current_page() or "launch")
 
     def make_menus(self):
         """File, View, Go and Help: every action also has a button or a page; shortcuts that a terminal needs
@@ -12792,24 +12840,85 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(SHOW_ME_SECONDS * 1000, done)
         return widget
 
+    def video_state(self, page):
+        """What the video about PAGE can be: "ready" (on this computer: played at a click), "offer" (not here, but the
+        release of this version - or the newest published - has the videos: the click offers the download, with its
+        size) or "none" (neither: no film button, and what asks for it says why)."""
+        from . import videos
+        if page not in videos.PAGE_TITLES:
+            return "none"
+        if page in videos.installed_pages(videos.folders(getattr(self.sai, "directory", None))):
+            return "ready"
+        return "offer" if self.video_offer is not None and page not in self.video_offer_missing else "none"
+
     def show_page_video(self, key):
-        """The button of the video about page KEY (beside its (?)): there for every page of the series."""
+        """The film button of the video about page KEY (in the row of the emergency stop): there only while that video
+        can be played or at least downloaded (video_state) - a button that does nothing is worse than none."""
         from . import videos
         button = getattr(self, "page_video", None)
         if button is None:
             return
-        known = key in videos.PAGE_TITLES
-        button.setVisible(known)
-        if known:
-            text = tr("Watch the video about this page: {page}", page=videos.page_title(key))
+        state = self.video_state(key)
+        button.setVisible(state != "none")
+        if state != "none":
+            page = videos.page_title(key)
+            text = (tr("Watch the video about this page: {page}", page=page) if state == "ready" else
+                    tr("The video about this page: {page} - not on this computer, the click offers its download "
+                       "({size})", page=page, size=self.video_size_text()))
             button.setToolTip(widgets.safe_tooltip(text))
             button.setAccessibleName(text)
 
+    def video_size_text(self):
+        size = (self.video_offer or (None, None))[1]
+        return l10n.size(size, binary=False) if size else tr("size not known")
+
+    def videos_changed(self):
+        """The videos on this computer changed (a download): the film button follows, the Help page's list too."""
+        self.show_page_video(self.current_page() or "launch")
+        help_view.videos_changed()
+
+    def probe_video_offer(self):
+        """Is there something to download? Asked once, in the background, of the release of this version (else the
+        newest published): a few bytes of headers, nothing kept. Nothing is asked while every page has its video here."""
+        from . import videos
+        if self.video_probe is not None:
+            return
+        have = videos.installed_pages(videos.folders(getattr(self.sai, "directory", None)))
+        if set(videos.PAGE_TITLES) <= have:
+            return
+        try:
+            version = str(self.sai.version() or "")
+        except Exception as exc:  # noqa: BLE001 - a launcher that does not load: no release to ask for
+            applog.swallowed("videos", "MainWindow.probe_video_offer: the version could not be read", exc)
+            return
+        if not version:
+            return
+        self.video_probe = background(videos.find_offer, videos.source(), version, timeout=60,
+                                      done=self.video_offer_known, what="look for the videos of the release")
+
+    def video_offer_known(self, result, error):
+        self.video_probe = None
+        if error is not None:
+            applog.log("INFO", "videos", f"no videos to download known: {error}")
+            return
+        self.video_offer = result
+        self.show_page_video(self.current_page() or "launch")
+
     def watch_video(self, page=None):
         """The video about PAGE (None: the first of the series) in the app's player; when the videos are not on this
-        computer, the offer to download them once (video_player.py); an error on the way is said."""
+        computer, the offer to download them once (video_player.py); an error on the way is said. A click never ends
+        in nothing: the status bar says what it does, and the window it opens floats over this one."""
         from . import video_player
-        return video_player.watch(page, sai=self.sai, parent=self)
+        state = self.video_state(page) if page else ("ready" if self.video_catalog_has_any() else "offer")
+        if state != "ready":
+            self.statusBar().showMessage(tr("Videos: not on this computer - the offer to download them is open"), 6000)
+        elif page:
+            self.statusBar().showMessage(tr("Videos: playing the video about this page"), 6000)
+        return video_player.watch(page, sai=self.sai, parent=self, offer=self.video_offer)
+
+    def video_catalog_has_any(self):
+        from . import videos
+        return bool(videos.installed_pages(videos.folders(getattr(self.sai, "directory", None))))
 
     def open_start_browser(self, instance):
         """The sandbox's own browser of INSTANCE (SandboxesPage.open_browser checked it): a tab of Terminals right
@@ -13210,6 +13319,7 @@ class MainWindow(QMainWindow):
             page.new_from_menu_request = lambda instance: self.sandboxes.new_from_group(instance)  # New from this sandbox ▸
             page.operator_request = self.open_operator  # a tab's "Operator mode"
             page.notes_request = self.open_notes  # a tab's "Notes…"
+            page.project_file_request = self.open_project_editor  # a tab's "Edit project file…"
             QTimer.singleShot(0, page.reopen)
         if key in ("connections", "statistics"):
             name = f"{key}-folder"
@@ -14057,6 +14167,10 @@ class MainWindow(QMainWindow):
             record = instance.record if instance is not None and isinstance(instance.record, dict) else {}
             found.append(("files", tr("File manager"), bool(record.get("workspace") or getattr(instance, "project", "")),
                           lambda: self.show_files_for(self.sandboxes.instances.get(entry["key"]))))
+            from . import project_editor
+            project_why = project_editor.why_not(instance)
+            found.append(("project-file", tr("Edit project file (.sandbox-ai.json)…"), project_why is None,
+                          lambda: self.open_project_editor(self.sandboxes.instances.get(entry["key"]))))
             found.append(("show", tr("Show in Sessions"), True, lambda: self.show_instance(entry["key"])))
         found.append(("supply-chain", tr("Supply chain…"), bool(entry.get("path")),
                       lambda: self.show_supply_chain(entry["key"])))
@@ -14318,6 +14432,19 @@ class MainWindow(QMainWindow):
         listed = (getattr(self.sandboxes, "instances", None) or {}).get(getattr(instance, "key", None)) or instance
         return notes.open_notes(self, listed)
 
+    def open_project_editor(self, instance):
+        """The project file of INSTANCE's start in its editor (project_editor.py): the one open already, raised, or a new
+        one; the start as the Sessions page lists it now, so that the restart after a save asks about the live one."""
+        from . import project_editor
+        listed = (getattr(self.sandboxes, "instances", None) or {}).get(getattr(instance, "key", None)) or instance
+        return project_editor.open_for_start(self, listed)
+
+    def project_file_saved(self, host, folder):
+        """A project file was saved in its editor: the pages that show what it holds look again."""
+        page = self.built("files")
+        if page is not None and hasattr(page, "refresh_panes"):
+            page.refresh_panes()
+
     def open_operator(self, instance):
         """The operator window of INSTANCE (a start of the Sessions page, a terminal tab's session): the one open
         already, raised, or a new one; None (said why) for a start that has none."""
@@ -14413,15 +14540,19 @@ class MainWindow(QMainWindow):
         project…."""
         menu = self.add_tab_menu
         menu.clear()
+        menu.setToolTipsVisible(True)
         menu.addSection(tr("Projects"))
         if read:
             self.project_bar.known.refresh()
         known = self.project_bar.known.value
-        for path, _ in known:
+        for path, sources in known:
             # An action that opens (or shows) the project's tab, not a toggle: an open one says so in its text.
             shown = self.tabs.find(project_entry(path)["key"]) >= 0
             action = menu.addAction(menu_text(f"{Path(path).name or path}  —  {middle(path, 60)}" +
                                               (" " + tr("(open)") if shown else "")))
+            names = ", ".join(tr(PROJECT_SOURCES[s]) for s in sorted(sources) if s in PROJECT_SOURCES)
+            action.setToolTip(safe_tooltip(printable(path) + ("\n" + tr("Known from: {list}", list=names)
+                                                                if names else "")))
             action.triggered.connect(lambda _=False, p=path: self.set_project(p))
         waiting = [i for i in self.sandboxes.instances.values() if i.kind in ("session", "run")
                    and getattr(i, "host", "local") == "local" and self.tabs.find(i.key) < 0]
@@ -14476,7 +14607,7 @@ class MainWindow(QMainWindow):
         """Kits page: use kit NAME in the current project (--kit in its .sandbox-ai.json, through the
         review-and-trust step of the Board)."""
         if not self.project:
-            inform(self, tr("Kits & plugins"), tr("Choose a project first (at the top of the window)."))
+            inform(self, tr("Kits & plugins"), tr("Choose a project first (the + above the page opens one)."))
             return False
         return self.board.enable_kit(self.project, name)
 
@@ -15528,7 +15659,8 @@ class MainWindow(QMainWindow):
             # (Qt's quit stops at a window that stays open: an editor of changes not saved asked with nobody there to
             # answer, and the app went on running)
             files_page.drop_changes()
-        from . import operator_window
+        from . import operator_window, project_editor
+        project_editor.drop_changes()
         operator_window.shutdown_all()  # (the same for the operator windows' file managers; their layouts kept)
         self.stop_work()
         QApplication.quit()
@@ -15685,8 +15817,11 @@ class MainWindow(QMainWindow):
         if files_page is not None and hasattr(files_page, "may_quit") and not files_page.may_quit():
             event.ignore()
             return
-        from . import operator_window
+        from . import operator_window, project_editor
         if not operator_window.may_quit_all():  # (the same for the file managers of the operator windows)
+            event.ignore()
+            return
+        if not project_editor.may_quit():  # (and for the project file editors)
             event.ignore()
             return
         # Tabs of sessions and attached starts only detach (the sandbox and its agent run on): no question for
@@ -15720,6 +15855,8 @@ class MainWindow(QMainWindow):
         files_page = self.built("files")
         if files_page is not None and hasattr(files_page, "drop_changes"):
             files_page.drop_changes()  # (asked before: may_quit; closed by Qt's quit now without a second question)
+        from . import project_editor
+        project_editor.drop_changes()
         self.shutdown()
         event.accept()
         self.start_again()  # "Restart the app": the new one waits until this process has ended

@@ -1,0 +1,82 @@
+# Mistral Vibe (mistralai/mistral-vibe, Apache-2.0) as sandbox-ai's agent vibe (sandbox-ai build vibe).
+# Only the reviewed release (docs/VIBE_REVIEW.md, sandbox/vibe.py): its PyPI wheel (the Rust terminal client and the
+# harness' native module are in it) and every dependency hash-pinned (Containerfile.vibe.lock by scripts/vibe_lock.py:
+# files at least 14 days old, wheels only) and installed from pypi.org; CPython 3.14 from uv's own builds (their
+# checksums are part of uv). Nothing is piped into a shell, nothing of Vibe's runs at install, and Vibe cannot update
+# itself: its install is read-only in the sandbox (a new release is reviewed, then built here).
+# uv ships as a static binary in its official image; COPY --from takes only it. Pinned: it also decides the CPython
+# build (MCP servers and kits use uvx as well).
+ARG UV_VERSION=0.13.5
+# Floating tag: the current Active LTS line with its newest patch release (the agents' common base: Node.js runs MCP
+# servers). Pin with --build-arg NODE_IMAGE=docker.io/library/node:<version>-bookworm-slim.
+ARG NODE_IMAGE=docker.io/library/node:lts-bookworm-slim
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+
+FROM ${NODE_IMAGE}
+
+# The reviewed release; another one is not in the lock (the version check below fails).
+ARG VIBE_VERSION=3.1.5
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates bash git python3 python3-pip python3-venv firejail nftables ripgrep util-linux \
+    vim netcat-traditional bind9-dnsutils iputils-ping iproute2 traceroute curl wget tmux \
+    openssh-client rsync jq openssl \
+    && rm -rf /var/lib/apt/lists/*
+# GitHub CLI from GitHub's own apt repository (Debian's gh is years behind), the key over HTTPS.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+    && wget -nv -O /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+       https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+    && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+       > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update && apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+RUN gh --version
+# GUI base (--gui): virtual display, VNC over a Unix socket, fonts and the runtime libraries Playwright's Chromium
+# needs (fetched at run time, e.g. `uvx playwright install chromium`).
+# libxcb-icccm4 and libxcb-keysyms1: Qt's xcb platform (a Qt program with --gui) loads them beside libxcb-cursor0;
+# libpulse0: Qt Multimedia loads it (sound itself: the image variant media).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    xvfb x11vnc x11-utils fonts-liberation fonts-dejavu-core \
+    libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcairo-gobject2 libcups2 \
+    libdbus-1-3 libdbus-glib-1-2 libdrm2 libgbm1 libglib2.0-0 libgtk-3-0 libnspr4 libnss3 \
+    libpango-1.0-0 libpangocairo-1.0-0 libx11-6 libx11-xcb1 libxcb1 libxcb-shm0 libxcomposite1 \
+    libxcursor1 libxdamage1 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrandr2 libxrender1 libxtst6 \
+    libegl1 libgl1 libopengl0 libxkbcommon-x11-0 libxcb-cursor0 libxshmfence1 libxkbfile1 libfontconfig1 gdb \
+    libxcb-icccm4 libxcb-keysyms1 libpulse0 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=uv /uv /uvx /usr/local/bin/
+RUN python3 -m pip --version && uv --version
+COPY Containerfile.vibe.lock /opt/vibe/requirements.lock
+# CPython 3.14 (Vibe's documented one) beside Debian's python3, which sandbox-ai's setup keeps using; Vibe and its
+# dependencies exactly as locked (wheels only: --no-build; the wheel of this machine's architecture carries the Rust
+# terminal client), nothing else.
+ENV UV_PYTHON_INSTALL_DIR=/opt/vibe/python UV_NO_CONFIG=1 UV_CACHE_DIR=/tmp/uv-cache
+RUN uv python install --no-bin 3.14 \
+    && uv venv --python 3.14 --python-preference only-managed /opt/vibe/venv \
+    && uv pip install --python /opt/vibe/venv/bin/python --require-hashes --no-deps --no-build \
+       --index-url https://pypi.org/simple -r /opt/vibe/requirements.lock \
+    && rm -rf /tmp/uv-cache \
+    && test "$(/opt/vibe/venv/bin/python -c 'import importlib.metadata as m; print(m.version("mistral-vibe"))')" \
+       = "${VIBE_VERSION}" \
+    && ln -s /opt/vibe/venv/bin/vibe /usr/local/bin/vibe \
+    && ln -s /opt/vibe/venv/bin/vibe-app-server /usr/local/bin/vibe-app-server
+# Vibe's settings are variables (sandbox/vibe.py: BASE_ENV, TELEMETRY_ENV): the environment layer is above the user's
+# and the project's config.toml. Telemetry is off for every vibe (the launcher sets the same, and the network rules, per
+# start): its usage events, experiments, crash reports and traces; no update check or automatic update, no model
+# catalog or connector list, no remote plugins or registry skills, no read of the system keyring. A project's or an
+# agent profile's file cannot turn telemetry on (Vibe's own rule), and the proxy never lets an organisation's managed
+# configuration in.
+ENV VIBE_ENABLE_TELEMETRY=false VIBE_ENABLE_OTEL=false VIBE_EXPERIMENTS__ENABLE=false VIBE_ENABLE_UPDATE_CHECKS=false VIBE_ENABLE_AUTO_UPDATE=false VIBE_ENABLE_MODEL_CATALOG=false VIBE_ENABLE_CONNECTORS=false VIBE_EXPERIMENTAL_ENABLE_REMOTE_PLUGINS=false VIBE_EXPERIMENTAL_ENABLE_REGISTRY_SKILLS=false VIBE_TEST_DISABLE_KEYRING=1
+# sandbox-ai's telemetry guard (telemetry_guard.py): a .pth in the venv's site-packages runs it at the start of every
+# process of Vibe's Python (the vibe command, which starts the terminal client, its app server, a script run with it).
+# Whatever starts it in the sandbox, VIBE_ENABLE_TELEMETRY or VIBE_ENABLE_OTEL switched on again, an OpenTelemetry
+# endpoint or a Sentry DSN is refused and the opt-out variables pinned first; the launcher mounts its current copy
+# read-only over this one.
+COPY telemetry_guard.py /usr/local/lib/sandbox-ai/telemetry_guard.py
+RUN python3 -IS /usr/local/lib/sandbox-ai/telemetry_guard.py --install vibe
+RUN HOME=/tmp/vibe-check vibe --version | grep -qF "vibe ${VIBE_VERSION}" \
+    && ! HOME=/tmp/vibe-check VIBE_ENABLE_TELEMETRY=true vibe --version 2>/dev/null \
+    && ! HOME=/tmp/vibe-check SENTRY_DSN=https://k@o1.ingest.sentry.io/1 vibe --version 2>/dev/null \
+    && rm -rf /tmp/vibe-check
+ENV HOME=/root
+WORKDIR /work

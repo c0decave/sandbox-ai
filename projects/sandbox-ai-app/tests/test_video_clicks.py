@@ -49,6 +49,8 @@ def app_window(window, env, monkeypatch, qapp):
     monkeypatch.setattr(P, "_backend", ["no backend in this test"])
     close_offers()
     window.show()
+    window.video_offer = (VERSION, 41_943_040)  # what the probe found: something to download (the film button shows)
+    window.show_page_video(window.current_page())
     qapp.processEvents()
     yield window
     close_offers()
@@ -230,6 +232,67 @@ def test_the_progress_is_shown_while_it_downloads(app_window, monkeypatch, wait,
     finally:
         go.set()
     assert wait(lambda: not offer.running, 10)
+
+
+# -- a click always leads somewhere (user 2026-12-12: "aktuell passiert da nix wenn ich klicke") --
+
+def test_the_click_when_the_release_has_no_video_about_the_page_says_so(app_window, tmp_path, monkeypatch, qapp, wait):
+    """The root cause of "nothing happens": an older series of videos was here (the Kits page has none in it), the
+    click offered the download of the release - which has no video about Kits either - and after the download the
+    window said "installed" and did nothing more: no video, no word why. Now the offer says that the series here
+    lacks that video, and after the download the window says the release has none and the film button goes."""
+    window = app_window
+    old = series(V.data_folder(), pages=(("launch", 1),))  # an older series, without Kits
+    assert old.is_dir() and window.video_state("kits") == "offer"
+    fake_release(tmp_path, monkeypatch, published=(VERSION,), latest=VERSION)
+    window.show_page("kits", raise_window=False)
+    assert window.page_video.isVisible()
+    QTest.mouseClick(window.page_video, Qt.MouseButton.LeftButton)
+    offer = offers()[0]
+    assert "The video about Kits & plugins is not among the videos on this computer" in offer.text.text()
+    assert "(41.9 MB)" in offer.text.text() and VERSION in offer.text.text()
+    assert "Videos: not on this computer" in window.statusBar().currentMessage(), "said in the window too"
+    download(offer, wait)
+    assert offer.isVisible(), "the window stays: there is nothing to play"
+    assert "But this release has no video about Kits & plugins." in offer.message.text()
+    assert offer.message.property("role") == "notice-error"
+    assert (V.data_folder() / "sandbox-ai-app-02-board-de.mp4").is_file(), "what the release has is installed"
+    assert window.video_state("kits") == "none" and not window.page_video.isVisible()
+    window.show_page("board", raise_window=False)
+    assert window.video_state("board") == "ready" and window.page_video.isVisible(), "the pages it has"
+
+
+def test_a_click_on_a_page_whose_video_is_here_plays_it(app_window, monkeypatch, qapp):
+    window = app_window
+    series(V.data_folder(), pages=(("launch", 1), ("kits", 5)))
+    window.show_page("kits", raise_window=False)
+    assert window.video_state("kits") == "ready"
+    QTest.mouseClick(window.page_video, Qt.MouseButton.LeftButton)
+    shown = offers()
+    assert [type(w) for w in shown] == [P.NoPlayer] and shown[0].video.page == "kits"  # (no backend in this test)
+    assert floats_over(shown[0], window)
+
+
+def test_the_menu_asks_the_same_where_the_button_is_out(app_window, qapp):
+    """Help > Watch the video about this page on a page with no video and nothing known to download: the offer
+    window comes anyway (the human asked: it can try the download, and says why when it cannot) - never nothing."""
+    window = app_window
+    window.video_offer = None
+    window.show_page("kits", raise_window=False)
+    assert not window.page_video.isVisible()
+    window.actions["page-video"].trigger()
+    shown = offers()
+    assert [type(w) for w in shown] == [P.VideoDownload] and floats_over(shown[0], window)
+    assert "size not known" in shown[0].text.text()
+
+
+def test_the_offer_says_the_size_it_found(app_window, qapp):
+    window = app_window
+    window.video_offer = ("0.1.94", 12_345_678)
+    window.watch_video("files")
+    offer = offers()[0]
+    assert "from the release 0.1.94 (12.3 MB)" in offer.text.text()
+    assert offer.offered == "0.1.94"
 
 
 # -- the system's player --

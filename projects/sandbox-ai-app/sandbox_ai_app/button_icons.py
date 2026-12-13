@@ -121,6 +121,9 @@ SVGS = {
     # Security test allowances…: a shield, opened (the URL guard's protections lifted for a test)
     "test-actions": _svg('<path d="M12 3l7 3v5.5c0 4.2-2.9 7.6-7 9.5-4.1-1.9-7-5.3-7-9.5V6z"/>',
                          '<path d="M9.2 12.2l2.2 2.2 3.8-4.2"/>'),
+    # Certificates and TLS…: a certificate seal with a tick (a server's untrusted certificate lifted)
+    "certificates": _svg('<rect x="3.5" y="4.5" width="17" height="12" rx="1.5"/><path d="M7.5 9h9M7.5 12.5h4"/>',
+                         '<circle cx="16.5" cy="17.5" r="3"/><path d="M15.2 17.6l1 1 1.8-2"/>'),
     "browser": _svg('<rect x="2.5" y="3.5" width="19" height="17" rx="2"/><path d="M2.5 8.5h19"/>',
                     _DOT.format(x=5.5, y=6), _DOT.format(x=8.5, y=6), '<circle cx="12" cy="14.5" r="3.5"/>'),
     "credentials": _svg('<circle cx="7.5" cy="15.5" r="4"/><path d="M10.5 12.5l9-9M16 7l3 3M13.5 9.5l2 2"/>'),

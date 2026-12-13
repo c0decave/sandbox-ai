@@ -99,7 +99,12 @@ sandbox-ai approvals allow ID                 # on a question answered already: 
 sandbox-ai approvals deny ID                  # ... denied for the rest of the run, without a question
 sandbox-ai approvals ask-again ID             # ... the run forgets its decision: the next try is asked again
 sandbox-ai approvals allow ID --scope always  # ... a request or MCP tool call: an exception rule (see below); a connection or lookup: net allow --keep
+sandbox-ai approvals allow --all [--run RUN] [--only ID,...] [--scope once|run|always] [--json]   # every open question of RUN (else of every sandbox), each as its own allow answers it; a canary's alarm, a page to open and a known malicious package are left to you; --only: just those questions (the app names the ones you were shown, so a question that came in after is not allowed)
+sandbox-ai approvals deny --all [--run RUN] [--scope run|once|always] [--json]    # every open question refused (default: for the run)
+sandbox-ai approvals kinds RUN young-packages=deny new-packages=deny pushes=deny  # refused from now on without a question (=ask takes it back)
 ```
+
+- **A whole sandbox at once.** The app's Approvals page has a Sandbox chooser beside the host's (it filters the questions, the answered tabs, what was refused and Allowed now) and four buttons for the sandbox chosen, or for every sandbox of the host chosen: *Allow all open questions…* (asked first) and *Deny all open questions* are `approvals allow|deny --all [--run RUN] --scope S` (an allow adds `--only ID,…`, the questions the dialog listed: one the sandbox asks while you read it stays open; on another host over SSH; an older sandbox-ai there is told to update), *Block everything new* and *Ask again about everything new* are `approvals kinds RUN young-packages=deny new-packages=deny pushes=deny` (`=ask`). Each says how many it answered, takes Undo where it can, and is in the right-click menu. Connections and name lookups have no decision for a whole kind: they are still asked one by one (the kill switch stops the network at once).
 
 **Answers outlive their run.** The Allowed, Refused and Timed out tabs of the app's and the web interface's Approvals page and `approvals list --state allowed|refused|timeout|all [--json]` keep the answers of the runs that ended for 30 days (at most the newest 200 runs, each with its newest 200 answers).
 
@@ -520,6 +525,7 @@ Limits:
 | Qwen Code | `run_shell_command`, `write_file`, `web_fetch` |
 | Hermes | `terminal`, `write_file`, `patch` (in its patch mode `apply_patch`), `web_extract` |
 | Pi, DSH | `bash`, `write`, `edit` |
+| oh-my-pi | `bash`, `write`, `edit`, `web_search` |
 | OpenCode 2 | `shell`, `write`, `patch` |
 | Goose | `developer__shell`, `developer__write`, `developer__edit` |
 | Letta Code | names its tools as Claude Code does |
@@ -537,6 +543,7 @@ Limits:
 | Qwen Code | its system settings `/etc/qwen-code/settings.json`, which win over the user's and the project's. The hooks are `sequential`, so Qwen Code runs the project's and the user's hooks first and the rules check the input they rewrote; `disableAllHooks` is pinned off, and `--bare` and `--safe-mode` (no hooks at all) are refused |
 | Hermes | shell hooks (`pre_tool_call`, failing closed, and `post_tool_call`) in its managed configuration `/etc/hermes/config.yaml`, consented to there. Every other shell-hook event is empty there, so your own shell hooks do not run meanwhile. sandbox-ai's guard in Hermes' Python refuses `--safe-mode`, drops `HERMES_SAFE_MODE`, and asks the rules again for arguments a plugin's or shell hook's `modify` changed |
 | Pi | sandbox-ai's extension `/etc/pi/sandbox-ai.js` (`tool_call`, `tool_result`), which the image's `pi` loads first, also with `--no-extensions`. The checked input is frozen: an extension loaded after it cannot change the call |
+| oh-my-pi | sandbox-ai's extension `/etc/omp/sandbox-ai.js` (`tool_call`, `tool_result`), which the image's `omp` loads first with `-e`, also with `--no-extensions`. The checked input is frozen: an extension loaded after it cannot change the call |
 | OpenCode 2 | a V2 plugin `/etc/opencode2/sandbox-ai-hooks` (tool `execute.before` and `after`), named in `OPENCODE_CONFIG_CONTENT`. The checked call is frozen the same way |
 | DeepSeek Harness | a Cordis plugin `/etc/dsh/sandbox-ai-hooks.mjs`, which sandbox-ai's read-only patch inserts. Its `tools/pre-execute` listener asks the rules; a guard refuses every call it did not allow. DSH freezes a call's arguments before its policies itself |
 | Letta Code (no system layer) | sandbox-ai's start lays the hooks into `~/.letta/settings.json` at every start, sets `hooks.disabled` false there and does not start Letta Code when it cannot. An allowed call is answered with the input checked as `updatedInput`; Letta Code takes the first, so a later hook of yours cannot rewrite it |

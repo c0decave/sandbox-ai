@@ -338,3 +338,16 @@ def test_a_body_larger_than_the_pane_shows_is_cut_with_a_note_and_saved_whole(qa
     assert not pane.notes.isHidden() and "Shown: the first" in pane.notes.text()
     assert "Save body as" in pane.notes.text() and pane.save.isEnabled()
     pane.deleteLater()
+
+
+def test_the_tls_pane_says_what_the_interception_hides_and_the_revocation_status():
+    from sandbox_ai_app.response_panes import tls_lines
+    text = "\n".join(tls_lines({"answered_by": "server", "tls": {"upstream": {
+        "sni": "old.example", "version": "TLSv1.2", "cipher": {"name": "AES128-SHA", "bits": 128}, "verify": "ok: fine",
+        "signature": "sha1WithRSAEncryption", "key": "RSA 1024 bit", "weak": ["SHA-1 signature", "RSA 1024-bit key"],
+        "revocation": {"status": "revoked", "reason": "keyCompromise"}}}}))
+    assert "signature: sha1WithRSAEncryption, key: RSA 1024 bit" in text
+    assert "weak: SHA-1 signature, RSA 1024-bit key (the proxy hides this from the program)" in text
+    assert "revocation: revoked keyCompromise" in text
+    quiet = "\n".join(tls_lines({"answered_by": "server", "tls": {"upstream": {"sni": "x", "verify": "ok", "version": "TLSv1.3"}}}))
+    assert "weak:" not in quiet and "revocation:" not in quiet

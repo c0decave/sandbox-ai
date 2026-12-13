@@ -390,6 +390,9 @@ ACTIONS = [
     ("POST", "/vpn/mv/set", {"settings": {"provider": "office", "exit-node": "none"}, "confirm": True},
      [["vpn", "set", "--provider=office", "--exit-node=none", "--", "mv"]]),
     ("DELETE", "/vpn/mv", {"confirm": True}, [["vpn", "remove", "mv"]]),
+    ("GET", "/ssh/sessions", None, [["ssh-keys", "sessions", "--json"]]),
+    ("GET", "/ssh/sessions/agent-run", None, [["ssh-keys", "sessions", "agent-run", "--json"]]),
+    ("GET", "/ssh/recording/agent-run/s0001", None, [["ssh-keys", "replay", "agent-run", "s0001", "--json"]]),
     ("GET", "/bridges", None, [["bridge", "list", "--hosts", "--json"]]),
     ("GET", "/bridges/ct2:0123abcd", None, [["bridge", "show", "ct2:0123abcd", "--json"]]),
     ("POST", "/bridges", {"a": "web", "b": "ct2:docs", "allow": ["message", "files:ro:src"], "dry_run": True},
@@ -1367,6 +1370,7 @@ def test_every_call_of_the_page_is_in_the_matrix():
     covered |= {("GET", "/api/approvals/all")}
     covered |= {("GET", "/api/starts")}  # the starts of every host (the Bridges page's sessions), tested below
     covered |= {("POST", "/api/hosts/X/starts/X/X")}  # ${action}: pause, resume, stop, delete above
+    covered |= {("GET", "/api/hosts/X/ssh/recording/X/X")}  # the SSH page's player (above: the same, named)
     covered |= {("GET", "/api/hosts/X/bridges/X"),  # a bridge's ID or HOST:ID above
                 ("POST", "/api/hosts/X/bridges/X/X")}  # and ${action}: revoke, resume above
     covered |= {("POST", "/api/hosts/X/kits/X/X"),  # ${action}: add-skill, new-skill, add-plugin above
@@ -1409,6 +1413,8 @@ def test_every_call_of_the_page_is_in_the_matrix():
                 ("GET", "/api/hosts/X/starts/X/session-files/X/full"),
                 ("POST", "/api/hosts/X/starts/X/session-files/X/secret"),
                 ("POST", "/api/hosts/X/starts/X/memory/X/X/secret")}
+    # tests/test_web_keep.py: what you kept 'always' that a resume or restart does not read (the host's own list)
+    covered |= {("GET", "/api/hosts/X/starts/X/kept")}
     assert calls and calls <= covered, sorted(calls - covered)
     assert "new WebSocket(`wss://${location.host}/api/terminal?" in script
 

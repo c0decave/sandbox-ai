@@ -13,7 +13,9 @@
   "openhands",
   "nanobot",
   "letta",
-  "pi"
+  "pi",
+  "omp",
+  "vibe"
  ],
  "default": "on",
  "upstream": {

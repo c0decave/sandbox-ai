@@ -102,9 +102,13 @@ def test_a_tool_call_answered_with_an_error_logs_its_message():
 SECRET = "hunter2-custom-credential-value"  # a value of the run's (a secret given to it), not one a pattern knows
 
 
-def test_a_value_of_the_runs_in_an_error_text_or_on_the_servers_error_output_is_masked():
+@pytest.mark.parametrize("redact", [False, True])
+def test_a_value_of_the_runs_in_an_error_text_or_on_the_servers_error_output_is_masked(redact, monkeypatch):
     """Review 2026-12-02 r2-5: the call's arguments were masked with the run's own secret values, its error text (the
-    log's "why") and the server's error output only by the patterns - a key the server repeated stood in the log."""
+    log's "why") and the server's error output only by the patterns - a key the server repeated stood in the log.
+    The user, 2026-12-12: the record (the call's "why") follows redact_activity - off it holds the text as it was; the
+    server's own error output (supervisor.log) and what the agent is told are masked either way."""
+    monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", redact)
     code = FAILING.replace('"result": {"content": [{"type": "text", "text": text}], "isError": True}',
                            '"error": {"code": -32000, "message": "auth failed for key ' + SECRET + '"}')
     code = code.replace("import json, sys", "import json, sys\nprint('token was " + SECRET + "', file=sys.stderr, "
@@ -134,8 +138,9 @@ def test_a_value_of_the_runs_in_an_error_text_or_on_the_servers_error_output_is_
             time.sleep(0.02)
     finally:
         sys.stderr = real
-    assert result["why"] == "-32000: auth failed for key [redacted]"
-    assert "token was [redacted]" in errors.getvalue() and SECRET not in errors.getvalue() + out.getvalue()
+    assert result["why"] == "-32000: auth failed for key " + ("[redacted]" if redact else SECRET)
+    assert "token was [redacted]" in errors.getvalue() and SECRET not in errors.getvalue()
+    assert (SECRET not in out.getvalue()) is redact
     tail = rt.StderrTail(hide=gate.hidden)
     tail.add("fatal: " + SECRET)
     assert SECRET not in tail.why(None, wait=0)

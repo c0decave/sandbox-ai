@@ -102,7 +102,7 @@ def host(tmp_path_factory):
     # The keys a preset's --api-key names (coding-goose: Anthropic's), kept as a user keeps them: a start refuses a
     # key that is not there, the dry run too.
     patch.setenv("SANDBOX_AI_TEST_API_KEY", "sk-ant-not-a-key")
-    for secret in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY"):  # default-dsh: DeepSeek's
+    for secret in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "MISTRAL_API_KEY"):  # default-dsh: DeepSeek's
         assert s.load_secret_store_module().main(["set", secret, "--from-env", "SANDBOX_AI_TEST_API_KEY"],
                                                  out=lambda line: None) == 0
     for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "WAYLAND_DISPLAY", "GIT_CONFIG_GLOBAL"):
@@ -398,16 +398,17 @@ def test_every_preset_with_every_agent(host, capsys, name, agent, full):
 @pytest.mark.parametrize("server", [entry[0] for entry in SERVERS])
 @pytest.mark.parametrize("agent", AGENTS)
 def test_the_llm_presets_with_every_kind_of_server(host, capsys, name, server, agent):
-    """Each LLM preset with each kind of server, NAME and NAME:MODEL: OpenCode and Codex with any, Claude Code only
-    with a server that has the Anthropic Messages API (`presets check` says why not, the start refuses)."""
+    """Each LLM preset with each kind of server, NAME and NAME:MODEL: OpenCode and Codex with any, Claude Code with
+    any (through API translation where the server has no Anthropic Messages API of its own; --llm-translate never
+    refuses it)."""
     _, _, work = host
     preset = PRESETS[name]
     for value in (server, f"{server}:org/Qwen2.5-Coder-7B:q4" if name == "local-api" else f"{server}:qwen2.5-coder:7b"):
         if agent == "claude" and server not in ANTHROPIC:
-            assert any("Anthropic Messages API" in line for line in P.missing(preset, {"llm": value}, agent))
+            # (a server without the Anthropic Messages API is reached through the relay's API translation since 0.2.78:
+            # `presets check` finds nothing missing; only --llm-translate never keeps the refusal)
             with pytest.raises(ValueError, match="Anthropic Messages API"):
-                dry_run(capsys, work, agent, name, {"llm": value})
-            continue
+                dry_run(capsys, work, agent, name, {"llm": value}, "--llm-translate", "never")
         assert P.missing(preset, {"llm": value}, agent) == []
         plan = dry_run(capsys, work, agent, name, {"llm": value})
         assert plan["llm"]["name"] == server
@@ -1396,7 +1397,7 @@ def test_every_agent_has_its_coding_and_its_local_model_preset():
     """Each harness of the launcher (claude, codex, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi) has both, for it alone; the
     local one opens only the server (--no-provider-defaults) with the loop guard on. Hermes' local one is the older
     hermes-local-llm (category llm), not a second copy."""
-    assert set(s.AUTH_TARGETS) == {"claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi"}
+    assert set(s.AUTH_TARGETS) == {"claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"}
     for agent in s.AUTH_TARGETS:
         coding, local = PRESETS[f"coding-{agent}"], PRESETS[f"{agent}-local-llm"]
         assert coding["agents"] == [agent] and local["agents"] == [agent], agent
@@ -1410,7 +1411,7 @@ def test_every_agent_has_its_coding_and_its_local_model_preset():
     assert P.CATEGORY_INFO["agents"]["title"] == {"en": "Agents", "de": "Agenten"}
 
 
-@pytest.mark.parametrize("agent", ["opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi"])
+@pytest.mark.parametrize("agent", ["opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"])
 def test_the_presets_of_the_other_agents(host, capsys, monkeypatch, agent):
     """The ones test_every_preset_with_every_agent leaves out (its agents are claude, codex and opencode): presets
     check, a dry run (no opt-in, no "experimental" in its plan), and only the network the preset names."""

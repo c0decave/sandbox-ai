@@ -2803,15 +2803,7 @@ def test_what_weakens_nothing_needs_no_confirmation(confirming):
     ({"package_min_age_days": 30}, "package_min_age_days", None, True),
     ({"package_min_age_days": 0}, "package_min_age_days", None, False),
     ({"package_min_age_days": 3}, "package_min_age_days", 3, False),
-    # decide: an allow of a kind that was not allowed passes more without a question; ask and deny do not
-    ({}, "decide", {"pushes": "allow"}, True), ({"decide": {"pushes": "allow"}}, "decide", {"pushes": "allow"}, False),
-    ({"decide": {"pushes": "deny"}}, "decide", {"pushes": "allow", "young-packages": "deny"}, True),
-    ({}, "decide", {"pushes": "deny", "young-packages": "ask"}, False), ({"decide": {"pushes": "allow"}}, "decide", None, False),
-    # ... pushes@HOST is a decision too: always allowed to one host is a step down
-    ({}, "decide", {"pushes@github.com": "allow"}, True),
-    ({"decide": {"pushes@github.com": "allow"}}, "decide", {"pushes@github.com": "allow"}, False),
-    ({"decide": {"pushes@github.com": "allow"}}, "decide", {"pushes@github.com": "allow", "pushes@gitlab.com": "allow"}, True),
-    ({}, "decide", {"pushes@github.com": "deny", "pushes@gitlab.com": "ask"}, False),
+    # decide: an allow is no step down to confirm any more (test_decide_allow_and_the_default_pentest_profile_need_no_confirmation)
     # what the logs keep of reads and downloads: no protection either way
     ({}, "file_reads", "off", False), ({"file_reads": "files"}, "file_reads", None, False),
     ({}, "connection_bodies", "all", False), ({"connection_bodies": "all"}, "connection_bodies", "text", False),
@@ -2835,6 +2827,28 @@ def test_a_default_is_lowered_by_any_step_down_from_what_the_host_has(logged_in,
     assert (status == 400 and "lowers the protection" in out["error"]) if lowers else status == 200, out
     assert logged_in.runner.calls[0] == ("ct1", ["defaults", "show", "--json"])
     assert len(logged_in.runner.calls) == (1 if lowers else 2)
+
+
+@pytest.mark.parametrize("now, key, value, loosens", [
+    ({}, "decide", {"pushes": "allow"}, True), ({"decide": {"pushes": "allow"}}, "decide", {"pushes": "allow"}, False),
+    ({"decide": {"pushes": "deny"}}, "decide", {"pushes": "allow", "young-packages": "deny"}, True),
+    ({}, "decide", {"pushes": "deny", "young-packages": "ask"}, False), ({"decide": {"pushes": "allow"}}, "decide", None, False),
+    ({}, "decide", {"pushes@example.com": "allow"}, True),
+    ({"decide": {"pushes@example.com": "allow"}}, "decide", {"pushes@example.com": "allow"}, False),
+    ({"decide": {"pushes@example.com": "allow"}}, "decide", {"pushes@example.com": "allow", "pushes@example.org": "allow"}, True),
+    ({}, "decide", {"pushes@example.com": "deny", "pushes@example.org": "ask"}, False),
+    ({}, "pentest_profile", "lab", False), ({"pentest_profile": "lab"}, "pentest_profile", None, False),
+])
+def test_decide_allow_and_the_default_pentest_profile_need_no_confirmation(logged_in, now, key, value, loosens):
+    """The user, 2026-12-12 ("no nanny"): the default decide with an allow and the default pentest profile are set at
+    once, with no {"confirm": true}; what an allow loosens is said in the answer's "note", not asked first."""
+    logged_in.runner.answers[("defaults", "show")] = (0, json.dumps({"values": now}), "")
+    status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": key, "value": value})
+    assert status == 200, out
+    assert ("note" in out) is loosens
+    if loosens:
+        assert "pass without a question" in out["note"]
+    assert logged_in.runner.calls[-1][1][:2] == ["defaults", "unset" if value is None else "set"]
 
 
 def test_the_policy_is_the_services_own_table(logged_in):
@@ -6780,7 +6794,7 @@ def test_round_four_of_the_page(tmp_path):
                                    ["POST", "/api/hosts/ct1/teams/review/stop", {"confirm": True}]]
     assert result["teamStart"] == [{"kind": "team-start", "host": "ct1", "team": "duo", "agents": "opencode,codex",
                                     "workspace": "/srv/x", "options": '["--mode","high"]'}]
-    assert result["buildTargets"] == ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser", "data"]
+    assert result["buildTargets"] == ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser", "data"]
     ask, before = result["imageAsk"]
     assert ask.startswith("Build /home/u/t.sh of ct1 into data?") and before == 0
     assert "Remove the variant data on ct1" in result["imageRemoveAsk"]
@@ -7416,7 +7430,7 @@ def test_the_llm_page_models_edit_test_and_names(tmp_path):
     assert "Replace the LLM server gw on ct1?" in ask and before == 0
     assert result["editPosts"] == [["/api/hosts/ct1/llm", {"name": "gw", "kind": "vllm", "url": "https://gw.example.org", "model": "zeta",
                                     "api_key_secret": "GW_KEY", "header_secrets": [{"header": "X-Org", "secret": "ORG_KEY"}],
-                                    "vpn": "home", "anthropic": True, "replace": True, "confirm": True}]]
+                                    "vpn": "home", "anthropic": True, "translate": "auto", "replace": True, "confirm": True}]]
     assert "It has a CA certificate of its own (lan.pem), which is kept" in result["caNote"]
     assert result["caTest"] == [["/api/hosts/ct1/llm-models", {"status": True, "kind": "openai-compatible",
                                  "url": "https://lan.example.org", "ca_of": "lan"}]], \
@@ -8745,3 +8759,65 @@ def test_the_images_page_lists_what_can_be_installed_and_starts_it_in_a_terminal
         result["text"] and "pending (built after a question)" in result["text"] and "one not read" in result["text"]
     assert result["all"] == ["image:codex", "toolchain:rust"], "never a pending server or a preset as such"
     assert result["opened"] == [{"kind": "install-items", "host": "ct1", "items": "mcp:hub:nmap,preset:rust"}]
+
+
+SSH_DRIVER = FAKE_DOM + r"""
+(async () => {
+  const result = {};
+  vm.runInContext('state.me = { user: "admin", csrf: "c", terminals: true }; state.page = "ssh"; state.host = "ct1"; state.hosts = [{ name: "local", kind: "local" }, { name: "ct1", kind: "ssh" }];', context);
+  const sessions = [
+    { id: "s0001", run: "run-1", kind: "shell", user: "deploy", target: "www.example.org:22", command: null, live: true, bytes_in: 12, bytes_out: 3400, recording: "s0001.cast" },
+    { id: "s0002", run: "run-1", kind: "sftp", user: "deploy", target: "www.example.org:22", command: null, live: false, reason: "closed", bytes_in: 5, bytes_out: 0, recording: null }];
+  const cast = { session: "s0001", header: { version: 2 }, events: [[0.1, "o", "\u001b]0;evil\u0007$ "], [0.5, "i", "ls\r"], [0.6, "o", "\u001b[31mfile\u001b[0m\r\n"],
+    [1.0, "m", "human"], [1.0, "i", "id\r"], [1.2, "o", "uid=0\r\n"], [1.3, "m", "end: closed"]] };
+  const asked = [];
+  answer = (method, path) => { asked.push(path); if (path === "/api/hosts/ct1/ssh/sessions") return sessions; if (path === "/api/hosts/ct1/ssh/recording/run-1/s0001") return cast; return {}; };
+  await vm.runInContext("pages.ssh(__main)", context); await settle();
+  const rows = main.all().filter(n => n.tagName === "tr" && n.children.length && n.children[0].tagName === "td");
+  result.rows = rows.map(r => r.children.slice(0, 8).map(c => c.textContent));
+  result.replayOffered = rows.map(r => Boolean(button(r, "Replay")));
+  button(rows[0], "Replay").fire("click"); await settle();
+  const pre = main.all().find(n => n.tagName === "pre");
+  result.transcript = pre ? pre.textContent : null;
+  result.asked = asked;
+  result.plain = vm.runInContext('sshPlain("a\\u001b]52;c;ZXZpbA==\\u0007b\\u001b[1;31mred\\u001b[0m\\u001b(Bc\\u0000d\\r\\n")', context);
+  result.steps = vm.runInContext('JSON.stringify(sshSteps([[1, "m", "human"], [1, "i", "x"], [2, "i", "y"], [3, "o", "z"], "bad", [4, "q", "w"]]))', context);
+  console.log(JSON.stringify(result));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_the_ssh_page_lists_the_sessions_and_replays_a_recording_as_plain_text(tmp_path):
+    result = run_driver(tmp_path, SSH_DRIVER, "ssh")
+    assert result["rows"] == [["run-1", "s0001", "shell", "deploy@www.example.org:22", "", "live", "12", "3400"],
+                              ["run-1", "s0002", "SFTP", "deploy@www.example.org:22", "", "ended: closed", "5", "0"]]
+    assert result["replayOffered"] == [True, False], "only a shell or a command has a recording to replay"
+    text = result["transcript"]
+    assert "evil" not in text and "\x1b" not in text and "\x07" not in text, "what the target printed does nothing here"
+    assert "file" in text and "uid=0" in text
+    assert 'agent typed: "ls\\n"' in text and 'human typed: "id\\n"' in text, "what a human injected is told from the agent's"
+    assert result["asked"] == ["/api/hosts/ct1/ssh/sessions", "/api/hosts/ct1/ssh/recording/run-1/s0001"]
+    assert result["plain"] == "ab" + "red" + "c" + "d\n"
+    assert json.loads(result["steps"]) == [{"at": 1, "who": "human", "text": "x"}, {"at": 2, "who": "agent", "text": "y"},
+                                           {"at": 3, "who": "output", "text": "z"}]
+
+
+def test_the_ssh_routes_check_their_names_and_run_the_commands_of_ssh_keys(tmp_path):
+    spec = importlib.util.spec_from_file_location("webui_for_ssh_routes", ROOT / "sandbox" / "webui.py")
+    w = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w)
+    assert w.SSH_RUN.fullmatch("brisk-otter-lantern") and not w.SSH_RUN.fullmatch("../etc") and not w.SSH_RUN.fullmatch("a b")
+    assert w.SSH_SESSION.fullmatch("s0001") and not w.SSH_SESSION.fullmatch("s1") and not w.SSH_SESSION.fullmatch("../s0001")
+    seen = []
+    api = w.Api.__new__(w.Api)
+    api.json_of = lambda host, args, timeout=120, ok=None, input=None: seen.append((host, args)) or []
+    api.ssh_sessions({"host": "local"}, {})
+    api.ssh_sessions({"host": "local", "run": "agent-run"}, {})
+    api.ssh_recording({"host": "ct1", "run": "agent-run", "session": "s0002"}, {})
+    assert seen == [("local", ["ssh-keys", "sessions", "--json"]), ("local", ["ssh-keys", "sessions", "agent-run", "--json"]),
+                    ("ct1", ["ssh-keys", "replay", "agent-run", "s0002", "--json"])]
+    with pytest.raises(w.Refused):
+        api.ssh_sessions({"host": "local", "run": "a/b"}, {})
+    with pytest.raises(w.Refused):
+        api.ssh_recording({"host": "local", "run": "r", "session": "../x"}, {})

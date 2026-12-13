@@ -1,0 +1,27 @@
+# sandbox-ai: generated for --llm
+{
+  "providers": {
+    "sandbox-ai": {
+      "name": "team (sandbox-ai)",
+      "baseUrl": "https://llm.example.org:8443/gw/v1",
+      "apiKey": "sandbox-ai-llm-key-placeholder",
+      "api": "openai-completions",
+      "models": [
+        {
+          "id": "qwen3-coder-30b",
+          "name": "qwen3-coder-30b (team, sandbox-ai)",
+          "reasoning": false,
+          "input": [
+            "text"
+          ],
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "format": "sandbox-ai preset",
+  "version": 1,
+  "id": "default-vibe",
+  "title": "Mistral Vibe (default)",
+  "description": "Mistral Vibe on your project with sandbox-ai's defaults and nothing more: only Mistral's API is reachable, everything else is refused or asked; its telemetry is always off.",
+  "translations": {
+    "de": {
+      "title": "Mistral Vibe (Standard)",
+      "description": "Mistral Vibe an Ihrem Projekt mit den Voreinstellungen von sandbox-ai und nichts weiter: nur die API von Mistral ist erreichbar, alles andere wird abgelehnt oder nachgefragt; seine Telemetrie ist immer aus."
+    }
+  },
+  "category": "agents",
+  "agents": [
+    "vibe"
+  ],
+  "options": [
+    "--api-key",
+    "api.mistral.ai=MISTRAL_API_KEY",
+    "--model",
+    "mistral-large-4-0"
+  ],
+  "notes": [
+    "The model: Mistral's API with your key (sandbox-ai secrets set MISTRAL_API_KEY once). Vibe sees a placeholder, the connection proxy puts the key in on the wire; --model names one of Vibe's model aliases (mistral-large-4-0, mistral-medium-3.5) and --effort its thinking level. A model server of yours: --llm (the preset vibe-local-llm).",
+    "Nothing else is open: package registries, GitHub and every other host are refused or asked (--ask). Its account lookups, model catalog, connectors and version check stay off unless --vibe-enable names them. For more: the preset coding-vibe or sandbox-ai net allow during the run.",
+    "Its telemetry is always off and cannot be turned on.",
+    "Its image first: sandbox-ai build vibe (a start builds it when it is missing)."
+  ]
+}

@@ -82,7 +82,7 @@ def test_every_text_of_every_tour_is_in_both_languages_and_none_says_it_was_not_
     "not live-tested yet": a tour neither."""
     for where, en, de in every_text():
         assert en.strip() and de.strip(), (where, en)
-        same = ("Kits", "Live", "Start", "Board", "Terminals", "Teams", "System", "Hosts", "Images")  # in both
+        same = ("Kits", "Live", "Start", "Board", "Terminals", "Teams", "System", "Hosts", "Images", "Prompts")  # in both
         assert en != de or en in same, (where, en)
         for text in (en, de):
             assert not re.search(r"live[- ]tested|not tested|nicht live|ungetestet|noch nicht getestet", text, re.I), \

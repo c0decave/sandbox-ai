@@ -25,6 +25,10 @@ KIND_TITLES = {"host": N_("Hosts"), "wildcard": N_("Host wildcards"), "address":
                "workspace": N_("Workspaces"), "mount": N_("Mounts"), "mcp": N_("MCP servers"),
                "helper": N_("Helpers"), "companion": N_("Companions"), "kit": N_("Kits"), "plugin": N_("Plugins"),
                "toolchain": N_("Toolchains"), "limit": N_("Limits"), "mode": N_("Security mode")}
+KEPT_TITLES = {"host": N_("Host"), "domain": N_("Domain"), "address": N_("Address"), "network": N_("Network"),
+               "host-port": N_("Host port"), "dns": N_("DNS"), "tls": N_("TLS exception"),
+               "decision": N_("Decision"), "pentest": N_("Security test setting"), "preset": N_("Preset")}
+KEPT_SOURCES = {"project file": N_("in the project file"), "approved always": N_("approved always")}
 SOURCES = {"net allow": N_("allowed by you"), "auto-approval": N_("allowed by --ask allow"),
            "unrecorded": N_("no record who opened it"), "devices add": N_("added by you"),
            "workspace add": N_("added by you"), "mcp attach": N_("added by you"), "agents add": N_("added by you"),
@@ -329,16 +333,139 @@ def with_again(owner, sai, targets, then, source=None, runner=None):
 
 def again_words(answer, key):
     """The words a resume of KEY (host, name) gets from ANSWER (ask_again's): --again, --again-only=ID ...,
-    --no-again, or none (nothing was asked about it)."""
+    --no-again, or none (nothing was asked about it); and --take-kept or --no-take-kept where it was asked about what
+    you kept 'always' (ask_kept's answer, in the same dict under (host, name, "kept"))."""
+    kept = kept_words(answer, key)
     if not answer or key not in answer:
-        return []
+        return kept
     ids, every = answer[key]
     if not ids:
-        return ["--no-again"]
-    return ["--again"] if every else [f"--again-only={ident}" for ident in ids]
+        return ["--no-again", *kept]
+    return [*(["--again"] if every else [f"--again-only={ident}" for ident in ids]), *kept]
 
 
-def again_before(page, sai, host, name, then, restart=True, source=None, runner=None):
+# --- what you kept 'always' that its start does not read (sandbox-ai keep NAME --kept-always) --------------------
+
+def kept_offered(listing):
+    """The items of a kept_list that the next start lacks and taking in can add."""
+    return [item for item in (listing or {}).get("items") or [] if item.get("offered") and not item.get("applied")]
+
+
+def read_kept(sai, targets):
+    """{(host, name): listing} of the sessions TARGETS whose next start does not read the project file and so lacks
+    what you kept 'always' in it - slow (a command on each host): only in the background. Left out: an older host, one
+    whose list cannot be read (its resume says what is lacking, in its output), one that lacks nothing."""
+    found = {}
+    if not hasattr(sai, "kept_list"):
+        return found
+    for host, name in targets:
+        try:
+            listing = sai.kept_list(host, name)
+        except Exception as exc:  # noqa: BLE001 - its resume goes on and says what it did not take in
+            applog.swallowed("stop_keep", f"what was kept always for {name} on {host} was not read", exc)
+            continue
+        if listing is not None and kept_offered(listing):
+            found[(host, name)] = listing
+    return found
+
+
+def with_kept(owner, sai, targets, then, source=None, runner=None):
+    """THEN(found) on the GUI thread once read_kept of TARGETS is done."""
+    targets = [(host, name) for host, name in targets if name]
+    if not targets or not hasattr(sai, "kept_list"):
+        then({})
+        return
+    (runner or widgets.background)(read_kept, sai, targets, owner=owner, source=source, timeout=60 + 30 * len(targets),
+                                   what=f"what was kept always for {len(targets)} session(s)",
+                                   done=lambda found, error: then(found if error is None and isinstance(found, dict)
+                                                                  else {}))
+
+
+def kept_words(answer, key):
+    """--take-kept or --no-take-kept for KEY (host, name) from ANSWER, or none (it was not asked)."""
+    value = (answer or {}).get((*key, "kept"))
+    return [] if value is None else ["--take-kept"] if value else ["--no-take-kept"]
+
+
+def kept_why(found):
+    """The reason the start lacks its kept allowances, from the first item's why (one start: one reason)."""
+    for listing in found.values():
+        for item in kept_offered(listing):
+            if item.get("why"):
+                return printable(item["why"])
+    return ""
+
+
+def ask_kept(parent, found, run=None, restart=False):
+    """One question for FOUND {(host, name): listing}: "These N allowances you chose 'always' for are not part of this
+    start (why): take them in now?" with the allowances listed under each start's name - Take them in (for this start),
+    Start without (the next start asks again), Cancel. {(host, name, "kept"): True or False} or None on Cancel.
+    RUN: a test's stand-in for exec(). RESTART: the buttons say Restart (the session is started again)."""
+    dialog = QDialog(parent)
+    dialog.setWindowTitle(tr("Take in what you kept always?"))
+    layout = QVBoxLayout(dialog)
+    holder = QWidget()
+    rows = QVBoxLayout(holder)
+    total = 0
+    for key, listing in found.items():
+        host, name = key
+        items = kept_offered(listing)
+        total += len(items)
+        rows.addWidget(QLabel(printable(name) if host == LOCAL else tr("{name} on {host}", name=printable(name),
+                                                                       host=printable(host))))
+        for item in items:
+            rows.addWidget(widgets.plain_label(f"{tr(KEPT_TITLES.get(item['kind'], item['kind']))}: "
+                                               f"{value_text(item)} ({tr(KEPT_SOURCES.get(item['source'], item['source']))})"))
+    layout.addWidget(widgets.plain_label(
+        tr("These {count} allowances you chose 'always' for are not part of this start ({why}): take them in now?",
+           count=total, why=kept_why(found) or tr("it does not read the project file")))
+        if total != 1 else widgets.plain_label(
+        tr("This allowance you chose 'always' for is not part of this start ({why}): take it in now?",
+           why=kept_why(found) or tr("it does not read the project file"))))
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(holder)
+    layout.addWidget(scroll, 1)
+    layout.addWidget(widgets.plain_label(tr("Taken in, they hold for this start only; the project file is not changed. "
+                                            "sandbox-ai net show lists what was kept."), role="secondary"))
+    chosen = {"value": None}
+    buttons = QHBoxLayout()
+    yes = QPushButton(tr("Take them in"))
+    yes.setProperty("role", "primary")
+    no = QPushButton(tr("Restart without them") if restart else tr("Start without"))
+    no.setToolTip(tr("This start does not have them; the next start asks again"))
+    cancel = QPushButton(tr("Cancel"))
+    for button in (yes, no, cancel):
+        button.setAutoDefault(False)
+        buttons.addWidget(button)
+
+    def answer(take):
+        chosen["value"] = {(*key, "kept"): take for key in found}
+        dialog.accept()
+    yes.clicked.connect(lambda _=False: answer(True))
+    no.clicked.connect(lambda _=False: answer(False))
+    cancel.clicked.connect(dialog.reject)
+    layout.addLayout(buttons)
+    (run or (lambda d: d.exec()))(dialog)
+    return chosen["value"]
+
+
+def kept_after(page, sai, host, name, words, then, restart=True, source=None, runner=None):
+    """After the again question's WORDS: the question about what you kept 'always' that the start of the session NAME on
+    HOST does not read (read in the background, then ask_kept); THEN(words + --take-kept / --no-take-kept) on the GUI
+    thread, or the words as they are where nothing is lacking (an older host, a start that reads its project file).
+    Cancel: THEN is not called."""
+    def asked(found):
+        if (host, name) not in found:
+            then(words)
+            return
+        answer = ask_kept(page, found, restart=restart)
+        if answer is not None:
+            then([*words, *kept_words(answer, (host, name))])
+    with_kept(page, sai, [(host, name)], asked, source=source, runner=runner)
+
+
+def again_before(page, sai, host, name, then, restart=True, source=None, runner=None, kept=False):
     """The question of a restart or resume that runs without a terminal (a command in the background: no terminal to
     ask on, so sandbox-ai releases nothing again unasked - the user 2026-12-01: new approvals were lost at a restart):
     what the run of the session NAME on HOST released for the run (`keep NAME --last-run`: of a running session
@@ -346,14 +473,21 @@ def again_before(page, sai, host, name, then, restart=True, source=None, runner=
     question with it (ask_again). THEN(words) on the GUI thread with the words the command takes (again_words); []
     when there is nothing to ask about (an older host, again_at_resume yes or off, nothing released). Cancel: THEN is
     not called. RESTART: the question's buttons say Restart (False: Resume). The confirmation of the restart itself is
-    the caller's, asked before."""
+    the caller's, asked before. KEPT (a command that is `resume`): then the question about what you kept 'always' that
+    its start does not read (kept_after), its answer --take-kept or --no-take-kept among the words."""
+    def finish(words):
+        if kept:
+            kept_after(page, sai, host, name, words, then, restart=restart, source=source, runner=runner)
+        else:
+            then(words)
+
     def asked(found):
         if (host, name) not in found:
-            then([])
+            finish([])
             return
         released = ask_again(page, found, restart=restart)
         if released is not None:
-            then(again_words(released, (host, name)))
+            finish(again_words(released, (host, name)))
     with_again(page, sai, [(host, name)], asked, source=source, runner=runner)
 
 

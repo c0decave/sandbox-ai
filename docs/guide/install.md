@@ -383,7 +383,7 @@ never listed, a Tab must not unlock the keyring).
 
 | Command | Older form | Does |
 |---|---|---|
-| `sandbox-ai claude\|codex\|opencode\|opencode2\|hermes\|dsh\|qwen\|goose\|openhands\|nanobot\|letta\|pi [options] [-- args]` | | start an agent; with `--session NAME` of a session that runs already, on a terminal: attach to it |
+| `sandbox-ai claude\|codex\|opencode\|opencode2\|hermes\|dsh\|qwen\|goose\|openhands\|nanobot\|letta\|pi\|omp\|vibe [options] [-- args]` | | start an agent; with `--session NAME` of a session that runs already, on a terminal: attach to it |
 | `sandbox-ai list [--stopped] [--mcp] [--all] [--flat] [--no-color] [--json]` | `sandbox-ai ps` | what runs, as `docker ps`: the starts that run, are paused or orphaned, each with its helpers below; `--stopped` adds stopped starts whose HOME is kept, `--mcp` the MCP server sandboxes, `--all` (`-a`) everything; `--flat` one row each; `--json` lists everything ([every start](sessions.md#every-start-names-detach-keep-resume)) |
 | `sandbox-ai list --history NAME [--json]`, `sandbox-ai rename OLD [NEW]` | | what happened to a start (start, exit with status, pause, resume, stop, rebirth, rename); give a start another name, or without NEW a fresh codename (its run id stays) |
 | `sandbox-ai list --json --watch [--since STAMP] [--timeout SECONDS]` | | a long poll: waits (at most 25 s) until the starts or their states differ from STAMP, then prints `{"stamp", "entries"}` (the entries are what `list --json` prints); the app asks another host this way: one SSH command per change instead of one every 10 s |
@@ -459,7 +459,7 @@ never listed, a Tab must not unlock the keyring).
 | `sandbox-ai scan PATH... [--json]` | | hidden text and instructions to the model in files or folders, before an agent reads them; exit 1 with findings ([hidden text](approvals.md#hidden-text-in-what-agents-read)) |
 | `sandbox-ai report [NAME ...\|--all] [-f\|--format md\|html\|pdf] [-o\|--output FILE]` | | one report of runs, running or stopped: statistics, network and why, the security report ([reports](observe.md#reports)) |
 | `sandbox-ai secrets list\|set\|delete\|rename\|move\|send\|backend\|status\|password\|unlock\|lock\|give\|revoke` | | API keys and tokens in your system keyring, or in private files encrypted with a primary password; another name for one, carried through what names it; one kept on another host as well; give a running sandbox one as an API key ([secrets](security.md#secrets)) |
-| `sandbox-ai ssh-keys add\|list\|show\|remove\|log\|attach …` | | SSH keys the agent never sees: the key stays in your secrets and in a container of its own, the agent gets tools; the policy, the log, a key for a running sandbox ([SSH keys](mcp.md#ssh-keys-the-agent-never-sees-sandbox-ai-ssh-keys)) |
+| `sandbox-ai ssh-keys add\|list\|show\|remove\|log\|attach\|sessions\|watch\|inject\|kill\|replay …` | | SSH keys the agent never sees: the key stays in your secrets and in a container of its own; by default an SSH proxy (the agent's plain ssh, everything recorded, watched and steered by you), or tools of an MCP server, or an agent socket ([SSH keys](ssh.md)) |
 | `sandbox-ai git-logins add\|list\|edit\|remove\|check\|give\|revoke …` | | your Git servers' logins, added by the connection proxy, never inside a sandbox; change one in place; give a running sandbox one ([Git logins](network.md#git-logins-in-the-proxy-sandbox-ai-git-logins)) |
 | `sandbox-ai publish-logins add\|list\|edit\|remove\|check\|kinds\|give …` | | your logins for npm, PyPI, crates.io, GitLab and GitHub, for `--publish` ([publishing](network.md#publishing-to-registries-and-forges-sandbox-ai-publish-logins---publish)) |
 | `sandbox-ai notify add\|list\|remove\|test\|link\|events …` | | questions and alarms to your phone: ntfy, Telegram, WhatsApp, a webhook ([phone notifications](approvals.md#notifications-on-your-phone-sandbox-ai-notify)) |
@@ -484,9 +484,9 @@ never listed, a Tab must not unlock the keyring).
 ## Images: build and update
 
 ```bash
-./sandbox-ai build all                 # EVERY image: the twelve agents (Claude Code, Codex, OpenCode at their
+./sandbox-ai build all                 # EVERY image: the fourteen agents (Claude Code, Codex, OpenCode at their
                                        # newest releases; OpenCode 2, Hermes, DSH, Qwen Code, Goose, OpenHands,
-                                       # nanobot, Letta Code, Pi at the reviewed ones), team, Cairn, ARTEX, browser, SSH, VPN,
+                                       # nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe at the reviewed ones), team, Cairn, ARTEX, browser, SSH, VPN,
                                        # Tor and each of your variants; one that fails stops none of the others
 ./sandbox-ai build claude              # one image, newest Claude Code
 ./sandbox-ai build --pin 1.0.42 claude # exactly this agent version
@@ -518,8 +518,9 @@ and nftables). Tor is not a VPN: the two images share no software. `./sandbox-ai
 sandbox's [own browser](environment.md#the-sandboxs-own-browser---browser) (Debian's chromium
 and firefox-esr, Xvfb, x11vnc; its Debian base pinned by digest).
 `./sandbox-ai build ssh` builds `localhost/sandbox-ai-ssh:latest` from
-`sandbox/Containerfile.ssh`, the container of an [SSH key](mcp.md#ssh-keys-the-agent-never-sees-sandbox-ai-ssh-keys)
-(Debian's OpenSSH client and Python with sandbox-ai's MCP server for it; no key; its Debian base pinned by digest,
+`sandbox/Containerfile.ssh`, the container of an [SSH key](ssh.md)
+(Debian's OpenSSH client and Python with sandbox-ai's MCP server and SSH proxy for it - asyncssh and cryptography locked
+by hash, liboqs built from its pinned release for `sntrup761x25519-sha512`; no key; its Debian base pinned by digest,
 the image labelled with the hash of the files it was built from, so that a newer sandbox-ai says to build it again).
 `./sandbox-ai build torbrowser` builds `localhost/sandbox-ai-torbrowser:latest`
 from `sandbox/Containerfile.torbrowser`: [Tor Browser](environment.md#tor-browser---browser-torbrowser)

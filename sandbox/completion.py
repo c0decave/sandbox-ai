@@ -25,7 +25,7 @@ import sys
 # 10 ms) are imported where a parser is really built or a name is looked up (lazy(), and __getattr__ for HERE and Path).
 HERE_TEXT = os.path.dirname(os.path.realpath(__file__))
 FILES, DIRS = "__files__", "__dirs__"  # tell the script to complete paths
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 OTHER_COMMANDS = ("build", "update", "version", "help")
 PATH_HINTS = ("FILE", "DIR", "PATH", "KEY", "CERT")
 
@@ -388,6 +388,11 @@ def profile_names():
     return quietly(lambda: [entry["id"] for entry in module("pentest_profiles").listing()])
 
 
+def prompt_names(kind=None):
+    """The prompt library's ids (the built-in templates and yours: sandbox-ai prompts list), of one KIND where given."""
+    return quietly(lambda: [entry["id"] for entry in module("prompts").listing(kind)])
+
+
 def run_names():
     def names():
         for run, record in module("net").running().items():
@@ -507,6 +512,14 @@ def opencode2_features():
 
 def pi_features():
     return quietly(lambda: list(module("pi").FEATURES))
+
+
+def omp_features():
+    return quietly(lambda: list(module("omp").FEATURES))
+
+
+def vibe_features():
+    return quietly(lambda: list(module("vibe").FEATURES))
 
 
 def vpn_names():
@@ -697,6 +710,7 @@ NAMED = {
     ("mcp", "detach", "start"): start_names, ("rules", "show", "name"): start_names,
     ("rules", "reload", "name"): start_names, ("presets", "show", "name"): preset_names,
     ("presets", "check", "name"): preset_names,
+    **{("prompts", sub, "name"): prompt_names for sub in ("show", "edit", "delete", "copy", "export")},
     **{("dns-lists", sub, "ids"): dns_list_ids for sub in ("enable", "disable", "sync", "mute", "unmute")},
     ("dns-lists", "check", "ids"): dns_list_ids, ("dns-lists", "hits", "start"): run_names,
     ("bridge", "add", "a"): lambda: bridge_sides(), ("bridge", "add", "b"): lambda: bridge_sides(),
@@ -704,6 +718,8 @@ NAMED = {
     ("identities", "*", "identity"): lambda: identity_names(),
     **{("git-logins", sub, "url"): lambda: git_login_urls() for sub in ("remove", "give", "revoke", "check", "edit")},
     **{("ssh-keys", sub, "name"): lambda: ssh_key_names() for sub in ("show", "remove", "attach")},
+    **{("ssh-keys", sub, "run"): run_names for sub in ("sessions", "watch", "inject", "kill")},
+    ("ssh-keys", "replay", "target"): run_names,
     ("ssh-keys", "log", "run"): lambda: run_names(), ("ssh-keys", "attach", "run"): lambda: start_names(),
     ("git-logins", "give", "run"): lambda: run_names(), ("git-logins", "revoke", "run"): lambda: run_names(),
     ("publish-logins", "give", "run"): lambda: run_names(),
@@ -860,10 +876,12 @@ FREE_TEXT = {
                      "--project", "--kind", "--map", "--drop-option", "--observer-actions", "--agents",
                      "--llm-models", "--llm-tools", "--canaries", "--publish", "--cairn-workers", "--gui-screen",
                      "--loop-guard", "--events", "--template", "--language", "--chat", "--phone-id", "--recipient",
-                     "--prompt", "--commit", "--push",
+                     "--commit", "--push",
                      "--label", "--title",
                      "--ca-of"), "a text or name of your own"),
     ("session", "duplicate", "new"): "the new session's name, of your own",
+    ("prompts", "save", "name"): "the new prompt's name, of your own (letters, digits, spaces and . _ : ( ) + -)",
+    ("prompts", "copy", "new_name"): "the name of the copy, of your own",
     # the package guard: a package of a registry, named by you (never looked up anywhere: not on a Tab either)
     "--allow-package": "a package you name: ECOSYSTEM:NAME[@VERSION]",
     "--fix-only": "the id of a fix as this start's --fix-plan names it (image:..., mcp:NAME): known only then",
@@ -923,6 +941,14 @@ FREE_TEXT = {
     ("schedule", "report", "run"): "a run of the schedule's history (sandbox-ai schedule history NAME)",
     "--close": "the id of a tunnel llm tunnels lists (they are few, and short-lived)",
     ("llm", "clone", "name"): "a new endpoint's name (one not in use: sandbox-ai llm list)",
+    **{("ssh-keys", sub, "session"): "a session of the run's SSH proxy (sandbox-ai ssh-keys sessions RUN lists them)"
+       for sub in ("watch", "inject", "kill", "replay")},
+    ("ssh-keys", "inject", "text"): "the text to type into the session (it is recorded as the human's)",
+    "--speed": "how much faster the replay runs (1: as recorded)",
+    "--max-idle": "the longest pause of the replay, in seconds",
+    # wizard options: the start of an option's name (the project file's editors complete this way), or an option itself
+    ("wizard", "options", "prefix"): "the start of an option's name, e.g. --allow (after --: --a...)",
+    "--values": "an option of the project file's options list (sandbox-ai wizard options lists them)",
     ("llm", "load", "model"): "a model of that server (asked over the network: not on a Tab)",
     ("llm", "unload", "model"): "a model of that server (asked over the network: not on a Tab)",
 }
@@ -933,6 +959,7 @@ VALUES = {"--size": lambda: browser_sizes(),  # browser start: its display (any 
           "--hide": lambda: hide_globs(),  # the suggested globs (any other is yours)
           # a start's --decide: CATEGORY=VALUE (runtime.DECIDE_CATEGORIES and DECIDE_VALUES: the launcher's own lists)
           "--decide": lambda: [*decide_pairs(), *decide_host_pairs()],
+          "--instructions": lambda: prompt_names("instructions"), "--prompt": lambda: prompt_names("task"),  # a start's prompts
           "--pentest-profile": profile_names, "--from-run": run_names,  # a start's profile; profiles save --from-run
           "--ssh-key": lambda: ssh_key_names(),
           "--kit": kit_names, "--skip-kit": default_kit_names, "--mcp": mcp_names, "--llm": llm_names, "--vpn": vpn_names, "--preset": preset_names, "--dns-lists": dns_list_ids, "--in-list": dns_list_ids,
@@ -956,7 +983,7 @@ VALUES = {"--size": lambda: browser_sizes(),  # browser start: its display (any 
           "--hermes-enable": lambda: hermes_features(), "--qwen-enable": lambda: qwen_features(),
           "--goose-enable": lambda: goose_features(), "--openhands-enable": lambda: openhands_features(), "--nanobot-enable": lambda: nanobot_features(), "--letta-enable": lambda: letta_features(),
           "--opencode2-enable": lambda: opencode2_features(),
-          "--pi-enable": lambda: pi_features()}
+          "--pi-enable": lambda: pi_features(), "--omp-enable": lambda: omp_features(), "--vibe-enable": lambda: vibe_features()}
 
 
 # A word of a command whose script reads the rest with a parser of its own: (command, word) -> that parser

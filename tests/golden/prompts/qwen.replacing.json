@@ -1,0 +1,9 @@
+{
+  "command": [],
+  "env": {
+    "QWEN_SYSTEM_MD": "/sandbox/session/instructions.md"
+  },
+  "files": {
+    "instructions.md": "Answer in German, one line."
+  }
+}

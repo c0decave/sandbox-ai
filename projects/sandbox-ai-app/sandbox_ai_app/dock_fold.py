@@ -89,6 +89,7 @@ class DockTitleBar(QWidget):
 
     def button(self, slot):
         button = QToolButton()
+        button.setObjectName("dockButton")  # (theme.CHROME_BUTTONS: as low as its icon)
         button.setAutoRaise(True)
         button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # the canvas keeps the keyboard; the panel's menu does it all
         button.clicked.connect(lambda _checked=False: slot())

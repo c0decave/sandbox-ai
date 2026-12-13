@@ -860,6 +860,12 @@ def parser():
     p.add_argument("--only", action="append", metavar="ID",
                    help="with --yes: save exactly this item (its id from the list; repeatable), ticked or not")
     p.add_argument("--all", action="store_true", help="with --yes: the unticked items too")
+    p.add_argument("--kept-always", action="store_true",
+                   help="NAME is a session: what was kept 'always' for its project (the project file's allowances, "
+                        "approved always) and whether its next start has it - one that reads no project file "
+                        "(--no-config, another --config, --last-config) lacks what the file kept; --take-kept adds it")
+    p.add_argument("--last-config", action="store_true",
+                   help="with --kept-always: for a start with the project file as its last start read it")
     p.add_argument("--last-run", action="store_true",
                    help="NAME is a session: what its last run released for the run and its next resume offers again "
                         "(sandbox-ai resume NAME --again, --again-only ID, --no-again); a running one: what its "
@@ -874,6 +880,23 @@ def main(argv, out=print):
             raise ValueError("--only and --all go with --yes")
         if args.only and args.all:
             raise ValueError("--only names the items, --all takes every one: one of them")
+        if args.kept_always:
+            if args.yes or args.team or args.only or args.all or args.last_run:
+                raise ValueError("--kept-always lists: it goes without --yes, --team, --only, --all and --last-run")
+            entry = module("starts").find(args.name)
+            if not entry.get("directory"):
+                raise ValueError(f"{printable(entry['name'])} is no kept session: its project's kept allowances "
+                                 "are listed by sandbox-ai net show")
+            sessions = module("starts").module("sessions")
+            data = sessions.load(entry["id"])
+            found = sessions.kept_listing(entry["id"], {**data, "name": entry["name"]}, args.last_config)
+            if args.json:
+                out(json.dumps(found, indent=2))
+            else:
+                kept = launcher().load_kept_module()
+                for line in kept.listing_lines(launcher().launcher_namespace(), found, printable(entry["name"])):
+                    out(line)
+            return 0
         if args.last_run:
             if args.yes or args.team or args.only or args.all:
                 raise ValueError("--last-run lists: it goes without --yes, --team, --only and --all")

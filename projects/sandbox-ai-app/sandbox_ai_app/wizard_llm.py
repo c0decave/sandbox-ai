@@ -46,7 +46,7 @@ SECRET = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 MODEL = re.compile(r"[\w.:/@+-]{1,200}", re.ASCII)
 VPN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 URL = re.compile(r"https?://(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9.-]{1,253})(?::[0-9]{1,5})?(/[A-Za-z0-9._~/-]{0,200})?")
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 # (kind, label, the port it listens on by default): llm.py's KINDS, in the order the wizard offers them.
 KINDS = (("lmstudio", N_("LM Studio"), 1234), ("ollama", N_("Ollama"), 11434), ("llamacpp", N_("llama.cpp"), 8080),
          ("vllm", N_("vLLM"), 8000), ("openai-compatible", N_("OpenAI-compatible API"), None))
@@ -109,6 +109,19 @@ PROVIDER_ID = re.compile(r"[a-z][a-z0-9-]{0,31}")
 PROVIDER_NAMES = ("openrouter", "mistral", "melious")  # what `llm add --provider` takes (brand names: never translated)
 PROVIDERS_SECONDS = 60
 STATUS_WORDS = {"ok": N_("works|ok"), "note": N_("works|note"), "no": N_("works|cannot")}
+# Where the connection proxy translates the agent's API to Chat Completions (`llm providers --json`: "via"
+# translation), the agent works all the same: shown so, never as "cannot" (the status of a provider that has no API of
+# its own for the agent can only be ok or note since sandbox-ai 0.2.78).
+VIA_WORDS = {"ok": N_("works|via translation"), "note": N_("works|note, via translation")}
+# API translation (sandbox-ai 0.2.78: llm add|set --translate, --llm-translate): how Claude Code's Messages API and
+# Codex's Responses API reach the server.
+TRANSLATE = (("auto", N_("translate|Automatic")), ("always", N_("translate|Always")), ("never", N_("translate|Never")))
+TRANSLATE_VALUES = tuple(key for key, _ in TRANSLATE)
+TRANSLATE_HELP = N_("How Claude Code's Anthropic Messages API and Codex's Responses API reach this server. Automatic: "
+                    "the connection proxy translates them to Chat Completions where the server has no such API of its "
+                    "own, and passes them as they are where it has. Always: translate even then (a server whose own "
+                    "API works badly). Never: never (Claude Code is then refused where the server has no Messages "
+                    "API). A start can choose another way (--llm-translate).")
 API_WORDS = {"chat": N_("Chat Completions"), "responses": N_("Responses"), "messages": N_("Messages")}
 
 
@@ -151,7 +164,8 @@ def parse_providers(out):
             row = matrix.get(agent)
             if isinstance(row, dict) and row.get("status") in STATUS_WORDS:
                 agents[agent] = {"api": row.get("api") if row.get("api") in API_WORDS else "chat",
-                                 "status": row["status"], "note": _text(row.get("note"), 600)}
+                                 "status": row["status"], "note": _text(row.get("note"), 600),
+                                 "via": "translation" if row.get("via") == "translation" else "native"}
         found.append({"id": ident, "label": _text(entry.get("label"), 60) or ident,
                       "url": _text(entry.get("url"), 300), "anthropic": entry.get("anthropic") is True,
                       "api_key_secret": secret if isinstance(secret, str) and SECRET.fullmatch(secret) else "",
@@ -173,10 +187,18 @@ def read_providers(run):
     return parse_providers(out)
 
 
+def status_words(row):
+    """The words of one row of a provider's matrix (parse_providers' agents entry): ok, note or cannot, and where the
+    agent works through the API translation, that."""
+    if row.get("via") == "translation" and row.get("status") in VIA_WORDS:
+        return tr(VIA_WORDS[row["status"]])
+    return tr(STATUS_WORDS[row["status"]])
+
+
 def provider_rows(provider):
     """[(agent, API words, status, status words, note)] of PROVIDER (parse_providers' entry): what each agent can do
     there - ok, note (works, with what the note says) or cannot."""
-    return [(agent, tr(API_WORDS[row["api"]]), row["status"], tr(STATUS_WORDS[row["status"]]), row["note"])
+    return [(agent, tr(API_WORDS[row["api"]]), row["status"], status_words(row), row["note"])
             for agent, row in provider["agents"].items()]
 
 
@@ -1010,6 +1032,13 @@ def server_argv(fields):
             args += ["--api-key-secret", secret]
     if fields.get("anthropic") and kind == "openai-compatible" and not provider:
         args.append("--anthropic")
+    translate = fields.get("translate")
+    if translate is not None and translate not in TRANSLATE_VALUES:
+        raise ValueError(tr("The API translation is automatic, always or never."))
+    # (a new server: only a choice that differs from the default; an edited or replaced one: always, so that
+    # "automatic" takes an earlier "always" back - `llm add --replace` keeps what it is not told)
+    if translate in ("always", "never") or (translate == "auto" and fields.get("replace")):
+        args += ["--translate", translate]
     for pair in (fields.get("headers") or "").replace(",", " ").split():
         header, sep, secret = pair.partition("=")
         if not sep or not HEADER.fullmatch(header) or header.lower() in RESERVED_HEADERS or not SECRET.fullmatch(secret):
@@ -1053,6 +1082,7 @@ def fields_of(view):
     return {"name": text("name"), "kind": text("kind"), "url": text("url"), "model": text("model"),
             "vpn": text("vpn"), "secret": text("api_key_secret"),
             "anthropic": view.get("anthropic") is True and view.get("kind") == "openai-compatible",
+            "translate": view.get("translate") if view.get("translate") in TRANSLATE_VALUES else "auto",
             "headers": " ".join(f"{h}={s}" for h, s in sorted(headers.items()) if isinstance(h, str) and
                                 isinstance(s, str)),
             "ca": "", "has_ca": bool(view.get("ca")), "insecure": view.get("insecure_http") is True,
@@ -1060,7 +1090,8 @@ def fields_of(view):
 
 
 FIELD_LABELS = (("kind", N_("Kind")), ("url", N_("URL")), ("model", N_("Default model")), ("vpn", N_("VPN profile")),
-                ("anthropic", N_("Anthropic Messages API")), ("secret", N_("Key secret")),
+                ("anthropic", N_("Anthropic Messages API")), ("translate", N_("API translation")),
+                ("secret", N_("Key secret")),
                 ("headers", N_("Headers from secrets")), ("ca", N_("CA certificate")),
                 ("insecure", N_("Plain http outside the local networks")))
 

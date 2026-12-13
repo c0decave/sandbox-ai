@@ -620,14 +620,14 @@ def test_the_vendored_skill_kits_are_listed_and_switched_on_and_off(window, env,
     for kit, skill in VENDORED.items():
         assert set(builtin[kit]["agents"]) == {"claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose",
                                                "openhands",
-                                               "nanobot", "letta", "pi"}, kit
+                                               "nanobot", "letta", "pi", "omp", "vibe"}, kit
         assert all(skill in builtin[kit]["agents"][agent]["skills"] for agent in builtin[kit]["agents"]), kit
     assert set(builtin["hallmark-hook"]["agents"]) == {"claude"}
     page = window.kits
     page.refresh()
     assert wait(lambda: all(widgets.find_row(page.table, f"builtin:{kit}") >= 0 for kit in VENDORED), 60)
     row = widgets.find_row(page.table, "builtin:hyperframes")
-    assert page.table.item(row, 2).text() == "claude, codex, dsh, goose, hermes, letta, nanobot, opencode, opencode2, openhands, pi, qwen"
+    assert page.table.item(row, 2).text() == "claude, codex, dsh, goose, hermes, letta, nanobot, omp, opencode, opencode2, openhands, pi, qwen, vibe"
     assert "hyperframes-cli" in page.table.item(row, 3).text() and "media-use" in page.table.item(row, 3).text()
     # On: Use in the current project.
     folder = project(env, "p")

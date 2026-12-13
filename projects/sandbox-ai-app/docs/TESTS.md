@@ -17,7 +17,8 @@ SANDBOX_AI_HOME=/path/to/sandbox-ai QT_QPA_PLATFORM=offscreen python -m pytest
   closing with unapplied changes, order and persistence, a session that starts opening a tab, the context and *+*
   menus), the window's menus and header buttons (quit through the usual questions and shutdown, maximize and full
   screen toggles, the theme menu, tray, zoom, about, README) and the panels (per page, floating, closed, kept).
-- `tests/test_projects.py` covers the navigation (sections, shortcuts, a glyph per page), the project switcher and what
+- `tests/test_chrome_space.py` covers the window's chrome (the header row, tab strip, panel title bar and status bar as low as their buttons, the page area's height at 640x480 and 1240x840 in four languages and four themes, no project drop-down, the film button in the emergency stop's row and shown only where the video can be played or downloaded, the probe of the release); `tests/test_video_clicks.py` that every click on a film leads somewhere visible.
+- `tests/test_projects.py` covers the navigation (sections, shortcuts, a glyph per page), the project tabs and what
   follows it, and every kind of sandbox-ai instance (fake registry entries, sessions, MCP state and harmless sleeper
   processes that look like launchers); `tests/test_kits_page.py` the Kits & plugins page and the Board's kits node
   against a fake inventory, and end to end against the checkout's `sandbox-ai kits` when it has it.

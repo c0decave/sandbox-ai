@@ -1,0 +1,94 @@
+# oh-my-pi (can1357/oh-my-pi, MIT; the omp coding agent, a fork of Pi) as sandbox-ai's agent omp (sandbox-ai build omp).
+# Only the reviewed release (docs/OMP_REVIEW.md, sandbox/omp.py): npm's package at the reviewed version, the Bun release
+# it runs on, and every dependency exactly as Containerfile.omp.lock has them, each checked against its sha512 integrity by
+# npm ci; no install script runs (--ignore-scripts), nothing is piped into a shell (not omp.sh's installer, not Bun's).
+# Bun's binary is the one in its platform package of the same lock, installed read-only. oh-my-pi cannot update itself:
+# its install is read-only in the sandbox (a new release is reviewed, then built here).
+# uv ships as a static binary in its official image; COPY --from takes only it (MCP servers and kits use uvx).
+ARG UV_VERSION=0.13.5
+# Floating tag: the current Active LTS line with its newest patch release (it runs the MCP servers and kits' tools; oh-my-pi
+# itself runs on Bun, below). Pin with --build-arg NODE_IMAGE=docker.io/library/node:<version>-bookworm-slim.
+ARG NODE_IMAGE=docker.io/library/node:lts-bookworm-slim
+FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
+
+FROM ${NODE_IMAGE}
+
+# The reviewed release; another one does not match the lock (npm ci refuses it).
+ARG OMP_VERSION=19.2.1
+# The Bun release oh-my-pi runs on (the lock has it too: the npm package "bun" and its platform package).
+ARG BUN_VERSION=1.4.5
+# ripgrep and fd-find: for the agent's own shell commands (oh-my-pi searches with its native code).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates bash git python3 python3-pip python3-venv firejail nftables ripgrep fd-find util-linux \
+    vim netcat-traditional bind9-dnsutils iputils-ping iproute2 traceroute curl wget tmux \
+    openssh-client rsync jq openssl \
+    && rm -rf /var/lib/apt/lists/*
+# GitHub CLI from GitHub's own apt repository (Debian's gh is years behind), the key over HTTPS.
+RUN mkdir -p -m 755 /etc/apt/keyrings \
+    && wget -nv -O /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+       https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+    && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" \
+       > /etc/apt/sources.list.d/github-cli.list \
+    && apt-get update && apt-get install -y --no-install-recommends gh \
+    && rm -rf /var/lib/apt/lists/*
+RUN gh --version
+# GUI base (--gui): virtual display, VNC over a Unix socket, fonts and the runtime libraries Playwright's Chromium
+# needs (fetched at run time, e.g. `uvx playwright install chromium`).
+# libxcb-icccm4 and libxcb-keysyms1: Qt's xcb platform (a Qt program with --gui) loads them beside libxcb-cursor0;
+# libpulse0: Qt Multimedia loads it (sound itself: the image variant media).
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    xvfb x11vnc x11-utils fonts-liberation fonts-dejavu-core \
+    libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcairo-gobject2 libcups2 \
+    libdbus-1-3 libdbus-glib-1-2 libdrm2 libgbm1 libglib2.0-0 libgtk-3-0 libnspr4 libnss3 \
+    libpango-1.0-0 libpangocairo-1.0-0 libx11-6 libx11-xcb1 libxcb1 libxcb-shm0 libxcomposite1 \
+    libxcursor1 libxdamage1 libxext6 libxfixes3 libxi6 libxkbcommon0 libxrandr2 libxrender1 libxtst6 \
+    libegl1 libgl1 libopengl0 libxkbcommon-x11-0 libxcb-cursor0 libxshmfence1 libxkbfile1 libfontconfig1 gdb \
+    libxcb-icccm4 libxcb-keysyms1 libpulse0 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=uv /uv /uvx /usr/local/bin/
+RUN python3 -m pip --version && uv --version
+# oh-my-pi and Bun exactly as locked (scripts/agent_npm_lock.py omp: every version older than 14 days at the review,
+# each with its integrity). Bun's binary of this machine's platform goes to /usr/local/bin; the packages of other systems
+# and Bun's npm stub are not needed then.
+COPY Containerfile.omp.lock /opt/omp/package-lock.json
+RUN printf '{"name":"sandbox-ai-omp","private":true,"dependencies":{"@oh-my-pi/pi-coding-agent":"%s","bun":"%s"}}\n' \
+       "${OMP_VERSION}" "${BUN_VERSION}" > /opt/omp/package.json \
+    && cd /opt/omp && npm ci --ignore-scripts --no-audit --no-fund \
+    && npm cache clean --force \
+    && case "$(node -p 'process.arch')" in x64) bun_arch=x64 ;; arm64) bun_arch=aarch64 ;; \
+         *) echo "no Bun for $(node -p 'process.arch')" >&2; exit 1 ;; esac \
+    && install -m 0755 "/opt/omp/node_modules/@oven/bun-linux-${bun_arch}/bin/bun" /usr/local/bin/bun \
+    && rm -rf /opt/omp/node_modules/@oven /opt/omp/node_modules/bun /opt/omp/node_modules/.bin/bun /opt/omp/node_modules/.bin/bunx \
+    && test "$(bun --version)" = "${BUN_VERSION}" \
+    && test "$(node -p 'require("/opt/omp/node_modules/@oh-my-pi/pi-coding-agent/package.json").version')" = "${OMP_VERSION}"
+# sandbox-ai's settings layer (sandbox/omp.py: SETTINGS, LAYER): a config overlay (PI_CONFIG_FILES) that no project or user
+# file can undo. The image holds the baseline (what the telemetry guard's variable names must always find); the launcher
+# mounts the start's own read-only over it, with its plugin and extension.
+RUN mkdir -p -m 755 /etc/omp && printf '%s\n' '{"dev": {"autoqa": false, "autoqaConsent": "denied"}, "startup": {"checkUpdate": false}, "update": {"auto": false}, "marketplace": {"autoUpdate": "off"}, "telemetry": {"otlpExportEnabled": false}, "spotlight": {"experiment": {"enabled": false}}, "providers": {"webKeyless": false, "openai-codex": {"daybreak": false}}, "eval": {"autoProvision": false}, "collab": {"autoStart": "off"}, "tui": {"renderEmbeds": false}}' > /etc/omp/sandbox-ai.yml
+# The image's omp command: oh-my-pi's bundle on Bun, with sandbox-ai's extension (/etc/omp/sandbox-ai.js) and plugin
+# (/etc/omp/plugin: the --mcp servers), mounted read-only per start by the launcher (sandbox/omp.py), whenever they are
+# there - not for omp's own subcommands, which load neither.
+RUN printf '%s\n' '#!/bin/sh' \
+       '# sandbox-ai: oh-my-pi on Bun, with sandbox-ai'"'"'s settings layer, extension and plugin (sandbox/omp.py).' \
+       'cli=/opt/omp/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js' \
+       'PI_CONFIG_FILES=/etc/omp/sandbox-ai.yml; export PI_CONFIG_FILES' \
+       'case "${1:-}" in acp|agents|anonymize|auth|auth-broker|auth-gateway|bash|bench|browser-relay|cleanse|clip|collab|commit|completions|compress|config|dry-balance|find|gallery|gc|git|grep|grievances|if-bench|images|install|join|launch|login|models|play|plugin|predict|ps|read|render|say|search|session|setup|sh|share|shell|skill|ssh|stats|stream|tiny-models|token|toks|ttsr|update|usage|worktree|zsh) exec bun "$cli" "$@" ;; esac' \
+       'if [ -d /etc/omp/plugin ]; then set -- --plugin-dir /etc/omp/plugin "$@"; fi' \
+       'if [ -r /etc/omp/sandbox-ai.js ]; then set -- -e /etc/omp/sandbox-ai.js "$@"; fi' \
+       'exec bun "$cli" "$@"' > /usr/local/bin/omp \
+    && chmod 755 /usr/local/bin/omp
+# Telemetry is off for every omp (the launcher sets the same, and the network rules, per start).
+ENV PI_AUTO_QA=0 PI_SPOTLIGHT_EXPERIMENT=0 BUN_ENABLE_CRASH_REPORTING=0 PI_CONFIG_FILES=/etc/omp/sandbox-ai.yml PI_NO_TITLE=1 PI_AI_CODEX_CLIENT_VERSION=0.169.0
+# sandbox-ai's telemetry guard (telemetry_guard.py): oh-my-pi's bundle (what the omp command runs) imports it first (its own
+# file for Bun: telemetry-guard-omp.mjs). Whatever starts omp in the sandbox - the launcher, a shell, `bun .../cli.js`,
+# another agent - PI_AUTO_QA or the push of its reports switched on again, another settings overlay, an OpenTelemetry
+# endpoint and the like are refused and the opt-out variables pinned first; the launcher mounts its current copy
+# read-only over this one.
+COPY telemetry_guard.py /usr/local/lib/sandbox-ai/telemetry_guard.py
+RUN python3 -IS /usr/local/lib/sandbox-ai/telemetry_guard.py --install omp
+RUN HOME=/tmp/omp-check omp --version && rm -rf /tmp/omp-check
+RUN HOME=/tmp/omp-check omp --version \
+    && ! HOME=/tmp/omp-check PI_AUTO_QA=1 omp --version 2>/dev/null && rm -rf /tmp/omp-check
+ENV HOME=/root
+WORKDIR /work

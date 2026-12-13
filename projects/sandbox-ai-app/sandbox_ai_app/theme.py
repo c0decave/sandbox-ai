@@ -891,6 +891,7 @@ QPushButton[role="danger"] {{ color: {c['danger']}; border-color: {c['danger']};
 QPushButton[role="danger"]:disabled {{ color: {c['disabled']}; border-color: {c['disabled']}; }}
 QToolButton {{ padding: 4px 8px; border: 1px solid transparent; border-radius: {small}px; }}
 QToolButton:hover {{ border-color: {c['border']}; background: {c['alternate']}; }}
+{CHROME_BUTTONS}
 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     border: 1px solid {c['border']}; border-radius: {small}px; padding: 4px 6px; background: {c['base']};
     color: {c['text']}; selection-background-color: {c['highlight']}; selection-color: {c['highlight_text']}; }}
@@ -921,7 +922,7 @@ QListWidget#nav::item:disabled {{ background: transparent; color: {c['nav_text']
 QWidget#navPanel {{ background: {nav_background}; }}
 QWidget#projectBar {{ background: {c['window']}; }}
 QWidget#tabStrip {{ background: {c['window']}; border-bottom: 1px solid {c['border']}; }}
-QTabBar#projectTabs::tab {{ padding: 6px 12px; margin-right: 2px; border: 1px solid transparent; border-bottom: none;
+QTabBar#projectTabs::tab {{ padding: 4px 12px; margin-right: 2px; border: 1px solid transparent; border-bottom: none;
                             color: {c['secondary']}; }}
 QTabBar#projectTabs::tab:selected {{ border-color: {c['border']}; background: {c['base']}; color: {c['text']};
                                      font-weight: 600; border-top-left-radius: {small}px;
@@ -935,7 +936,7 @@ QToolButton#tabArrow {{ padding: 0; margin: 0; border: 1px solid transparent; bo
 QToolButton#tabArrow:hover {{ border-color: {c['border']}; background: {c['alternate']}; }}
 QToolButton#tabArrow:pressed {{ background: {c['button']}; }}
 QDockWidget {{ color: {c['title']}; }}
-QDockWidget::title {{ background: {c['alternate']}; padding: 5px 8px; border: 1px solid {c['border']}; }}
+QDockWidget::title {{ background: {c['alternate']}; padding: 1px 8px; border: 1px solid {c['border']}; }}
 QLabel#projectName, QComboBox#projectName {{ font-size: 14pt; font-weight: 700; color: {c['title']}; }}
 QCheckBox, QRadioButton {{ spacing: 7px; }}
 QCheckBox::indicator, QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {c['border']};
@@ -957,6 +958,9 @@ QScrollBar::handle:hover {{ background: {c['secondary']}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QStatusBar {{ color: {c['secondary']}; }}
+QStatusBar::item {{ border: none; }}
+QStatusBar QPushButton {{ padding: 1px 10px; min-height: 14px; }}
+QStatusBar QToolButton {{ padding: 1px 6px; }}
 QSplitter::handle {{ background: {c['alternate']}; }}
 QMenu {{ background: {c['base']}; color: {c['text']}; border: 1px solid {c['border']}; padding: 4px; }}
 QMenu::item {{ padding: 5px 18px; border-radius: {small}px; }}
@@ -976,13 +980,30 @@ def focus_rings(c):
 QPushButton, QToolButton, QCheckBox, QRadioButton, QTabBar {{ outline: none; }}
 QPushButton[role="primary"]:focus {{ border: 2px solid {c['accent_text']}; padding: 5px 13px; }}
 QToolButton:focus {{ border: 2px solid {c['accent']}; padding: 3px 7px; }}
+QToolButton#windowControl:focus, QToolButton#pageVideo:focus {{ padding: 0 2px; }}
+QToolButton#addTab:focus {{ padding: 0 6px; }}
+QPushButton#emergencyStop:focus {{ padding: 2px 11px; }}
+QTabBar#stateTabs::tab:focus {{ padding-left: 6px; padding-right: 6px; }}
+QStatusBar QPushButton:focus {{ padding: 0 9px; }}
+QStatusBar QToolButton:focus {{ padding: 0 5px; }}
 QCheckBox::indicator:focus {{ border: 2px solid {c['accent']}; width: 12px; height: 12px; }}
 QRadioButton::indicator:focus {{ border: 3px solid {c['accent']}; width: 10px; height: 10px; }}
 QCheckBox::indicator:checked:focus, QRadioButton::indicator:checked:focus {{ border-color: {c['accent_text']}; }}
 QTabBar::tab:focus {{ border: 2px solid {c['accent']}; border-bottom: none; padding: 6px 13px 7px 13px; }}
-QTabBar#projectTabs::tab:focus {{ padding: 5px 11px 6px 11px; }}
+QTabBar#projectTabs::tab:focus {{ padding: 3px 11px 4px 11px; }}
 QListWidget#nav::item:focus {{ border-color: {c['nav_text']}; }}
 QListWidget#nav::item:selected:focus {{ border-color: {c['nav_selected_text']}; }}
+"""
+
+
+# The window's chrome (the header row, the tab strip, the panels' title bars, the status bar) as low as its icons and
+# text: the pages get the room (user 2026-12-12: "im oberen Bereich den Platz optimieren und im unteren damit die Fenster
+# noch besser reinpassen"). Their :focus rules are in focus_rings (the ring takes a pixel of the padding).
+CHROME_BUTTONS = """QToolButton#windowControl, QToolButton#pageVideo { padding: 1px 3px; }
+QToolButton#dockButton { padding: 1px 3px; }
+QToolButton#addTab { padding: 1px 7px; }
+QTabBar#stateTabs::tab { padding-left: 7px; padding-right: 7px; }
+QPushButton#emergencyStop { padding: 3px 12px; min-height: 16px; }
 """
 
 
@@ -1141,10 +1162,16 @@ GLYPHS = {
     "tab-left": [("poly", [(5, 12), (20, 12)], False, 2.6), ("poly", [(11, 5), (4, 12), (11, 19)], False, 2.6)],
     "tab-right": [("poly", [(4, 12), (19, 12)], False, 2.6), ("poly", [(13, 5), (20, 12), (13, 19)], False, 2.6)],
     "tab-list": [("poly", [(5, 9), (12, 16), (19, 9)], False, 2.6)],
-    "launch": [("poly", [(8, 5), (19, 12), (8, 19)], True)],
+    # The Board (the page "launch"): a board with boxes and their connections (user 2026-12-12: "das Logo Board wird ein
+    # Board mit Kästchen") - as the Board view's own icon.
+    "launch": [("rect", (3, 4, 7, 6)), ("rect", (14, 14, 7, 6)), ("rect", (14, 4, 7, 6)),
+               ("line", (10, 7, 14, 7)), ("line", (17.5, 10, 17.5, 14))],
     "board": [("rect", (3, 4, 7, 6)), ("rect", (14, 14, 7, 6)), ("rect", (14, 4, 7, 6)),
               ("line", (10, 7, 14, 7)), ("line", (17.5, 10, 17.5, 14))],
-    "sandboxes": [("rect", (3, 5, 18, 14)), ("line", (3, 9, 21, 9)), ("dot", (6, 7))],
+    # Sessions: a window with the play sign in its screen (user 2026-12-12: "Sessions bekommt in seinen Screen das
+    # Playzeichen").
+    "sandboxes": [("rect", (3, 5, 18, 14)), ("line", (3, 9, 21, 9)), ("dot", (6, 7)),
+                  ("poly", [(10, 11), (15.5, 14), (10, 17)], True)],
     "approvals": [("poly", SHIELD, True),
                   ("poly", [(8, 12), (11, 15), (16, 9)], False)],
     "connections": [("dot", (5, 12)), ("dot", (19, 6)), ("dot", (19, 18)), ("line", (5, 12, 19, 6)),
@@ -1162,15 +1189,22 @@ GLYPHS = {
     "search": [("circle", (10, 10, 6)), ("line", (14.5, 14.5, 20.5, 20.5))],
     # MCP servers: the letters MCP before a server (user 2026-12-09: "einen Server oder PC und davor MCP")
     # MCP servers: a screen with MCP on it (user 2026-12-10: "ein Logo wie einen Screen, und darauf steht MCP")
-    "mcp": [("rect", (1.5, 3, 21, 14)), ("text", (4, 13.2, 7.5, "MCP", 16)), ("line", (12, 17, 12, 20)),
+    # (user 2026-12-12: "den Text MCP in die Mitte vom Screen": centred on the screen's middle, 12/10)
+    "mcp": [("rect", (1.5, 3, 21, 14)), ("ctext", (12, 10, 7.5, "MCP", 16)), ("line", (12, 17, 12, 20)),
             ("line", (7.5, 20.5, 16.5, 20.5))],
     # LLM servers: a robot's head (user 2026-12-09: "ein Kopf von einem Roboter") - antenna, eyes, mouth, ears
     "llm": [("line", (12, 2.5, 12, 5.5)), ("dot", (12, 2.5)), ("rect", (5, 5.5, 14, 13)), ("dot", (9.5, 11)),
             ("dot", (14.5, 11)), ("line", (9.5, 15, 14.5, 15)), ("line", (3, 10, 3, 14)), ("line", (21, 10, 21, 14))],
     "images": [("poly", [(12, 3), (20, 7.5), (20, 16.5), (12, 21), (4, 16.5), (4, 7.5)], True),
                ("line", (12, 12, 12, 21)), ("line", (4, 7.5, 12, 12)), ("line", (20, 7.5, 12, 12))],
-    "team": [("circle", (7, 8, 3)), ("circle", (17, 8, 3)), ("line", (3, 19, 11, 19)), ("line", (13, 19, 21, 19)),
-             ("line", (7, 11, 7, 15)), ("line", (17, 11, 17, 15))],
+    # Teams: three people, the lead in front (user 2026-12-12: "das Teams-Logo müssen wir unbedingt überarbeiten").
+    "team": [("circle", (12, 7, 3)), ("poly", [(6.5, 20), (7.2, 15.2), (9.5, 12.6), (14.5, 12.6), (16.8, 15.2), (17.5, 20)],
+                                               False),
+             ("circle", (4.8, 9, 2.2)), ("poly", [(1.5, 17.5), (2.1, 14.3), (3.8, 12.7), (6.2, 12.6)], False),
+             ("circle", (19.2, 9, 2.2)), ("poly", [(22.5, 17.5), (21.9, 14.3), (20.2, 12.7), (17.8, 12.6)], False)],
+    # Prompts: a page of text with a speech tail (the saved prompts of the library)
+    "prompts": [("rect", (3, 4, 18, 13)), ("poly", [(8, 17), (8, 21), (12.5, 17)], False), ("line", (7, 8, 17, 8)),
+                ("line", (7, 11.5, 14, 11.5))],
     "credentials": [("circle", (8, 12, 4)), ("line", (12, 12, 21, 12)), ("line", (18, 12, 18, 16)),
                     ("line", (21, 12, 21, 15))],
     "terminals": [("rect", (3, 4, 18, 16)), ("poly", [(7, 9), (10, 12), (7, 15)], False), ("line", (12, 15, 17, 15))],
@@ -1204,8 +1238,10 @@ GLYPHS = {
     "folder-new": [("poly", [(3, 6), (9, 6), (11, 8), (21, 8), (21, 19), (3, 19)], True),
                    ("line", (12, 10.5, 12, 16.5)), ("line", (9, 13.5, 15, 13.5))],
     "system": [("circle", (12, 12, 3.5)), ("circle", (12, 12, 8))],
-    "hosts": [("rect", (3, 4, 7, 16)), ("rect", (14, 4, 7, 16)), ("dot", (6.5, 8)), ("dot", (17.5, 8)),
-              ("line", (10, 14, 14, 14))],
+    # Hosts: several machines - three servers stacked as in a rack, each with its light and its slot (user 2026-12-12:
+    # "Hosts sieht nicht aus wie mehrere Hosts").
+    "hosts": [("rect", (2.5, 2, 19, 5.5)), ("rect", (2.5, 9.25, 19, 5.5)), ("rect", (2.5, 16.5, 19, 5.5)),
+              ("dot", (6, 4.75)), ("dot", (6, 12)), ("dot", (6, 19.25))],
     "help": [("circle", (12, 12, 9)), ("poly", [(9, 9.5), (9.6, 7.4), (12, 6.6), (14.4, 7.4), (15, 9.5), (12, 12),
                                                  (12, 14)], False), ("dot", (12, 17.3))],
     # The state of a project's .sandbox-ai.json (the project bar; TRUST_GLYPHS): a shield, and in it what it means.
@@ -1273,6 +1309,15 @@ def _glyph_pixmap(name, color_, size):
             font.setPixelSize(fitted_pixels(font, text, pixels, room[0] if room else None))
             painter.setFont(font)
             painter.drawText(QPointF(x, y), text)
+        elif kind == "ctext":  # (centre x, centre y, pixel size, text, room): a word centred on a point, bold
+            cx, cy, pixels, text, *room = shape[1]
+            font = painter.font()
+            font.setBold(True)
+            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, -0.5)
+            font.setPixelSize(fitted_pixels(font, text, pixels, room[0] if room else None))
+            painter.setFont(font)
+            box = QFontMetricsF(font).tightBoundingRect(text)  # (the ink, not the line: centred as it is seen)
+            painter.drawText(QPointF(cx - box.width() / 2 - box.left(), cy - box.height() / 2 - box.top()), text)
         elif kind == "poly":
             path = QPainterPath(QPointF(*shape[1][0]))
             for point in shape[1][1:]:

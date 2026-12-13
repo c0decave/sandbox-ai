@@ -300,6 +300,7 @@ def test_the_help_page_lists_the_videos_and_plays_one(tmp_path, monkeypatch, qap
 def test_a_pages_question_mark_offers_its_video(qapp, monkeypatch):
     asked = []
     monkeypatch.setattr(help_view, "VIDEO_OPENER", asked.append)
+    monkeypatch.setattr(help_view, "VIDEO_STATE", None)  # (no window: the button shows)
     owner = QtWidgets.QWidget()
     popover = help_view.show_tip("page.files", owner, QPoint(10, 10))
     assert popover.video.isVisibleTo(popover) and popover.video.text() == "Watch the video"
@@ -311,9 +312,11 @@ def test_a_pages_question_mark_offers_its_video(qapp, monkeypatch):
     owner.deleteLater()
 
 
-def test_the_window_has_the_video_button_beside_the_pages_question_mark_and_the_menu(window, monkeypatch, qapp):
+def test_the_window_has_the_video_button_in_the_emergency_stops_row_and_the_menu(window, monkeypatch, qapp, tmp_path):
     asked = []
     monkeypatch.setattr(P, "open_video", lambda page=None, **kw: asked.append(page))
+    monkeypatch.setattr(V, "folders", lambda directory=None, environ=None: [series(tmp_path / "videos", pages=(
+        ("kits", 7),))])  # the video of the page is here: the button shows
     window.show_page("kits", raise_window=False)
     assert window.page_video.isVisibleTo(window)
     from sandbox_ai_app.widgets import safe_tooltip

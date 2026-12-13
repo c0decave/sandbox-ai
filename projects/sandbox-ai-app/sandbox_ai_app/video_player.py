@@ -384,10 +384,11 @@ def catalog(sai=None, language=None):
     return V.catalog(V.folders(getattr(sai, "directory", None)), language or i18n.language())
 
 
-def watch(page=None, sai=None, parent=None):
-    """open_video for a click: an error on the way is said in a message (with the log), never only logged."""
+def watch(page=None, sai=None, parent=None, offer=None):
+    """open_video for a click: an error on the way is said in a message (with the log), never only logged. OFFER:
+    (version, size) of the videos known to be downloadable (the window's probe)."""
     try:
-        return open_video(page, sai=sai, parent=parent)
+        return open_video(page, sai=sai, parent=parent, offer=offer)
     except Exception as exc:  # noqa: BLE001 - whatever it is, the human clicked and is told
         from . import applog, widgets
         applog.swallowed("videos", f"the video about {page or 'the pages'} could not be shown", exc)
@@ -395,7 +396,7 @@ def watch(page=None, sai=None, parent=None):
         return None
 
 
-def open_video(page=None, video=None, sai=None, parent=None, found=None):
+def open_video(page=None, video=None, sai=None, parent=None, found=None, offer=None):
     """Play the video about PAGE (or VIDEO) in the player; FOUND: the catalog (else looked up). Without the videos
     on this computer: the offer to download them (VideoDownload); without a player: the system's (NoPlayer).
     PARENT: the window it is asked from (it floats over it). Returns the window shown."""
@@ -404,7 +405,7 @@ def open_video(page=None, video=None, sai=None, parent=None, found=None):
     found = catalog(sai) if found is None else found
     video = video or (V.for_page(found, page) if page else (found[0] if found else None))
     if video is None:
-        return offer_download(page, sai, parent)
+        return offer_download(page, sai, parent, offer=offer, have=bool(found))
     why = backend_problem()
     if why:
         return show(NoPlayer(video, why), parent)
@@ -490,10 +491,12 @@ def restyle(widget):
     widget.style().polish(widget)
 
 
-def offer_download(page, sai, parent=None):
+def offer_download(page, sai, parent=None, offer=None, have=False):
+    """The window that offers the download (one at a time). OFFER: (version, size) of what can be downloaded; HAVE:
+    some videos are here already (not the one about PAGE: an older series)."""
     if _downloads and _downloads[0].alive():
         return show(_downloads[0], parent)
-    window = VideoDownload(sai, page, owner=parent)
+    window = VideoDownload(sai, page, owner=parent, offer=offer, have=have)
     _downloads[:] = [window]
     return show(window, parent)
 
@@ -502,7 +505,7 @@ class VideoDownload(QWidget):
     """The videos are not on this computer: where the app looks for them, and their one download from the release of
     this version - checked before anything is used; then the video about PAGE plays."""
 
-    def __init__(self, sai, page=None, installer=None, owner=None):
+    def __init__(self, sai, page=None, installer=None, owner=None, offer=None, have=False):
         super().__init__(None, Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(tr("Videos"))
@@ -516,16 +519,28 @@ class VideoDownload(QWidget):
             applog.swallowed("videos", "the version of sandbox-ai could not be read", exc)
             self.version = ""
         self.other = None  # the newest release published, offered when this version's has no videos
+        # What is offered: the release of this version, or - when the probe found only that - the newest one's (OFFER).
+        self.offer = offer if offer and offer[0] else None
+        self.offered = self.offer[0] if self.offer else self.version
         self.target = V.data_folder()
         self.progress_state = {"done": 0, "total": None}
         self.stop = threading.Event()
         layout = QVBoxLayout(self)
         places = "\n".join(f"- {folder}" for folder in V.folders(getattr(sai, "directory", None)))
-        self.text = plain_label(tr(
-            "The videos about the app's pages are not on this computer. The app looks for them in:\n{folders}\n\n"
-            "Download them once from the release {version} (about 40 MB)? They are used only after the release's "
-            "signed SHA256SUMS checked out: its signature by a release key this sandbox-ai trusts, the archive's "
-            "SHA-256, its files.", folders=places, version=self.version or "?"), selectable=True)
+        size = tr("size not known") if not (self.offer and self.offer[1]) else l10n.size(self.offer[1], binary=False)
+        if have and page:
+            text = tr("The video about {page} is not among the videos on this computer (they are from an older "
+                      "release?). The app looks for them in:\n{folders}\n\nDownload the videos once from the release "
+                      "{version} ({size})? They are used only after the release's signed SHA256SUMS checked out: its "
+                      "signature by a release key this sandbox-ai trusts, the archive's SHA-256, its files.",
+                      page=V.page_title(page), folders=places, version=self.offered or "?", size=size)
+        else:
+            text = tr("The videos about the app's pages are not on this computer. The app looks for them in:\n"
+                      "{folders}\n\nDownload them once from the release {version} ({size})? They are used only after "
+                      "the release's signed SHA256SUMS checked out: its signature by a release key this sandbox-ai "
+                      "trusts, the archive's SHA-256, its files.", folders=places, version=self.offered or "?",
+                      size=size)
+        self.text = plain_label(text, selectable=True)
         layout.addWidget(self.text)
         self.bar = QProgressBar()
         self.bar.setTextVisible(True)
@@ -576,10 +591,10 @@ class VideoDownload(QWidget):
         """The videos of VERSION (default: this sandbox-ai's) downloaded and checked, in the background."""
         if self.running:
             return
-        version = version or self.version
+        version = version or self.offered
         self.running = True
         self.stop.clear()
-        self.say(tr("Downloading and checking…") if version == self.version else
+        self.say(tr("Downloading and checking…") if version == self.offered else
                  tr("Downloading and checking the videos of {version}…", version=version))
         self.state_reset()
         self.bar.setRange(0, 0)
@@ -632,7 +647,7 @@ class VideoDownload(QWidget):
             self.download_button.setEnabled(bool(self.version))
             self.say(tr("Not downloaded: {why}", why=error), "notice-error")
             latest = getattr(error, "latest", None)
-            if latest and latest != getattr(error, "tried", self.version):
+            if latest and latest != getattr(error, "tried", self.offered):
                 self.other = latest
                 self.other_button.setText(tr("Download the videos of {version}", version=latest))
                 self.other_button.setToolTip(safe_tooltip(tr(
@@ -643,12 +658,24 @@ class VideoDownload(QWidget):
         self.bar.setRange(0, 1)
         self.bar.setValue(1)
         self.say(tr("{count} files checked and installed in {folder}.", count=len(names), folder=self.target))
-        from . import help_view
-        help_view.videos_changed()  # the Help page's list shows them
+        from shiboken6 import isValid
+        owner = self.owner if self.owner is not None and isValid(self.owner) else None
         found = catalog(self.sai)
+        if self.page and V.for_page(found, self.page) is None:
+            # Installed and checked - but this release has no video about the page that was asked for: said here, not
+            # a silent end (the user 2026-12-12: the click "does nothing"); the film button of that page goes.
+            missing = getattr(owner, "video_offer_missing", None)
+            if missing is not None:
+                missing.add(self.page)
+            self.say(tr("{count} files checked and installed in {folder}.", count=len(names), folder=self.target) +
+                     "\n" + tr("But this release has no video about {page}.", page=V.page_title(self.page)),
+                     "notice-error")
+        if owner is not None and hasattr(owner, "videos_changed"):
+            owner.videos_changed()  # the film button, the Help page's list
+        else:
+            from . import help_view
+            help_view.videos_changed()
         if self.page and V.for_page(found, self.page) is not None:
-            from shiboken6 import isValid
-            owner = self.owner if self.owner is not None and isValid(self.owner) else None
             watch(self.page, sai=self.sai, parent=owner)
             self.close()
 

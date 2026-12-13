@@ -746,6 +746,21 @@ AREA_TOURS = {
              ("Post a task for a member and watch it change to done.", "Stellen Sie einem Mitglied eine Aufgabe und "
               "sehen Sie zu, wie sie erledigt wird.")),
     ),
+    "prompts": (
+        step("list", ("The prompt library", "Die Prompt-Bibliothek"),
+             ("The built-in templates (read-only) and your own prompts, each with its kind and whether it replaces the "
+              "agent's built-in prompt.",
+              "Die eingebauten Vorlagen (schreibgeschützt) und Ihre eigenen Prompts, je mit Art und der Angabe, ob er "
+              "den eingebauten Prompt des Agenten ersetzt."),
+             ("Select Code review and read it.", "Wählen Sie Code review und lesen Sie ihn.")),
+        step("save_button", ("Keep your own", "Einen eigenen speichern"),
+             ("Duplicate a template, change the text, press Save: a file of your user. Start an agent with "
+              "--instructions NAME or --prompt NAME, or choose it on the Board.",
+              "Duplizieren Sie eine Vorlage, ändern Sie den Text, drücken Sie Speichern: eine Datei Ihres Benutzers. "
+              "Starten Sie einen Agenten mit --instructions NAME oder --prompt NAME oder wählen Sie ihn auf dem Board."),
+             ("Pick an agent in the preview to see where it reads the prompt.",
+              "Wählen Sie in der Vorschau einen Agenten, um zu sehen, wo er den Prompt liest.")),
+    ),
     "system": (
         step("checks", ("What sandbox-ai needs", "Was sandbox-ai braucht"),
              ("Podman or Bubblewrap, the images, the network, the keyring: each check with what fixes it. Beside "

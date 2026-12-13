@@ -121,7 +121,8 @@ def test_pages_and_preview(window, env):
     # (Start is one entry: its two views, Board and Expert, are under it - test_start_merge_page.py)
     assert [window.nav.item(i).text() for i in range(window.nav.count())] == [
         "PROJECT", "Board", "Sessions", "Terminals", "Approvals", "MANAGE",
-        "File manager", "Kits & plugins", "MCP servers", "LLM servers", "Images", "Credentials", "Teams", "MONITORING",
+        "File manager", "Kits & plugins", "MCP servers", "LLM servers", "Images", "Credentials", "Teams", "Prompts",
+        "MONITORING",
         "Connections", "Activity", "LLM traffic", "Statistics", "System monitor",
         "SYSTEM", "System", "Hosts", "Help"]
     launch = window.launch  # the Expert view of the Start page: its fields are the board's start

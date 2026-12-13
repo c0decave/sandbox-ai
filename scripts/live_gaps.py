@@ -420,7 +420,7 @@ CHECKS = (
           source="research-llm/LOCAL_LLM_REPORT.md section 7"),
     Check("harnesses-live",
           "Every harness the launcher knows (claude, codex, opencode, opencode2, hermes, dsh, qwen, goose, openhands, "
-          "nanobot, letta, pi) does one smoke run - a file written with its own tool, the nonce replied - through the "
+          "nanobot, letta, pi, omp, vibe) does one smoke run - a file written with its own tool, the nonce replied - through the "
           "real launcher with --llm and nothing else open, with Podman and with Bubblewrap; a missing image is built "
           "first (the report says how long), and a harness whose image cannot be built here, or that this host has "
           "not installed for Bubblewrap, is skipped with the reason",
@@ -466,7 +466,7 @@ CHECKS = (
                  "beantworten\"; \"in-depth testing aller mcp server ob sie jetzt funktionieren sollten\""),
     Check("cairn-workers-live",
           "Every harness as one of Cairn's workers (claude, codex, opencode, opencode2, hermes, dsh, qwen, goose, "
-          "nanobot, letta, pi): real Cairn in a real pod, the harness the lead with --llm and nothing else open, "
+          "nanobot, letta, pi, omp, vibe): real Cairn in a real pod, the harness the lead with --llm and nothing else open, "
           "--cairn --cairn-workers AGENT and a small project made at the start (a code word to state in lower case); "
           "Cairn's dispatcher hands the task through sandbox-ai's relay to the harness's own one-shot run, and the "
           "board must get the fact. Missing images (the harness's, cairn, browser) are built first; OpenHands is "
@@ -577,6 +577,8 @@ HARNESSES = {
     "nanobot": ("agent", "--no-markdown", "--message={prompt}"),
     "letta": ("-p", "--", "{prompt}"),
     "pi": ("-p", "--", "{prompt}"),
+    "omp": ("-p", "--", "{prompt}"),
+    "vibe": ("--prompt={prompt}",),
 }
 LLM_CHECKS = ("local-llm", "harnesses-live", "cairn-workers-live")  # use --llm's server (join a whole run)
 LLM_USERS = LLM_CHECKS + ("presets-live",)  # presets-live too, with --only presets-live (a day's runs: never joined)

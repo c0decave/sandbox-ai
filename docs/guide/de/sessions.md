@@ -17,6 +17,7 @@ Namen, Lösen, Behalten und Fortsetzen eines Starts; tmux-Modus; Projektkonfigur
 
 - **Jeder Start hat einen Namen** und steht in `sandbox-ai list`; Ctrl-b d (oder das Schließen des Terminals) löst ihn, der Agent arbeitet weiter, `sandbox-ai attach NAME` geht wieder hinein.
 - **Anhalten und fortsetzen:** `sandbox-ai stop NAME` beendet einen Start, behält aber sein HOME und seine Optionen; `sandbox-ai resume NAME` holt ihn zurück, und der Agent setzt seine Unterhaltung fort. `sandbox-ai delete NAME` entfernt ihn.
+- **Was Sie auf „immer“ gestellt haben, und ein Neustart:** Eine Sitzung, die mit `--no-config` (oder einem anderen `--config`, oder mit `--last-config` neu gestartet) läuft, liest die Projektdatei nicht; ihr Neustart hat nicht, was `net allow --keep` dort behielt. Sie sagt es, und `resume NAME --restart --take-kept` übernimmt es für diesen Start (`--no-take-kept` startet ohne; App und Weboberfläche fragen). `sandbox-ai keep NAME --kept-always` listet es.
 - **Speicherplatz:** aufbewahrte Starts sammeln sich an; `sandbox-ai gc` räumt die alten weg ([Speicherplatz](#speicherplatz-was-sandbox-ai-aufbewahrt-und-gc)); `--no-keep` hinterlässt für Skripte nichts.
 - **Die Einstellungen eines Projekts** stehen in `.sandbox-ai.json`; `sandbox-ai wizard` schreibt sie ([Projektkonfiguration und Wizard](#projektkonfiguration-und-wizard)).
 
@@ -193,7 +194,7 @@ nächsten Start liest, kann er nicht ändern); schreibbar sind die Workspaces,
 wo der Kernel das Recht kennt (Landlocks Zugriffsrecht für den Pfad eines
 Unix-Sockets), keine Verbindung zu tmux, den Hooks oder den MCP-Relays; und eine
 Umgebung ohne die Geheimnisse des Laufs und ohne alles, was wie ein Schlüssel,
-Token oder Passwort heißt (`--env NAME` behält eines). Sein Netzwerk ist das der
+Token oder Passwort heißt (`--env NAME` behält eines). Dateien in HOME mit dem Namen eines Geheimnisses (`key.pem`, `api-key.txt`, `token_cache`, `.env`, `id_*` ...: [was gesucht wird und was nicht](security.md#die-isolation-der-sandbox)) werden beim Start des Befehls gesucht und sind nicht lesbarer als die festen Pfade. Sein Netzwerk ist das der
 Sandbox. `--check` statt des Befehls sagt, was auf diesem Kernel gilt, und
 `sandbox-ai doctor` („Landlock (--untrusted)“) sagt es für den Kernel des Hosts,
 den jede Sandbox teilt. Ein
@@ -477,7 +478,7 @@ Optionen und demselben HOME (eine *Wiedergeburt* mit neuer Run-ID, im Verlauf
 mit dem Namen verknüpft), und der Agent setzt sein letztes Gespräch fort:
 `claude --continue`, `codex resume --last`, `opencode --continue` (jeweils auf
 `/work` beschränkt, bei jedem Start dasselbe), und `--continue` bei OpenCode 2,
-Hermes, Qwen Code und Pi, `goose session --resume`; Letta Code macht von selbst
+Hermes, Qwen Code, Pi, oh-my-pi und Mistral Vibe, `goose session --resume`; Letta Code macht von selbst
 weiter, DSH, OpenHands und nanobot listen ihre eigenen Sitzungen zur Auswahl. Die ursprünglichen
 Agent-Optionen (von der Befehlszeile, sonst `agent_args` der Projektdatei, etwa
 `--model sonnet`) bleiben bis zum ersten Prompt davor erhalten; Prompts,

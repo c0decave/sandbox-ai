@@ -99,7 +99,7 @@ LOCAL = "local"  # this machine, as sandbox-ai hosts names it
 HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 KINDS = (("lmstudio", N_("LM Studio")), ("ollama", N_("Ollama")), ("llamacpp", N_("llama.cpp server")),
          ("vllm", N_("vLLM")), ("openai-compatible", N_("OpenAI-compatible server (a gateway, LiteLLM, …)")))
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 NAME_EXAMPLE = WL.NAME_EXAMPLE
 URL_EXAMPLE = "http://192.168.1.20:1234"
 MODEL_EXAMPLE = "qwen2.5-coder:7b"
@@ -270,6 +270,11 @@ class LlmDialog(QDialog):
         self.vpn.setAccessibleName(tr("VPN profile"))
         self.vpn.setToolTip(tr("The VPN profile the server is reached through (optional)"))
         self.anthropic = QCheckBox(tr("It also offers the Anthropic Messages API (Claude Code)"))
+        self.translate = QComboBox()
+        self.translate.setAccessibleName(tr("API translation"))
+        for key, words in WL.TRANSLATE:
+            self.translate.addItem(tr(words), key)
+        self.translate.setToolTip(tr(WL.TRANSLATE_HELP))
         self.secret = NameField("secret", sai, host, placeholder=SECRET_EXAMPLE)
         self.secret.setAccessibleName(tr("Secret for the API key (optional)"))
         self.value = QLineEdit()
@@ -307,6 +312,8 @@ class LlmDialog(QDialog):
         self.form.addRow(tr("Default model"), self.model_box)
         self.form.addRow(tr("VPN profile"), self.vpn)
         self.form.addRow("", self.anthropic)
+        self.form.addRow(tr("API translation"), self.translate)
+        self.form.addRow("", explanation(tr(WL.TRANSLATE_HELP)))
         self.form.addRow(tr("Secret for the API key (optional)"), self.secret)
         self.value_row = widgets.secret_value(self.value)  # the field with its "Show value" toggle
         self.form.addRow(tr("Its value"), self.value_row)
@@ -353,7 +360,8 @@ class LlmDialog(QDialog):
         from . import drafts  # an edit shows the server as it is (prefill): no draft
         self.draft = None if draft is None or editing else drafts.Draft(self, draft, {
             "name": self.name, "kind": self.kind, "url": self.url, "model": self.model_box, "vpn": self.vpn,
-            "anthropic": self.anthropic, "secret": self.secret, "headers": self.headers, "ca": self.ca})
+            "anthropic": self.anthropic, "translate": self.translate, "secret": self.secret,
+            "headers": self.headers, "ca": self.ca})
 
     def prefill(self, fields):
         """The dialog's fields as FIELDS (wizard_llm.fields_of) say."""
@@ -363,6 +371,7 @@ class LlmDialog(QDialog):
         self.model.setText(fields.get("model") or "")
         self.vpn.setText(fields.get("vpn") or "")
         self.anthropic.setChecked(bool(fields.get("anthropic")))
+        self.translate.setCurrentIndex(max(self.translate.findData(fields.get("translate") or "auto"), 0))
         self.secret.setText(fields.get("secret") or "")
         self.headers.setText(fields.get("headers") or "")
         self.ca.setText(fields.get("ca") or "")
@@ -473,11 +482,12 @@ class LlmDialog(QDialog):
         self.check_name()
 
     def request(self):
-        """{name, kind, url, model, vpn, anthropic, secret, headers, ca, insecure, replace} as typed, and the typed
-        key (None: none)."""
+        """{name, kind, url, model, vpn, anthropic, translate, secret, headers, ca, insecure, replace} as typed, and the
+        typed key (None: none)."""
         fields = {"name": self.name.text().strip(), "kind": self.kind.currentData(), "url": self.url.text().strip(),
                   "model": self.model.text().strip(), "vpn": self.vpn.text().strip(),
                   "anthropic": self.anthropic.isChecked() and self.kind.currentData() == "openai-compatible",
+                  "translate": self.translate.currentData() or "auto",
                   "secret": self.secret.text().strip(), "headers": self.headers.text().strip(),
                   "ca": self.ca.text().strip(), "insecure": self.insecure.isChecked(),
                   "replace": self.replace.isChecked() or self.existing is not None,

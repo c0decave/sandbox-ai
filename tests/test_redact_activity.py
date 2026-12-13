@@ -2,10 +2,12 @@
 calls, the processes, the Activity timeline - keep what the agent sent and received by default (api.melious.ai's chat
 requests showed many "[redacted]" fields: session_id, signature, a max_tokens string); true redacts them as before.
 
-Always masked, on or off: what the proxy adds (the keys and tokens that replace a placeholder, the Authorization,
-Cookie and Set-Cookie headers), the run's registered secret values (the secret guard's forms), the secrets the guard
-found by their shape, the canary tokens. Every key here is assembled at run time and worthless."""
+Off (the user, 2026-12-12): NOTHING is masked in any record - no pattern, no value of the run's secrets or canary
+tokens - the proxy's records, the timeline, the process log, the MCP calls, the hooks' record. On: all of it masked.
+Always masked, on or off: what is no record - a question's text, a safeguard warning, what the agent is told.
+Every key here is assembled at run time and worthless."""
 import importlib.util
+import io
 import json
 from pathlib import Path
 import shutil
@@ -314,12 +316,36 @@ def test_the_timeline_keeps_what_the_agent_did_off_and_redacts_it_on():
     assert "hunter2-value" not in on["details"]["command"] and "abc.def.ghi" not in on["summary"]
 
 
-@pytest.mark.parametrize("patterns", [False, True])
-def test_the_timeline_masks_the_secret_values_and_the_canary_tokens_either_way(patterns):
-    event = activity.raw("tool", f"cat {CANARY}", details={"command": f"echo {API_TOKEN} {CANARY}"})
-    record = activity.finalize(event, "run-1", "box", "claude",
-                               activity.Redactor([API_TOKEN, CANARY], patterns=patterns))
-    assert API_TOKEN not in json.dumps(record) and CANARY not in json.dumps(record)
+def test_the_timeline_masks_the_secret_values_and_the_canary_tokens_only_with_redaction_on():
+    def record(patterns):
+        event = activity.raw("tool", f"cat {CANARY}", details={"command": f"echo {API_TOKEN} {CANARY}"})
+        return json.dumps(activity.finalize(event, "run-1", "box", "claude",
+                                            activity.Redactor([API_TOKEN, CANARY], patterns=patterns)))
+    on, off = record(True), record(False)
+    assert API_TOKEN not in on and CANARY not in on and "[redacted]" in on
+    assert API_TOKEN in off and CANARY in off and "[redacted]" not in off
+
+
+def test_a_redactor_off_still_tells_the_launchers_log_the_values_it_learns(tmp_path):
+    live = tmp_path / "secret-env.json"
+    live.write_text(json.dumps({"given": [{"value": API_TOKEN}]}))
+    learnt = []
+    redact = activity.Redactor(live=live, learn=learnt.append, patterns=False)
+    redact.refresh()
+    assert learnt == [API_TOKEN] and redact(f"x {API_TOKEN}") == f"x {API_TOKEN}"  # (the launcher's log masks it itself)
+    on = activity.Redactor(live=live, patterns=True)
+    on.refresh()
+    assert API_TOKEN not in on(f"x {API_TOKEN}")
+
+
+def test_the_events_the_host_writes_later_follow_the_runs_setting(tmp_path):
+    for flag in (False, True):
+        log_dir = tmp_path / f"l{flag}"
+        log_dir.mkdir()
+        activity.component_event({"run": "run-1", "name": "box", "agent": "claude", "log_dir": str(log_dir),
+                                  "redact_activity": flag}, "component-add", "Chromium password=hunter2hunter2")
+        text = (log_dir / activity.ACTIVITY_FILE).read_text()
+        assert ("hunter2hunter2" not in text) is flag
 
 
 # -- the pieces ----------------------------------------------------------------------------------------------------
@@ -384,10 +410,10 @@ def process_log(tmp_path, monkeypatch, redact, secret):
     return json.loads((tmp_path / "log/processes.jsonl").read_text().splitlines()[0])["command"]
 
 
-def test_a_command_line_keeps_its_words_off_and_the_registered_value_never(tmp_path, monkeypatch):
+def test_a_command_line_keeps_all_its_words_off_and_masks_them_on(tmp_path, monkeypatch):
     (tmp_path / "off").mkdir()
     off = process_log(tmp_path / "off", monkeypatch, False, API_TOKEN)
-    assert OTHER_GITHUB in off and "token=u-1" in off and API_TOKEN not in off and "[redacted]" in off
+    assert OTHER_GITHUB in off and "token=u-1" in off and API_TOKEN in off and "[redacted]" not in off
     (tmp_path / "on").mkdir()
     on = process_log(tmp_path / "on", monkeypatch, True, API_TOKEN)
     assert OTHER_GITHUB not in on and "token=u-1" not in on and API_TOKEN not in on
@@ -401,3 +427,66 @@ def test_an_mcp_call_logs_its_arguments_as_sent_and_asks_with_them_redacted(monk
         "session_id": "[redacted]", "signature": "[redacted]", "max_tokens": "[redacted]", "note": "hi"}  # a question
     monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", True)
     assert json.loads(rt.McpGateway.arguments(arguments))["session_id"] == "[redacted]"
+
+
+def gateway_records(redact, arguments):
+    rt.set_activity_redaction(redact)
+    out = io.StringIO()
+    gate = rt.McpGateway({"server": "files"}, out, values=[API_TOKEN])
+    gate.decide("open_file", arguments, 1)
+    return [json.loads(line.split(" ", 1)[1]) for line in out.getvalue().splitlines()
+            if line.startswith("sandbox-ai-mcp-call ")]
+
+
+def test_an_mcp_call_record_masks_the_runs_values_only_with_redaction_on():
+    arguments = {"key": API_TOKEN, "note": "hi"}
+    off, = gateway_records(False, arguments)
+    assert API_TOKEN in off["arguments"] and "[redacted]" not in off["arguments"]
+    on, = gateway_records(True, arguments)
+    assert API_TOKEN not in on["arguments"] and "[redacted]" in on["arguments"]
+
+
+def test_an_mcp_questions_text_masks_the_runs_values_either_way():
+    asked = []
+    for redact in (False, True):
+        rt.set_activity_redaction(redact)
+        rules = rt.Ruleset([{"name": "r", "version": 1, "mcp": [{"id": "a", "server": "*", "tool": "*", "decision": "ask"}]}])
+        gate = rt.McpGateway({"server": "files", "rules": rules.rules if hasattr(rules, "rules") else []},
+                             io.StringIO(), asker=lambda kind, question: asked.append(question) or {"decision": "deny"},
+                             values=[API_TOKEN])
+        gate.rules = rules
+        gate.decide("open_file", {"key": API_TOKEN}, 1)
+    assert len(asked) == 2
+    for question in asked:
+        assert API_TOKEN not in json.dumps(question) and "[redacted]" in json.dumps(question)
+
+
+def test_the_hooks_record_masks_the_runs_values_only_with_redaction_on():
+    server = rt.HookServer(rt.Ruleset([]), secret_values=[API_TOKEN])
+    command = {"command": f"echo {API_TOKEN}"}
+    rt.set_activity_redaction(False)
+    assert API_TOKEN in server.text(command)
+    rt.set_activity_redaction(True)
+    assert API_TOKEN not in server.text(command)
+    window, size = rt.arguments_window(command)  # what its question shows: masked either way
+    for redact in (False, True):
+        rt.set_activity_redaction(redact)
+        assert API_TOKEN not in server.call({"input_window": window, "input_size": size}, command)[0]
+
+
+def test_a_process_of_a_connection_keeps_its_command_off_and_a_question_about_it_never():
+    record = {"process": {"pid": 3, "argv": ["curl", f"https://x.test/?k={API_TOKEN}"]}, "sandbox": {}}
+    holder = type("Holder", (), {"who": rt.Attribution(secret_values=[API_TOKEN]),
+                                 "resolve": staticmethod(lambda entry, timeout=None: None)})
+    for redact in (False, True):
+        rt.set_activity_redaction(redact)
+        found = rt.ProxyServer.asked_by(holder, {"process": dict(record["process"]), "sandbox": {}})
+        assert API_TOKEN not in json.dumps(found)
+    tree = {"process": {"argv": ["x"], "tree": [{"pid": 1, "argv": [f"sh -c {API_TOKEN}"]}]}, "sandbox": {}}
+    assert API_TOKEN not in json.dumps(rt.ProxyServer.asked_by(holder, tree))  # (the debug tree too)
+
+
+def test_the_runs_record_says_its_setting_for_what_the_host_writes_later():
+    source = Path(launcher.__file__).read_text()
+    assert '"redact_activity": redact_activity(a),' in source  # run.json: session events, bridge events, the canary log
+    assert '"redact_activity": record.get("redact_activity") is True,' in (ROOT / "sandbox" / "bridge.py").read_text()

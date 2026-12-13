@@ -122,6 +122,15 @@ def test_a_counting_text_takes_its_plural_form():
 
 
 @pytest.mark.parametrize("language", i18n.ADDED)
+def test_no_help_paragraph_is_left_in_english(language):
+    """Four long Help paragraphs (Look inside > Logs, New from this sandbox, the tab that waits for you, the package
+    copy's refresh) were English in Polish and Finnish (user 2026-12-12): every text of the Help has its translation."""
+    table = i18n.table(language, "help")
+    missing = [key[:70] for key in C.entries("help") if key not in table]
+    assert missing == [], f"{len(missing)} Help texts not translated into {language}: {missing}"
+
+
+@pytest.mark.parametrize("language", i18n.ADDED)
 def test_every_language_file_passes_the_guards(language):
     assert C.problems(language) == []
 
@@ -283,7 +292,7 @@ def test_a_list_placeholder_is_not_counted():
     assert C.counted("{count}\u00a0requests") == ["count"]
     assert C.counted("{files} file(s)") == ["files"]
     for key in ("The videos about the app's pages are not on this computer. The app looks for them in:\n{folders}\n\n"
-                "Download them once from the release {version} (about 40 MB)? They are used only after the release's "
+                "Download them once from the release {version} ({size})? They are used only after the release's "
                 "signed SHA256SUMS checked out: its signature by a release key this sandbox-ai trusts, the archive's "
                 "SHA-256, its files.",
                 "On this machine, its configuration gives the sandbox:\n{items}\nImport it with these options?"):

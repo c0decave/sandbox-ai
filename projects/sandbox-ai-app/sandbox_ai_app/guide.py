@@ -85,6 +85,10 @@ TOUR = (
          N_("Teams of agents on one workspace, on this machine or a host: one sandbox per agent, the lead hands the "
             "others tasks on the team's task board."),
          N_("Start a team of Claude Code and Codex on the current project, then talk to the lead.")),
+    Step("prompts", N_("Prompts"),
+         N_("Saved instructions and first prompts for your agents: templates and your own, appended to the agent's "
+            "built-in prompt or replacing it."),
+         N_("Duplicate a template, adapt it, and start an agent with --instructions NAME.")),
     Step("connections", N_("Connections"),
          N_("Every connection the proxy saw: allowed, asked, refused, with the request and the rule that "
             "decided."),
@@ -152,10 +156,12 @@ AGENT_EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"),
                  "goose": ("off", "low", "medium", "high", "max"),
                  "openhands": ("none", "low", "medium", "high", "xhigh"),
                  "nanobot": ("none", "low", "medium", "high", "xhigh", "max"), "letta": (),
-                 "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max")}
+                 "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+                 "omp": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+                 "vibe": ("off", "low", "medium", "high", "xhigh", "max")}
 # The agents a companion or helper part can be (board.AGENTS; a test keeps both the same).
 AGENT_CHOICES = tuple((agent, agent) for agent in ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen",
-                                                   "goose", "openhands", "nanobot", "letta", "pi"))
+                                                   "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"))
 
 NODE_QUESTIONS = {
     "workspace": (
@@ -192,7 +198,7 @@ NODE_QUESTIONS = {
                  (("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("opencode2", "OpenCode 2"),
                   ("hermes", "Hermes Agent"), ("dsh", "DeepSeek Harness"), ("qwen", "Qwen Code"),
                   ("goose", "Goose"), ("openhands", "OpenHands"), ("nanobot", "nanobot"), ("letta", "Letta Code"),
-                  ("pi", "Pi")), needed=True),
+                  ("pi", "Pi"), ("omp", "oh-my-pi"), ("vibe", "Mistral Vibe")), needed=True),
         Question("model", N_("Model"), N_("The agent's model: pick one it knows (grouped by provider; typing "
                                             "filters them) or type another (Codex: its model name, OpenCode: "
                                             "provider/model); empty: its default."), "model"),
@@ -268,7 +274,7 @@ NODE_QUESTIONS = {
                                         "roles and their own models in the properties."), "choice",
                  # (sandbox-ai's team agents, backend.TEAM_AGENTS: a test keeps both the same)
                  tuple((agent, agent) for agent in ("claude", "codex", "opencode", "hermes", "dsh", "qwen", "goose",
-                                                    "openhands", "nanobot", "letta", "opencode2", "pi"))),
+                                                    "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe"))),
     ),
     "companion": (
         Question("agent", N_("Agent"), N_("The agent beside yours in the same sandbox: the same rules, network and "

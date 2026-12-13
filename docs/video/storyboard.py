@@ -113,7 +113,7 @@ APP_NAV = [  # the app's own words (its German translation calls approvals "Frei
     (T("Manage", "Verwalten"), [("files", T("File manager", "Dateimanager")), ("kits", T("Kits & plugins", "Kits & Plugins")),
                                 ("mcp", T("MCP servers", "MCP-Server")), ("llm", T("LLM servers", "LLM-Server")),
                                 ("images", T("Images", "Images")), ("credentials", T("Credentials", "Zugangsdaten")),
-                                ("team", T("Teams", "Teams"))]),
+                                ("team", T("Teams", "Teams")), ("prompts", T("Prompts", "Prompts"))]),
     (T("Monitoring", "Monitoring"), [("connections", T("Connections", "Verbindungen")),
                                 ("activity", T("Activity", "Aktivität")),
                                 ("traffic", T("LLM traffic", "LLM-Verkehr")),
@@ -1439,7 +1439,7 @@ SERIES = {
                             "Die Seite Board startet einen Agenten in einer Sandbox. Ihre Ansicht Experte zeigt jede Option als Feld und die ganze Befehlszeile; Board oder Experte über der Seite, oder F6, wechselt die Ansicht.")],
                 "scenes": [
                     {"kind": "app", "page": "launch", "heading": T("Who starts where", "Wer startet wo"),
-                     "focus": [0.16, 0.09, 0.99, 0.32],
+                     "focus": [0.16, 0.1, 0.99, 0.25],
                      "bullets": [
                          T("Host: this machine or one of `sandbox-ai hosts`", "Host: dieser Rechner oder einer aus `sandbox-ai hosts`"),
                          T("Agent: twelve, from Claude Code, Codex and OpenCode to Hermes, Goose, OpenHands, Letta Code and Pi", "Agent: zwölf, von Claude Code, Codex und OpenCode bis Hermes, Goose, OpenHands, Letta Code und Pi"),
@@ -1463,7 +1463,7 @@ SERIES = {
                            show=[P("launch.preset", "box+arrow", ("Preset", "Vorlage"))]),
                      ]},
                     {"kind": "app", "page": "launch", "shot": "launch-network", "heading": T("Every option, in groups", "Jede Option, in Gruppen"),
-                     "zoom": [0.15, 0.3, 0.99, 0.76],
+                     "zoom": [0.15, 0.22, 0.99, 0.68],
                      "bullets": [
                          T("Built from the launcher's own option parser", "Gebaut aus dem Optionsparser des Starters"),
                          T("Workspace, network, proxy, Git, agent, login, display, Cairn, ARTEX, hardware, limits, engine", "Arbeitsordner, Netzwerk, Proxy, Git, Agent, Anmeldung, Anzeige, Cairn, ARTEX, Hardware, Hardware-Limits, Engine"),
@@ -1481,7 +1481,7 @@ SERIES = {
                            "Ein Service, etwa eine Datenbank, läuft neben dem Agenten im selben Pod und hinter derselben Firewall; ein lokales Modell bekommt seine Parameter je Start."),
                      ]},
                     {"kind": "app", "page": "launch", "heading": T("Check, then start", "Erst prüfen, dann starten"),
-                     "focus": [0.16, 0.79, 0.99, 0.92],
+                     "focus": [0.16, 0.74, 0.99, 0.93],
                      "bullets": [
                          T("The exact command line: edit it, paste one, or copy it", "Die genaue Kommandozeile: bearbeiten, eine einfügen oder kopieren"),
                          T("Dry run: the launcher checks everything, starts nothing", "Probelauf: Der Starter prüft alles und startet nichts"),
@@ -1574,7 +1574,7 @@ SERIES = {
                            "Jetzt bauen baut ein Image, das der Prüfung fehlt, in einem Terminal-Tab; Jetzt anlegen legt einen fehlenden Workspace-Ordner an."),
                      ]},
                     {"kind": "app", "page": "board", "shot": "board-preset", "heading": T("Findings, score, Save and Apply", "Befunde, Wert, Speichern und Übernehmen"),
-                     "focus": [0.27, 0.14, 0.79, 0.24],
+                     "focus": [0.26, 0.1, 0.48, 0.43],
                      "bullets": [
                          T("Findings, score and the launcher's verdict follow every change", "Befunde, Wert und das Urteil des Starters folgen jeder Änderung"),
                          T("Save (Ctrl+S); Save as preset…: under a new name", "Speichern (Strg+S); Als Vorlage speichern…: unter neuem Namen"),
@@ -1616,7 +1616,7 @@ SERIES = {
                             "Sitzungen listet jede Sandbox Ihres Kontos, hier und auf Ihren Hosts, mit einem Knopf für alles, was Sie damit tun können.")],
                 "scenes": [
                     {"kind": "app", "page": "sandboxes", "heading": T("One tree of everything", "Ein Baum für alles"),
-                     "focus": [0.16, 0.29, 0.99, 0.71],
+                     "focus": [0.16, 0.36, 0.99, 0.75],
                      "bullets": [
                          T("Hosts, under them their starts: runs, sessions, MCP servers", "Hosts, darunter ihre Starts: Läufe, Sessions, MCP-Server"),
                          T("A start with its MCP servers, helpers and team as one group", "Ein Start mit MCP-Servern, Helfern und Team als eine Gruppe"),
@@ -1631,7 +1631,7 @@ SERIES = {
                            "Die Spalten zeigen Agent, Backend, Startzeit, Zustand und Speicher. Ein Start, dessen Frage wartet, ist als fragend markiert."),
                      ]},
                     {"kind": "app", "page": "sandboxes", "heading": T("Sessions and running sandboxes", "Sessions und laufende Sandboxen"),
-                     "focus": [0.16, 0.21, 0.99, 0.33],
+                     "focus": [0.16, 0.19, 0.99, 0.31],
                      "bullets": [
                          T("Two rows of icons above the list: Session, then While it runs", "Zwei Reihen Symbole über der Liste: Sitzung, dann Während sie läuft"),
                          T("Attach, in a window or in the app; pause, resume, stop", "Verbinden, im Fenster oder in der App; pausieren, fortsetzen, stoppen"),
@@ -1826,7 +1826,7 @@ SERIES = {
                            "Muss die Zeile der Frage sie kürzen, klappen sie von selbst auf. Einmal erlauben lässt genau diesen Aufruf durch; dasselbe Tool mit anderen Argumenten fragt neu."),
                      ]},
                     {"kind": "app", "page": "approvals", "shot": "approvals-blocked", "heading": T("Refused", "Abgelehnt"),
-                     "zoom": [0.14, 0.25, 1.0, 0.94],
+                     "zoom": [0.14, 0.2, 1.0, 0.89],
                      "bullets": [
                          T("Every refusal of the run, with its reason and the process", "Jede Ablehnung des Laufs, mit Grund und Prozess"),
                          T("Allow for this run, Allow always…, Ask again, Deny for this run", "Für diesen Lauf erlauben, Immer erlauben…, Wieder fragen, Für diesen Lauf ablehnen"),
@@ -2422,6 +2422,46 @@ SERIES = {
                            "Die Mitglieder teilen den Workspace, nichts hindert also zwei daran, dieselbe Datei zu ändern: Planen Sie die Arbeit entsprechend."),
                          T("Stop ends every member and the board; Delete also removes their HOMEs and the board for good. Both ask first, and the workspace stays.",
                            "Stoppen beendet jedes Mitglied und das Aufgaben-Board; Löschen entfernt auch ihre HOMEs und das Board endgültig. Beide fragen zuerst, und der Workspace bleibt."),
+                     ]},
+                ],
+            },
+            {
+                "id": "prompts", "page": "prompts",
+                "topics": [T("Instructions and tasks", "Anweisungen und Aufgaben"), T("Appended or replacing", "Angehängt oder ersetzend"),
+                           T("Your own, import and export", "Eigene, Import und Export")],
+                "intro": [T("Prompts is the library of saved prompts for your agents: the instructions an agent is told for every turn, and the tasks it starts with.",
+                            "Prompts ist die Bibliothek gespeicherter Prompts für Ihre Agenten: die Anweisungen, die ein Agent in jeder Runde bekommt, und die Aufgaben, mit denen er startet.")],
+                "scenes": [
+                    {"kind": "app", "page": "prompts", "heading": T("The Prompts page", "Die Seite Prompts"),
+                     "bullets": [
+                         T("Templates (read-only) and your own, as instructions or tasks", "Vorlagen (schreibgeschützt) und Ihre eigenen, als Anweisungen oder Aufgaben"),
+                         T("New, Edit, Duplicate, Import, Export, Delete", "Neu, Bearbeiten, Duplizieren, Importieren, Exportieren, Löschen"),
+                         T("Appends to the built-in prompt, or replaces it where the agent allows", "Hängt sich an den eingebauten Prompt an oder ersetzt ihn, wo der Agent es erlaubt"),
+                         T("A preview of what each agent gets", "Eine Vorschau darauf, was jeder Agent bekommt"),
+                     ],
+                     "captions": [
+                         T("The list shows the built-in templates, such as Code review and Security audit, and the prompts you saved. A template is read-only: duplicate it, then edit the copy.",
+                           "Die Liste zeigt die eingebauten Vorlagen, etwa für die Durchsicht von Code und für Sicherheitsprüfungen, und Ihre gespeicherten Prompts. Eine Vorlage ist schreibgeschützt: Duplizieren Sie sie und bearbeiten Sie die Kopie."),
+                         T("Instructions are told to the agent for every turn; a task is the first message it works on. Fixed text only, with no variables.",
+                           "Anweisungen bekommt der Agent in jeder Runde; eine Aufgabe ist die erste Nachricht, an der er arbeitet. Nur fester Text, ohne Variablen."),
+                         T("By default instructions are appended to the agent's own prompt. A switch makes one replace it, for the agents that can: the preview says what each agent gets.",
+                           "Anweisungen werden standardmäßig an den eigenen Prompt des Agenten angehängt. Ein Schalter lässt sie ihn ersetzen, bei den Agenten, die das können: Die Vorschau sagt, was jeder Agent bekommt."),
+                         T("Import reads a file strictly and never runs it; Export writes one. Every button is also on the right-click menu.",
+                           "Importieren liest eine Datei streng und führt sie nie aus; Exportieren schreibt eine. Jede Schaltfläche steht auch im Kontextmenü."),
+                     ]},
+                    {"kind": "terminal", "heading": T("The same from the command line", "Dasselbe auf der Kommandozeile"),
+                     "steps": [
+                         {"cmd": "sandbox-ai prompts list", "example": True, "out": [
+                             "NAME                     KIND          REPLACES  FROM      DESCRIPTION",
+                             "Code review              instructions  -         built-in  How to review: findings first, by",
+                             "Code review task         task          -         built-in  Review the changes of this project that",
+                             "Security audit           instructions  -         built-in  How to audit for vulnerabilities: reach",
+                         ]},
+                         {"cmd": "sandbox-ai claude --instructions \"Code review\"", "example": True, "out": []},
+                     ],
+                     "captions": [
+                         T("The list shows templates and yours; an agent takes a prompt with the instructions or the prompt option, and the Board's Agent part has both fields.",
+                           "Die Liste zeigt Vorlagen und Ihre eigenen; ein Agent nimmt einen Prompt mit der Option Anweisungen oder Prompt, und der Teil Agent des Boards hat beide Felder."),
                      ]},
                 ],
             },

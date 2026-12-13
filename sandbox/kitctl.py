@@ -62,7 +62,7 @@ import unicodedata
 import urllib.parse
 
 HERE = Path(__file__).resolve().parent
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 KINDS = ("skills", "agents", "commands", "prompts")
 INVENTORY_VERSION = 1
 MARKETPLACE_NAME = "sandbox-ai"
@@ -1925,7 +1925,7 @@ def cmd_add_hook(a, out):
                          f"({', '.join(k.MODULE_SUFFIXES[agent])}) as hooks")
             continue
         if style == "json" and plugin:
-            notes.append(f"{agent}: skipped: a plugin module is for OpenCode, OpenCode 2 or Pi; give a script or a "
+            notes.append(f"{agent}: skipped: a plugin module is for OpenCode, OpenCode 2, Pi or oh-my-pi; give a script or a "
                          "hooks.json")
             continue
         record = [agent, None, None]  # what to take back if a later step or agent fails: the file, hooks.json
@@ -2051,7 +2051,8 @@ def parser():
 
     def agent_option(command, many=True, choices=AGENTS):
         command.add_argument("-a", "--agent", action="append" if many else "store", choices=choices,
-                             default=[] if many else None, help="the agent (repeatable)" if many else "the agent")
+                             default=[] if many else None, metavar="AGENT",
+                             help=("the agent (repeatable)" if many else "the agent") + ": " + ", ".join(choices))
 
     listed = commands.add_parser("list", help="every kit and what it brings per agent")
     listed.add_argument("--json", action="store_true", help="the inventory as JSON (for programs)")
@@ -2117,15 +2118,15 @@ def parser():
                     "fetched: `sandbox-ai plugins claude` does that in a sandbox. OpenCode has no marketplaces.")
     import_market.add_argument("name", help="your kit, or default")
     import_market.add_argument("marketplace", help="its name as the agent has it (sandbox-ai plugins marketplaces)")
-    import_market.add_argument("--from", dest="from_agent", choices=AGENTS, default="claude",
-                               help="whose configuration (default: claude)")
+    import_market.add_argument("--from", dest="from_agent", choices=AGENTS, default="claude", metavar="AGENT",
+                               help="whose configuration (default: claude): " + ", ".join(AGENTS))
     import_market.add_argument("--with-plugins", action="store_true",
                                help="also enable in the kit the plugins of it the agent enables")
     add_hook = commands.add_parser("add-hook", help="add a hook to a kit (it runs once approved)")
     add_hook.add_argument("name")
     add_hook.add_argument("file", help="a hook script or a hooks.json (Claude Code's \"hooks\" format; Claude Code, "
                                        "Codex, Qwen Code, Hermes, Letta Code, Goose), or a plugin module: OpenCode's "
-                                       "(.js, .mjs, .ts), OpenCode 2's or Pi's (.js, .mjs)")
+                                       "(.js, .mjs, .ts), OpenCode 2's, Pi's or oh-my-pi's (.js, .mjs)")
     agent_option(add_hook)
     add_hook.add_argument("--as", dest="as_name", metavar="FILE", help="the file's name in the kit")
     add_hook.add_argument("-e", "--event", help="when a script runs: PreToolUse (default), PostToolUse, Stop, ...")
@@ -2150,7 +2151,7 @@ def parser():
                     "an id each (AGENT:KIND:NAME). Read only: nothing is changed, nothing followed out of an agent's "
                     "folder. Hooks, plugins, marketplaces and MCP servers are shown only.")
     host_list.add_argument("--host", metavar="HOST", help="a host of sandbox-ai hosts (over SSH; default: this machine)")
-    host_list.add_argument("-a", "--agent", choices=sources, help="only this agent's parts")
+    host_list.add_argument("-a", "--agent", choices=sources, metavar="AGENT", help="only this agent's parts")
     host_list.add_argument("--json", action="store_true", help="the list as JSON (for programs)")
     host_show = commands.add_parser("host-show", help="one part of an agent's own setup",
                                     description="One part (an id of host-list): its files, the scripts in it, the "

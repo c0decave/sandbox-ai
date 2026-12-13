@@ -152,9 +152,11 @@ def test_the_llm_page_offers_the_providers_and_fills_the_form_from_the_preset(tm
     assert "French company" in result["data"]
     assert result["agentHeaders"] == ["Agent", "API", "Works"]
     claude, codex, opencode = result["agents"]["claude"], result["agents"]["codex"], result["agents"]["opencode"]
-    assert claude[:2] == ["Messages", "cannot"] and "no Anthropic Messages API" in claude[2]
-    assert codex[:2] == ["Responses", "note"] and codex[2] and opencode == ["Chat Completions", "ok", None]
-    assert len(result["agents"]) == 12
+    # (Mistral has no Anthropic Messages API: the connection proxy translates, so Claude Code works - since 0.2.78 the
+    # table says "via translation" there, never "cannot")
+    assert claude[:2] == ["Messages", "via translation"] and codex[:2] == ["Responses", "via translation"]
+    assert opencode == ["Chat Completions", "ok", None]
+    assert len(result["agents"]) == 14
     assert result["openrouter"] == {"url": "https://openrouter.ai/api/v1", "secret": "OPENROUTER_API_KEY",
                                     "anthropic": True}
 
@@ -208,7 +210,7 @@ def test_the_activity_page_names_the_provider_whose_credits_are_used_up(tmp_path
 def test_the_provider_words_in_german(tmp_path):
     result = drive(tmp_path, "de")
     assert result["headers"][2] == "Anbieter"
-    assert result["agents"]["claude"][1] == "kann nicht" and result["agents"]["opencode"][1] == "ok"
+    assert result["agents"]["claude"][1] == "über Übersetzung" and result["agents"]["opencode"][1] == "ok"
     assert "Guthaben" in result["notices"][0]
     assert "0.2.72" in result["old"]
     assert result["modelHeads"][2] == "Fähigkeiten"

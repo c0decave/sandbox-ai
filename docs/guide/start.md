@@ -18,6 +18,8 @@ Every way to start an agent and every start option, with examples.
   - [Letta Code](#letta-code)
   - [OpenCode 2](#opencode-2)
   - [Pi](#pi)
+  - [oh-my-pi](#oh-my-pi)
+  - [Mistral Vibe](#mistral-vibe)
   - [Cairn: a board for several agents (experimental)](#cairn-a-board-for-several-agents-experimental)
   - [ARTEX: an AI pentest platform beside the agent](#artex-an-ai-pentest-platform-beside-the-agent)
   - [Presets](#presets)
@@ -135,7 +137,8 @@ sandbox-ai models --agent hermes --json   # the same as JSON (the app and the we
 | OpenCode, OpenCode 2 | `provider/model` (Anthropic, OpenAI, Google, OpenCode Zen, xAI, DeepSeek, Mistral, Z.AI, Moonshot AI, Alibaba, OpenRouter) |
 | Hermes | the Nous Portal's |
 | Qwen Code | Qwen OAuth's and DashScope's |
-| Pi | `provider/id` |
+| Pi, oh-my-pi | `provider/id` |
+| Mistral Vibe | its model aliases (`mistral-large-4-0`, `mistral-medium-3.5`; yours under `[[models]]`) |
 | Goose, nanobot, Letta Code | their own |
 | OpenHands | LiteLLM's `provider/model` |
 | DSH | DeepSeek's two |
@@ -498,6 +501,74 @@ sandbox-ai login pi            # or Pi's own /login (a subscription or a key), k
 - `--with` and `--helper` work both ways (`pi -p -- TASK` runs one task).
 - The review: [docs/PI_REVIEW.md](../../docs/PI_REVIEW.md).
 
+### oh-my-pi
+
+**oh-my-pi** (`can1357/oh-my-pi`, MIT; a fork of Pi, npm `@oh-my-pi/pi-coding-agent`, the command `omp`) is `sandbox-ai omp`. A large terminal agent on Bun: sessions, subagents in worktrees, an in-process shell with ported coreutils, LSP and debugger tools, a browser tool, web search, skills, plugins and MCP. Its default approval mode is yolo: the sandbox is the boundary, and `-D` changes nothing for it.
+
+```bash
+sandbox-ai build omp           # oh-my-pi 19.2.1 and the Bun it runs on, as reviewed: npm's packages
+                               # hash-locked (sandbox/Containerfile.omp.lock), no install script
+sandbox-ai secrets set ANTHROPIC_API_KEY
+sandbox-ai omp --api-key api.anthropic.com=ANTHROPIC_API_KEY --model anthropic/claude-sonnet-4-5 --effort high
+sandbox-ai omp --preset omp-local-llm --preset-value llm=ollama
+```
+
+**Pinned** by a read-only settings layer (`/etc/omp/sandbox-ai.yml`, an overlay no project or user file can undo) and variables of its process:
+
+- No automatic update or catalog activity: no version check, plugin update check, model catalog or model-list download at start, no title from a local model, no managed eval environment.
+- **Telemetry is always off, with no switch:** its tool-issue reports (`qa.omp.sh`), Spotlight (`cloud.stencil.so`), OpenTelemetry export and Bun's crash reporter are off by `PI_AUTO_QA=0`, `PI_SPOTLIGHT_EXPERIMENT=0`, `BUN_ENABLE_CRASH_REPORTING=0`, the layer and `OTEL_SDK_DISABLED`, and the proxy refuses their hosts in every omp run. The image's `omp` refuses another `--config` overlay, the guard `PI_AUTO_QA=1` and the report push's variables.
+
+`--omp-enable FEATURE[,FEATURE...]` (`-oh`, the form of `--pi-enable`) turns a part on again with only its own hosts:
+
+| Feature | What it turns on | Hosts it opens |
+|---|---|---|
+| `model-catalog` | its model catalog and the public model lists of providers that need no key | catalog.stencil.so and six provider hosts |
+| `updates` | its version check, a notice only (`omp update` stays refused: a read-only install, a new review, then `sandbox-ai build omp`) | registry.npmjs.org |
+| `packages` | `omp plugin`, `omp install`, `omp skill`, marketplaces, the eval tool's managed environment | registry.npmjs.org, github.com, codeload.github.com, api.github.com, raw.githubusercontent.com, skills.omp.sh |
+| `web-search` | web search and URL reading by third parties without a key | the search pages' and services' hosts |
+| `collab` | `/collab` live sessions, `/share`, `omp stream`, `omp clip` | my.omp.sh, live.omp.sh |
+
+- Those subcommands are refused in omp's arguments without their feature.
+- **What changes per start** is read-only: sandbox-ai's plugin (`/etc/omp/plugin`: the `--mcp` servers, loaded with `--plugin-dir`) and extension (`/etc/omp/sandbox-ai.js`, loaded with `-e`: the loop guard, the rules for its own tools, the kits' hooks), both added by the image's `omp` command.
+  - With `--llm` sandbox-ai writes its `~/.omp/agent/models.yml` (a provider `sandbox-ai`: OpenAI chat completions at the server's `/v1` URL, key a placeholder, the model's real context window; your own models.yml is kept as `models.yml.before-sandbox-ai`) and sets every model role to that model; it starts with `--model sandbox-ai/MODEL`.
+- `--model` is omp's own (`provider/model`), `--effort` its `--thinking`, `--show-thinking off` its `--hide-thinking`.
+- Logins: `/login` in the sandbox, kept in omp's database in the sandbox's HOME (no `sandbox-ai login omp` yet).
+- `--with` and `--helper` work both ways (`omp -p -- TASK` runs one task).
+- The review: [docs/OMP_REVIEW.md](../../docs/OMP_REVIEW.md).
+
+### Mistral Vibe
+
+**Mistral Vibe** (`mistralai/mistral-vibe`, Apache-2.0, PyPI `mistral-vibe`, the command `vibe`) is `sandbox-ai vibe`. Mistral's coding agent: a Rust terminal client with a Python app server, subagents, skills, hooks, MCP, sessions and worktrees. Its model is Mistral's API by default (La Plateforme, `--api-key api.mistral.ai=MISTRAL_API_KEY`) or any OpenAI-compatible server (`--llm`). It asks before commands (its policy `accept-edits`); `-D` starts it with `--auto-approve`.
+
+```bash
+sandbox-ai build vibe          # Mistral Vibe 3.1.5 as reviewed: its wheel and every dependency hash-locked
+                               # (sandbox/Containerfile.vibe.lock), CPython 3.14 from uv, no install script
+sandbox-ai secrets set MISTRAL_API_KEY
+sandbox-ai vibe --api-key api.mistral.ai=MISTRAL_API_KEY --model mistral-large-4-0 --effort high
+sandbox-ai vibe --preset vibe-local-llm --preset-value llm=ollama
+```
+
+**Configured by variables,** not files: Vibe's environment layer (`VIBE_*`) is above your `~/.vibe/config.toml` and the project's `.vibe/`, so no file of yours is replaced and none can undo them (the image's `vibe` pins the telemetry ones):
+
+- No automatic update or lookup: no version check or automatic update, no model catalog or connector list, no account or plan lookup, no remote plugins or registry skills, no read of the system keyring.
+- **Telemetry is always off, with no switch:** its usage events (`api.mistral.ai/v1/datalake`), experiments (`experiments.mistral.services`), OpenTelemetry traces and crash reports (Sentry) are off by `VIBE_ENABLE_TELEMETRY=false`, `VIBE_ENABLE_OTEL=false` and `VIBE_EXPERIMENTS__ENABLE=false`, and the proxy refuses their hosts and path in every Vibe run, and an organisation's managed config. The image's `vibe` refuses a switched-on variable and a `SENTRY_DSN`.
+
+`--vibe-enable FEATURE[,FEATURE...]` (`-vx`, the form of `--omp-enable`) turns a part on again with only its own hosts:
+
+| Feature | What it turns on | Hosts it opens |
+|---|---|---|
+| `model-catalog` | Mistral's model catalog (the models of your account, with your key) | none (api.mistral.ai is its provider) |
+| `updates` | its version check, a notice only (`vibe update` stays refused: a read-only install, a new review, then `sandbox-ai build vibe`) | pypi.org |
+| `account` | the sign-in in the browser, the plan and the budget | console.mistral.ai, auth.mistral.ai, chat.mistral.ai |
+| `connectors` | Mistral's connectors (the web search of La Plateforme) | none (api.mistral.ai) |
+
+- `vibe update`, `--check-upgrade` and `--setup` (it would keep a real key in the sandbox) are refused.
+- `--mcp` servers and `--llm`'s provider and model are variables too (`VIBE_MCP_SERVERS`, `VIBE_PROVIDERS`, `VIBE_MODELS`, `VIBE_ACTIVE_MODEL`); the run's network note and the loop guard's text come as a skill beside the kits' (`sandbox-ai-run`). Rules for its own tools cannot be installed (it reads hooks only from files it can change), so a start with them is refused.
+- `--model` is one of Vibe's model aliases, `--effort` its `--thinking`, `--show-thinking off` its `show_thinking_nodes`.
+- Logins: your key through `--api-key`; no `sandbox-ai login vibe`.
+- `--with` and `--helper` work both ways (`vibe --prompt="TASK"` runs one task).
+- The review: [docs/VIBE_REVIEW.md](../../docs/VIBE_REVIEW.md).
+
 ### Cairn: a board for several agents (experimental)
 
 **Cairn** (oritera/Cairn, AGPL-3.0) is a blackboard of facts, intents and hints with a server, a web UI and a dispatcher that hands tasks to coding agents. In sandbox-ai it is a **part of its own**, `--cairn`:
@@ -553,15 +624,15 @@ sandbox-ai claude --preset cairn-pentest-board --preset-value target=10.10.10.5 
 - **Licence:** AGPL-3.0. sandbox-ai neither ships nor changes it (your build fetches it from GitHub). Using it for yourself puts no duty on you; only who changes it and lets others use it over a network, or passes it on, must offer its source.
 - The review and the design: [docs/CAIRN_REVIEW.md](../../docs/CAIRN_REVIEW.md).
 
-Basic presets for every agent (category `agents`), usable as they are: `default-claude`, `default-codex`, `default-opencode`, `default-opencode2`, `default-hermes`, `default-dsh`, `default-qwen`, `default-goose`, `default-openhands`, `default-nanobot`, `default-letta`, `default-pi`.
+Basic presets for every agent (category `agents`), usable as they are: `default-claude`, `default-codex`, `default-opencode`, `default-opencode2`, `default-hermes`, `default-dsh`, `default-qwen`, `default-goose`, `default-openhands`, `default-nanobot`, `default-letta`, `default-pi`, `default-omp`, `default-vibe`.
 
 - The agent with sandbox-ai's defaults and nothing more: only its model reachable, telemetry always off, nothing to fill in but its login or key (`sandbox-ai login AGENT` or `sandbox-ai secrets set NAME`).
 - Use: `sandbox-ai claude --preset default-claude`, or the app's preset gallery.
 
 Presets for coding with every agent:
 
-- `coding-claude`, `coding-codex`, `coding-opencode`, `coding-opencode2`, `coding-hermes`, `coding-dsh`, `coding-qwen`, `coding-goose`, `coding-letta`, `coding-openhands`, `coding-nanobot`, `coding-pi`: its maker's model (for Goose, nanobot, Letta Code, Pi and OpenHands Anthropic's API by your key), PyPI, npm, GitHub, its memory.
-- `claude-local-llm`, `codex-local-llm`, `opencode-local-llm`, `opencode2-local-llm`, `dsh-local-llm`, `qwen-local-llm`, `goose-local-llm`, `openhands-local-llm`, `nanobot-local-llm`, `letta-local-llm`, `pi-local-llm` (Hermes: `hermes-local-llm`): only the server, the loop guard on.
+- `coding-claude`, `coding-codex`, `coding-opencode`, `coding-opencode2`, `coding-hermes`, `coding-dsh`, `coding-qwen`, `coding-goose`, `coding-letta`, `coding-openhands`, `coding-nanobot`, `coding-pi`, `coding-omp`, `coding-vibe`: its maker's model (for Goose, nanobot, Letta Code, Pi, oh-my-pi and OpenHands Anthropic's API by your key), PyPI, npm, GitHub, its memory.
+- `claude-local-llm`, `codex-local-llm`, `opencode-local-llm`, `opencode2-local-llm`, `dsh-local-llm`, `qwen-local-llm`, `goose-local-llm`, `openhands-local-llm`, `nanobot-local-llm`, `letta-local-llm`, `pi-local-llm`, `omp-local-llm`, `vibe-local-llm` (Hermes: `hermes-local-llm`): only the server, the loop guard on.
 
 ### ARTEX: an AI pentest platform beside the agent
 
@@ -620,7 +691,7 @@ Built in, by category (`sandbox-ai presets categories` lists them with a short d
 | Category | Presets |
 |---|---|
 | Development | `development` (Python and JavaScript; your Gitea as MCP server gitea: `--preset-value gitea=gitea`), `coding-memory`; languages, each bringing its [toolchain](environment.md#toolchains-build-tools-mounted-in) with `--toolchain` (the start offers `sandbox-ai toolchain add NAME` while the store lacks it): `python`, `node`, `rust`, `go`, `jvm`, `dotnet`, `c-cpp`, `zig`, `qt-python`, `qt-cpp` (image variant `gcc`); `python` and `go` offer code navigation by a read-only language-server MCP server (`--preset-value lsp=lsp-python` or `lsp=lsp-go`); `database-services` (PostgreSQL, Redis), `web-frontend` (Playwright), `infrastructure` (Terraform, OpenTofu), `dependency-upgrade`, `data-ml`, `android-development` (Kotlin, Compose, NDK; toolchain `android-sdk` with `jdk`, the emulator as service `android-emulator` with `/dev/kvm`, the host's adb server or a USB device), `axross-mcp-server` (axross's file tools on a folder and on saved SFTP connections; writes asked first), `pair-reviewer` (reads a running coding session's code read-only, asks its agent through a session bridge), `hermes-claude`, `hermes-kanban` ([Hermes](#hermes-agent)) |
-| Agents | `default-AGENT` and `coding-AGENT` for each of the twelve agents, `AGENT-local-llm` for eleven (Hermes': `hermes-local-llm`, under Local LLMs) - the list above, before ARTEX |
+| Agents | `default-AGENT` and `coding-AGENT` for each of the fourteen agents, `AGENT-local-llm` for thirteen (Hermes': `hermes-local-llm`, under Local LLMs) - the list above, before ARTEX |
 | Research & web | `research-memory` (videos' metadata and subtitles with the MCP server yt-dlp: `--preset-value video=yt-dlp`; a username's accounts with maigret: `--preset-value usernames=maigret`) |
 | Local LLMs | `local-api` for any OpenAI-compatible server, `ollama`, `lm-studio`, `llama-cpp`, `vllm`, `hermes-local-llm`, `cairn-local-llm` (Cairn's board, its workers Claude Code on your model) (`--llm NAME[:MODEL] --no-provider-defaults`; Claude Code only with a server that has the Anthropic Messages API) |
 | Security analysis | `code-audit` (read-only review), `observer` (watches another running session through a session bridge, alerts you), `pentest-lab` (one machine of yours, exactly its ports), `pentest-burp` (a web application through Burp Suite's MCP server: [Burp](mcp.md#burp-suite-as-an-mcp-server)), `artex-pentest` ([ARTEX](#artex-an-ai-pentest-platform-beside-the-agent) against one target), `cairn-pentest-board` (Cairn's board, Claude Code and Codex as workers, one machine of yours), `android-debugging` (an APK taken apart and watched: jadx, CFR, smali and Frida as MCP servers, image variant `android`, the host's adb server) |

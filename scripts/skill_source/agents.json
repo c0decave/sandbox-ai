@@ -6,7 +6,10 @@
     "skills": "~/.claude/skills",
     "mcp_live": "maybe",
     "mcp_in_place": true,
-    "skill_reload": ["auto", null],
+    "skill_reload": [
+      "auto",
+      null
+    ],
     "helper": "claude -p --output-format json -- \"TASK\"",
     "example_kits": "skills, agents and commands"
   },
@@ -16,7 +19,10 @@
     "skills": "~/.agents/skills",
     "mcp_live": "required",
     "mcp_in_place": true,
-    "skill_reload": ["auto", null],
+    "skill_reload": [
+      "auto",
+      null
+    ],
     "helper": "codex exec --skip-git-repo-check -- \"TASK\"",
     "example_kits": "skills and prompts"
   },
@@ -26,7 +32,10 @@
     "skills": "~/.config/opencode/skills",
     "mcp_live": "required",
     "mcp_in_place": false,
-    "skill_reload": ["restart", null],
+    "skill_reload": [
+      "restart",
+      null
+    ],
     "helper": "opencode run -- \"TASK\"",
     "example_kits": "skills, agents and commands"
   },
@@ -36,7 +45,10 @@
     "skills": "~/.config/opencode/skills",
     "mcp_live": "required",
     "mcp_in_place": false,
-    "skill_reload": ["restart", null],
+    "skill_reload": [
+      "restart",
+      null
+    ],
     "helper": "opencode2 run -- \"TASK\"",
     "example_kits": "skills, agents and commands"
   },
@@ -46,7 +58,10 @@
     "skills": "~/.agents/skills",
     "mcp_live": "required",
     "mcp_in_place": false,
-    "skill_reload": ["command", "/reload-skills"],
+    "skill_reload": [
+      "command",
+      "/reload-skills"
+    ],
     "helper": "hermes --oneshot=\"TASK\"",
     "example_kits": "skills (in `~/.agents/skills`)"
   },
@@ -56,7 +71,10 @@
     "skills": "~/.agents/skills",
     "mcp_live": "required",
     "mcp_in_place": false,
-    "skill_reload": ["auto", null],
+    "skill_reload": [
+      "auto",
+      null
+    ],
     "helper": "echo \"TASK\" | dsh headless -",
     "example_kits": "skills (in `~/.agents/skills`)"
   },
@@ -66,7 +84,10 @@
     "skills": "~/.qwen/skills",
     "mcp_live": "required",
     "mcp_in_place": false,
-    "skill_reload": ["auto", null],
+    "skill_reload": [
+      "auto",
+      null
+    ],
     "helper": "qwen --prompt=\"TASK\"",
     "example_kits": "skills (in `~/.qwen/skills`)"
   },
@@ -76,7 +97,10 @@
     "skills": "~/.agents/skills",
     "mcp_live": "required",
     "mcp_in_place": false,
-    "skill_reload": ["restart", null],
+    "skill_reload": [
+      "restart",
+      null
+    ],
     "helper": "goose run --quiet --text=\"TASK\"",
     "example_kits": "skills (in `~/.agents/skills`)"
   },
@@ -86,7 +110,10 @@
     "skills": "~/.agents/skills",
     "mcp_live": "required",
     "mcp_in_place": false,
-    "skill_reload": ["command", "a new conversation"],
+    "skill_reload": [
+      "command",
+      "a new conversation"
+    ],
     "helper": "openhands task --text=\"TASK\"",
     "example_kits": "skills (in `~/.agents/skills`)"
   },
@@ -96,7 +123,10 @@
     "skills": "~/.nanobot/workspace/skills",
     "mcp_live": "required",
     "mcp_in_place": false,
-    "skill_reload": ["auto", null],
+    "skill_reload": [
+      "auto",
+      null
+    ],
     "helper": "nanobot agent --no-markdown --message=\"TASK\"",
     "example_kits": "skills (in `~/.nanobot/workspace/skills`)"
   },
@@ -106,7 +136,10 @@
     "skills": "~/.letta/skills",
     "mcp_live": "required",
     "mcp_in_place": false,
-    "skill_reload": ["auto", null],
+    "skill_reload": [
+      "auto",
+      null
+    ],
     "helper": "letta -p --new -- \"TASK\"",
     "example_kits": "skills (in `~/.letta/skills`)"
   },
@@ -116,8 +149,37 @@
     "skills": "~/.agents/skills",
     "mcp_live": "required",
     "mcp_in_place": false,
-    "skill_reload": ["command", "/reload"],
+    "skill_reload": [
+      "command",
+      "/reload"
+    ],
     "helper": "pi -p -- \"TASK\"",
+    "example_kits": "skills (in `~/.agents/skills`)"
+  },
+  "omp": {
+    "title": "oh-my-pi",
+    "memory": "`~/.omp/agent/AGENTS.md` (your instructions in every folder, read at every start)",
+    "skills": "~/.agents/skills",
+    "mcp_live": "required",
+    "mcp_in_place": false,
+    "skill_reload": [
+      "restart",
+      null
+    ],
+    "helper": "omp -p -- \"TASK\"",
+    "example_kits": "skills (in `~/.agents/skills`)"
+  },
+  "vibe": {
+    "title": "Mistral Vibe",
+    "memory": "`~/.vibe/AGENTS.md` (your user-level instructions, in your system prompt in every session)",
+    "skills": "~/.agents/skills",
+    "mcp_live": "required",
+    "mcp_in_place": false,
+    "skill_reload": [
+      "restart",
+      null
+    ],
+    "helper": "vibe --prompt=\"TASK\"",
     "example_kits": "skills (in `~/.agents/skills`)"
   }
 }

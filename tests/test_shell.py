@@ -300,9 +300,16 @@ def test_the_timeline_says_the_human_opened_a_shell(tmp_path):
     assert records[0]["summary"] == "session dev shell opened by the human"
     assert records[0]["details"] == {"event": "shell", "command": "", "by": "human"}
     assert records[1]["summary"].startswith("session dev: the human ran in its sandbox: curl -H")
-    assert "abcdefgh12345678" not in json.dumps(records[1])  # a credential in the command is redacted
+    # (redaction off, the run's default since 2026-12-12: nothing masked in a record - the command as it was typed)
+    assert "abcdefgh12345678" in json.dumps(records[1])
     assert records[2]["summary"] == "session dev shell closed (exit status 2)"
     assert records[2]["details"]["exit_code"] == 2
+    # with the run's redact_activity on, a credential in the command is redacted
+    (runs / "session-dev" / "run.json").write_text(json.dumps({"run": "session-dev", "agent": "codex",
+                                                               "log_dir": str(logs), "redact_activity": True}))
+    assert activity.session_event("dev", "shell", runs, command=["curl", "-H", "Authorization: Bearer abcdefgh12345678",
+                                                                 "https://example.org"]) is True
+    assert "abcdefgh12345678" not in json.dumps(activity.read_records(logs / "activity.jsonl")[-1])
 
 
 def test_tab_completion_and_help_name_the_command():

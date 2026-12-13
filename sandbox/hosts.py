@@ -2694,7 +2694,68 @@ def cli(argv_, out=print):
                              "the terminal; check it with: sandbox-ai hosts test " + a.name + ")")
     else:
         LOG.log("DEBUG" if status == 0 else "INFO", "hosts", text)
+        if status not in (0, 130) and a.name != LOCAL:  # (what the start named and the host lacks: a start's refusal)
+            secrets_note(a.name, args)
     return status
+
+
+def sibling(name):
+    """sandbox-ai's NAME.py, loaded by path (a module of its own for the caller)."""
+    spec = importlib.util.spec_from_file_location(f"sandbox_ai_{name}_for_hosts_run", HERE / f"{name}.py")
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+def missing_secrets(name, args, here=None, there=None):
+    """[(secret, what names it, whether this machine keeps it)] of the secrets a start of ARGS names that host NAME has
+    none of (credrefs.start_secrets, the records as NAME lists them; `secrets list` there, names only). HERE: the
+    names this machine keeps (default: its secret store's); THERE: the names NAME keeps (default: asked). An empty
+    list for anything that cannot be read: this is a note after a refusal, never a check that stops a start."""
+    credrefs = sibling("credrefs")
+    cache = {}
+
+    def listing(*command):
+        if command not in cache:
+            cache[command] = run_json(name, list(command), timeout=60)
+        return cache[command]
+
+    def by(command, key):
+        return lambda wanted: next((entry for entry in listing(*command) if isinstance(entry, dict)
+                                    and entry.get(key) == wanted), None) if isinstance(listing(*command), list) else None
+    named = credrefs.start_secrets(
+        list(args), endpoint=by(("llm", "list", "--json"), "name"),
+        profile=lambda wanted: run_json(name, ["vpn", "show", wanted, "--json"], timeout=60),
+        identity=lambda wanted: (listing("identities", "list", "--json") or {}).get(wanted),
+        publish=by(("publish-logins", "list", "--json"), "kind"), ssh_key=by(("ssh-keys", "list", "--json"), "name"))
+    if not named:
+        return []
+    secret_store = sibling("secret_store")
+    if there is None:
+        there = secret_store.remote_names(type("Hosts", (), {"run": staticmethod(run)}), name)
+    if here is None:
+        here = secret_store.kept_names()
+    return [(secret, what, secret in here) for secret, what in named if secret not in there]
+
+
+def secrets_note(name, args, out=None):
+    """After a start of ARGS on host NAME that did not end well: what it names that NAME keeps no secret of, said with the
+    line that sends this machine's (sandbox-ai secrets send SECRET NAME - asked there, its value over SSH, never shown).
+    Names only. Nothing when it cannot be read or nothing is missing. Returns the lines."""
+    try:
+        missing = missing_secrets(name, args)
+    except Exception as exc:  # noqa: BLE001 - only a note
+        LOG.debug("hosts", f"{name}: the secrets of the start were not looked at: {printable(exc)}")
+        return []
+    lines = []
+    for secret, what, kept in missing:
+        lines.append(f"note: {name} keeps no secret {secret} ({what}); " + (
+            f"this machine does: sandbox-ai secrets send {secret} {name}" if kept else
+            f"neither does this machine: sandbox-ai secrets set {secret} (here) or on {name}: sandbox-ai hosts run "
+            f"{name} -- secrets set {secret}"))
+    for line in lines:
+        (out or (lambda text: print(text, file=sys.stderr)))(line)
+    return lines
 
 
 def tunnel_option(words):

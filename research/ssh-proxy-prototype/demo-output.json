@@ -1,0 +1,186 @@
+{
+ "exec_stdout": [
+  "hello-from-upstream",
+  "root",
+  "/tmp/sshproxy/run/jail"
+ ],
+ "negotiated": [
+  "debug1: Remote protocol version 2.0, remote software version AsyncSSH_2.24.1",
+  "debug1: kex: algorithm: curve25519-sha256",
+  "debug1: kex: host key algorithm: ssh-ed25519",
+  "debug1: kex: server->client cipher: chacha20-poly1305@openssh.com MAC: <implicit> compression: none",
+  "debug1: kex: client->server cipher: chacha20-poly1305@openssh.com MAC: <implicit> compression: none",
+  "debug1: expecting SSH2_MSG_KEX_ECDH_REPLY",
+  "debug1: SSH2_MSG_KEX_ECDH_REPLY received",
+  "debug1: Server host key: ssh-ed25519 SHA256:s0d4anV2hKN7ZntZBKPI0Jh9JV4uca2uylui6PR0O/w",
+  "Authenticated to 127.0.0.1 ([127.0.0.1]:22002) using \"none\"."
+ ],
+ "offered_by_client": [],
+ "refused": [
+  126,
+  "sshproxy: refused: command matches a refused pattern: rm -rf"
+ ],
+ "exit_status": 7,
+ "other_subsystem_refused": [
+  255,
+  "subsystem request failed on channel 0"
+ ],
+ "scp_sftp_upload": [
+  0,
+  "",
+  0.17
+ ],
+ "scp_legacy_upload": [
+  0,
+  ""
+ ],
+ "scp_download": [
+  0,
+  ""
+ ],
+ "scp_roundtrip_equal": true,
+ "sftp_batch": [
+  0,
+  [
+   "sftp> rm dir1/q.bin",
+   "sftp> rmdir dir1",
+   "sftp> get up1.bin /tmp/sshproxy/run/down2.bin"
+  ],
+  ""
+ ],
+ "sftp_keylike_refused": [
+  1,
+  "scp: .ssh/id_rsa: No such file or directory"
+ ],
+ "stdin_stream": "3000 from-stdin.txt",
+ "local_forward_bytes_through": "0",
+ "remote_forward": [
+  255,
+  "Error: remote port forwarding failed for listen port 22998"
+ ],
+ "refused_legacy_kex": [
+  255,
+  "Unable to negotiate with 127.0.0.1 port 22002: no matching key exchange method found. Their offer: mlkem768x25"
+ ],
+ "refused_legacy_cipher": [
+  255,
+  "Unable to negotiate with 127.0.0.1 port 22002: no matching cipher found. Their offer: chacha20-poly1305@openss"
+ ],
+ "refused_rsa_sha1_hostkey": [
+  255,
+  "Unable to negotiate with 127.0.0.1 port 22002: no matching host key type found. Their offer: ssh-ed25519"
+ ],
+ "refused_hmac_non_etm_only": [
+  255,
+  "Unable to negotiate with 127.0.0.1 port 22002: no matching cipher found. Their offer: chacha20-poly1305@openss"
+ ],
+ "asyncssh_client_negotiation": [
+  "mlkem768x25519-sha256 -> negotiated (the only one offered), cipher chacha20-poly1305@openssh.com ok",
+  "curve25519-sha256 -> negotiated (the only one offered), cipher chacha20-poly1305@openssh.com ok",
+  "ecdh-sha2-nistp256 -> refused: KeyExchangeFailed No matching key exchange algorithm found, sent ecdh-sha2-nistp256 and received mlkem768x25519-sha256,curve25519-sha256,ext-info-s,kex-strict-s-v00@openssh.com",
+  "diffie-hellman-group14-sha256 -> refused: KeyExchangeFailed No matching key exchange algorithm found, sent diffie-hellman-group14-sha256 and received mlkem768x25519-sha256,curve25519-sha256,ext-info-s,kex-strict-s-v00@openssh.com"
+ ],
+ "throughput_30MB_seconds": {
+  "via_proxy": 0.36,
+  "direct_to_asyncssh_upstream": 0.25,
+  "rc": [
+   0,
+   1
+  ]
+ },
+ "live_cast_lines_after_each_input": [
+  4,
+  7,
+  10,
+  12
+ ],
+ "pty_screen_has_output": true,
+ "client_has_real_key": [
+  "config",
+  "known_hosts"
+ ],
+ "casts": [
+  "c1797028625-22-1.cast"
+ ],
+ "cast_header": {
+  "version": 2,
+  "width": 80,
+  "height": 24,
+  "timestamp": 1797028625,
+  "env": {
+   "TERM": "tmux-256color",
+   "SHELL": ""
+  }
+ },
+ "cast_events": 11,
+ "cast_has_typed_command": true,
+ "event_types": {
+  "login": 16,
+  "upstream-ok": 16,
+  "exec": 6,
+  "session-end": 6,
+  "connection-end": 22,
+  "subsystem-refused": 1,
+  "sftp": 186,
+  "sftp-end": 6,
+  "scp-legacy": 1,
+  "forward-refused": 2,
+  "shell": 1,
+  "recording": 1
+ },
+ "sftp_ops": {
+  "stat": 8,
+  "open": 6,
+  "write": 140,
+  "fsetstat": 2,
+  "lstat": 5,
+  "read": 20,
+  "mkdir": 1,
+  "listdir": 1,
+  "rename": 1,
+  "remove": 1,
+  "rmdir": 1
+ },
+ "exec_events": [
+  [
+   "echo hello-from-upstream; id -un; pwd",
+   true
+  ],
+  [
+   "rm -rf /tmp/x",
+   false
+  ],
+  [
+   "exit 7",
+   true
+  ],
+  [
+   "cat > from-stdin.txt; wc -c from-stdin.txt",
+   true
+  ],
+  [
+   "echo ok",
+   true
+  ],
+  [
+   "echo ok",
+   true
+  ]
+ ],
+ "subsystem_events": [
+  "netconf"
+ ],
+ "forward_events": [
+  "direct-tcpip",
+  "tcpip-forward"
+ ],
+ "upstream_negotiated": [
+  [
+   [
+    "mlkem768x25519-sha256",
+    "curve25519-sha256"
+   ],
+   "chacha20-poly1305@openssh.com"
+  ]
+ ]
+}

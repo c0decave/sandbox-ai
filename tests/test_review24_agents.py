@@ -342,7 +342,7 @@ def openai_server(monkeypatch):
     monkeypatch.setenv("SANDBOX_AI_SECRETS", "file")
     monkeypatch.setenv("SANDBOX_AI_LLM_NO_CONTEXT_FETCH", "1")
     assert s.load_llm_module().main(["add", "oa", "--kind", "openai-compatible", "--url", "https://llm.example.com/v1",
-                                     "--model", "qwen3-coder"], out=lambda line: None) == 0
+                                     "--model", "qwen3-coder", "--translate", "never"], out=lambda line: None) == 0  # (Claude Code cannot use it)
     return "oa"
 
 

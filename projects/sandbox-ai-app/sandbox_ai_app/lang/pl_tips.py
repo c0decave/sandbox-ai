@@ -383,4 +383,6 @@ TEXTS = {
     "KiB of an answer's body the connection log keeps for each request (default 512); a longer body is cut and says so.": 'KiB treści odpowiedzi, które dziennik połączeń zachowuje dla każdego żądania (domyślnie 512); dłuższa treść jest obcinana i mówi o tym.',
     'On: images, video and audio answers are stored in the connection log. Off (default): only their type, size and SHA-256.': 'Włączone: odpowiedzi z obrazami, wideo i dźwiękiem są zapisywane w dzienniku połączeń. Wyłączone (domyślnie): tylko ich typ, rozmiar i SHA-256.',
     "On: the connection log adds the TLS proxy's debug record to each request, and the Connections page a TLS proxy pane. Off (default): none.": 'Włączone: dziennik połączeń dodaje do każdego żądania wpis diagnostyczny proxy TLS, a strona Połączenia panel proxy TLS. Wyłączone (domyślnie): brak.',
+    'Hosts whose untrusted certificate is allowed: their programs are shown a certificate of the session CA and work without -k.': 'Hosty, których nieufny certyfikat jest dozwolony: ich programy dostają certyfikat CA sesji i działają bez -k.',
+    "The CA file (PEM) that signed a host's certificate, as HOST=FILE per line: the host is verified against it for real.": 'Plik CA (PEM), który podpisał certyfikat hosta, jako HOST=PLIK w wierszu: host jest naprawdę sprawdzany względem niego.',
 }

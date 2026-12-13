@@ -113,6 +113,8 @@ SESSION_PLACES = (
     (("opencode", "opencode2"), ".local/share/opencode",
      r"opencode(?:-[A-Za-z0-9_.-]{1,40})?\.db|storage/session/[^/]+/[^/]+\.json", "opencode", True),
     (("pi",), ".pi/agent/sessions", r"(?:[^/]+/)?[^/]+\.jsonl", "jsonl", True),
+    (("omp",), ".omp/agent/sessions", r"(?:[^/]+/)?[^/]+\.jsonl", "jsonl", True),
+    (("vibe",), ".vibe/logs/session/unified", r"[^/]+/(?:meta|chunks/[^/]+)\.json", "auto", False),
     (("dsh",), ".dsh/sessions", r".+\.(?:jsonl?|db|sqlite3?|md|txt)", "auto", False),
     (("nanobot",), ".nanobot/sessions", r".+\.(?:jsonl?|db|sqlite3?)", "auto", False),
     (("letta",), ".letta/lc-local-backend", r"(?!memfs/).+\.(?:jsonl?|db|sqlite3?)", "auto", False),

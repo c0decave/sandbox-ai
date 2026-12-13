@@ -126,7 +126,7 @@ def test_the_providers_are_read_checked_and_an_older_sandbox_ai_is_told_to_updat
                                                            "claude": {"status": "maybe"}, "nope": {"status": "ok"}}}]))
     assert [p["id"] for p in found] == ["openrouter", "mistral", "melious", "mistral2"], "an invalid id is left out"
     assert found[1]["api_key_secret"] == "MISTRAL_API_KEY" and found[1]["anthropic"] is False
-    assert found[1]["agents"]["claude"] == {"api": "messages", "status": "no", "note": MISTRAL_NOTE}
+    assert found[1]["agents"]["claude"] == {"api": "messages", "status": "no", "note": MISTRAL_NOTE, "via": "native"}
     assert found[3]["label"] == "x\\x1b[2J" and found[3]["agents"] == {}, "printable; an unknown status or agent goes"
     with pytest.raises(ValueError):
         WL.parse_providers("[1")

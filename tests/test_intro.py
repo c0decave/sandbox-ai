@@ -41,7 +41,7 @@ s = load("agent_sandbox_intro_test", "agent_sandbox.py")
 I = s.load_intro_module()
 v = s.load_vpn_module()
 HARNESSES = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-             "letta", "pi")
+             "letta", "pi", "omp", "vibe")
 
 
 @pytest.fixture(autouse=True)
@@ -229,8 +229,12 @@ def test_every_harness_gets_the_line_where_it_reads_its_instructions(home, agent
         assert settings["agent_settings_diff"]["agent_context"]["system_message_suffix"] == I.LINE
     elif agent == "pi":
         assert json.loads(files["pi/sandbox-ai.json"])["instructions"] == I.LINE
+    elif agent == "omp":
+        assert json.loads(files["omp/sandbox-ai.json"])["instructions"] == I.LINE
     elif agent == "letta":  # its mod reads the file before the first message of each conversation
         assert json.loads(files["letta/sandbox-ai-start.json"])["note"] == I.NOTE_PATH
+    elif agent == "vibe":  # a skill staged beside the kits' (Vibe lists its name and description in its system prompt)
+        assert "sandbox-ai-run" in s.NOTE_PLACES[agent]
     else:  # nanobot: an always-loaded skill staged with the kits' skills (the start: the e2e test below)
         assert agent == "nanobot" and "always-loaded skill" in s.NOTE_PLACES[agent]
     assert I.NOTE_PATH in s.note_place(a) or "network.md" not in s.NOTE_PLACES[agent]

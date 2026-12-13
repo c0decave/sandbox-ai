@@ -35,8 +35,12 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  "prune_caches",
                  # one decision per kind of question (--decide): {"young-packages": "allow", "pushes": "deny"}
                  "decide",
+                 # the CA files of the servers whose certificate the system does not trust (--upstream-ca): {HOST: FILE}
+                 "upstream_ca",
                  # the pentest profile of every start (--pentest-profile), by name (pentest_profiles.py)
                  "pentest_profile",
+                 # the instructions of every start (--instructions): a prompt of the library by name, or a file
+                 "instructions",
                  # what a start lacks (fixes.py): one question for everything (all, the default) or one per fix (each)
                  "fix_questions",
                  # the agent's intro (intro.py): false starts without it (--intro turns it on for a start)

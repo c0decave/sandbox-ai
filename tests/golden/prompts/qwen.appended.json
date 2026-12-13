@@ -1,0 +1,9 @@
+{
+  "command": [
+    "Answer in German, one line."
+  ],
+  "env": {},
+  "files": {
+    "agent-note.md": "Answer in German, one line."
+  }
+}

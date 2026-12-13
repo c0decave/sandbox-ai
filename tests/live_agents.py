@@ -1,6 +1,6 @@
 """What the live checks of Hermes, Qwen Code, DSH, Goose, OpenHands, Letta Code and Cairn share
 (tests/test_hermes_live.py, test_qwen_live.py, test_dsh_live.py, test_goose_live.py, test_openhands_live.py,
-test_letta_live.py, test_pi_live.py, test_cairn_live.py; scripts/live_check_agents.sh runs them on your machine, CI's job "agents-live" on
+test_letta_live.py, test_pi_live.py, test_omp_live.py, test_vibe_live.py, test_cairn_live.py; scripts/live_check_agents.sh runs them on your machine, CI's job "agents-live" on
 GitHub's).
 
 Each check starts a real sandbox of the agent's image with Podman against a scripted model server on this host's
@@ -44,6 +44,8 @@ AGENTS = {
     "letta": {"args": ["-p", "--", PROMPT], "enable": "--letta-enable", "name": "Letta Code"},
     "opencode2": {"args": ["run", "--", PROMPT], "enable": "--opencode2-enable", "name": "OpenCode 2"},
     "pi": {"args": ["-p", "--", PROMPT], "enable": "--pi-enable", "name": "Pi"},
+    "omp": {"args": ["-p", "--", PROMPT], "enable": "--omp-enable", "name": "oh-my-pi"},
+    "vibe": {"args": ["--prompt=" + PROMPT], "enable": "--vibe-enable", "name": "Mistral Vibe"},
 }
 # What a sandbox may connect to and what the proxy did: the events of connections-*.jsonl that let a connection through.
 PASSED = {"tcp", "tls", "tls-passthrough", "http", "upgraded"}

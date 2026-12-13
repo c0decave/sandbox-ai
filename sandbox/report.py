@@ -407,7 +407,7 @@ def settings_of(argv, agent=None, session_data=None):
         if namespace is None and argv:
             launcher = module("logs").launcher()
             words = list(argv)
-            if words and words[0] not in ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi") and agent:
+            if words and words[0] not in ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe") and agent:
                 words = [agent, *words]
             namespace, _ = launcher.build_parser().parse_known_args(words)
     if namespace is None:
@@ -485,7 +485,7 @@ def run_from_record(run, record, role="run", part_of=None):
         data = json.loads((Path(str(directory)) / "cut.json").read_text())
         entry["cut_since"] = data.get("since") if entry["cut"] else None
     argv = launcher_argv(record)
-    entry["options"] = shown_options(argv[1:] if argv and argv[0] in ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+    entry["options"] = shown_options(argv[1:] if argv and argv[0] in ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
                                      else argv)
     entry["settings"] = settings_of(argv, record.get("agent"))
     entry["run_dir"] = directory

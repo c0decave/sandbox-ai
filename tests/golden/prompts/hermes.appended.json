@@ -1,0 +1,8 @@
+{
+  "command": [],
+  "env": {},
+  "files": {
+    "agent-note.md": "Answer in German, one line.",
+    "hermes/skills/sandbox-ai-network/SKILL.md": "---\nname: sandbox-ai-network\ndescription: What sandbox-ai tells you about this run - its network (Tor or a VPN) and what the sandbox has; loaded in every session.\n---\n\nAnswer in German, one line."
+  }
+}

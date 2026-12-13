@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sandbox-ai ssh-keys: SSH keys the agent never sees (docs/design/ssh-keys.md).
 
-  sandbox-ai ssh-keys add NAME --secret SECRET --for TARGET[,TARGET...] [--mode mcp|agent] [--known-host "HOST KEYTYPE KEY"]...
+  sandbox-ai ssh-keys add NAME --secret SECRET --for TARGET[,TARGET...] [--mode proxy|mcp|agent] [--known-host "HOST KEYTYPE KEY"]...
                           [--commands ask-all|read-free|allowlist FILE|free] [--transfers off|no-secrets|free]
                           [--max-transfer SIZE] [--replace]     a key for a start's --ssh-key NAME
   sandbox-ai ssh-keys list [--json]                             the keys (targets, mode, policy), never a key
@@ -9,9 +9,24 @@
   sandbox-ai ssh-keys remove NAME                               forget a key (the secret itself stays: secrets remove)
   sandbox-ai ssh-keys log [RUN] [--refused] [--json] [--limit N]    every use of the keys: who, which target, what, allowed or refused
   sandbox-ai ssh-keys attach RUN NAME                           give a running sandbox the key now (its MCP server, live)
+  sandbox-ai ssh-keys sessions [RUN] [--live-only] [--json]     the SSH sessions of a run (mode proxy): live and ended
+  sandbox-ai ssh-keys watch RUN SESSION [--type]                watch a live session; --type: type into it
+  sandbox-ai ssh-keys inject RUN SESSION TEXT [--enter]         type into a live session (marked as yours in the recording)
+  sandbox-ai ssh-keys kill RUN SESSION|--all                    end a live session
+  sandbox-ai ssh-keys replay RUN SESSION [--speed N] [--text]   play a recorded session (an asciicast v2 file)
 
 A key is a private key you keep with `base64 -w0 KEYFILE | sandbox-ai secrets set SECRET` (a secret is one line: the base64 of the key's file; no passphrase); it is never written to a
-workspace, a HOME or a log, and the agent never reads it. The default mode, mcp, puts it into an MCP server of its own - a
+workspace, a HOME or a log, and the agent never reads it. The default mode, proxy: the key is held by an SSH proxy, a container
+beside the agent on the agent's network (the sandbox's firewall and allow-list hold for it), and the agent uses plain ssh, scp,
+sftp and git for the key's targets - by their own names, through /etc/ssh/ssh_config.d/sandbox-ai.conf - with no tool, no key
+and no agent socket. EVERYTHING the agent does there is recorded and NOT redacted (not even with redact_activity on): what it
+types and sees in a shell or command (asciicast v2 files in the run's log directory, beside its connection log), each file it
+transfers by name and size, each forward (-L/-D are opened from the target's side; -R lets the target reach into the sandbox's
+loopback; all allowed). You can watch a session live, type into it (marked as yours) and end it: sessions, watch, inject, kill,
+replay, the app's SSH sessions box (Sessions page) and the web interface's SSH sessions page. The host key of a target must be pinned (--known-host) or you are asked once with
+its fingerprint; a legacy target (no modern key exchange or cipher) is asked once (ssh-legacy-crypto@HOST) and then allowed with a
+warning in the log. Needs Podman and the SSH image (sandbox-ai build ssh). Keys kept before 0.2.78 keep their mode; a record
+without one takes proxy. --mode mcp puts it into an MCP server of its own - a
 rootless container with a read-only root, no capabilities and a network that reaches only the key's targets, holding the key
 in memory (tmpfs, 0400) and the ssh client - whose tools are all the agent gets:
 
@@ -47,7 +62,7 @@ A refused call is logged as ssh-refused with its rule and the call; three refusa
 minutes are a circumvention attempt: logged as such, told to you (the safeguards), and the SSH
 tools stop answering for fifteen minutes.
 
---mode agent is the other form (variant 1: for tools that need ssh, git or rsync themselves): a key container - OpenSSH's own
+--mode agent is a third form (variant 1: for tools that need ssh, git or rsync themselves): a key container - OpenSSH's own
 ssh-agent holding the key for its targets only, no network, nothing of it but a socket in the agent's sandbox (SSH_AUTH_SOCK) -
 whose signatures are logged (ssh-sign, ssh-refused) and, with --confirm, asked about each time. The SSH session itself is
 encrypted: sandbox-ai cannot see or limit what the agent does on the target - only the default mode can. It needs a start of its
@@ -76,7 +91,8 @@ HERE = Path(__file__).resolve().parent
 SERVER_PREFIX = "ssh-"                       # the MCP server of the key NAME is called ssh-NAME
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,26}")  # (with the prefix: at most 31 of an MCP server name's 32)
 SECRET = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-MODES = ("mcp", "agent")
+MODES = ("proxy", "mcp", "agent")
+DEFAULT_MODE = "proxy"
 COMMANDS = ("ask-all", "read-free", "allowlist", "free")
 TRANSFERS = ("off", "no-secrets", "free")
 IMAGE_REPO = "localhost/sandbox-ai-ssh"
@@ -180,7 +196,7 @@ def checked_record(entry, where="the record"):
     secret = entry.get("secret")
     if not isinstance(secret, str) or not SECRET.fullmatch(secret):
         raise ValueError(f"{where}: {name}: secret must name a secret of sandbox-ai secrets")
-    mode = entry.get("mode", "mcp")
+    mode = entry.get("mode", DEFAULT_MODE)   # (a record without one takes proxy; one that has one keeps it)
     commands, transfers = entry.get("commands", "read-free"), entry.get("transfers", "no-secrets")
     if mode not in MODES or commands not in COMMANDS or transfers not in TRANSFERS:
         raise ValueError(f"{where}: {name}: mode is {'|'.join(MODES)}, commands {'|'.join(COMMANDS)}, transfers "
@@ -419,7 +435,7 @@ def build_hash():
     """The hash of the files the image is built from (sandbox-ai build ssh labels the image with it)."""
     import hashlib
     digest = hashlib.sha256()
-    for name in ("Containerfile.ssh", "ssh_mcp.py"):
+    for name in ("Containerfile.ssh", "ssh_mcp.py", "ssh_proxy_server.py", "Containerfile.ssh.lock"):
         digest.update((HERE / name).read_bytes())
     return digest.hexdigest()
 
@@ -431,7 +447,8 @@ BUILDERS = {}
 
 
 def agent_builder(key, image):
-    """Mode agent has no MCP server: None (the launcher's hooks of ssh_key_agent.py start its key container)."""
+    """Modes agent and proxy have no MCP server: None (the launcher's hooks start their containers: ssh_key_agent.py's key
+    container, ssh_proxy.py's proxy beside the agent)."""
     return None
 
 
@@ -447,6 +464,11 @@ def server_for(key, image):
 def agent_module():
     """ssh_key_agent.py: variant 1, the key container with an SSH agent socket."""
     return module("ssh_key_agent", "_agent")
+
+
+def proxy_module():
+    """ssh_proxy.py: variant 3, the SSH proxy (its host side: the sessions, the recordings, the control)."""
+    return module("ssh_proxy", "_proxy")
 
 
 def image_reference(run=subprocess.run):
@@ -512,8 +534,10 @@ def start_variables(definition_, a=None, launcher=None):
 
 def key_lines(key):
     lines = [f"{key['name']}: {', '.join(key['targets'])}",
-             (f"  mode agent (a key container with an SSH agent socket" + ("; asks before each signature" if key["confirm"]
-                                                                       else "") + f"); secret {key['secret']}"
+             (f"  mode proxy (an SSH proxy beside the agent: its plain ssh, scp, sftp and git work, everything is recorded and "
+              f"you can watch, type and end it); secret {key['secret']}" if key["mode"] == "proxy" else
+              f"  mode agent (a key container with an SSH agent socket" + ("; asks before each signature" if key["confirm"]
+                                                                         else "") + f"); secret {key['secret']}"
               if key["mode"] == "agent" else
               f"  mode {key['mode']}; secret {key['secret']}; "
               f"commands {key['commands']}" + (f" ({len(key['allowlist'])} prefixes)" if key["commands"] == "allowlist" else "")
@@ -534,7 +558,7 @@ def add(args, out, check_secret=None):
         raise ValueError(f"a key's name is lower case letters, digits, - and _ (at most 27): {args.name!r}")
     if not SECRET.fullmatch(args.secret):
         raise ValueError(f"--secret {args.secret!r}: the name of a secret of sandbox-ai secrets")
-    mode = args.mode or "mcp"
+    mode = args.mode or DEFAULT_MODE
     commands = args.commands or ["read-free"]
     if commands[0] not in COMMANDS or (commands[0] == "allowlist") != (len(commands) == 2) or len(commands) > 2:
         raise ValueError("--commands is ask-all, read-free, free, or allowlist FILE")
@@ -560,6 +584,12 @@ def add(args, out, check_secret=None):
     out(f"the key {args.name} is kept ({', '.join(targets)}): start with --ssh-key {args.name}")
     for line in key_lines(record)[1:]:
         out(line)
+    if mode == "proxy":
+        proxy = proxy_module()
+        out(f"  {proxy.RECORDING_NOTICE[0].upper() + proxy.RECORDING_NOTICE[1:]}.")
+        out(f"  {proxy.WATCH_NOTICE[0].upper() + proxy.WATCH_NOTICE[1:]}.")
+        out(f"  {proxy.FORWARD_NOTICE[0].upper() + proxy.FORWARD_NOTICE[1:]}. Needs Podman (not Bubblewrap) and the SSH image: "
+            "sandbox-ai build ssh")
     if mode == "agent":
         out(f"  {agent_module().LIMIT_NOTICE}")
         try:
@@ -606,6 +636,11 @@ def listing(args, out):
 def show(args, out):
     key = find(args.name)
     ruleset = rules(key)
+    if args.json and key["mode"] == "proxy":
+        out(json.dumps({**public(key), "server": None, "egress": None, "rules": None,
+                        "targets_allowed": agent_module().allowed_targets(key), "recorded": proxy_module().RECORDING_NOTICE},
+                       indent=2))
+        return 0
     if args.json and key["mode"] == "agent":
         out(json.dumps({**public(key), "server": None, "egress": None, "rules": None,
                         "targets_allowed": agent_module().allowed_targets(key)}, indent=2))
@@ -615,6 +650,13 @@ def show(args, out):
         return 0
     for line in key_lines(key):
         out(line)
+    if key["mode"] == "proxy":
+        proxy = proxy_module()
+        out("  no MCP server and no rules: a container beside the agent holds the key and the agent's own ssh goes through it "
+            "(sandbox-ai ssh-keys sessions|watch|inject|kill|replay RUN)")
+        out(f"  {proxy.RECORDING_NOTICE[0].upper() + proxy.RECORDING_NOTICE[1:]}.")
+        out(f"  {proxy.FORWARD_NOTICE[0].upper() + proxy.FORWARD_NOTICE[1:]}.")
+        return 0
     if key["mode"] == "agent":
         out("  no MCP server and no rules: the key container's agent socket (sandbox-ai ssh-keys log shows each signature "
             "and refusal)")
@@ -770,6 +812,30 @@ def agent_entries(records, key_name, refused=False, since=None):
     return found
 
 
+def proxy_entries(names, run=None, refused=False, since=None):
+    """The uses of the keys NAMES of mode proxy in the recordings of RUN (else the newest recordings): each login, command, shell,
+    transfer, forward, and the questions (legacy crypto, host key) - in the shape entries() gives. A proxy refuses nothing of its
+    own (it records), so REFUSED shows the failed logins and what the human refused."""
+    proxy = proxy_module()
+    try:
+        folders = [proxy.resolve_recordings(run)] if run else proxy.recording_folders_of_all()[:5]
+    except ValueError:
+        return []
+    found = []
+    for folder in folders:
+        for event in proxy.read_events(folder):
+            key = event.get("key")
+            if key not in names:
+                continue
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(event.get("ts") or 0))
+            if since and stamp < since:
+                continue
+            item = proxy.log_entry(event, stamp)
+            if item and (not refused or item["outcome"] in ("refused", "not allowed by you")):
+                found.append(item)
+    return found
+
+
 def agent_log_files(run=None, limit=30):
     """The connection logs (connections-TIME-RUN.jsonl) the uses of keys of mode agent are in: those of the run or start RUN
     (its log directory), else the newest LIMIT of every log directory of this user's state."""
@@ -812,8 +878,9 @@ def run_start(run):
 
 def log(args, out):
     records = load()
-    keys = [entry["name"] for entry in records if entry["mode"] != "agent"]
+    keys = [entry["name"] for entry in records if entry["mode"] == "mcp"]
     agents = [entry["name"] for entry in records if entry["mode"] == "agent"]
+    proxies = [entry["name"] for entry in records if entry["mode"] == "proxy"]
     since, only = None, None
     if args.run:
         since, only = run_start(args.run)
@@ -829,6 +896,8 @@ def log(args, out):
         for name in agents:
             for file in files:
                 found += agent_entries(read_records(file), name, args.refused, since)
+    if proxies:  # (a proxy's uses are the sessions of its recordings: what was run, transferred, forwarded)
+        found += proxy_entries(proxies, args.run, args.refused, since)
     found = sorted(found, key=lambda item: item["time"])[-args.limit:]
     if args.json:
         out(json.dumps(found, indent=2))
@@ -847,11 +916,16 @@ def log(args, out):
 
 BUILDERS["mcp"] = definition
 BUILDERS["agent"] = agent_builder
+BUILDERS["proxy"] = agent_builder
 
 
 def attach(args, out):
     """ssh-keys attach RUN NAME: the key's MCP server into the running sandbox now (mcp attach --live)."""
     key = find(args.name)
+    if key["mode"] == "proxy":
+        raise ValueError(f"{args.name}: a key of mode proxy is a container beside the agent, and a running sandbox's pod, mounts "
+                         f"and firewall are fixed at its start: start again with --ssh-key {args.name}, or give the key the mode "
+                         "mcp (its tools can be attached live)")
     if key["mode"] == "agent":
         raise ValueError(f"{args.name}: {ATTACH_AGENT_TEXT.format(name=args.name)}")
     result = mcp_module().attach_live(server_name(args.name), args.run, out=out, ssh_key=args.name)
@@ -881,10 +955,11 @@ def parser():
     added.add_argument("--secret", required=True, metavar="SECRET", help="the secret (sandbox-ai secrets) holding the private key")
     added.add_argument("--for", dest="targets", required=True, metavar="TARGET[,TARGET...]",
                        help="[USER@]HOST[:PORT], a name with a dot or an address: the only places the key reaches")
-    added.add_argument("--mode", choices=MODES, help="mcp (the default): an MCP server holds the key; agent: a key container "
-                                                      "with an SSH agent socket, for tools that need ssh themselves "
-                                                      "(the session is encrypted: only mcp lets sandbox-ai see what the "
-                                                      "agent does there)")
+    added.add_argument("--mode", choices=MODES, help="proxy (the default): an SSH proxy beside the agent holds the key, the "
+                                                      "agent uses plain ssh/scp/sftp/git and everything is recorded; you can "
+                                                      "watch, type into and end its sessions. mcp: an MCP server holds the key "
+                                                      "(tools: ssh_exec ...). agent: a key container with an SSH agent socket "
+                                                      "(the session is encrypted: sandbox-ai cannot see it)")
     added.add_argument("--known-host", action="append", metavar='"HOST KEYTYPE KEY"',
                        help="a pinned host key as ssh-keyscan prints it (repeatable); without one the first connection asks you")
     added.add_argument("--commands", nargs="+", metavar="WORD",
@@ -917,6 +992,7 @@ def parser():
                                                "the start keeps --ssh-key NAME for its later starts.")
     attached.add_argument("run", metavar="RUN")
     attached.add_argument("name", metavar="NAME")
+    proxy_module().add_arguments(commands)
     return p
 
 
@@ -933,6 +1009,8 @@ def main(argv, out=print):
             return remove(args, out)
         if args.command == "log":
             return log(args, out)
+        if args.command in ("sessions", "watch", "inject", "kill", "replay"):
+            return proxy_module().command(args, out)
         return attach(args, out)
     except ValueError as exc:
         print(f"sandbox-ai ssh-keys: {exc}", file=sys.stderr)

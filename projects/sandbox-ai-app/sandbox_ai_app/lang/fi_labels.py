@@ -8,6 +8,7 @@ merge conflicts. Check: python3 scripts/i18n_coverage.py --check (docs/design/i1
 
 TEXTS = {
     # == labels-01 ==
+    'Trust a CA for a host (HOST=FILE)': 'Luota isännän CA:han (HOST=TIEDOSTO)',
     'Files hidden from the agent (globs)': 'Agentilta piilotetut tiedostot (glob-kuviot)',
     'Extra mounts': 'Lisäliitokset',
     'Copy files into the sandbox HOME': 'Kopioi tiedostoja hiekkalaatikon HOMEen',
@@ -154,4 +155,8 @@ TEXTS = {
     'OpenCode 2: features turned on again': 'OpenCode 2: taas käyttöön otetut ominaisuudet',
     'Pi: features turned on again': 'Pi: taas käyttöön otetut ominaisuudet',
     'Mount all workspaces read-only': 'Kaikki työkansiot vain luku -tilassa',
+    'Instructions for the agent (a prompt of your library)': 'Ohjeet agentille (kirjastosi kehote)',
+    'First prompt (a task of your library, or text)': 'Ensimmäinen kehote (kirjastosi tehtävä tai teksti)',
+    'API translation for this start (auto, always, never)': 'API-käännös tälle käynnistykselle (auto, always, never)',
+    'Mistral Vibe: features turned on again': 'Mistral Vibe: uudelleen käyttöön otetut toiminnot',
 }

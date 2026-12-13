@@ -38,11 +38,11 @@ access is not logged):
 - `processes.jsonl`: every process that appears in the sandbox with its
   PID, parent and command line (polled twice a second, so very short-lived
   processes can be missed). Written whenever a log directory is in use,
-  including the default one. Command lines are masked by value for every
-  `--env` and `--secret-env` variable, and with
-  [`redact_activity`](#redaction-of-the-records) on also redacted like the
+  including the default one. With [`redact_activity`](#redaction-of-the-records)
+  on, command lines are masked by value for every `--env` and `--secret-env`
+  variable and the canary tokens, and redacted like the
   connection log (token formats, passwords in URLs, `--token`/`--password`-style
-  options);
+  options); off they are as the process had them;
   rotated at 128 MiB during the run ([disk space](sessions.md#disk-space-what-sandbox-ai-keeps-and-gc)).
 - `files.jsonl`: `write`, `create`, `delete`, `move-from`, `move-to` per file
   under the workspaces, `/root`, `/tmp` and every mount (inotify; the same
@@ -136,19 +136,24 @@ rule of the sandbox. A record from before 0.2.5 is read the same by its
   *Redact the activity records*; in the web interface: Defaults. One start:
   `--redact-activity`, or `--no-redact-activity` against your default. The
   app passes its setting on to a start on another host.
-- Redaction off means **nothing** is masked (since 0.2.77): also the keys and
+- Redaction off means **nothing** is masked, in no record (since 0.2.78 the
+  timeline and the process log too): also the keys and
   tokens the proxy adds (`--llm`, `--api-key`, `--publish`, Git logins - the
   upstream view shows them as they went out), the start's secrets
   (`--secret-env`, Git tokens, MCP secret variables, logins given while it
   runs), tokens the secret guard found and the canary tokens - in the connection
-  log, the LLM traffic and the MCP calls; the Activity timeline and
-  `processes.jsonl` still mask the values of the start's secrets and the
-  canary tokens. With redaction on they are masked in every form the secret
-  guard searches.
+  log, the LLM traffic, the MCP calls (their error texts and the hooks' record
+  too), the Activity timeline (the events of a session's shell, a browser or a
+  bridge follow the run's setting too), `processes.jsonl`, the process behind
+  a connection, and the canary log. With redaction on they are masked in every
+  form the secret guard searches. The MCP server's own error output
+  (`supervisor.log`) stays masked, as does the launcher's own log.
 - A change applies from the next start. Records already written stay as they
   were; turning redaction on hides more from then on, turning it off shows more
-  from then on. Questions, safeguard warnings and the launcher's own log are
-  redacted either way.
+  from then on. Never a record, so redacted either way: questions and approval
+  texts (also the command line of the process that asks), safeguard warnings,
+  notifications, the launcher's own log, error messages, `sandbox-ai report`
+  (an export you may hand on), and what the agent is told.
 - The app (Activity, Connections, LLM traffic), the web interface and the
   command line show the records as stored.
 
@@ -355,7 +360,7 @@ The agents can report to their makers: usage statistics, error reports,
 feedback and bug reports with your conversation, shared sessions,
 OpenTelemetry exports, update checks. In sandbox-ai this is **always off, for
 every agent** - Claude Code, Codex, OpenCode, Hermes Agent, Qwen Code, DeepSeek
-Harness, Goose, OpenCode 2, OpenHands, nanobot, Letta Code and Pi; the lead, the agents `--with` and helpers - and nothing
+Harness, Goose, OpenCode 2, OpenHands, nanobot, Letta Code, Pi, oh-my-pi and Mistral Vibe; the lead, the agents `--with` and helpers - and nothing
 turns it on: there is no `--telemetry on` (since 0.1.95). Each agent's own
 switches are set (checked in Claude Code 2.1.322, Codex 0.169 and OpenCode
 1.19.5; Hermes, Qwen Code, DSH, Goose and the agents of 0.1.97 pin theirs in their own configuration,
@@ -418,8 +423,8 @@ sandbox-ai claude --telemetry strict    # nothing but the model's calls
   itself from its shell, without the launcher's variables and options. So in
   every image sandbox-ai builds, each agent's command is guarded (sandbox-ai's
   `telemetry_guard.py`, its current copy mounted read-only by the launcher): the
-  entry file of Codex, Qwen Code, DSH, Letta Code and Pi (its bundle behind the
-  image's `pi`) imports the guard first; `claude`, `opencode`, `goose` and
+  entry file of Codex, Qwen Code, DSH, Letta Code, Pi and oh-my-pi (their bundles behind the
+  images' `pi` and `omp`) imports the guard first; `claude`, `opencode`, `goose` and
   `opencode2` (with the `opencode` of its image, the same binary) are a shim
   that checks and then becomes the program; OpenHands and nanobot run it at the
   start of every process of their Python (a `.pth` in their venv, which the
@@ -449,7 +454,7 @@ sandbox-ai claude --telemetry strict    # nothing but the model's calls
   out, and the start says so). Hermes has its own guard (its section). Images
   built before 0.1.96 do not have the guard yet: `sandbox-ai build claude codex
   opencode qwen goose dsh team` (or `build all`) again; OpenCode 2, Pi and Letta
-  Code built before 0.1.97: `sandbox-ai build opencode2 pi letta`. Left, and said plainly:
+  Code built before 0.1.97: `sandbox-ai build opencode2 pi letta`; oh-my-pi and Mistral Vibe have the guard from their first build. Left, and said plainly:
   starting the program behind the guard by its own path (`node .../cli.js`, the
   binary in `/usr/local/lib/sandbox-ai/real/`) skips the guard - the managed
   configurations and the proxy still hold for Claude Code, Codex and OpenCode,

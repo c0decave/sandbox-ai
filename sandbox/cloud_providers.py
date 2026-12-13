@@ -15,20 +15,24 @@ import re
 
 # The agents the launcher has (llm.AGENTS; a test keeps both the same) and the API each one speaks to an --llm server.
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-          "letta", "pi")
+          "letta", "pi", "omp", "vibe")
 API_OF = {"claude": "messages", "codex": "responses"}  # every other agent: Chat Completions
 API_LABELS = {"messages": "the Anthropic Messages API (/v1/messages)",
               "responses": "the OpenAI Responses API (/v1/responses)",
               "chat": "the OpenAI Chat Completions API (/v1/chat/completions)"}
 
 # status of an agent at a provider: "ok" (works as is), "note" (works, with what the text says: a start prints it),
-# "no" (cannot: llm.agent_problem refuses it with the text)
+# "no" (cannot: llm.agent_problem refuses it with the text). Claude Code and Codex speak the Anthropic Messages API and
+# the OpenAI Responses API; a provider without the one an agent speaks gets it translated to Chat Completions by the
+# connection proxy (llm.translation: "via translation" in `llm providers`), so no agent is "no" anywhere. "responses":
+# whether the provider has the Responses API itself (Codex's).
 PROVIDERS = {
     "openrouter": {
         "label": "OpenRouter",
         "host": "openrouter.ai",
         "url": "https://openrouter.ai/api/v1",
         "anthropic": True,
+        "responses": True,
         "anthropic_url": "https://openrouter.ai/api",
         "secret": "OPENROUTER_API_KEY",
         "key_prefix": "sk-or-",
@@ -52,6 +56,7 @@ PROVIDERS = {
         "host": "api.mistral.ai",
         "url": "https://api.mistral.ai/v1",
         "anthropic": False,
+        "responses": False,
         "anthropic_url": None,
         "secret": "MISTRAL_API_KEY",
         "key_prefix": None,
@@ -61,17 +66,14 @@ PROVIDERS = {
         "cost": None,
         "data": "Mistral AI is a French company; where the API processes requests and how long it keeps them is "
                 "in Mistral's own terms (docs.mistral.ai).",
-        "agents": {
-            "claude": ("no", "Mistral has no Anthropic Messages API, and Claude Code speaks only that"),
-            "codex": ("note", "Codex speaks only the OpenAI Responses API, which Mistral's API is not known to "
-                              "offer (llm check --agent codex probes it)"),
-        },
+        "agents": {},
     },
     "melious": {
         "label": "Melious",
         "host": "api.melious.ai",
         "url": "https://api.melious.ai/v1",
         "anthropic": True,
+        "responses": False,
         "anthropic_url": "https://api.melious.ai",
         "secret": "MELIOUS_API_KEY",
         "key_prefix": "sk-mel-",
@@ -82,10 +84,7 @@ PROVIDERS = {
         "data": "Melious (Melious AI GmbH) says it runs open-weight models on EU infrastructure (its own statement, not "
                 "verified here; its terms say what happens to your prompts) and reports the "
                 "environmental impact of each answer.",
-        "agents": {
-            "codex": ("note", "Codex speaks only the Responses API; whether Melious offers it is not documented "
-                              "(llm check --agent codex probes it)"),
-        },
+        "agents": {},
     },
 }
 
@@ -115,18 +114,13 @@ def agent_status(provider, agent):
 
 
 def agent_problem(provider, agent):
-    """Why AGENT cannot work at PROVIDER at all (llm.agent_problem refuses a start with it), or None."""
+    """Why AGENT cannot work at PROVIDER at all (llm.agent_problem refuses a start with it), or None. A provider
+    that lacks the API an agent speaks is no problem: the connection proxy translates (the status "no" of an agent is
+    for what no translation helps - none today)."""
     status, text = agent_status(provider, agent)
     if status != "no":
         return None
-    label = PROVIDERS[provider]["label"]
-    if agent == "claude":
-        return (f"Claude Code speaks only the Anthropic Messages API, which {label} does not offer ({text}). Use "
-                "an agent that speaks the OpenAI API with it (OpenCode, Hermes, Goose, Qwen Code, Pi ...), or an "
-                "Anthropic-compatible provider for Claude Code (OpenRouter's anthropic/... models, Melious, a "
-                "LiteLLM gateway with --anthropic); OpenRouter's Mistral models are not usable with Claude Code "
-                "either")
-    return f"{label}: {text}"
+    return f"{PROVIDERS[provider]['label']}: {text}"
 
 
 def agent_note(provider, agent, model=None):
@@ -148,7 +142,11 @@ def matrix(provider):
     found = {}
     for agent in AGENTS:
         status, text = agent_status(provider, agent)
-        found[agent] = {"api": API_OF.get(agent, "chat"), "status": status, "note": text or None}
+        api = API_OF.get(agent, "chat")
+        native = PROVIDERS[provider]["anthropic"] if api == "messages" else \
+            PROVIDERS[provider].get("responses", False) if api == "responses" else True
+        found[agent] = {"api": api, "status": status, "note": text or None,
+                        "via": "native" if native else "translation"}
     return found
 
 
@@ -157,6 +155,7 @@ def view(name):
     entry = PROVIDERS[name]
     return {"id": name, "label": entry["label"], "kind": "openai-compatible", "url": entry["url"],
             "host": entry["host"], "anthropic": entry["anthropic"], "anthropic_url": entry["anthropic_url"],
+            "responses": bool(entry.get("responses")),
             "api_key_secret": entry["secret"], "key_prefix": entry["key_prefix"],
             "example_model": entry["example_model"], "docs": entry["docs"], "data": entry["data"],
             "credits_error": dict(entry["credits"]), "reports_cost": bool(entry["cost"]),
@@ -183,7 +182,9 @@ def table_lines():
     for name, entry in PROVIDERS.items():
         lines.append(f"{name}  {entry['label']}")
         lines.append(f"  openai API: {entry['url']}")
-        lines.append("  anthropic API: " + (entry["anthropic_url"] or "none (Claude Code cannot use it)"))
+        lines.append("  anthropic API: " + (entry["anthropic_url"] or "none (Claude Code works via translation)"))
+        if not entry.get("responses"):
+            lines.append("  responses API: none (Codex works via translation)")
         lines.append(f"  key: secret {entry['secret']}" + (f" (keys start with {entry['key_prefix']})"
                                                            if entry["key_prefix"] else ""))
         for agent in AGENTS:

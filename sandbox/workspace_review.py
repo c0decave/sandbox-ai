@@ -55,7 +55,7 @@ WATCHED = (".git/config", ".git/info/attributes", ".gitmodules", ".gitattributes
            ".claude.json")
 WATCHED_TREES = (".git/hooks", ".vscode", ".idea", ".devcontainer", ".claude", ".cursor", ".codex", ".gemini",
                  ".qwen", ".github/workflows", ".gitlab-ci.yml", ".husky", ".continue", ".windsurf", ".clinerules",
-                 ".opencode", ".goose", ".letta")
+                 ".opencode", ".goose", ".letta", ".omp", ".vibe")
 # Why a change matters (shown beside the diff), by the path's start.
 WHY = (
     (".git/hooks/", "a Git hook runs on your host at the next commit, checkout or push"),
@@ -75,6 +75,8 @@ WHY = (
     (".codex/", "Codex reads the folder's configuration"),
     (".gemini/", "Gemini CLI reads the folder's settings and commands"),
     (".qwen/", "Qwen Code reads the folder's settings and commands"),
+    (".omp/", "oh-my-pi on your host loads the folder's extensions, hooks, tools, rules and MCP servers"),
+    (".vibe/", "Mistral Vibe on your host loads the folder's config, hooks, tools, skills, agents and MCP servers"),
     ("package.json", "npm runs its scripts (install, prepare, test ...)"),
     (".npmrc", "npm's configuration (registries, scripts)"),
     ("Makefile", "make runs it"), ("makefile", "make runs it"), ("GNUmakefile", "make runs it"),

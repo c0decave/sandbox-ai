@@ -23,7 +23,7 @@ gspec = importlib.util.spec_from_file_location("telemetry_guard_for_team_image",
 guard = importlib.util.module_from_spec(gspec)
 gspec.loader.exec_module(guard)
 
-NINE = ("hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi")
+NINE = ("hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe")
 
 
 def own(agent):

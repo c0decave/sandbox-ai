@@ -923,6 +923,20 @@ def test_observer_watches_and_alerts(world):
                                           else {"text": "x"}))
 
 
+def test_what_the_observer_is_shown_of_the_peers_records_is_masked_whatever_the_peers_setting(world):
+    """redact_activity off keeps everything in the peer's own records (0.2.77); what an AGENT is told is another thing: the
+    activity events and the LLM traffic the observer reads are masked by pattern (token shapes, credentials of a header) as
+    they were before - the other session's secrets are not the observer's (review 0.2.78 B)."""
+    alpha, beta = world.make("alpha"), world.make("beta")
+    token = "sk-ant-api03-" + "A1b2C3d4" * 6
+    line = {"v": 1, "time": "2026-11-14T10:00:00Z", "run": "session-beta", "kind": "command", "details": {},
+            "summary": f"curl -H 'Authorization: Bearer {token}' https://api.example.org/ && echo ok-visible"}
+    (beta.logs / "activity.jsonl").write_text(json.dumps(line) + "\n")
+    world.add("alpha", "beta", "watch")
+    shown = text(call(alpha, "bridge-beta", "watch_activity", {"limit": 5}))
+    assert "echo ok-visible" in shown and token not in shown and "A1b2C3d4A1b2C3d4" not in shown
+
+
 # --- the observer's terminal snapshot -------------------------------------------------------------------------------
 
 class Relay:

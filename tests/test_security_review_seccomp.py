@@ -316,7 +316,7 @@ def test_the_sandboxs_filter_refuses_all_the_installed_firejails_default_list_do
     assert {"io_uring_setup", "io_uring_enter", "io_uring_register", "clone3", "setns", "unshare", "clone",
             "process_madvise", "mount_setattr"} <= more
     assert more <= {"io_uring_setup", "io_uring_enter", "io_uring_register", "clone3", "setns", "unshare", "clone",
-                    "process_madvise", "mount_setattr", "quotactl", "quotactl_fd", "open_tree_attr", "socket",
+                    "process_madvise", "mount_setattr", "quotactl", "quotactl_fd", "open_tree_attr", "kcmp", "socket",
                     "socketpair"}, more
 
 

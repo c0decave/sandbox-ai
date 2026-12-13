@@ -17,6 +17,7 @@ Names, detaching, keeping and resuming a start; tmux mode; project configuration
 
 - **Every start has a name** and is listed by `sandbox-ai list`; Ctrl-b d (or closing the terminal) detaches, the agent keeps working, `sandbox-ai attach NAME` goes back in.
 - **Stop and resume:** `sandbox-ai stop NAME` ends a start but keeps its HOME and options; `sandbox-ai resume NAME` brings it back, and the agent continues its conversation. `sandbox-ai delete NAME` removes it.
+- **What you kept "always" and a restart:** a session started with `--no-config` (or another `--config`, or restarted with `--last-config`) does not read the project file, so its restart lacks what `net allow --keep` kept there; it says so and `resume NAME --restart --take-kept` takes it in for that start (`--no-take-kept` starts without; the app and web interface ask). `sandbox-ai keep NAME --kept-always` lists it.
 - **Disk space:** kept starts pile up; `sandbox-ai gc` removes the old ones ([Disk space](#disk-space-what-sandbox-ai-keeps-and-gc)); `--no-keep` leaves nothing for scripts.
 - **A project's settings** live in `.sandbox-ai.json`; `sandbox-ai wizard` writes it ([Project configuration and wizard](#project-configuration-and-wizard)).
 
@@ -181,7 +182,7 @@ names; no way into the processes outside it (`/proc/PID/environ`, memory,
 descriptors; from Linux 6.12 no signals either); where the kernel has the right
 (Landlock's access right for a Unix socket's path), no connection to tmux, the
 hooks or the MCP relays; and an environment without the run's secrets and
-without anything named like a key, token or password (`--env NAME` keeps one).
+without anything named like a key, token or password (`--env NAME` keeps one). Files in HOME called like a secret (`key.pem`, `api-key.txt`, `token_cache`, `.env`, `id_*` ...: [what is searched, and what is not](security.md#the-sandboxs-isolation)) are searched for at the command's start and are no more readable than the fixed paths.
 Its network is the sandbox's. `--check` in place of the command says what
 holds on this kernel, and `sandbox-ai doctor` ("Landlock (--untrusted)") says
 it for the host's kernel, which every sandbox shares. A kernel without Landlock: the command is **not run**
@@ -443,7 +444,7 @@ start it creates a new sandbox with the same options and HOME (a *rebirth*,
 with a new run id, linked to the name in its history), and the agent continues
 its last conversation: `claude --continue`, `codex resume --last`,
 `opencode --continue` (each limited to `/work`, the same for every start), and
-`--continue` for OpenCode 2, Hermes, Qwen Code and Pi, `goose session --resume`;
+`--continue` for OpenCode 2, Hermes, Qwen Code, Pi, oh-my-pi and Mistral Vibe, `goose session --resume`;
 Letta Code goes on by itself, DSH, OpenHands and nanobot list their own sessions
 to choose from. The
 original agent options (from the command line, else the project file's

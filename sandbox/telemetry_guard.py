@@ -1,6 +1,6 @@
 """sandbox-ai's telemetry guard for the agents' own commands: Claude Code, Codex, OpenCode, Qwen Code, Goose,
-DeepSeek Harness, OpenCode 2, Pi and Letta Code, and for the Python of OpenHands and nanobot (Hermes has its own, in
-its Python: hermes_guard.py).
+DeepSeek Harness, OpenCode 2, Pi, oh-my-pi and Letta Code, and for the Python of OpenHands, nanobot and Mistral Vibe
+(Hermes has its own, in its Python: hermes_guard.py).
 
 The agents' telemetry is always off in sandbox-ai (the user's rule) - also from inside the sandbox. The launcher pins
 it for the agent it starts (variables, each agent's managed configuration, the proxy), but an agent could start a
@@ -10,15 +10,19 @@ opencode`, `ENABLE_BETA_TRACING_DETAILED=1 BETA_TRACING_ENDPOINT=... claude`, `d
 
 So every agent image sandbox-ai builds has its command guarded (Containerfile.*: `--install AGENT`):
 
-- Codex, Qwen Code, DSH, Pi and Letta Code are Node programs: their entry file (what `codex`, `qwen`, `dsh`, `letta`
-  run; Pi's bundle behind the image's `pi` wrapper: ENTRIES) imports telemetry-guard.mjs first, so the guard runs in
-  the agent's own process however the entry is started;
+- Codex, Qwen Code, DSH, Pi, oh-my-pi and Letta Code are Node programs (oh-my-pi's runs on Bun, which takes the same
+  import): their entry file (what `codex`, `qwen`, `dsh`, `letta` run; Pi's and oh-my-pi's bundle behind the images'
+  `pi` and `omp` wrappers: ENTRIES) imports telemetry-guard.mjs first, so the guard runs in the agent's own process
+  however the entry is started;
 - Claude Code, OpenCode, Goose and OpenCode 2 are native programs: `/usr/local/bin/AGENT` (and its ALIASES: the
   OpenCode 2 image's `opencode`) is a shim that runs this file, which checks and then becomes the program (exec) kept
   in REAL_DIR;
-- OpenHands and nanobot are Python programs in a venv of their own: a .pth in its site-packages (SITE_PACKAGES, PTH)
-  runs python_guard at the start of every process of that Python - the agent, its servers, a script run with it - and
-  OpenHands' own `openhands` command (Debian's python3, which starts the Canvas) calls it first as well.
+- OpenHands, nanobot and Mistral Vibe are Python programs in a venv of their own: a .pth in its site-packages
+  (SITE_PACKAGES, PTH) runs python_guard at the start of every process of that Python - the agent, its servers, a script
+  run with it - and OpenHands' own `openhands` command (Debian's python3, which starts the Canvas) calls it first as
+  well. Vibe's `vibe` command is a Python launcher that becomes its Rust terminal client, whose app server is a Python
+  process again: both start through the guard (a variable the client hands the server, VIBE_CRASH_REPORT_DSN, is dropped,
+  not refused: the client sets it itself).
 
 Both forms decide alike (refused, pinned_environment; the JavaScript is generated from this file): an argument or a
 variable that would turn telemetry on - a pinned opt-out set to another value, a variable named for telemetry,
@@ -40,27 +44,35 @@ import sys
 
 MESSAGE = "sandbox-ai: {name} telemetry is always off in sandbox-ai and cannot be turned on"  # (possessive)
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "qwen": "Qwen Code", "goose": "Goose",
-         "dsh": "DeepSeek Harness", "opencode2": "OpenCode 2", "pi": "Pi", "letta": "Letta Code",
-         "openhands": "OpenHands", "nanobot": "nanobot"}
+         "dsh": "DeepSeek Harness", "opencode2": "OpenCode 2", "pi": "Pi", "omp": "oh-my-pi",
+         "letta": "Letta Code", "openhands": "OpenHands", "nanobot": "nanobot", "vibe": "Mistral Vibe"}
 AGENTS = tuple(NAMES)
 # How each command is guarded: "node" - its entry file imports GUARD_JS; "exec" - a shim runs this file, which then
 # becomes the program kept at REAL_DIR/AGENT; "python" - a .pth in its venv's site-packages runs python_guard.
 KINDS = {"claude": "exec", "codex": "node", "opencode": "exec", "qwen": "node", "goose": "exec", "dsh": "node",
-         "opencode2": "exec", "pi": "node", "letta": "node", "openhands": "python", "nanobot": "python"}
+         "opencode2": "exec", "pi": "node", "omp": "node", "letta": "node", "openhands": "python", "nanobot": "python",
+         "vibe": "python"}
 # Other names of an exec agent's program in its image, each a shim of the agent's as well (Containerfile.opencode2:
 # `opencode2` is a link to `opencode`, the binary) - unless that name is another agent's guarded command already (the
 # team image: `opencode` is OpenCode 1's, and OpenCode 2 is only `opencode2` there).
 ALIASES = {"opencode2": ("opencode",)}
 # A Node agent whose command is no link to its entry: the entry itself (Containerfile.pi: `pi` is sandbox-ai's sh
 # wrapper that loads its extension, then runs Pi's bundle).
-ENTRIES = {"pi": "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"}
-# A Python agent's venv (Containerfile.openhands, .nanobot: uv's CPython 3.12) and the .pth that loads the guard there.
+ENTRIES = {"pi": "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+           "omp": "/opt/omp/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"}
+# A Python agent's venv (Containerfile.openhands, .nanobot: uv's CPython 3.12; .vibe: 3.14) and the .pth that loads the
+# guard there.
 SITE_PACKAGES = {"openhands": "/opt/openhands/venv/lib/python3.12/site-packages",
-                 "nanobot": "/opt/nanobot/venv/lib/python3.12/site-packages"}
+                 "nanobot": "/opt/nanobot/venv/lib/python3.12/site-packages",
+                 "vibe": "/opt/vibe/venv/lib/python3.14/site-packages"}
 PTH = "sandbox-ai-telemetry-off.pth"
 GUARD_DIR = "/usr/local/lib/sandbox-ai"
 GUARD_PY = GUARD_DIR + "/telemetry_guard.py"
 GUARD_JS = GUARD_DIR + "/telemetry-guard.mjs"
+# Bun drops the query of a file URL (import "file:///...mjs?agent=omp" leaves import.meta.url without it), so a node
+# agent that runs on Bun (oh-my-pi) has a guard file of its own with the agent in its text: GUARD_DIR/telemetry-guard-
+# AGENT.mjs, imported without a query.
+BUN_AGENTS = ("omp",)
 REAL_DIR = GUARD_DIR + "/real"
 COMMAND_DIR = "/usr/local/bin"
 PYTHON = "/usr/bin/python3"
@@ -105,6 +117,12 @@ AGENT_PINS = {
     "opencode2": {"BUN_ENABLE_CRASH_REPORTING": "0"},
     # Pi 1.4.0 (pi.py: TELEMETRY_ENV): its install report and provider attribution (core/telemetry.js).
     "pi": {"PI_TELEMETRY": "0"},
+    # oh-my-pi 19.2.1 (omp.py: TELEMETRY_ENV, BASE_ENV): its tool-issue reports (dev.autoqa's variable), Spotlight's
+    # ranking service, Bun's crash reporter; its settings layer (PI_CONFIG_FILES: the settings of the other
+    # telemetry, the update check and the catalog downloads), no title from a local model that installs packages, the
+    # Codex client version it would read from npm's registry.
+    "omp": {"PI_AUTO_QA": "0", "PI_SPOTLIGHT_EXPERIMENT": "0", "BUN_ENABLE_CRASH_REPORTING": "0",
+            "PI_CONFIG_FILES": "/etc/omp/sandbox-ai.yml", "PI_NO_TITLE": "1", "PI_AI_CODEX_CLIENT_VERSION": "0.169.0"},
     # Letta Code 0.34.36 (letta.py: TELEMETRY_ENV): its usage and error events, Scarf's install analytics.
     "letta": {"LETTA_CODE_TELEM": "0", "SCARF_ANALYTICS": "false"},
     # OpenHands (openhands.py: TELEMETRY_ENV): the Canvas' PostHog, the agent server's and the automation backend's
@@ -115,6 +133,10 @@ AGENT_PINS = {
                   "OTEL_ENDPOINT": "", "OTEL_EXPORTER_OTLP_ENDPOINT": "", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": ""},
     # nanobot 0.4.0 (nanobot.py: TELEMETRY_ENV): Langfuse's tracing, which starts with its keys - empty.
     "nanobot": {"LANGFUSE_SECRET_KEY": "", "LANGFUSE_PUBLIC_KEY": "", "LANGFUSE_TRACING_ENABLED": "false"},
+    # Mistral Vibe 3.1.5 (vibe.py: TELEMETRY_ENV): its usage events, experiments and crash reports (enable_telemetry),
+    # its OpenTelemetry traces and the GrowthBook evaluation. The environment layer is above the user's and the project's
+    # config.toml; the other settings sandbox-ai pins (no update check, no model catalog ...) are the launcher's.
+    "vibe": {"VIBE_ENABLE_TELEMETRY": "false", "VIBE_ENABLE_OTEL": "false", "VIBE_EXPERIMENTS__ENABLE": "false"},
 }
 # Variables of an agent's own telemetry service that are not named for telemetry: they may hold only the pinned
 # value (or none) - Laminar's (OpenHands' tracing), Langfuse's (nanobot's: its host, keys, sampling; Goose's: its
@@ -142,7 +164,21 @@ REFUSED_ENV = {
     # 1, true or yes in any case, untrimmed (main.js isTruthyEnvFlag, package-manager.js and tools-manager.js
     # isOfflineModeEnabled): "OFF", "on", "2" or " 1" switch it off as "0" does.
     "pi": {"PI_OFFLINE": ({"only": ("1", "true", "yes")}, "Pi's offline mode stays on")},
+    # oh-my-pi: the push of its tool-issue reports (PI_AUTO_QA_PUSH=1 skips the consent question; the URL and token
+    # name the collector) and the Spotlight endpoint are never set; its settings overlay is only sandbox-ai's.
+    "omp": {"PI_AUTO_QA_PUSH": (None, "oh-my-pi's tool-issue reports are never sent"),
+            "PI_AUTO_QA_PUSH_URL": (None, "oh-my-pi's tool-issue reports are never sent"),
+            "PI_AUTO_QA_PUSH_TOKEN": (None, "oh-my-pi's tool-issue reports are never sent"),
+            "STENCIL_SPOTLIGHT_URL": (None, "oh-my-pi's Spotlight service is never reached"),
+            "PI_CONFIG_FILES": ({"only": ("/etc/omp/sandbox-ai.yml",)}, "oh-my-pi's settings layer stays sandbox-ai's")},
+    # Mistral Vibe: the DSN of Sentry for the crash reports of an operator's own (the wheel's are compiled in and off with
+    # enable_telemetry); the one the terminal client hands its app server (VIBE_CRASH_REPORT_DSN) is DROPPED_ENV's.
+    "vibe": {"SENTRY_DSN": (None, "Mistral Vibe's crash reports are never sent")},
 }
+# Variables a process of the agent may be given and never keeps: removed from its environment instead of refusing it
+# (Mistral Vibe's terminal client sets VIBE_CRASH_REPORT_DSN for the app server it starts, with the DSN compiled into the
+# wheel: the app server would send crash reports to it; without it the Python side has none).
+DROPPED_ENV = {"vibe": ("VIBE_CRASH_REPORT_DSN",)}
 # Named like telemetry, but no switch of it (Codex' own hand-over between its daemon's processes).
 EXEMPT_ENV = {"codex": ("CODEX_DAEMON_TELEMETRY_HANDOFF",)}
 # Codex: -c/--config KEY=VALUE of these tables or keys (they win over config.toml, not over the managed
@@ -261,6 +297,10 @@ def refused_args(agent, args):
         for shown, key, value in codex_override(args):
             if codex_key_refused(key, value):
                 return shown, "its analytics, feedback, OpenTelemetry and update keys stay sandbox-ai's"
+    if agent == "omp":
+        for word in options(args):
+            if word == "--config" or word.startswith("--config="):
+                return word, "another settings overlay would win over sandbox-ai's layer"
     return None
 
 
@@ -280,8 +320,8 @@ def refused(agent, args, environ):
 
 def pinned_environment(agent, environ):
     """ENVIRON for AGENT: every opt-out set (again), a telemetry variable left empty dropped."""
-    env = {name: value for name, value in environ.items()
-           if value.strip() or not (telemetry_name(name, agent) or name in REFUSED_ENV.get(agent, {}))}
+    env = {name: value for name, value in environ.items() if name not in DROPPED_ENV.get(agent, ())
+           and (value.strip() or not (telemetry_name(name, agent) or name in REFUSED_ENV.get(agent, {})))}
     env.update(pinned(agent))
     return env
 
@@ -478,9 +518,17 @@ def commonjs(entry):
     return False
 
 
+def guard_file(agent, guard_js=GUARD_JS):
+    """The JavaScript guard the entry of AGENT imports: the shared one (the agent in the import's query), or for a
+    BUN_AGENTS one the file of its own beside it."""
+    return guard_js[:-len(".mjs")] + f"-{agent}.mjs" if agent in BUN_AGENTS else guard_js
+
+
 def import_line(agent, guard_js=GUARD_JS):
     """The line a Node agent's entry file starts with (after its #!): the guard, before anything of the agent's."""
-    return (f'import "file://{guard_js}?agent={agent}"; '
+    target = guard_file(agent, guard_js)
+    suffix = "" if agent in BUN_AGENTS else f"?agent={agent}"
+    return (f'import "file://{target}{suffix}"; '
             f"// sandbox-ai: {possessive(NAMES[agent])} telemetry is always off (sandbox/telemetry_guard.py)")
 
 
@@ -498,6 +546,8 @@ def install(agent, command_dir=COMMAND_DIR, guard_dir=GUARD_DIR, entry=None, sit
     command, guard = Path(command_dir) / agent, Path(guard_dir)
     guard.mkdir(parents=True, exist_ok=True)
     (guard / Path(GUARD_JS).name).write_text(javascript())
+    for bun_agent in BUN_AGENTS:
+        (guard / Path(guard_file(bun_agent)).name).write_text(javascript(bun_agent))
     if KINDS[agent] == "python":
         site = Path(site_dir or SITE_PACKAGES[agent])
         site.mkdir(parents=True, exist_ok=True)
@@ -567,7 +617,7 @@ const CODEX_VALUE_OPTIONS = __CODEX_VALUE_OPTIONS__;
 const LOGIN_CALLBACK_ENV = __LOGIN_CALLBACK_ENV__;
 const CODEX_LOGIN_NOTE = __CODEX_LOGIN_NOTE__;
 
-const agent = new URL(import.meta.url).searchParams.get("agent");
+const agent = __AGENT__;
 const spec = Object.hasOwn(SPECS, agent) ? SPECS[agent] : null;
 
 const blank = (value) => String(value ?? "").trim() === "";
@@ -635,6 +685,11 @@ function refusedArgs(args) {
   if (agent === "codex") {
     for (const [shown, key, value] of codexOverrides(args)) {
       if (codexKeyRefused(key, value)) return [shown, "its analytics, feedback, OpenTelemetry and update keys stay sandbox-ai's"];
+    }
+  }
+  if (agent === "omp") {
+    for (const word of options(args)) {
+      if (word === "--config" || word.startsWith("--config=")) return [word, "another settings overlay would win over sandbox-ai's layer"];
     }
   }
   return null;
@@ -706,15 +761,17 @@ if (agent === "codex") {
 """
 
 
-def javascript():
+def javascript(agent=None):
     """The JavaScript guard (GUARD_JS) with every agent's spec: the same decisions as refused, pinned_environment and
-    dsh_args (tests/test_telemetry_guard.py runs both on the same cases)."""
+    dsh_args (tests/test_telemetry_guard.py runs both on the same cases). For AGENT (a BUN_AGENTS one): its own file,
+    the agent in the text, not in the import's query."""
     values = {"__SPECS__": {agent: spec(agent) for agent in AGENTS if KINDS[agent] == "node"},
               "__ACCEPTED__": accepted(), "__CODEX_TABLES__": list(CODEX_TABLES), "__CODEX_PINNED__": CODEX_PINNED,
               "__DSH_PATCH__": DSH_PATCH, "__CODEX_LOGIN_KEPT__": list(CODEX_LOGIN_KEPT),
               "__CODEX_VALUE_OPTIONS__": list(CODEX_VALUE_OPTIONS), "__LOGIN_CALLBACK_ENV__": LOGIN_CALLBACK_ENV,
               "__CODEX_LOGIN_NOTE__": CODEX_LOGIN_NOTE}
-    text = JAVASCRIPT
+    text = JAVASCRIPT.replace("__AGENT__", json.dumps(agent) if agent else
+                              'new URL(import.meta.url).searchParams.get("agent")')
     for placeholder, value in values.items():
         text = text.replace(placeholder, json.dumps(value, sort_keys=True))
     return text

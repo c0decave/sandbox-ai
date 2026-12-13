@@ -38,7 +38,7 @@ def home(tmp_path, monkeypatch):
 
 def record(**more):
     return keys.checked_record({"name": "web", "secret": "WEB_KEY", "targets": ["deploy@www.example.org", "192.0.2.10:2222"],
-                                **more})
+                                "mode": "mcp", **more})
 
 
 class Said(list):
@@ -46,8 +46,12 @@ class Said(list):
         self.append(text)
 
 
-def run(*words, secret_ok=True):
+def run(*words, secret_ok=True, mode="mcp"):
+    """`ssh-keys WORDS`; an add without --mode is made a key of MODE (mcp: most of these tests are about the MCP server; mode=None
+    keeps the default of the command, proxy)."""
     out = Said()
+    if mode and words[0] == "add" and "--mode" not in words:
+        words = (*words, "--mode", mode)
     args = keys.parser().parse_args(list(words))
     status = keys.add(args, out, check_secret=lambda name: None if secret_ok else "no such secret") if args.command == "add" \
         else keys.main(list(words), out)
@@ -55,6 +59,19 @@ def run(*words, secret_ok=True):
 
 
 # --- the record ---------------------------------------------------------------------------------------------------------
+
+def test_the_default_mode_is_proxy_and_the_add_says_what_is_recorded(tmp_path):
+    status, text = run("add", "web", "--secret", "WEB_KEY", "--for", "www.example.org", mode=None)
+    assert status == 0 and keys.find("web")["mode"] == "proxy"
+    assert "NOT redacted" in text and "redact_activity" in text and "watch a session live" in text and "TARGET's side" in text
+    assert "sandbox-ai build ssh" in text
+
+
+def test_a_record_without_a_mode_takes_proxy_and_one_with_a_mode_keeps_it():
+    assert keys.checked_record({"name": "a", "secret": "S", "targets": ["www.example.org"]})["mode"] == "proxy"
+    for mode in ("mcp", "agent", "proxy"):
+        assert keys.checked_record({"name": "a", "secret": "S", "targets": ["www.example.org"], "mode": mode})["mode"] == mode
+
 
 def test_a_record_is_kept_for_its_owner_alone_and_holds_no_key(tmp_path):
     status, text = run("add", "web", "--secret", "WEB_KEY", "--for", "deploy@www.example.org,192.0.2.10:2222")
@@ -343,11 +360,13 @@ def test_the_image_reference_is_by_digest_and_says_when_it_is_not_built_or_built
 
 
 def test_the_build_hash_is_what_the_build_script_labels():
-    """sandbox/build_image.sh hashes Containerfile.ssh then ssh_mcp.py: the same bytes as this module's build_hash."""
+    """sandbox/build_image.sh hashes Containerfile.ssh, ssh_mcp.py, ssh_proxy_server.py and the lock: the same bytes as build_hash."""
     import hashlib
     text = (SANDBOX / "build_image.sh").read_text()
-    assert '"$script_dir/Containerfile.ssh" "$script_dir/ssh_mcp.py"' in text and "sandbox-ai.build-hash=" in text
-    expected = hashlib.sha256((SANDBOX / "Containerfile.ssh").read_bytes() + (SANDBOX / "ssh_mcp.py").read_bytes())
+    assert '"$script_dir/Containerfile.ssh" "$script_dir/ssh_mcp.py" "$script_dir/ssh_proxy_server.py" ' \
+           '"$script_dir/Containerfile.ssh.lock"' in text and "sandbox-ai.build-hash=" in text
+    expected = hashlib.sha256((SANDBOX / "Containerfile.ssh").read_bytes() + (SANDBOX / "ssh_mcp.py").read_bytes()
+                              + (SANDBOX / "ssh_proxy_server.py").read_bytes() + (SANDBOX / "Containerfile.ssh.lock").read_bytes())
     assert keys.build_hash() == expected.hexdigest()
 
 
@@ -461,7 +480,7 @@ def test_attach_gives_the_running_sandbox_the_keys_server_through_the_live_attac
 
 
 def test_the_mode_decides_what_a_start_makes_of_a_key_and_variant_one_has_no_server_but_a_key_container():
-    assert keys.BUILDERS == {"mcp": keys.definition, "agent": keys.agent_builder}
+    assert keys.BUILDERS == {"mcp": keys.definition, "agent": keys.agent_builder, "proxy": keys.agent_builder}
     assert keys.server_for(record(), IMAGE)["ssh_key"]["mode"] == "mcp"
     assert keys.server_for(record(mode="agent"), IMAGE) is None, "its key container is the launcher's (ssh_key_agent)"
     with pytest.raises(ValueError, match="the mode nope of the key is not known"):
@@ -474,3 +493,48 @@ def test_the_containers_memory_grows_with_what_one_transfer_may_be():
     assert keys.definition(record(max_transfer=1 << 30), IMAGE)["memory"] == "3200m"
     with pytest.raises(ValueError):
         keys.parse_size("2G")
+
+
+# --- mode proxy (the default): list, show, attach, log ---
+
+def test_list_and_show_say_what_a_proxy_key_is_and_has_no_rules():
+    run("add", "px", "--secret", "PX_KEY", "--for", "www.example.org", mode=None)
+    _, listed = run("list")
+    assert "px: www.example.org" in listed and "mode proxy (an SSH proxy beside the agent" in listed and "watch, type and end" in listed
+    status, shown = run("show", "px")
+    assert status == 0 and "no MCP server and no rules" in shown and "NOT redacted" in shown and "TARGET's side" in shown
+    assert "sandbox-ai ssh-keys sessions|watch|inject|kill|replay" in shown
+    status, as_json = run("show", "px", "--json")
+    document = json.loads(as_json)
+    assert document["mode"] == "proxy" and document["server"] is None and document["rules"] is None
+    assert document["targets_allowed"] == ["www.example.org:22"] and "NOT redacted" in document["recorded"]
+
+
+def test_a_proxy_key_cannot_be_attached_to_a_running_sandbox_and_the_error_says_why():
+    run("add", "px", "--secret", "PX_KEY", "--for", "www.example.org", mode=None)
+    with pytest.raises(ValueError, match="start again with --ssh-key px, or give the key the mode mcp"):
+        keys.attach(keys.parser().parse_args(["attach", "some-run", "px"]), Said())
+
+
+def test_the_log_lists_what_a_proxy_recorded_and_refused_logins_are_the_refusals(tmp_path, monkeypatch):
+    run("add", "px", "--secret", "PX_KEY", "--for", "www.example.org", mode=None)
+    state = tmp_path / "state-home"
+    folder = state / "sandbox-ai" / "logs" / "dir1" / "ssh-20261212-101010-run-1"
+    folder.mkdir(parents=True)
+    events = [{"ts": 1.0, "key": "px", "type": "login", "user": "deploy", "target": "www.example.org:22"},
+              {"ts": 2.0, "key": "px", "type": "session-start", "kind": "exec", "command": "ls -l", "target": "www.example.org:22"},
+              {"ts": 3.0, "key": "px", "type": "sftp-file", "path": "/srv/a.txt", "direction": "upload", "bytes": 12,
+               "target": "www.example.org:22"},
+              {"ts": 4.0, "key": "px", "type": "legacy-crypto", "allowed": False, "problem": "no matching kex",
+               "target": "www.example.org:22"},
+              {"ts": 5.0, "key": "px", "type": "upstream-failed", "error": "ValueError: not pinned", "target": "www.example.org:22"},
+              {"ts": 6.0, "key": "other", "type": "login", "user": "x", "target": "h:22"},
+              {"ts": 7.0, "key": "px", "type": "pty-resize", "target": "www.example.org:22"}]
+    (folder / "events.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n")
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    status, text = run("log")
+    assert status == 0
+    assert "login" in text and "ls -l" in text and "sftp-upload" in text and "/srv/a.txt (12 bytes)" in text
+    assert "NOT ALLOWED BY YOU" in text and "legacy-crypto" in text and "other" not in text and "pty-resize" not in text
+    status, refused = run("log", "--refused", "--json")
+    assert [(e["tool"], e["outcome"]) for e in json.loads(refused)] == [("legacy-crypto", "not allowed by you"), ("login", "refused")]

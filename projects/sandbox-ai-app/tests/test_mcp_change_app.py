@@ -8,7 +8,7 @@ import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
 
-from sandbox_ai_app import backend, i18n, restart_question as RQ, widgets  # noqa: E402
+from sandbox_ai_app import backend, i18n, restart_question as RQ, secret_copy, widgets  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                 reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
@@ -94,6 +94,8 @@ def test_apply_now_on_the_mcp_part_changes_the_running_starts_instance(board_pag
 def test_a_refusal_naming_a_restart_asks_the_one_restart_question(board_page, homes, qapp, monkeypatch):
     ran = []
     monkeypatch.setattr(board_page, "terminal", lambda argv, title, **kw: ran.append((argv, title)))
+    # (a restart asks about the secrets its saved options name first, read in the background: test_secret_copy_app)
+    monkeypatch.setattr(secret_copy, "gate", lambda *args, **kwargs: False)
     words = ["resume", RUN, "--restart", "--mcp-limits", "pw:memory=2g"]
     error = backend.AgentsRefused("started by an older sandbox-ai", "restart", {"restart": words})
     board_page.live_mcp_done("local", RUN, None, error)

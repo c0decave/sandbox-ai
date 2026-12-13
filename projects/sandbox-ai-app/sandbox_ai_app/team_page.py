@@ -187,6 +187,8 @@ class StartDialog(QDialog):
                                             (llm, tr("LLM server"), tr("LLM server (the team's)"))):
                 edit.setPlaceholderText(placeholder)
                 edit.setAccessibleName(tr("{what} of {agent}", what=what, agent=agent))
+            role.setToolTip(safe_tooltip(tr("One line of text - or the name of a prompt of your library (the Prompts page): "
+                                            "its text is then the role")))
             mode = QComboBox()
             mode.setAccessibleName(tr("{what} of {agent}", what=tr("Mode"), agent=agent))
             mode.addItem(tr("Mode (the team's)"), "")
@@ -634,10 +636,16 @@ class TeamPage(QWidget):
             warn(self, tr("Start a team"), printable_text(exc))
             return
         title = f"sandbox-ai team start {name}" + ("" if host == LOCAL else f" ({host})")
-        from . import drafts
-        drafts.drop(key)  # handed to the terminal, which says how it went: what was typed is done with
-        self.terminal(argv, title)
-        self.status.setText(tr("Team {name} starts in the terminal; Refresh once it says so.", name=name))
+        from . import drafts, secret_copy
+
+        def launch():
+            drafts.drop(key)  # handed to the terminal, which says how it went: what was typed is done with
+            self.terminal(argv, title)
+            self.status.setText(tr("Team {name} starts in the terminal; Refresh once it says so.", name=name))
+        # (the secrets its servers and profiles name that the host lacks: asked about first, copied on a yes)
+        if not secret_copy.gate(self, host, secret_copy.team_words(options, vpn, member_vpn, member_options), launch,
+                                runner=lambda *args, **kwargs: background(*args, **kwargs)):
+            launch()
 
     def attach(self):
         name, host = self.chosen(), self.acting_host()

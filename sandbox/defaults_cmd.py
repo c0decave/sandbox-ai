@@ -29,11 +29,13 @@ decisions, what it changed, timings, its own answers; `sandbox-ai logs --connect
 default; it applies from the next start),
 redact_activity (true: the records of a start - the connection log, the LLM traffic log, the MCP calls, the processes,
 the Activity timeline - are redacted: token shapes, values under key names such as api_key, session_id or signature,
-login headers; false, the default: they keep exactly what the agent sent and received - requests and answers, the
-Authorization and Cookie headers and any token in a body included, so the logs then hold credentials in clear text;
-they are your own files on this computer, never reachable from inside a sandbox; with true the credentials the proxy
-adds, the secrets of the start and the canary tokens are masked too; changed, it applies from the next start - records
-already written stay as they were; --redact-activity and --no-redact-activity win),
+login headers, the credentials the proxy adds, the secrets of the start and the canary tokens; false, the default:
+nothing is masked in any of them - exactly what the agent sent and received, the Authorization and Cookie headers and
+any token in a body included, so the logs then hold credentials in clear text; they are your own files on this
+computer, never reachable from inside a sandbox (questions, safeguard warnings and what the agent is told stay
+redacted either way); changed, it applies from the next start - records
+already written stay as they were; --redact-activity and --no-redact-activity win; the one exception: the recordings of
+an SSH proxy - a key of mode proxy, sandbox-ai ssh-keys - are never redacted, with it on too),
 hide_secrets (true: files that look like logins or keys - ~/.git-credentials, an agent's login, a private key - are
 left out of the file views: sandbox-ai session files and memory, the app's and the web interface's; false, the
 default: they are listed and marked, their text shown only when asked),
@@ -48,6 +50,10 @@ passes without a question - or deny - refused without one, each recorded; a know
 every start's --decide comes after it; pushes@HOST, such as "pushes@github.com": "allow", decides the pushes and
 publishing writes to that host and the names below it and wins over pushes for them - always allowed there without a
 question, in every project; set it as JSON: sandbox-ai defaults set decide '{"pushes": "deny"}'),
+upstream_ca (the CA files of servers whose certificate the system does not trust, an object {HOST: FILE} such as
+{"grid-test.oti.run": "/home/me/ca.pem"}: every start verifies HOST (or *.DOMAIN) against that CA as well as the
+system's - --upstream-ca HOST=FILE; the files are read at each start; without one such a server is shown to programs
+with a certificate nothing trusts: curl fails like on the server, curl -k works),
 dns_lists (the DNS blocklists a start enforces without --dns-lists: false - none -, or a list of list ids, instead
 of the lists you ticked; without it the ticked ones; `sandbox-ai dns-lists`),
 agent_intro (false: no start tells its agent what its sandbox has - no /sandbox/session/INTRO.md, no line in its
@@ -76,6 +82,8 @@ an admin key, the secrets ANTHROPIC_ADMIN_KEY and OPENAI_ADMIN_KEY}; set it as J
 usage_limits '{"poll": ["openrouter"]}'),
 pentest_profile (the name of a pentest profile every start without --pentest-profile applies, `sandbox-ai approvals
 profiles list`; a name that is no profile stops that start),
+instructions (the instructions every start without --instructions is told: the name of a prompt of your library,
+`sandbox-ai prompts list`, or the absolute path of a .md file; a name that is no prompt stops that start),
 the workspace checkpoints (`sandbox-ai checkpoint`): checkpoint_start (true: one when a start begins),
 checkpoint_every (minutes between two while it runs, 0 to 1440, default 0: none), checkpoint_mounts (false: the rw
 --mount folders too), checkpoint_exclude (names or relative paths never checkpointed nor restored; default

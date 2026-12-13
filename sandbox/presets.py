@@ -179,7 +179,7 @@ CATEGORIES = tuple(CATEGORY_INFO)
 DEFAULT_CATEGORY = "other"
 # The categories of earlier versions, still taken (your presets, an extra directory's) and listed where they point.
 LEGACY_CATEGORIES = {"simple": "other", "analysis": "security", "media": "fun"}
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 KEYS = {"format", "version", "id", "title", "description", "category", "agents", "options", "mcp", "rules",
         "values", "prompt", "notes", "needs", "translations", "bridge"}
 # The languages a preset may give its title and description in besides English ("translations": {"de": {"title":
@@ -213,6 +213,11 @@ def own_values_in(options):
         if name in OWN_VALUES:
             given = value if equals else (options[index + 1] if index + 1 < len(options) else None)
             if given == OWN_VALUES[name]:
+                found.append(f"{name} {given}")
+        if name == "--instructions":
+            # a file of this host is read into what the agent is told: yours to name (a library prompt's name is not a file)
+            given = value if equals else (options[index + 1] if index + 1 < len(options) else "")
+            if isinstance(given, str) and ("/" in given or given[:1] in ("~", ".") or given.lower().endswith((".md", ".txt"))):
                 found.append(f"{name} {given}")
     return found
 
@@ -1132,9 +1137,10 @@ def prompt_args(preset, agent, values=None):
         # Letta Code's terminal UI takes no first task: it runs headless (one task, its answer in the window; a
         # restart goes on interactively in the same conversation); after "--" a text that starts with "-" stays it.
         return ["-p", "--", text]
-    if agent == "pi":
-        # Pi's terminal UI starts with the task as its first message and stays interactive; after "--" a text that
-        # starts with "-" stays it, and one that starts with "@" (Pi reads @PATH as a file) gets a space first.
+    if agent in ("pi", "omp", "vibe"):
+        # Pi's, oh-my-pi's and Mistral Vibe's terminal UI start with the task as the first message and stay
+        # interactive; after "--" a text that starts with "-" stays it, and one that starts with "@" (Pi and oh-my-pi
+        # read @PATH as a file) gets a space first.
         return ["--", " " + text if text.startswith("@") else text]
     if agent == "dsh":
         # DSH has no prompt for its web UI: the task runs headless (one task, its answer in the window); a text that
@@ -1971,7 +1977,8 @@ def main(argv, out=print):
     checked = commands.add_parser("check", help="what is missing before a preset can start")
     checked.add_argument("name")
     checked.add_argument("--value", action="append", default=[], metavar="KEY=VALUE", help="a value for a setting of the preset: KEY=VALUE (repeatable)")
-    checked.add_argument("--agent", choices=AGENTS, help="check for this agent (default: the preset's own)")
+    checked.add_argument("--agent", choices=AGENTS, metavar="AGENT",
+                         help="check for this agent (default: the preset's own): " + ", ".join(AGENTS))
     dirs = commands.add_parser("dirs", help="the extra preset directories (defaults.json: preset_dirs)",
                                formatter_class=help_style, description="The extra preset directories "
                                                                        "(defaults.json: preset_dirs); alone: the list.")

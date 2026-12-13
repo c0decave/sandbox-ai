@@ -259,6 +259,9 @@ def test_a_read_that_failed_is_read_again_and_a_build_for_another_board_starts_n
     import time
     board = window.board
     monkeypatch.setattr(board, "prerequisite_argv", lambda: ["--identity", "work"])
+    # (an --identity names a secret: since 2026-12-12 the start asks the secrets gate first - read and copied in the
+    # background, tested in test_secret_copy_app; here only the read of what the start needs is looked at)
+    monkeypatch.setattr(board, "secrets_gate", lambda then, why="start": False)
     calls = []
 
     def identities():

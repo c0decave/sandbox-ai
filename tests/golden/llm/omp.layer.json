@@ -1,0 +1,50 @@
+{
+  "dev": {
+    "autoqa": false,
+    "autoqaConsent": "denied"
+  },
+  "startup": {
+    "checkUpdate": false
+  },
+  "update": {
+    "auto": false
+  },
+  "marketplace": {
+    "autoUpdate": "off"
+  },
+  "telemetry": {
+    "otlpExportEnabled": false
+  },
+  "spotlight": {
+    "experiment": {
+      "enabled": false
+    }
+  },
+  "providers": {
+    "webKeyless": false,
+    "openai-codex": {
+      "daybreak": false
+    },
+    "streamFirstEventTimeoutSeconds": 3600,
+    "streamIdleTimeoutSeconds": 3600
+  },
+  "eval": {
+    "autoProvision": false
+  },
+  "collab": {
+    "autoStart": "off"
+  },
+  "tui": {
+    "renderEmbeds": false
+  },
+  "modelRoles": {
+    "default": "sandbox-ai/qwen3-coder-30b",
+    "smol": "sandbox-ai/qwen3-coder-30b",
+    "slow": "sandbox-ai/qwen3-coder-30b",
+    "plan": "sandbox-ai/qwen3-coder-30b",
+    "commit": "sandbox-ai/qwen3-coder-30b",
+    "tiny": "sandbox-ai/qwen3-coder-30b",
+    "memory": "sandbox-ai/qwen3-coder-30b",
+    "task": "sandbox-ai/qwen3-coder-30b"
+  }
+}

@@ -78,7 +78,8 @@ class RunningStart:
         run = host.runtime / "sandbox-ai" / "runs" / f"session-{name}"
         run.mkdir(parents=True, exist_ok=True)
         (run / "run.json").write_text(json.dumps({"run": f"session-{name}", "agent": agent, "kind": "agent",
-                                                  "start": name, "log_dir": str(self.logs)}))
+                                                  "start": name, "log_dir": str(self.logs),
+                                                  "redact_activity": True}))  # (off masks nothing since 0.2.77)
         self.socket = self.tmux / "shell.sock"
         if relay:
             threading.Thread(target=rt.shell_relay, args=(str(self.socket), str(self.work)), daemon=True).start()

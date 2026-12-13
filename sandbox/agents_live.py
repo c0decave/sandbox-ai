@@ -47,7 +47,7 @@ import threading
 
 HERE = Path(__file__).resolve().parent
 AGENTS = ("claude", "codex", "opencode", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2",
-          "pi")
+          "pi", "omp", "vibe")
 SCRIPT = "companion-{agent}.sh"                 # in the run's session folder (the sandbox sees it read-only)
 SCRIPT_TARGET = "/sandbox/session/companion-{agent}.sh"
 TMUX_SESSION = "agent-{agent}"                  # the companion's tmux session in the sandbox

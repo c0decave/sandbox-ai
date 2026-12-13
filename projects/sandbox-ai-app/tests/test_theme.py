@@ -282,11 +282,11 @@ def test_the_word_of_an_icon_fits_its_room_in_any_font(qapp):
     """The MCP icon is a screen with MCP on it: in a wide font of the user's the letters shrink, never run over the
     screen's frame (the glyph's text primitive names its room as a width)."""
     from PySide6.QtGui import QFont, QFontMetricsF
-    shape = next(s for s in theme.GLYPHS["mcp"] if s[0] == "text")
-    x, _y, pixels, text, room = shape[1]
+    shape = next(s for s in theme.GLYPHS["mcp"] if s[0] == "ctext")  # (centred on the screen since 2026-12-12)
+    cx, _cy, pixels, text, room = shape[1]
     sx, _sy, sw, _sh = next(s[1] for s in theme.GLYPHS["mcp"] if s[0] == "rect")
-    assert text == "MCP"
-    assert sx < x and x + room < sx + sw, "the word's room lies inside the screen"
+    assert text == "MCP" and cx == sx + sw / 2, "centred on the screen"
+    assert sx < cx - room / 2 and cx + room / 2 < sx + sw, "the word's room lies inside the screen"
     for family in ("DejaVu Serif", "DejaVu Sans Mono", "Liberation Sans Narrow", "Liberation Sans"):
         font = QFont(family)
         font.setBold(True)

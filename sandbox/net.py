@@ -1393,6 +1393,37 @@ def request_for(args, op, resolver=resolve):
     return request, names, hosts
 
 
+def tls_request(args, record):
+    """The TLS part of an allow or revoke request: {"no_inspect": [hosts], "upstream_ca": {host: PEM} (allow) or [hosts]
+    (revoke)}, only what was given. The CA files are read here, on the host, so that a file that is none stops the
+    command before anything changes; the run must have the connection proxy. ValueError says why not."""
+    l = launcher()
+    hosts = [l.RUNTIME.tls_host(host) for host in dict.fromkeys(getattr(args, "no_inspect", None) or [])]
+    given = list(getattr(args, "upstream_ca", None) or [])
+    if not hosts and not given:
+        return {}
+    if isinstance(record.get("proxy"), dict) and record["proxy"].get("enabled") is False:
+        raise ValueError(f"{who(record, args.run)} runs without the connection proxy (--no-proxy): there is no TLS to "
+                         "open, pass or verify")
+    request = {}
+    if hosts:
+        request["no_inspect"] = hosts
+    if given and args.command == "allow":
+        request["upstream_ca"] = {}
+        for value in given:
+            host, path = l.RUNTIME.upstream_ca_item(value)
+            request["upstream_ca"][host] = l.RUNTIME.read_upstream_ca(path)
+    elif given:  # (taking one back names the host; the file is not read)
+        request["upstream_ca"] = [l.RUNTIME.tls_host(value.partition("=")[0], "--upstream-ca") for value in given]
+    return request
+
+
+def upstream_names(args, host):
+    """The file(s) --upstream-ca gave for HOST, as the human typed them (for the answer)."""
+    return ", ".join(launcher().printable(path) for value in args.upstream_ca
+                     for found, path in [launcher().RUNTIME.upstream_ca_item(value)] if found == host) or "its CA"
+
+
 def wildcards_file(record):
     """The wildcards added during the run (run directory, outside the sandbox): approvals.watch reads them."""
     return Path(record["directory"]) / "wildcards.json"
@@ -2121,8 +2152,23 @@ def started_rows(started):
     return rows
 
 
+TITLE_OF = {"host": "host", "domain": "domain", "address": "address", "network": "network", "host-port": "host port",
+            "dns": "DNS", "tls": "TLS exception", "decision": "decision", "pentest": "security test setting",
+            "preset": "preset"}  # (what kept_always.TITLES says)
+
+
+def run_kept(record):
+    """What was kept 'always' for the project of the run RECORD and whether it has it (kept_always.of_run), for `net
+    show`; [] where it cannot be read (never a reason to refuse the listing)."""
+    try:
+        L = launcher()
+        return L.load_kept_module().of_run(L.launcher_namespace(), record)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, SystemExit):
+        return []
+
+
 def show(result, out=print, names=None, run=None, as_json=False, logins=(), wildcards=(), api_keys=(), title=None,
-         hints=True, started=None, mode=None, from_questions=None, added_wildcards=None, variables=()):
+         hints=True, started=None, mode=None, from_questions=None, added_wildcards=None, variables=(), kept=()):
     """What the run may reach and why: STARTED (run.json "reach": what its start opened, each with its source; None
     for a run of an older sandbox-ai, which did not record it), then what was allowed during the run, grouped by
     kind; HTTPS addresses under the names they were allowed for (from `net allow --allow-host`, presets and approved
@@ -2130,7 +2176,8 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
     take back (not for an orphaned run: refused). FROM_QUESTIONS (approvals.released_from_questions): what was released
     from a question's right-click menu (a name; a domain and its *.DOMAIN), said so. ADDED_WILDCARDS: the wildcards
     added during the run (net revoke takes them back), for --json. VARIABLES (given_variables): the secrets given as
-    variables while it runs, by name."""
+    variables while it runs, by name. KEPT (run_kept): what was kept "always" for the project and whether this run has
+    it."""
     names = names or {}
     from_questions = from_questions or {}
     started = resolved_since(started, names)  # a name pinned since its start: no longer marked
@@ -2159,8 +2206,11 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                 "names": [str(n) for n in e.get("names", []) if isinstance(n, str)]}
                for e in result.get("by_name", []) or [] if isinstance(e, dict) and e.get("address") and
                isinstance(e.get("port"), int)]
+    tls = result.get("tls") if isinstance(result.get("tls"), dict) else None
     if as_json:
         out(json.dumps({"run": run, "cut": cut, "all_ports": nets, "dns": dns,
+                        **({"tls": {"no_inspect": [str(h) for h in tls.get("no_inspect") or []],
+                                    "upstream_ca": [str(h) for h in tls.get("upstream_ca") or []]}} if tls else {}),
                         # the security mode now, and the one of its start (sandbox-ai mode changes it while it runs)
                         **({"mode": {key: mode.get(key) for key in ("name", "started", "changed", "restart")
                                      if mode.get(key) is not None}} if isinstance(mode, dict) and mode.get("name")
@@ -2174,6 +2224,7 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                         **({"added_wildcards": list(added_wildcards)} if added_wildcards else {}),
                         **({"from_questions": from_questions} if from_questions else {}),
                         "git": git, "api_keys": keys, **({"variables": list(variables)} if variables else {}),
+                        **({"kept": list(kept)} if kept else {}),
                         "host_ports": relayed,
                         "https": [{"address": a, "names": sorted(by_address.get(a, []))} for a in https],
                         "tcp": [{"address": a, "port": p, "names": sorted(by_address.get(a, []))} for a, p in tcp],
@@ -2215,6 +2266,15 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                             f"{printable(run) if run else '[RUN]'} KIND=default stops that, KIND@HOST=allow lets it pass",
                             "muted"))
         out("")
+    if tls:
+        out(t.style("  TLS settings of this run: " + "; ".join(part for part in (
+            f"passes unopened: {printable(', '.join(map(str, tls.get('no_inspect') or [])))}" if tls.get("no_inspect") else "",
+            f"CA of yours checked for: {printable(', '.join(map(str, tls.get('upstream_ca') or [])))}"
+            if tls.get("upstream_ca") else "") if part), "warn"))
+        if hints:
+            out(t.style(f"  take them back: sandbox-ai net revoke {printable(run) if run else '[RUN]'} --no-inspect HOST "
+                        "--upstream-ca HOST", "muted"))
+        out("")
     if pause is not None:
         out(t.style(f"  writes paused by the privacy check until {printable(str(pause.get('until', '?')))}: writes "
                     "or pushes refused in a row; every write and push it covers is refused until then", "warn"))
@@ -2228,6 +2288,15 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                        "can only narrow it")
         t.table(["KIND", "SOURCE", "HOLDS FOR", "WHAT"], started_rows(started), out,
                 empty="nothing: no network (or nothing it was started with)")
+        out("")
+    if kept:
+        t.section("Kept 'always' for this project", out,
+                  note="its project file (net allow --keep, Allow always) and approved.json; a start that reads no "
+                       "project file (--no-config, another --config, --last-config) lacks the file's: --take-kept")
+        t.table(["WHAT", "KEPT IN", "THIS RUN", "WHY NOT"],
+                [[f"{TITLE_OF.get(item['kind'], item['kind'])} {printable(str(item['value']))}", item["source"],
+                  "yes" if item.get("has") else "no" if item.get("has") is False else "unknown",
+                  printable(item.get("why") or "-")] for item in kept], out)
         out("")
     if git:
         t.section("Git logins added during this run", out,
@@ -2721,6 +2790,17 @@ def parser(lean=False):
         command.add_argument("-P", "--allow-host-port", action=lists, default=[], item_type=port_number, metavar="PORT",
                              help="the host's 127.0.0.1:PORT (a local Git server, an LLM server), through a relay "
                                   f"that only you start (runs started with sandbox-ai 0.1.37 or newer); {each}")
+        command.add_argument("-x", "--no-inspect", action=lists, default=[], metavar="HOST", type=str.lower,
+                             help="pass the TLS of HOST (or *.DOMAIN) through unopened from now on, new connections only "
+                                  "(as the start's --no-inspect: only the name is logged; held to the same checks: no "
+                                  f"public Git host with the privacy check on, no host with a key or rules); {each}"
+                             if name == "allow" else f"take back --no-inspect HOST given during the run; {each}")
+        command.add_argument("-ux", "--upstream-ca", action="append", default=[], metavar="HOST=FILE",
+                             help="check the certificate of HOST (or *.DOMAIN) against the CA in FILE (PEM, yours) as well "
+                                  "as the system's CAs: for a server with a private CA - verified for real; the file is "
+                                  "copied into the proxy's directory, never into the sandbox; new connections only"
+                             if name == "allow" else "take back --upstream-ca HOST given during the run (the FILE part "
+                                                     "is not read)")
         for kind, ref, where in (("env", "NAME", "your variable NAME"), ("file", "FILE", "FILE (yours, mode 0600)"),
                                  ("secret", "SECRET", "the secret SECRET of sandbox-ai secrets")):
             short = launcher().SHORT_OPTIONS.get(f"--git-token-{kind}")
@@ -2790,6 +2870,10 @@ def kept_options(args, ports):
     tokens += [token for kind in GIT_KINDS for value in getattr(args, f"git_token_{kind}", None) or []
                for token in (f"--git-token-{kind}", value)]  # (a token file: absolute by now, named_token_files)
     tokens += [token for value in getattr(args, "api_key", None) or [] for token in ("--api-key", value)]
+    tokens += [token for value in dict.fromkeys(getattr(args, "no_inspect", None) or []) for token in ("--no-inspect", value)]
+    # (the CA file as an absolute path: a later start from another folder reads it too)
+    tokens += [token for host, path in (launcher().RUNTIME.upstream_ca_item(v) for v in getattr(args, "upstream_ca", None) or [])
+               for token in ("--upstream-ca", f"{host}={os.path.abspath(os.path.expanduser(path))}")]
     return tokens
 
 
@@ -3016,6 +3100,13 @@ def run_items(record, result, paused=False):
         if not 1 <= port <= 65535:
             raise ValueError(f"the sandbox reported port {port}")
         item("host-port", str(port), ["--allow-host-port", str(port)])
+    tls = result.get("tls") if isinstance(result.get("tls"), dict) else {}
+    if tls.get("no_inspect") or tls.get("upstream_ca"):
+        # (a kind of its own would change every list that names the kinds: keep.KINDS, the app's lists - said, not listed)
+        notes.append("what was passed unopened or given a CA of yours during the run ("
+                     + ", ".join(str(h) for h in [*(tls.get("no_inspect") or []), *(tls.get("upstream_ca") or [])])
+                     + ") is not kept by net show --keep (the CA file's place is not known here): net allow --no-inspect "
+                       "HOST --keep and net allow --upstream-ca HOST=FILE --keep keep them")
     try:
         added = l.load_devices_module().added(record)
     except (OSError, ValueError, KeyError):
@@ -3269,7 +3360,14 @@ def keep_in_project_locked(record, tokens, write=True, workspaces=(), preview=No
     document["options"] = options
     data = (json.dumps(document, indent=2) + "\n").encode()
     temporary = path.with_name(f".{path.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    except OSError as exc:
+        # (a read-only folder, a full disk, a missing right: it holds for this run only - never "kept" in silence)
+        raise ValueError(f"not kept: {l.printable(str(path))} cannot be written ({l.printable(exc.strerror or str(exc))})"
+                         f" - what you allowed holds for this run only and is not part of its next start; "
+                         f"make the folder writable and keep it again, or add to the file: "
+                         f"{l.printable(' '.join(added))}") from None
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
@@ -3480,7 +3578,7 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             result = ask(record["directory"], {"op": "show"})
             show(result, out, names=remembered(record), run=record.get("run", args.run), as_json=args.json,
                  logins=git_logins(record), wildcards=run_wildcards(record), api_keys=added_api_keys(record),
-                 variables=given_variables(record),
+                 variables=given_variables(record), kept=run_kept(record),
                  title=who(record, args.run), started=record.get("reach"), mode=record.get("mode"),
                  from_questions=held_from_questions(record),
                  added_wildcards=[w for w in run_wildcards(record) if w not in (record.get("allow_wildcards") or [])])
@@ -3574,6 +3672,8 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             confirm_shared(args)  # --allow-host '*.D' below a shared service: --yes, or asked on a terminal
         request, names, hosts = request_for(args, args.command, public_resolver(chosen, notes) if public_only
                                             else chosen)
+        tls = tls_request(args, record)
+        request.update(tls)
         wildcards = request.pop("wildcards", [])
         shared = request.pop("shared_wildcards", [])
         ports = request.get("host_ports", [])
@@ -3584,11 +3684,11 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             request["api_key_hosts"] = key_hosts
             request["api_key_https"] = sorted({address for host in key_hosts for address in names.get(host, [])}
                                               | set(launcher().host_networks(key_hosts)))
-        network = request["nets"] or request["https"] or request["tcp"] or request.get("dns") or hosts or ports
+        network = request["nets"] or request["https"] or request["tcp"] or request.get("dns") or hosts or ports or tls
         if not (network or logins or wildcards or keys):
             raise ValueError(f"nothing to {args.command}: give --allow-host, --allow-domain, --allow-tcp, --allow-net, "
-                             "--dns, --allow-host-port, a host set (--allow-github ...), a --git-token-* login or an "
-                             "--api-key")
+                             "--dns, --allow-host-port, a host set (--allow-github ...), a --git-token-* login, an "
+                             "--api-key, --no-inspect or --upstream-ca")
         if ports and args.command == "allow":
             if "--allow-host-port" in (launcher().load_policy().get("forbid") or []):
                 raise ValueError("--allow-host-port is forbidden by the administrator's policy")
@@ -3616,7 +3716,7 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                 (["--allow-domain"] if args.allow_domain else []) + \
                 (["--allow-tcp"] if args.allow_tcp else []) + [f"--allow-{p}" for p in dict.fromkeys(args.presets)] + \
                 (["--dns"] if request.get("dns") else []) + (["--allow-host-port"] if ports else []) + \
-                (["--api-key"] if keys else [])
+                (["--api-key"] if keys else []) + (["--no-inspect"] if tls.get("no_inspect") else [])
             refused = launcher().MODES.runtime_refusal(record.get("mode"), wanted, record.get("run", args.run))
             run_mode = record.get("mode") if isinstance(record.get("mode"), dict) else {}
             if not refused and shared and "--allow-shared-wildcard" not in (run_mode.get("refuses") or []):
@@ -3729,6 +3829,8 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             f"addresses {', '.join(args.allow)}" if args.allow else "",
             f"presets {', '.join(dict.fromkeys(args.presets))}" if args.presets else "",
             f"host ports {', '.join(map(str, ports))}" if ports else "", "DNS" if request.get("dns") else "",
+            f"TLS unopened {', '.join(tls['no_inspect'])}" if tls.get("no_inspect") else "",
+            f"upstream CA for {', '.join(tls['upstream_ca'])}" if tls.get("upstream_ca") else "",
             f"{len(logins)} Git logins" if logins else "", f"API keys {', '.join(k for _, k, _ in keys)}"
             if keys else "") if part) + (f"; notes: {'; '.join(notes)}" if notes else ""))
         if args.command == "allow":
@@ -3756,6 +3858,14 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                 out(f"{name}: Git login for {printable(credential['url'])} (user {printable(credential['user'])}): its "
                     "Git logs in with it until the run ends - IN THE SANDBOX: the token is in its session directory, "
                     "where the agent can read it (its connection proxy cannot log in there)")
+        for host in tls.get("no_inspect", []):
+            out(f"{name}: " + (f"{host}: its TLS passes unopened from now on (new connections; nothing the proxy checks "
+                               "sees what goes there)" if args.command == "allow" else
+                               f"{host}: its TLS is opened again (new connections)"))
+        for host in tls.get("upstream_ca", []):
+            out(f"{name}: " + (f"{host}: its certificate is checked against {upstream_names(args, host)} as well as the "
+                               "system's CAs (new connections; the file stays on the host)" if args.command == "allow" else
+                               f"{host}: no CA of yours is checked for it any more (new connections)"))
         for host, key_name, _ in keys:
             if args.command == "allow":
                 out(f"{name}: API key {key_name} for {host}: in the sandbox, "
@@ -3787,6 +3897,8 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                        + "".join(f" --git-token-{kind} {value}" for kind in GIT_KINDS
                                  for value in getattr(args, f"git_token_{kind}", None) or [])
                        + "".join(f" --api-key {value}" for value in args.api_key)
+                       + "".join(f" --no-inspect {value}" for value in args.no_inspect)
+                       + "".join(f" --upstream-ca {value}" for value in args.upstream_ca)
                        ).strip()
             if getattr(args, "keep", False) and public_only:
                 # As an answered lookup "always": its public addresses at every later start (remembered_pins).

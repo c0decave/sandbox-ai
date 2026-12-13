@@ -180,7 +180,7 @@ CELLS = [
     ("llm-team-ollama", "team", "opencode", "codex", ["--llm", "loc"], None, "works"),
     ("llm-team-llamacpp", "team", "claude", "opencode", ["--llm", "lcpp"], None, "works"),
     ("llm-team-vllm", "team", "codex", "opencode", ["--llm", "vl", "--use-case", "coding"], None, "works"),
-    ("llm-team-remote-claude", "team", "claude", "codex", ["--llm", "remote"], None,
+    ("llm-team-remote-claude", "team", "claude", "codex", ["--llm", "remote", "--llm-translate", "never"], None,
      r"t\d+-claude: --llm remote: Claude Code speaks only the Anthropic Messages API"),
     pytest.param("llm-lmstudio", "with", "opencode", "codex", ["--llm", "macbook"], None, "works",
                  marks=finding("R3", "a companion on the run's model server is refused")),

@@ -10,7 +10,7 @@ import ipaddress
 import re
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QComboBox, QGridLayout, QLabel, QWidget
+from PySide6.QtWidgets import QComboBox, QGridLayout, QLabel, QPlainTextEdit, QWidget
 
 from .i18n import N_, tr
 from .files import printable
@@ -51,10 +51,11 @@ ATTACK_LABELS = {
 GUARD_VALUES = {"proxy-requests": ("deny", "ask", "allow-inner", "allow"),
                 "embedded-urls": ("report", "ask", "block", "allow"),
                 "relays": ("deny", "ask", "allow"), "exfil": ("deny", "ask", "allow", "allow-oob"),
+                "untrusted-certs": ("deny", "ask", "allow"), "revocation": ("soft", "hard", "off"),
                 **{kind: ATTACK_BASES for kind in ATTACK_CATEGORIES}}
 GUARD_LAX = {"proxy-requests": ("ask", "allow-inner", "allow"), "embedded-urls": ("allow", "report"),
-             "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"),
-             **{kind: ("allow", "report", "ask") for kind in ATTACK_CATEGORIES}}
+             "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"), "untrusted-certs": ("ask", "allow"),
+             "revocation": ("off",), **{kind: ("allow", "report", "ask") for kind in ATTACK_CATEGORIES}}
 TEST_ACTIONS = ("ssrf", "proxy-requests", "relays", "oob-callback", "exfil", "xss", "sqli", "path-traversal",
                 "command-injection", "destructive-http", "destructive-sql")
 HOST_LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")  # (a compose service has an underscore)
@@ -161,6 +162,20 @@ def hosted(values):
     return [f"{key}={value}" for key, value in found.items()]
 
 
+EXAMPLE_CA = "=/home/me/ca.pem"
+EXAMPLE_HOST = "grid-test.oti.run"  # (a host as the field shows one: no word of a language)
+CERT_WORD = re.compile(r"untrusted-certs@([^=]+)=allow")
+CERT_TIP = N_("Hosts whose certificate the system does not trust (self-signed, expired, a private CA), one per line: "
+              "their programs get a certificate of the session CA and work without -k (--decide "
+              "untrusted-certs@HOST=allow). Otherwise a program that checks fails as on the server itself, curl -k "
+              "works.")
+
+
+def cert_hosts(values):
+    """The hosts of the --decide untrusted-certs@HOST=allow words of VALUES, in the order first given, each once."""
+    return list(dict.fromkeys(match[1] for match in (CERT_WORD.fullmatch(word) for word in hosted(values)) if match))
+
+
 def unreadable(values):
     """The words of VALUES the launcher cannot read (it refuses a start with one): not shown by the field."""
     return [str(word) for word in values or [] if read(word) is None]
@@ -190,23 +205,51 @@ class DecideField(QWidget):
             layout.addWidget(box, row, 1)
             self.boxes[category] = box
         layout.setColumnStretch(2, 1)
+        # The hosts whose untrusted certificate is allowed (untrusted-certs@HOST=allow): one per line.
+        self.certs = QPlainTextEdit()
+        self.certs.setPlaceholderText(EXAMPLE_HOST)
+        self.certs.setMaximumHeight(64)
+        self.certs.setAccessibleName(tr("Untrusted certificates allowed for"))
+        self.certs.setToolTip(safe_tooltip(tr(CERT_TIP)))
+        self.certs.textChanged.connect(lambda: (self.check_certs(), self.changed.emit()))
+        self.certs_note = plain_label("", role="danger")
+        self.certs_note.setHidden(True)
+        certs_label = QLabel(tr("Untrusted certificates allowed for"))
+        certs_label.setBuddy(self.certs)
+        layout.addWidget(certs_label, len(KINDS), 0)
+        layout.addWidget(self.certs, len(KINDS), 1, 1, 2)
+        layout.addWidget(self.certs_note, len(KINDS) + 2, 0, 1, 3)
         # A word the launcher cannot read stays in the setting it came from (a hand-edited file or line) and is not
         # one of the three choices: said here, not shown as Ask.
         self.note = plain_label("", role="danger")
         self.note.setHidden(True)
-        layout.addWidget(self.note, len(KINDS), 0, 1, 3)
+        layout.addWidget(self.note, len(KINDS) + 1, 0, 1, 3)
+
+    def check_certs(self):
+        """Say which lines of the untrusted certificates' hosts are no host the launcher takes (they are left out)."""
+        wrong = [line.strip() for line in self.certs.toPlainText().splitlines()
+                 if line.strip() and not hosted_key(f"untrusted-certs@{line.strip().lower()}")]
+        self.certs_note.setText(tr("Not a host name (a DNS name in lower case, no scheme, port or wildcard): {hosts}",
+                                   hosts=", ".join(printable(line) for line in wrong)) if wrong else "")
+        self.certs_note.setHidden(not wrong)
 
     def value(self):
         """The --decide values: "category=value" for each kind that is not left at Ask, then the decisions for one
         host (pushes@HOST=value) it was given."""
+        words = [f"untrusted-certs@{host}=allow" for host in dict.fromkeys(
+            line.strip().lower() for line in self.certs.toPlainText().splitlines()) if hosted_key(f"untrusted-certs@{host}")]
         return [f"{category}={box.currentData()}" for category, box in self.boxes.items()
-                if box.currentData() != "ask"] + list(self.hosted)
+                if box.currentData() != "ask"] + list(self.hosted) + words
 
     def set_value(self, values):
         """Show VALUES (--decide words); a kind not named is Ask. One change is said when something changed."""
         wanted = parse(values)
         before = self.value()
-        self.hosted = hosted(values)
+        found = cert_hosts(values)
+        self.hosted = [word for word in hosted(values) if not CERT_WORD.fullmatch(word)]
+        self.certs.blockSignals(True)
+        self.certs.setPlainText("\n".join(found))
+        self.certs.blockSignals(False)
         left = unreadable(values)
         self.note.setText(tr("Not a decision the launcher reads: {words}. Changing a drop-down removes them.",
                              words=", ".join(printable(word) for word in left)) if left else "")

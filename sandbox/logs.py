@@ -745,7 +745,8 @@ def mcp_row(record):
 def tail(path, lines=VIEW_LINES, since=None, limit=VIEW_BYTES, rows=False, inode=None):
     """The end of the log PATH, as one look shows it: {"path", "size", "start", "end", "skipped_bytes", "restarted",
     "inode", "lines", "skipped_lines", "gap_bytes"} - its newest LINES lines (0: all that was read) of at most its last LIMIT bytes, secrets masked
-    (redacted); ROWS: a JSON-lines log shown one record per row (mcp_row). SINCE (an "end" an earlier look gave): only
+    (redacted); ROWS: a JSON-lines log shown one record per row (mcp_row), as it was written: a record is masked (or not)
+    when it is written, by the setting redact_activity. SINCE (an "end" an earlier look gave): only
     what was written after it, never a line cut in two; a log smaller than SINCE, or another file than INODE (the one
     an earlier look read), was rotated or emptied (RESTARTED: read anew, bounded as a first look). FileNotFoundError:
     no such log."""
@@ -780,7 +781,7 @@ def tail(path, lines=VIEW_LINES, since=None, limit=VIEW_BYTES, rows=False, inode
                 record = json.loads(line)
             except (ValueError, RecursionError):
                 record = None
-            shown.append(mcp_row(record) if isinstance(record, dict) else line)
+            shown.append(mcp_row(record) if isinstance(record, dict) else redacted(line))
         found = shown
     dropped = 0
     if lines:
@@ -791,7 +792,7 @@ def tail(path, lines=VIEW_LINES, since=None, limit=VIEW_BYTES, rows=False, inode
     gap = start - since if since is not None and not restarted and start > since else 0
     return {"path": str(path), "size": size, "start": start, "end": end, "skipped_bytes": start,
             "skipped_lines": dropped, "gap_bytes": gap,
-            "restarted": restarted, "inode": info.st_ino, "lines": [redacted(line) for line in found]}
+            "restarted": restarted, "inode": info.st_ino, "lines": found if rows else [redacted(line) for line in found]}
 
 
 def log_path(which, target):

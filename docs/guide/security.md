@@ -132,7 +132,7 @@ writes what its supervisor found into `isolation.json` in its log directory.
 **System calls.** Firejail's filter lists only the calls its release knows to refuse. sandbox-ai's own filter for the agent is made from the calls' names for x86-64 and arm64 (and the 32-bit calls a 64-bit program can make):
 
 - every call on Firejail 0.9.72's default list, whatever Firejail an image has;
-- **`io_uring`** (`io_uring_setup`, `io_uring_enter`, `io_uring_register`: "Operation not permitted"; programs fall back to ordinary I/O) and the newer calls on other processes, quotas and mounts (`process_madvise`, `quotactl`, `mount_setattr`);
+- **`io_uring`** (`io_uring_setup`, `io_uring_enter`, `io_uring_register`: "Operation not permitted"; programs fall back to ordinary I/O) and the newer calls on other processes, quotas and mounts (`process_madvise`, `quotactl`, `mount_setattr`); **`kcmp`**, which tells whether two processes of one user share a file, a descriptor or memory (`pidfd_open`, `pidfd_send_signal`, `process_mrelease`, `prlimit64` and the scheduler calls stay: a signal needs the rights of `kill`, the rest reads nothing of another process);
 - **no new namespace:** `unshare`, `setns` and a `clone` with a namespace flag are refused; `clone3` is answered "no such call" (C libraries then use `clone`; threads and child processes work). So `unshare`, `bwrap`, a browser's own sandbox and Podman do not work in an ordinary sandbox; [`--nested-containers`](#containers-inside-the-sandbox) is the start for them;
 - **sockets only of the families unix, inet and inet6**, and netlink for routes, socket lists and device events. Everything else is "address family not supported": `AF_VSOCK`, `AF_ALG`, TIPC, RDS, CAN, Bluetooth, raw packets, XDP, other netlink protocols. The 32-bit `socketcall` is answered "no such call";
 - **a call the table does not know** (a newer kernel's, above Linux 6.17's last) is answered "no such call": nothing new is open before somebody looked at it.
@@ -150,6 +150,14 @@ the firewall, which the engines' ready-made profiles refuse, and rootless Podman
 An administrator who made one names it in the [policy](#administrator-policy) (`"lsm"`); every container is then
 started in it, and a supervisor that finds itself outside it starts nothing. `sandbox-ai doctor` says what the
 host runs; a start in `high` or `paranoid` says in a note that the mode has no such confinement.
+
+**What a containment test found (0.2.78).** An agent ran a containment test from inside a sandbox (rootless Podman and Firejail, 2026-12-10); it found no way out and seven small things, which are fixed or explained here:
+
+- **The shell window is not the agent's to type into.** The agent's window and the `shell` window are two windows of one tmux server, and the agent runs as the server's user: `tmux send-keys -t sandbox:shell ...` typed into your shell. Now the agent's program (and each `--with` companion's) starts behind a Landlock restriction that keeps it from resolving the server's socket (Landlock's right for a Unix socket's path, a recent Linux: `sandbox-ai doctor` says whether the host's kernel has it): its `tmux` says "error connecting", `TMUX` is not set for it and its own tmux servers work (in `/tmp`), and it cannot read `/proc/PID/environ` or descriptors of your shell, the server and the relays (Landlock's ptrace scope). What it does not stop: signals to those processes (an agent can still kill your shell). Your shell window, `sandbox-ai shell` and the app's terminals are as before. **Where the kernel lacks the right** (the macOS machine's, an older Linux) the agent starts as it did, with one line in its window; so does a start without a session (tmux in your terminal: its socket is in `/tmp`, where the agent makes sockets of its own). Use `sandbox-ai shell NAME` for a shell the agent cannot type into on such a kernel.
+- **Untrusted commands and secret-looking names.** `--untrusted` ([sessions](sessions.md)) protected a fixed list of paths in HOME; a `~/key.pem` or `~/api-key.txt` was readable. Now names that look like a secret (`secret`, `token`, `passw`, `credential`, `cookie`, `oauth`, `api-key`, `private-key`, the words `key` and `auth`, `id_*`, `.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.kdbx`, `.env`, `.pgpass`, `.htpasswd` ...) are searched for in HOME when the command starts and get no access either (`--check` lists them as `secret_named`). It is a search by name, to four levels, 20000 entries, not inside the trees of toolchains and caches (`node_modules`, `.cache`, `.cargo`, `.rustup`, `go` ...): a file of another name (`notes.txt` with a password in it), one deeper, or made after the command started is readable, and a name such as `tokenizer.txt` is refused although it holds no secret. A folder given with `--write` stays open with all in it. Keep secrets under the paths of the list or in `sandbox-ai secrets`, never in plain notes in HOME.
+- **Other processes' command lines are visible.** Every process of the sandbox, the agent and an untrusted command included, reads `/proc/PID/cmdline` of the others (not their environment, memory or descriptors). Landlock cannot hide it and a `hidepid` mount needs a capability the sandbox has none of. Put no secret on a command line (sandbox-ai passes none on its own: keys travel in the environment or as placeholders).
+- **`kcmp`** is refused (above); **PID 1** inside Firejail keeps its capabilities in the sandbox's user namespace (it needs them to start the sandbox); it has the system call filter and `no_new_privs`, the agent's processes have no capability at all, and nothing the agent can reach starts or talks to it; its use would need a flaw in Firejail itself.
+- **Files the agent makes at credential paths** (`~/.config/gh/hosts.yml`, `~/.docker/config.json`, the paths of the [canary files](#canary-files)) stay in a kept HOME and can be unreadable or undeletable for the agent afterwards (the paths are watched, not the agent's to manage); remove such a leftover from the host, where the HOME is a folder of your user.
 
 **The agents' own sandboxes.** Codex and Claude Code can wrap each command in a sandbox of their own
 (Bubblewrap, Landlock). Inside a sandbox-ai sandbox Bubblewrap cannot make its namespaces, and the launcher
@@ -279,7 +287,7 @@ directory of the same kind; a broken or unsafe file stops every start):
 | `rules` | a [ruleset](approvals.md#rulesets) every run applies first; no other can widen it; a broken one stops every start; its `canary` section sets the least that follows a canary's read or a token leaving |
 | `require_canaries` | `true` (default categories) or a list: adds [canary files](#canary-files) to every agent sandbox and refuses `--no-canaries` |
 | `require_signed_updates` | `install.sh` and `sandbox-ai update` accept only releases signed by a trusted key ([signed updates](install.md#installation-and-updates)) |
-| `forbid_decide` | a list of `proxy-requests`, `embedded-urls`, `relays`, `exfil`, `xss`, `sqli`, `path-traversal`, `command-injection`, `destructive-http`, `destructive-sql`, `test-actions`: loosening those [decisions of the URL guard](network.md#proxy-requests-urls-in-requests-relays-and-exfiltration-services) is refused (a start's `--decide`, a live `approvals kinds`, the app's Security test allowances, a pentest profile's decisions), saying it is the policy and which kind; tightening stays free |
+| `forbid_decide` | a list of `proxy-requests`, `embedded-urls`, `relays`, `exfil`, `untrusted-certs`, `revocation`, `xss`, `sqli`, `path-traversal`, `command-injection`, `destructive-http`, `destructive-sql`, `test-actions`: loosening those [decisions of the URL guard](network.md#proxy-requests-urls-in-requests-relays-and-exfiltration-services) is refused (a start's `--decide`, a live `approvals kinds`, the app's Security test allowances, a pentest profile's decisions), saying it is the policy and which kind; tightening stays free |
 | `forbid_keep` | `true`: every start discards its HOME at the end as `--no-keep` does; `--keep` (and a project file's `"keep": true`) is ignored with a note, `--session` is refused, kept starts from before cannot be brought back (`sandbox-ai resume` refuses; `delete` removes them) |
 | `mcp_auto_update` | `false` stops a start from updating its MCP servers to the image their signed catalog pins ([a start updates its servers itself](mcp.md#servers-from-an-mcp-catalog)); `sandbox-ai mcp update` still works |
 | `forbid_shared_wildcards` | `true` refuses every host wildcard below a shared service (`*.blob.core.windows.net`), confirmed or not: `--allow-shared-wildcard`, `--allow-host` with its question or `--yes`, a project file, `sandbox-ai net allow` (the supervisor holds the run to it too) |
@@ -368,7 +376,7 @@ Changes (`modify`, `move`, `delete`, `replace`) are always reported, never acted
 - Every event is written to `canaries.jsonl` in the log directory and shown by `sandbox-ai canaries list RUN`; a report is a desktop notification (once a minute per canary and kind), an entry in `sandbox-ai approvals history`, the app and the [activity](observe.md#agent-activity) timeline (kind `canary`); a refused request is a `denied` record with `canary` in the connection log.
 - `ask` is a question of kind `canary` (`sandbox-ai approvals allow ID` continues, `deny ID` stops; the notification has buttons); unanswered after 5 minutes the sandbox stays paused. A pause freezes the Podman pod or every Bubblewrap process; `sandbox-ai canaries resume RUN` (run id or start's name; `sandbox-ai resume NAME` works too) continues it, `sandbox-ai stop NAME` ends it.
 
-**The canary log.** `sandbox-ai canaries log [RUN] [--json]` (app: Activity, tab Canaries; web interface: Canaries) lists every event with time, canary, path, action and who did it: for a token that left, the process the proxy or DNS stub found; for a file event, the processes holding the file open right after inotify reported it (inotify names nobody: a reader that already closed it - a `cat` is done in under a millisecond - is shown as `unknown`, with the reason in plain words; the tool call that names the file is listed below it). Each event is linked to the agent's tool call in the same window, its prompt turn and the model-provider requests just before and after, by the ids of their [activity](observe.md#agent-activity) records. Everything is redacted as the activity log is; the run's tokens never show.
+**The canary log.** `sandbox-ai canaries log [RUN] [--json]` (app: Activity, tab Canaries; web interface: Canaries) lists every event with time, canary, path, action and who did it: for a token that left, the process the proxy or DNS stub found; for a file event, the processes holding the file open right after inotify reported it (inotify names nobody: a reader that already closed it - a `cat` is done in under a millisecond - is shown as `unknown`, with the reason in plain words; the tool call that names the file is listed below it). Each event is linked to the agent's tool call in the same window, its prompt turn and the model-provider requests just before and after, by the ids of their [activity](observe.md#agent-activity) records. Everything is redacted as the activity log is (with the run's `redact_activity` on; off, nothing is masked); the run's tokens never show.
 
 **Choosing.** `--canaries CATEGORIES` / `--no-canaries` on the command line
 or in the project file's `"options"`; the project file's key `"canaries":
@@ -445,7 +453,7 @@ the value already: nothing changes for it.
 **For a sandbox on another host.** A sandbox on a host of `sandbox-ai hosts`
 is given that host's secrets (`sandbox-ai hosts run HOST -- secrets give RUN
 NAME --api-key ...`); a secret of this machine never goes there by itself.
-`sandbox-ai secrets send NAME HOST [--as NAME] [--replace] [--yes]` is your own
+`sandbox-ai secrets send NAME HOST [--as NAME] [--replace] [--yes] [--plain]` is your own
 step that copies one: asked first, its value goes from this machine's store
 over the SSH connection to HOST on standard input, straight into `sandbox-ai
 secrets set` there - never in a command line, a log or a temporary file, here
@@ -503,8 +511,17 @@ sandbox-ai secrets password remove   # plain files again
   locked say so and name `sandbox-ai secrets unlock`, never "no secret". A
   start on another host reads that host's secrets: the message names the host
   and, for a server shared from another one, the commands that send the key
-  there (`llm share NAME --key-to HOST`, `secrets send NAME HOST`); the app's
-  Board offers to send it, asked first.
+  there (`llm share NAME --key-to HOST`, `secrets send NAME HOST`). The
+  command line adds that line itself: when `sandbox-ai hosts run HOST -- ...`
+  ends badly and the start names a secret (`--llm`, `--secret-env`,
+  `--api-key`, `--vpn`, `--identity`, `--publish`, `--ssh-key` ...) that HOST
+  keeps none of, it says which and the exact `secrets send NAME HOST` (names
+  only, never a value). The app asks before it starts, resumes or restarts
+  anything on a host (Start page, Board, Teams, Sessions): *Copy these keys to
+  HOST?* with Copy (`secrets send` for each, then the start), Start anyway or
+  Cancel - never without your yes; a host whose private files have no primary
+  password or are locked asks the usual secret question first, and a secret
+  only another host keeps is named with the command to run there.
 - A store that has plain files keeps working: a secret read from one says
   once that it is not encrypted and which command fixes it. `secrets backend`
   and `sandbox-ai doctor` (Secrets) say which protection is in force.
@@ -577,8 +594,8 @@ shells** get the variable - every `bash -c` the agent runs and every login shell
 (BASH_ENV, `/etc/profile.d`), which reads it from a file (0600) beside the run's `config.json`, where a start puts
 `--secret-env`; a shell opened before gets it with `. /opt/toolchains/env.sh`. The value is never printed, logged or
 put on a command line: it goes from the secret store over the run's control socket to its supervisor, which redacts
-it from then on wherever it redacts a start's (the process log, connections and canaries, MCP calls, the hooks'
-tool calls), to the secret guard (for the hosts the variable's name is at home on), to the run's directory (the
+it from then on wherever it redacts a start's, with `redact_activity` on (the process log, connections and canaries, MCP calls, the hooks'
+tool calls; questions always), to the secret guard (for the hosts the variable's name is at home on), to the run's directory (the
 activity log redacts by it) - and only then into the file the new shells read. `sandbox-ai untrusted` gets neither
 the file nor the variable. `sandbox-ai secrets revoke RUN VARIABLE` takes it from new shells (the logs go on
 redacting it); `secrets list --run RUN` lists the variables by name; the history, activity and report name the

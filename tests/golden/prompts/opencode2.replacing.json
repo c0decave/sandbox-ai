@@ -1,0 +1,9 @@
+{
+  "command": [],
+  "env": {
+    "OPENCODE_CONFIG_CONTENT": "{\"update\":\"disable\",\"autoupdate\":false,\"instructions\":[\"/sandbox/session/agent-note.md\"]}"
+  },
+  "files": {
+    "agent-note.md": "Answer in German, one line."
+  }
+}

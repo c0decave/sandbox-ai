@@ -650,6 +650,7 @@ SECTIONS = (
          "not applied; when the run ends, "
          "the window says so and its actions are off. Revoke by typing… is the older form, for what the list does not "
          "show.\n"
+        "- Certificates and TLS… (Network; also in a terminal tab's While it runs, and a button of Network allowances) opens a window for the selected sandbox with four tabs per host: untrusted certificates (allow, deny, ask: `--decide untrusted-certs@HOST=...`), trust a CA file (`--upstream-ca HOST=FILE`), pass unopened (`--no-inspect`) and revocation (soft, hard, off: `--decide revocation@HOST=...`). Each has Keep for later starts and the list of what was given with its take-back; what the policy holds back is greyed.\n"
          "- Security test allowances… (Network; also in a terminal tab's While it runs) lifts the URL guard's protections for the selected sandbox now, without a restart, as `sandbox-ai approvals kinds` does: a switch for all test actions, a choice per action (URLs in requests, proxy requests, relay services, exfiltration services; the callback services as a switch of their own; the security test patterns - SQL injection, XSS, path traversal, command injection, destructive HTTP and destructive SQL - each with Default, Allow, Report, Ask or Block and a rule of its own such as \"but block destructive SQL\"), for this run or for chosen hosts, what each opens said first, Apply now and Keep for later starts, and a Pentest preset (SQL injection allowed but not destructive SQL, DELETE/PUT/PATCH asked ...). What the administrator's policy forbids is greyed out with why. A refusal of the URL guard or of a security test pattern in Blocked has Allow this…, which opens it preselected.\n"
          "- Add workspace… mounts a folder or a single file of the start's host at `/workspaces/NAME` (the name "
          "is optional; checked as `--name`), read-only or writable (a writable one is asked first). A session "
@@ -891,6 +892,7 @@ SECTIONS = (
          "es kommt und was zu tun ist. Ein Zurücknehmen, das die Sandbox nicht "
          "angewendet hat, wird als nicht wirksam gezeigt; endet der Lauf, sagt das Fenster es und seine Aktionen sind "
          "aus. Per Eingabe zurücknehmen… ist die ältere Form, für das, was die Liste nicht zeigt.\n"
+        "- Zertifikate und TLS… (Netzwerk; auch im Während sie läuft eines Terminal-Tabs und eine Schaltfläche der Netzwerk-Freigaben) öffnet ein Fenster für die gewählte Sandbox mit vier Reitern je Host: nicht vertrauenswürdige Zertifikate (erlauben, ablehnen, fragen: `--decide untrusted-certs@HOST=...`), eine CA-Datei vertrauen (`--upstream-ca HOST=DATEI`), unverändert durchreichen (`--no-inspect`) und Sperrprüfung (soft, hard, off: `--decide revocation@HOST=...`). Jeder hat Für spätere Starts behalten und die Liste des Gegebenen mit Zurücknehmen; was die Richtlinie zurückhält, ist grau.\n"
          '- Freigaben für Sicherheitstests… (Netzwerk; auch im Während sie läuft eines Terminal-Tabs) hebt die Schutzfunktionen des URL-Wächters für die gewählte Sandbox sofort und ohne Neustart auf, wie es `sandbox-ai approvals kinds` tut: ein Schalter für alle Testaktionen, eine Wahl je Aktion (URLs in Anfragen, Proxy-Anfragen, Relay-Dienste, Exfiltrationsdienste; die Callback-Dienste als eigener Schalter; die Sicherheitstest-Muster - SQL-Injection, XSS, Path Traversal, Command Injection, zerstörerisches HTTP und zerstörerisches SQL - je mit Standard, Erlauben, Bericht, Fragen oder Sperren und einer eigenen Regel wie „aber zerstörerisches SQL sperren“), für diesen Lauf oder für gewählte Hosts, was jede öffnet vorab gesagt, Jetzt anwenden und Für spätere Starts behalten und eine Pentest-Vorlage (SQL-Injection erlaubt, aber kein zerstörerisches SQL, DELETE/PUT/PATCH erfragt ...). Was die Richtlinie der Administration verbietet, ist ausgegraut, mit Grund. Eine Ablehnung des URL-Wächters oder eines Sicherheitstest-Musters in Abgelehnt hat Das erlauben…, das sie vorgewählt öffnet.\n'
          "- Arbeitsordner hinzufügen… bindet einen Ordner oder eine einzelne Datei des Hosts des Starts unter "
          "`/workspaces/NAME` ein (der Name ist optional; geprüft wie `--name`), nur lesbar oder beschreibbar "
@@ -1143,6 +1145,16 @@ SECTIONS = (
          "and the rest of the run without a question - for a young package version, a new package or a push with "
          "warnings, so that a hundred downloads need no hundred answers. Each is recorded; a known malicious "
          "package is never one (its own question). Not under a policy that approves once.\n"
+         "- A whole sandbox at once: the Sandbox chooser beside Questions from filters every tab (and Allowed "
+         "now) to one sandbox, those that run first. Below the answers, Allow all open questions… (asked "
+         "first; once, for this run or always) and Deny all open questions answer every open question of that "
+         "sandbox - or of every sandbox of the host chosen - as its own button would, and tell how many "
+         "(`sandbox-ai approvals allow|deny --all`; on an allow a canary's alarm, a page to open and a known "
+         "malicious package are left to you). Block everything new and Ask again about everything new set "
+         "young packages, new packages and pushes to deny or ask for the run (`sandbox-ai approvals kinds RUN "
+         "...`); connections and name lookups have no such decision. Undo takes the answers back, each button "
+         "is in the right click menu, and another host's sandbox is answered over SSH (an older sandbox-ai "
+         "there is told to update).\n"
          "- Deny for this run refuses it until the run ends; Deny once only this time; Block always at every later "
          "start of the project too; Ask again makes the run forget what it decided, so the next try is asked.\n"
          "- Every click acts at once - no confirmation, also not for always. Undo beside the note takes the answers "
@@ -1258,6 +1270,17 @@ SECTIONS = (
          "damit hundert Downloads keine hundert Antworten brauchen. Jedes wird festgehalten; ein bekannt "
          "bösartiges Paket ist nie dabei (seine eigene Frage). Nicht unter einer Richtlinie, die nur einmal "
          "erlaubt.\n"
+         "- Eine ganze Sandbox auf einmal: Die Auswahl Sandbox neben Rückfragen von filtert jeden Tab (und "
+         "Jetzt erlaubt) auf eine Sandbox, die laufenden zuerst. Unter den Antworten beantworten Alle offenen "
+         "Rückfragen erlauben… (mit Rückfrage; einmal, für diesen Lauf oder immer) und Alle offenen Rückfragen "
+         "ablehnen jede offene Rückfrage dieser Sandbox - oder jeder Sandbox des gewählten Hosts - so, wie es "
+         "die eigene Schaltfläche täte, und sagen, wie viele (`sandbox-ai approvals allow|deny --all`; bei "
+         "einem Erlauben bleiben der Alarm eines Canary, eine zu öffnende Seite und ein bekannt bösartiges "
+         "Paket Ihnen überlassen). Alles Neue sperren und Zu allem Neuen wieder fragen setzen junge Pakete, "
+         "neue Pakete und Pushes für den Lauf auf Ablehnen oder Fragen (`sandbox-ai approvals kinds LAUF "
+         "...`); für Verbindungen und Namensauflösungen gibt es keine solche Entscheidung. Rückgängig nimmt "
+         "die Antworten zurück, jede Schaltfläche steht im Rechtsklick-Menü, und die Sandbox eines anderen "
+         "Hosts wird über SSH beantwortet (ein älteres sandbox-ai dort wird zum Aktualisieren aufgefordert).\n"
          "- Für diesen Lauf ablehnen weist es bis zum Ende des Laufs ab; Einmal ablehnen nur dieses Mal; Immer "
          "sperren auch bei jedem späteren Start des Projekts; Wieder fragen lässt den Lauf vergessen, was er "
          "entschieden hat: Bei seinem nächsten Versuch wird wieder gefragt.\n"
@@ -2026,6 +2049,18 @@ SECTIONS = (
          "first when the file changed on disk meanwhile (the agent may write it); the file is never run. Line "
          "endings and a BOM stay as they were; invisible and direction-changing characters are named above the "
          "text.\n"
+         "- Edit project file (.sandbox-ai.json)… (right click on a folder, on a .sandbox-ai.json or on nothing: the "
+         "folder shown; Ctrl+Shift+J; also in a Terminals tab's and a Sessions row's right click, on its host too) opens "
+         "the project file in an editor of its own: JSON in colours, every error underlined where it is as you type - "
+         "the JSON itself, then the keys and each option as the launcher reads it (unknown, without its value, one a "
+         "project file may not hold), the message in the status line and the list below, F8 to the next - and Ctrl+Space "
+         "(also Suggest…) lists the options or keys that fit what is typed - `--a`, Ctrl+Space: every option from "
+         "--a... with its help; a chosen one comes with an example value to type over - while the pane beside the text "
+         "tells what the option under the cursor does. Save refuses text that is no JSON and says where; other problems "
+         "are named in one line and the file is saved all the same. A file that was trusted stays trusted (the saved "
+         "bytes); one that was not is left as it is, and Review and trust… asks the launcher's own question. After a "
+         "save one bar offers what applies: Restart now with this file for a running session, Start it now for a "
+         "stopped one, Reload the rules where the ruleset changed.\n"
          "- The editor's buttons: Save (Ctrl+S), Reload and Cancel - Cancel (Escape) closes it without saving and "
          "asks first about changes not saved; a file only viewed has Close. Find… (Ctrl+F) opens the find bar: "
          "Next (Enter, F3), Previous (Shift+Enter, Shift+F3), Match case, how many matches there are; Replace "
@@ -2189,6 +2224,20 @@ SECTIONS = (
          "zurück, nie durch einen Link, und fragt zuerst, wenn sich die Datei inzwischen auf der Platte geändert "
          "hat (der Agent kann sie schreiben); die Datei wird nie ausgeführt. Zeilenenden und ein BOM bleiben, wie "
          "sie waren; unsichtbare und richtungsändernde Zeichen werden über dem Text genannt.\n"
+         "- Projektdatei bearbeiten (.sandbox-ai.json)… (Rechtsklick auf einen Ordner, auf eine .sandbox-ai.json oder "
+         "auf nichts: der angezeigte Ordner; Strg+Umschalt+J; auch im Rechtsklick eines Terminals-Tabs und einer "
+         "Sitzungen-Zeile, ebenso auf ihrem Host) öffnet die Projektdatei in einem eigenen Editor: JSON in Farben, "
+         "jeder Fehler beim Tippen dort unterstrichen, wo er steht - das JSON selbst, dann die Schlüssel und jede "
+         "Option, wie der Launcher sie liest (unbekannt, ohne ihren Wert, eine, die eine Projektdatei nicht haben "
+         "darf), die Meldung in der Statuszeile und in der Liste darunter, F8 zum nächsten - und Strg+Leertaste (auch "
+         "Vorschlagen…) listet die Optionen oder Schlüssel, die zum Getippten passen - `--a`, Strg+Leertaste: jede "
+         "Option ab --a... mit ihrer Hilfe; eine gewählte kommt mit einem Beispielwert zum Überschreiben - während "
+         "das Feld neben dem Text sagt, was die Option unter dem Cursor tut. Speichern lehnt Text ab, der kein JSON "
+         "ist, und sagt, wo; andere Probleme werden in einer Zeile genannt und die Datei trotzdem gespeichert. Eine "
+         "Datei, der vertraut war, bleibt vertraut (die gespeicherten Bytes); eine, der nicht vertraut war, bleibt, "
+         "wie sie ist, und Prüfen und vertrauen… stellt die eigene Frage des Launchers. Nach dem Speichern bietet "
+         "eine Leiste an, was passt: Jetzt mit dieser Datei neu starten für eine laufende Sitzung, Jetzt starten für "
+         "eine gestoppte, Regeln neu laden, wo sich das Regelwerk geändert hat.\n"
          "- Die Schaltflächen des Editors: Speichern (Strg+S), Neu laden und Abbrechen - Abbrechen (Escape) schließt ihn "
          "ohne Speichern und fragt zuerst nach nicht gespeicherten Änderungen; eine nur angesehene Datei hat "
          "Schließen. Suchen… (Strg+F) öffnet die Suchleiste: Weiter (Enter, F3), Vorheriger (Umschalt+Enter, "
@@ -3042,7 +3091,7 @@ SECTIONS = (
          "workspace, started and stopped together. The first agent leads: you talk to it, and it hands the others "
          "tasks on the team's task board, an MCP server of the team in a sandbox without network. Host chooses whose "
          "teams these are: this machine's or a host's of `sandbox-ai hosts` (over SSH).\n\n"
-         "- Start a team… asks for a name, the lead, the members (any of the twelve agents), the workspace (a path "
+         "- Start a team… asks for a name, the lead, the members (any of the fourteen agents), the workspace (a path "
          "on that host), a VPN profile and launcher options for every member, then runs `sandbox-ai team start` in "
          "a terminal tab: each member starts there, one after the other. A team of that name there with the same "
          "members continues: its stopped or paused members start again with the options they were made with, one "
@@ -3066,7 +3115,7 @@ SECTIONS = (
          "und er gibt den anderen Aufgaben auf dem Aufgaben-Board des Teams, einem MCP-Server des Teams in einer Sandbox ohne "
          "Netzwerk. Host wählt, wessen Teams es sind: die dieses Rechners oder die eines Hosts von `sandbox-ai "
          "hosts` (über SSH).\n\n"
-         "- Team starten… fragt nach Name, Leitung, Mitgliedern (jeder der zwölf Agenten), Arbeitsordner (ein Pfad "
+         "- Team starten… fragt nach Name, Leitung, Mitgliedern (jeder der vierzehn Agenten), Arbeitsordner (ein Pfad "
          "auf jenem Host), einem VPN-Profil und Startoptionen für jedes Mitglied und führt dann `sandbox-ai team "
          "start` in einem Terminal-Tab aus: Jedes Mitglied startet dort, eines nach dem anderen. Ein Team dieses "
          "Namens dort mit denselben Mitgliedern wird fortgesetzt: Seine gestoppten oder pausierten Mitglieder starten "
@@ -3094,6 +3143,44 @@ SECTIONS = (
              "sandbox-ai team delete NAME --yes"),
         see=("teams", "sessions", "page-sandboxes", "page-hosts"),
         tours=("area:team",)),
+    section(
+        "page-prompts", "app", ("Prompts", "Prompts"),
+        ("Prompts is the prompt library (`sandbox-ai prompts`): saved prompts of two kinds, fixed text only. "
+         "Instructions are told to the agent for every turn - appended to its built-in prompt beside sandbox-ai's own "
+         "note, or replacing it where the prompt says so and the agent has a way (Claude Code, Codex, OpenCode, Qwen "
+         "Code, Pi, oh-my-pi, Letta Code for a new agent, DeepSeek Harness its persona; sandbox-ai's own note is added "
+         "either way, and where an agent has no way the prompt is appended and the start says so). A task is the first "
+         "prompt of a start.\n\n"
+         "- The list shows the built-in templates (code review, security audit, pentest assessment, refactoring, "
+         "documentation: read-only) and your own, which are files of your user in ~/.config/sandbox-ai/prompts.\n"
+         "- New, Duplicate…, Delete…, Import… and Export… are also on the list's right-click menu. Select a prompt to "
+         "edit it: name, kind, whether it replaces the built-in prompt, description and text; Save keeps it. A "
+         "template is read-only: Duplicate… keeps a copy under your name.\n"
+         "- Preview for says what the agent chosen gets: where it reads the prompt, appended or replacing.\n"
+         "- A start uses a prompt with --instructions NAME and --prompt NAME, a project file or preset can carry them, "
+         "and on the Board the Agent part has Instructions and First prompt beside the use case. A team member's role "
+         "can be a saved prompt's name.",
+         "Prompts ist die Prompt-Bibliothek (`sandbox-ai prompts`): gespeicherte Prompts in zwei Arten, nur fester Text. "
+         "Anweisungen bekommt der Agent in jedem Zug - dem eingebauten Prompt neben dem eigenen Hinweis von sandbox-ai "
+         "angehängt oder ihn ersetzend, wo der Prompt es sagt und der Agent einen Weg hat (Claude Code, Codex, "
+         "OpenCode, Qwen Code, Pi, oh-my-pi, Letta Code bei einem neuen Agenten, DeepSeek Harness seine Persona; der "
+         "eigene Hinweis von sandbox-ai kommt in jedem Fall hinzu, und wo ein Agent keinen Weg hat, wird der Prompt "
+         "angehängt, und der Start sagt es). Eine Aufgabe ist der erste Prompt eines Starts.\n\n"
+         "- Die Liste zeigt die eingebauten Vorlagen (Code-Review, Security-Audit, Pentest-Assessment, Refactoring, "
+         "Dokumentation: schreibgeschützt) und Ihre eigenen, Dateien Ihres Benutzers in ~/.config/sandbox-ai/prompts.\n"
+         "- Neu, Duplizieren…, Löschen…, Importieren… und Exportieren… stehen auch im Kontextmenü der Liste. Wählen Sie "
+         "einen Prompt, um ihn zu bearbeiten: Name, Art, ob er den eingebauten Prompt ersetzt, Beschreibung und Text; "
+         "Speichern behält ihn. Eine Vorlage ist schreibgeschützt: Duplizieren… legt eine Kopie unter Ihrem Namen an.\n"
+         "- Vorschau für sagt, was der gewählte Agent bekommt: wo er den Prompt liest, angehängt oder ersetzend.\n"
+         "- Ein Start nutzt einen Prompt mit --instructions NAME und --prompt NAME, eine Projektdatei oder Vorlage kann "
+         "sie tragen, und auf dem Board hat der Agent-Teil Anweisungen und Erster Prompt neben dem Einsatzzweck. Die "
+         "Rolle eines Teammitglieds kann der Name eines gespeicherten Prompts sein."),
+        cli=("sandbox-ai prompts list", "sandbox-ai prompts show NAME --agent AGENT",
+             "sandbox-ai prompts save NAME --kind instructions --text TEXT", "sandbox-ai prompts copy NAME NEW",
+             "sandbox-ai prompts export NAME FILE", "sandbox-ai prompts import FILE", "sandbox-ai AGENT --instructions NAME",
+             "sandbox-ai AGENT --prompt NAME"),
+        see=("page-team", "page-board", "page-launch"),
+        tours=("area:prompts",)),
     section(
         "page-credentials", "app", ("Credentials", "Zugangsdaten"),
         ("Credentials keeps what sandboxes may log in with. A value kept is never read back or shown. Every tab is "
@@ -3408,10 +3495,11 @@ SECTIONS = (
     # -- features of the app --
     section(
         "app-projects-tabs", "app", ("Projects, tabs and the window", "Projekte, Tabs und das Fenster"),
-        ("The current project's name is shown large at the top, and it is the switcher: it lists the projects "
-         "sandbox-ai and the app know; Open folder… and New project (wizard)… add one. Beside it a shield shows the "
-         "state of its `.sandbox-ai.json` (none, trusted, changed since trusted, not trusted, unreadable; hover it "
-         "for what that means), below it how many of its sandboxes run and ask, and its folder. The Board page "
+        ("The tabs above the pages are the projects: the current tab is the current project, and + lists the "
+         "projects sandbox-ai and the app know (hover one: where it is known from); Open folder… and New project "
+         "(wizard)… add one. The header row at the very top shows what is known of it: a shield for the state of "
+         "its `.sandbox-ai.json` (none, trusted, changed since trusted, not trusted, unreadable; hover it for what "
+         "that means), how many of its sandboxes run and ask, and its folder. The Board page "
          "(both its views, Board and "
          "Expert), Connections, Statistics, the File manager, Approvals, Sessions, Kits & plugins and Teams follow the "
          "project; the Board page shows each project's own start: its board as you left it (what is not applied "
@@ -3447,11 +3535,12 @@ SECTIONS = (
          "View › Panels brings them back, Reset the panels restores the start.\n\n"
          "Tabs, panels, sizes and the last project come back at the next start. Secrets never go into that "
          "file.",
-         "Oben steht groß der Name des aktuellen Projekts, und er ist die Auswahl: Sie listet die Projekte, die "
-         "sandbox-ai und die App kennen; Ordner öffnen… und Neues Projekt (Assistent)… fügen eines hinzu. Daneben "
-         "zeigt ein Schild den Zustand seiner `.sandbox-ai.json` (keine, vertraut, seit dem Vertrauen geändert, "
-         "nicht vertraut, nicht lesbar; mit der Maus darüber steht, was das bedeutet), darunter, wie viele seiner "
-         "Sandboxen laufen und fragen, und sein Ordner. Die Seite Board (beide Ansichten, Board und "
+         "Die Tabs über den Seiten sind die Projekte: der aktuelle Tab ist das aktuelle Projekt, und + listet "
+         "die Projekte, die sandbox-ai und die App kennen (mit der Maus darüber steht, woher es bekannt ist); "
+         "Ordner öffnen… und Neues Projekt (Assistent)… fügen eines hinzu. Die Kopfzeile ganz oben zeigt, was von "
+         "ihm bekannt ist: ein Schild für den Zustand seiner `.sandbox-ai.json` (keine, vertraut, seit dem "
+         "Vertrauen geändert, nicht vertraut, nicht lesbar; mit der Maus darüber steht, was das bedeutet), wie "
+         "viele seiner Sandboxen laufen und fragen, und sein Ordner. Die Seite Board (beide Ansichten, Board und "
          "Experte), Verbindungen, Statistik, der Dateimanager, Freigaben, "
          "Sitzungen, Kits & Plugins und Teams folgen dem Projekt; die Seite Board zeigt den eigenen "
          "Start jedes Projekts: sein Board, wie Sie es verlassen haben (was nicht übernommen ist, kommt als "
@@ -3589,7 +3678,7 @@ SECTIONS = (
     section(
         "app-wizard", "app", ("Wizard", "Assistent"),
         ("The wizard sets up a new or existing project in a few pages and builds the same board as the Board "
-         "page. Open it with New project (wizard)… in the project switcher, File › New project… or New project… on "
+         "page. Open it with New project (wizard)… in the + menu of the tabs, File › New project… or New project… on "
          "the Board.\n\n"
          "The pages: project folder, agent, preset (the gallery) or your own setup, network, connection proxy and "
          "TLS, Git and tokens, MCP servers, devices and limits, and a review with the command line, security "
@@ -3608,7 +3697,7 @@ SECTIONS = (
          "- An existing project file is shown, never applied, until it is written and trusted again.\n\n"
          "sandbox-ai has a wizard of its own for the terminal, `sandbox-ai wizard`, with the same rules.",
          "Der Assistent richtet ein neues oder bestehendes Projekt in wenigen Seiten ein und baut dasselbe Board "
-         "wie die Seite Board. Öffnen Sie ihn mit Neues Projekt (Assistent)… in der Projektauswahl, Datei › Neues Projekt…"
+         "wie die Seite Board. Öffnen Sie ihn mit Neues Projekt (Assistent)… im +-Menü der Tabs, Datei › Neues Projekt…"
          " oder Neues Projekt… auf dem Board.\n\n"
          "Die Seiten: Projektordner, Agent, Vorlage (die Galerie) oder eigene Einrichtung, Netzwerk, "
          "Verbindungs-Proxy und TLS, Git und Tokens, MCP-Server, Geräte und Limits und eine Prüfung mit "
@@ -3711,9 +3800,11 @@ SECTIONS = (
          "order of the navigation: what the page is for and how it is used.\n\n"
          "- Help › Videos › Videos about the pages (the entry Videos in this list) lists them with their part, "
          "length, the page each is about and its language; a click plays one.\n"
-         "- The button with the film beside the (?) at the top right of every page plays the video about that page "
-         "(also Help › Videos › Watch the video about this page, Shift+F2), and the (?) of a page has Watch the "
-         "video.\n"
+         "- The button with the film, in the row of the emergency stop at the top right, plays the video about the "
+         "page shown (also Help › Videos › Watch the video about this page, Shift+F2), and the (?) of a page has "
+         "Watch the video. It is there only while that video can be played or at least downloaded - it is on this "
+         "computer, or the release of this version has the videos (its click then offers the download with its "
+         "size); where there is neither, there is no button.\n"
          "- The player: play and pause (Space), seek with the bar or Left and Right (5 seconds), volume (Up and Down) "
          "and mute (M), the speed from 0.5 to 2, full screen (F; Esc ends it), the subtitles from the .vtt file "
          "beside the video on or off (C; kept for the next video), another video of the series. Open with the system "
@@ -3737,9 +3828,11 @@ SECTIONS = (
          "Reihenfolge der Navigation: wofür die Seite da ist und wie man sie benutzt.\n\n"
          "- Hilfe › Videos › Videos zu den Seiten (der Eintrag Videos in dieser Liste) listet sie mit Teil, Länge, "
          "der Seite, um die es geht, und der Sprache; ein Klick spielt eines ab.\n"
-         "- Die Schaltfläche mit dem Film neben dem (?) oben rechts auf jeder Seite spielt das Video zu dieser Seite (auch "
-         "Hilfe › Videos › Das Video zu dieser Seite ansehen, Umschalt+F2), und das (?) einer Seite hat Das Video "
-         "ansehen.\n"
+         "- Die Schaltfläche mit dem Film, in der Zeile des Notaus oben rechts, spielt das Video zur gezeigten "
+         "Seite (auch Hilfe › Videos › Das Video zu dieser Seite ansehen, Umschalt+F2), und das (?) einer Seite hat "
+         "Das Video ansehen. Sie ist nur da, solange sich das Video abspielen oder wenigstens herunterladen lässt - "
+         "es liegt auf diesem Rechner, oder das Release dieser Version hat die Videos (ein Klick bietet dann den "
+         "Download mit seiner Größe an); gibt es beides nicht, gibt es keine Schaltfläche.\n"
          "- Der Player: Abspielen und Pause (Leertaste), Springen mit dem Balken oder Links und Rechts (5 Sekunden), "
          "Lautstärke (Hoch und Runter) und Stumm (M), die Geschwindigkeit von 0,5 bis 2, Vollbild (F; Esc beendet "
          "es), die Untertitel aus der .vtt-Datei neben dem Video an oder aus (C; bleibt für das nächste Video), ein "
@@ -5315,7 +5408,7 @@ SECTIONS = (
          "`sandbox-ai mcp list` and `sandbox-ai doctor` name an egress-all server whose entry needs only its hosts.\n\n"
          "The agent decides what a server does: a fetch or browser server with network sends whatever the agent "
          "asks it to. A server with network can get a VPN of its own (`--vpn`).\n\n"
-         "An SSH key the agent never sees (`sandbox-ai ssh-keys add NAME --secret SECRET --for TARGET`, then `--ssh-key NAME`, or an SSH key part on the Board) is an MCP server of its own: a container that holds the key in memory and reaches only the key's servers. The agent gets the tools `ssh_exec`, `ssh_upload`, `ssh_download`, `ssh_list` and `ssh_targets`; what only reads runs at once, the rest is asked, keys and secrets are never transferred, and every call is logged. Three refusals within ten minutes are a circumvention attempt: a safeguard, and the tools stop for fifteen minutes. Build its image once: `sandbox-ai build ssh`.",
+         "An SSH key the agent never sees (`sandbox-ai ssh-keys add NAME --secret SECRET --for TARGET`, then `--ssh-key NAME`, or an SSH key part on the Board) is held by a container beside the agent, never by the agent. By default (mode `proxy`) the agent uses plain `ssh`, `scp`, `sftp` and `git` for the key's targets through that SSH proxy: everything it types and sees there, every command, file and forward, is recorded and not redacted, and the SSH sessions box of the Sessions page lets you watch a session live, type into it, end it and replay it. The mode `mcp` is an MCP server of its own: the agent gets the tools `ssh_exec`, `ssh_upload`, `ssh_download`, `ssh_list` and `ssh_targets`; what only reads runs at once, the rest is asked, keys and secrets are never transferred, every call is logged, and three refusals within ten minutes are a circumvention attempt (a safeguard; the tools stop for fifteen minutes). The mode `agent` gives an SSH agent socket. Build its image once: `sandbox-ai build ssh`.",
          "Lokale MCP-Server laufen in einer eigenen Sandbox, ohne Anmeldedaten und, wenn ihre Definition nichts "
          "anderes sagt, ohne Netzwerk. `--mcp NAME` startet die Server-Sandbox, falls sie noch nicht läuft, und "
          "verbindet den Agenten; der Server läuft für andere Agenten weiter.\n\n"
@@ -5342,7 +5435,7 @@ SECTIONS = (
          "nennen einen egress-all-Server, dessen Eintrag nur seine Hosts braucht.\n\n"
          "Der Agent bestimmt, was ein Server tut: Ein Fetch- oder Browser-Server mit Netzwerk schickt, was der "
          "Agent verlangt. Ein Server mit Netzwerk kann ein eigenes VPN bekommen (`--vpn`).\n\n"
-         "Ein SSH-Schlüssel, den der Agent nie sieht (`sandbox-ai ssh-keys add NAME --secret SECRET --for TARGET`, dann `--ssh-key NAME` oder ein Teil SSH-Schlüssel auf dem Board), ist ein eigener MCP-Server: ein Container, der den Schlüssel im Speicher hält und nur die Server des Schlüssels erreicht. Der Agent bekommt die Werkzeuge `ssh_exec`, `ssh_upload`, `ssh_download`, `ssh_list` und `ssh_targets`; was nur liest, läuft sofort, der Rest wird erfragt, Schlüssel und Geheimnisse werden nie übertragen, und jeder Aufruf wird protokolliert. Drei Ablehnungen innerhalb von zehn Minuten sind ein Umgehungsversuch: eine Schutzmaßnahme, und die Werkzeuge halten fünfzehn Minuten an. Sein Image wird einmal gebaut: `sandbox-ai build ssh`."),
+         "Ein SSH-Schlüssel, den der Agent nie sieht (`sandbox-ai ssh-keys add NAME --secret SECRET --for TARGET`, dann `--ssh-key NAME` oder ein Teil SSH-Schlüssel auf dem Board), wird von einem Container neben dem Agenten gehalten, nie vom Agenten. Standardmäßig (Modus `proxy`) benutzt der Agent für die Ziele des Schlüssels gewöhnliches `ssh`, `scp`, `sftp` und `git` durch diesen SSH-Proxy: alles, was er dort tippt und sieht, jeder Befehl, jede Datei und jede Weiterleitung wird aufgezeichnet und nicht geschwärzt, und im Feld SSH-Sitzungen der Seite Sitzungen können Sie eine Sitzung live ansehen, in sie tippen, sie beenden und abspielen. Der Modus `mcp` ist ein eigener MCP-Server: Der Agent bekommt die Werkzeuge `ssh_exec`, `ssh_upload`, `ssh_download`, `ssh_list` und `ssh_targets`; was nur liest, läuft sofort, der Rest wird erfragt, Schlüssel und Geheimnisse werden nie übertragen, jeder Aufruf wird protokolliert, und drei Ablehnungen innerhalb von zehn Minuten sind ein Umgehungsversuch (eine Schutzmaßnahme; die Werkzeuge halten fünfzehn Minuten an). Der Modus `agent` gibt einen SSH-Agent-Socket. Das Image wird einmal gebaut: `sandbox-ai build ssh`."),
         cli=("--mcp NAME", "sandbox-ai mcp list", "sandbox-ai mcp catalog", "sandbox-ai mcp add NAME",
              "sandbox-ai mcp set NAME --network allowlist", "sandbox-ai mcp start NAME", "sandbox-ai mcp stop NAME",
              "--ssh-key NAME", "sandbox-ai ssh-keys add NAME --secret SECRET --for TARGET"),
@@ -6060,7 +6153,7 @@ SECTIONS = (
         see=("llm", "page-llm", "secrets", "hermes")),
     section(
         "hermes", "concepts", ("Hermes Agent", "Hermes Agent"),
-        ("Hermes Agent (Nous Research, MIT) is one of sandbox-ai's twelve agents: "
+        ("Hermes Agent (Nous Research, MIT) is one of sandbox-ai's fourteen agents: "
          "`sandbox-ai hermes`. Build its image with `sandbox-ai build hermes` (the release sandbox-ai reviewed, its "
          "dependencies hash-pinned) and start it like the others.\n\n"
          "- Its model: its Nous Portal login (`sandbox-ai login hermes`, kept for every Hermes sandbox), an API key "
@@ -6084,7 +6177,7 @@ SECTIONS = (
          "`--with` works in both directions (the team image with its layer: `sandbox-ai build team --with hermes`), as do "
          "`--helper` and teams. The review "
          "behind every default: docs/HERMES_REVIEW.md.",
-         "Hermes Agent (Nous Research, MIT) ist einer der zwölf Agenten von sandbox-ai: "
+         "Hermes Agent (Nous Research, MIT) ist einer der vierzehn Agenten von sandbox-ai: "
          "`sandbox-ai hermes`. Bauen Sie sein Image mit `sandbox-ai build hermes` (die von sandbox-ai "
          "geprüfte Version, ihre Abhängigkeiten per Hash festgelegt) und starten Sie ihn wie die anderen.\n\n"
          "- Sein Modell: seine Nous-Portal-Anmeldung (`sandbox-ai login hermes`, für jede Hermes-Sandbox aufbewahrt), ein "
@@ -6594,6 +6687,132 @@ SECTIONS = (
              "--api-key api.anthropic.com=ANTHROPIC_API_KEY", "--pi-enable FEATURE[,FEATURE...]",
              "--preset pi-local-llm"),
         see=("llm", "llm-openrouter", "presets", "secrets", "letta", "goose")),
+    section(
+        "omp", "concepts", ("oh-my-pi", "oh-my-pi"),
+        ("oh-my-pi (can1357/oh-my-pi, MIT; a fork of Pi; the command `omp`) is `sandbox-ai omp`: a large terminal "
+         "agent on Bun with subagents, an in-process shell, LSP and debugger tools, web search, skills, plugins and "
+         "MCP. Build its image with `sandbox-ai build omp` (the release sandbox-ai reviewed and the Bun it runs on, "
+         "every npm package hash-locked) and start it like the others.\n\n"
+         "- It asks before nothing (its default approval mode is yolo): the sandbox is the boundary, `-D` changes "
+         "nothing for it.\n"
+         "- Its model: an API key that stays out of the sandbox (`--api-key api.anthropic.com=ANTHROPIC_API_KEY` "
+         "with `--model anthropic/...`), a server of yours with `--llm NAME` (sandbox-ai writes its models.yml with a "
+         "provider for it, the key a placeholder, and gives every model role that model; the loop guard's "
+         "instructions and turn limit come with sandbox-ai's extension), or OpenRouter.\n"
+         "- `--effort` is its thinking level (off, minimal, low, medium, high, xhigh, max); `--show-thinking off` "
+         "its `--hide-thinking`.\n"
+         "- Telemetry is always off with no switch at all: its tool-issue reports, Spotlight, OpenTelemetry export "
+         "and Bun's crash reporter are off by variables and a read-only settings layer, and the proxy refuses "
+         "qa.omp.sh, cloud.stencil.so and bun.report in every run. No automatic update or catalog activity: no "
+         "version check, no model catalog or model lists at start, no title from a local model.\n"
+         "- `--omp-enable FEATURE` turns a part on again with only its own hosts: `model-catalog`, `updates` (the "
+         "version check), `packages` (`omp plugin` from npm and GitHub), `web-search` (keyless search and URL "
+         "reading) and `collab` (`/collab`, `/share`). On the Board it is an option of the Agent part.\n"
+         "- `--mcp` servers: sandbox-ai's read-only plugin lists them, declared to oh-my-pi as its own tools.\n"
+         "- Its presets: oh-my-pi (`default-omp`), Coding with oh-my-pi (`coding-omp`) and oh-my-pi with a local "
+         "model (`omp-local-llm`).\n\n"
+         "Rules for its own tools and kit hooks hold through sandbox-ai's extension. `--with` and `--helper` work "
+         "in both directions (`--with`: the team image with its layer, `sandbox-ai build team --with omp`). The "
+         "review: docs/OMP_REVIEW.md.",
+         "oh-my-pi (can1357/oh-my-pi, MIT; ein Fork von Pi; der Befehl `omp`) ist `sandbox-ai omp`: ein großer "
+         "Terminal-Agent auf Bun mit Subagenten, einer Shell im Prozess, LSP- und Debugger-Werkzeugen, Websuche, "
+         "Skills, Plugins und MCP. Bauen Sie sein Image mit `sandbox-ai build omp` (die von sandbox-ai geprüfte "
+         "Version und das Bun, auf dem sie läuft, jedes npm-Paket per Hash festgelegt) und starten Sie es wie die "
+         "anderen.\n\n"
+         "- Es fragt vor nichts (sein Standard-Freigabemodus ist yolo): die Sandbox ist die Grenze, `-D` ändert "
+         "für oh-my-pi nichts.\n"
+         "- Sein Modell: ein API-Schlüssel, der außerhalb der Sandbox bleibt "
+         "(`--api-key api.anthropic.com=ANTHROPIC_API_KEY` mit `--model anthropic/...`), ein eigener Server mit "
+         "`--llm NAME` (sandbox-ai schreibt seine models.yml mit einem Anbieter dafür, der Schlüssel ein "
+         "Platzhalter, und gibt jeder Modellrolle dieses Modell; die Anweisungen und das Rundenlimit des "
+         "Schleifenschutzes kommen mit der Erweiterung von sandbox-ai) oder OpenRouter.\n"
+         "- `--effort` ist seine Denkstufe (off, minimal, low, medium, high, xhigh, max); `--show-thinking off` "
+         "sein `--hide-thinking`.\n"
+         "- Telemetrie ist immer aus, ohne jeden Schalter: seine Werkzeug-Problemberichte, Spotlight, der "
+         "OpenTelemetry-Export und Buns Absturzbericht sind durch Variablen und eine schreibgeschützte "
+         "Einstellungsschicht aus, und der Proxy weist qa.omp.sh, cloud.stencil.so und bun.report in jedem Lauf "
+         "ab. Keine automatische Update- oder Katalogaktivität: keine Versionsprüfung, kein Modellkatalog und "
+         "keine Modelllisten beim Start, kein Titel von einem lokalen Modell.\n"
+         "- `--omp-enable FUNKTION` schaltet einen Teil wieder ein, mit nur seinen eigenen Hosts: `model-catalog`, "
+         "`updates` (die Versionsprüfung), `packages` (`omp plugin` von npm und GitHub), `web-search` (Websuche und "
+         "URL-Lesen ohne Schlüssel) und `collab` (`/collab`, `/share`). Auf dem Board ist es eine Option des "
+         "Agenten-Teils.\n"
+         "- `--mcp`-Server: das nur lesbare Plugin von sandbox-ai führt sie auf, für oh-my-pi wie eigene "
+         "Werkzeuge.\n"
+         "- Seine Vorlagen: oh-my-pi (`default-omp`), Programmieren mit oh-my-pi (`coding-omp`) und oh-my-pi mit "
+         "einem lokalen Modell (`omp-local-llm`).\n\n"
+         "Regeln für seine eigenen Werkzeuge und Kit-Hooks gelten über die Erweiterung von sandbox-ai. `--with` und "
+         "`--helper` gehen in beide Richtungen (`--with`: das Team-Image mit seiner Schicht, `sandbox-ai build "
+         "team --with omp`). Die Prüfung: docs/OMP_REVIEW.md."),
+        cli=("sandbox-ai build omp", "sandbox-ai omp", "--api-key api.anthropic.com=ANTHROPIC_API_KEY",
+             "--omp-enable FEATURE[,FEATURE...]", "--preset omp-local-llm"),
+        see=("llm", "llm-openrouter", "presets", "secrets", "pi", "letta")),
+    section(
+        "vibe", "concepts", ("Mistral Vibe", "Mistral Vibe"),
+        ('Mistral Vibe (mistralai/mistral-vibe, Apache-2.0; the command `vibe`) is `sandbox-ai vibe`: '
+         "Mistral's coding agent with a terminal client, subagents, skills, MCP and sessions. Build its image "
+         'with `sandbox-ai build vibe` (the release sandbox-ai reviewed on CPython 3.14, its wheel and every '
+         'dependency hash-locked) and start it like the others.\n'
+         '\n'
+         '- It asks before commands (its approval policy accept-edits); `-D` starts it with `--auto-approve`.\n'
+         "- Its model: Mistral's API with your key that stays out of the sandbox (`--api-key "
+         'api.mistral.ai=MISTRAL_API_KEY`, `--model` one of its aliases), or a server of yours with `--llm '
+         'NAME` (sandbox-ai gives it a provider and its only model as variables, the key a placeholder, and '
+         "the loop guard's text as a skill).\n"
+         '- `--effort` is its thinking level (off, low, medium, high, xhigh, max); `--show-thinking off` its '
+         '`show_thinking_nodes`.\n'
+         '- It is configured by variables (`VIBE_*`), not files: they are above your `~/.vibe/config.toml` and '
+         "the project's `.vibe/`, so nothing of yours is replaced and no project file can undo them.\n"
+         '- Telemetry is always off with no switch at all: its usage events, experiments, traces and crash '
+         "reports are off by variables, and the proxy refuses their hosts and the events' path in every run, "
+         "and an organisation's managed config. No automatic update or lookup: no version check, no model "
+         'catalog, no connector list, no account or plan lookup.\n'
+         '- `--vibe-enable FEATURE` turns a part on again with only its own hosts: `model-catalog`, `updates` '
+         "(the version check), `account` (sign-in, plan, budget on mistral.ai) and `connectors` (Mistral's web "
+         'search). On the Board it is an option of the Agent part.\n'
+         "- `--mcp` servers: sandbox-ai's variables list them, found through its `search_tool_functions`.\n"
+         '- Its presets: Mistral Vibe (`default-vibe`), Coding with Mistral Vibe (`coding-vibe`) and Mistral '
+         'Vibe with a local model (`vibe-local-llm`).\n'
+         '\n'
+         'Rules for its own tools cannot be enforced (it reads hooks only from files it can change), so a '
+         'start with them is refused. `--with` and `--helper` work in both directions (`--with`: the team '
+         'image with its layer, `sandbox-ai build team --with vibe`). The review: docs/VIBE_REVIEW.md.',
+         'Mistral Vibe (mistralai/mistral-vibe, Apache-2.0; der Befehl `vibe`) ist `sandbox-ai vibe`: Mistrals '
+         'Coding-Agent mit Terminal-Client, Subagenten, Skills, MCP und Sitzungen. Bauen Sie sein Image mit '
+         '`sandbox-ai build vibe` (die von sandbox-ai geprüfte Version auf CPython 3.14, ihr Wheel und jede '
+         'Abhängigkeit per Hash festgelegt) und starten Sie es wie die anderen.\n'
+         '\n'
+         '- Er fragt vor Befehlen (seine Richtlinie accept-edits); `-D` startet ihn mit `--auto-approve`.\n'
+         '- Sein Modell: Mistrals API mit Ihrem Schlüssel, der außerhalb der Sandbox bleibt (`--api-key '
+         'api.mistral.ai=MISTRAL_API_KEY`, `--model` einer seiner Aliase), oder ein eigener Server mit `--llm '
+         'NAME` (sandbox-ai gibt ihm einen Anbieter und sein einziges Modell als Variablen, den Schlüssel als '
+         'Platzhalter, und den Text des Schleifenschutzes als Skill).\n'
+         '- `--effort` ist seine Denkstufe (off, low, medium, high, xhigh, max); `--show-thinking off` sein '
+         '`show_thinking_nodes`.\n'
+         '- Er wird durch Variablen (`VIBE_*`) eingestellt, nicht durch Dateien: Sie liegen über Ihrer '
+         '`~/.vibe/config.toml` und dem `.vibe/` des Projekts, also wird nichts von Ihnen ersetzt und keine '
+         'Projektdatei kann sie aufheben.\n'
+         '- Telemetrie ist immer aus, ohne jeden Schalter: seine Nutzungsereignisse, Experimente, Traces und '
+         'Absturzberichte sind durch Variablen aus, und der Proxy weist ihre Hosts und den Pfad der Ereignisse '
+         'in jedem Lauf ab, ebenso die verwaltete Konfiguration einer Organisation. Keine automatische Update- '
+         'oder Abfrageaktivität: keine Versionsprüfung, kein Modellkatalog, keine Connector-Liste, keine '
+         'Konto- oder Tarifabfrage.\n'
+         '- `--vibe-enable FUNKTION` schaltet einen Teil wieder ein, mit nur seinen eigenen Hosts: '
+         '`model-catalog`, `updates` (die Versionsprüfung), `account` (Anmeldung, Tarif, Budget auf '
+         'mistral.ai) und `connectors` (Mistrals Websuche). Auf dem Board ist es eine Option des '
+         'Agenten-Teils.\n'
+         '- `--mcp`-Server: die Variablen von sandbox-ai führen sie auf, gefunden über sein '
+         '`search_tool_functions`.\n'
+         '- Seine Vorlagen: Mistral Vibe (`default-vibe`), Programmieren mit Mistral Vibe (`coding-vibe`) und '
+         'Mistral Vibe mit einem lokalen Modell (`vibe-local-llm`).\n'
+         '\n'
+         'Regeln für seine eigenen Werkzeuge lassen sich nicht durchsetzen (er liest Hooks nur aus Dateien, '
+         'die er ändern kann), daher wird ein Start mit ihnen abgelehnt. `--with` und `--helper` gehen in '
+         'beide Richtungen (`--with`: das Team-Image mit seiner Schicht, `sandbox-ai build team --with vibe`). '
+         'Die Prüfung: docs/VIBE_REVIEW.md.'),
+        cli=("sandbox-ai build vibe", "sandbox-ai vibe", "--api-key api.mistral.ai=MISTRAL_API_KEY",
+             "--vibe-enable FEATURE[,FEATURE...]", "--preset vibe-local-llm"),
+        see=("llm", "llm-openrouter", "presets", "secrets", "omp", "pi")),
     section(
         "cairn", "concepts", ("Cairn: a board for several agents", "Cairn: ein Board für mehrere Agenten"),
         ("Cairn (oritera/Cairn, AGPL-3.0) is a board of facts, intents and hints with a server, a web UI and a "

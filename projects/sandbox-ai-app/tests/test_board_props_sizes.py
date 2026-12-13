@@ -104,6 +104,9 @@ def test_the_docked_properties_of_every_kind_show_their_rows_whole(qapp, window,
         inspect(qapp, board, kind)
         settled(qapp)
         cap = int(window.workspace.width() * dock_fold.DOCK_SHARE)
+        # (rows read in the background - an MCP server's variables from its catalog, a list of hosts - size the panel
+        # again when they come: the panel is given the time they take, a few seconds on a busy machine)
+        wait_for(qapp, lambda: dock.width() >= min(dock_fold.least_width(dock), cap) - 2, 5)
         if dock.width() < min(dock_fold.least_width(dock), cap) - 2:
             found.append(f"{kind} docked: {dock.width()} px wide, its rows need {dock_fold.least_width(dock)}")
         if board.inspector_scroll.horizontalScrollBar().isVisible() and dock.width() < cap - ROOM:

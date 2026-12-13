@@ -9,7 +9,7 @@ import os
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
-from sandbox_ai_app import backend, short_notices, widgets  # noqa: E402
+from sandbox_ai_app import backend, secret_copy, short_notices, widgets  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                 reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
@@ -77,6 +77,9 @@ def ran(sai, *words):
 def page_on(ui, sai, monkeypatch, instance):
     page = ui.SandboxesPage(sai, lambda *a, **k: None)
     monkeypatch.setattr(page, "current", lambda: instance)
+    # A restart asks about the secrets its saved options name first, read in the background (secret_copy, since
+    # 2026-12-12; tested in test_secret_copy_app): the tests of these pages look at the tab it opens, so nothing is asked.
+    monkeypatch.setattr(secret_copy, "gate", lambda *args, **kwargs: False)
     return page
 
 
@@ -104,7 +107,7 @@ def test_add_mcp_server_to_a_running_start_here_and_restart_the_agent(ui, sai, m
                        "OpenCode as a helper", "OpenCode 2 as a helper", "Hermes Agent as a helper", "DeepSeek Harness as a helper",
                        "Qwen Code as a helper", "Goose as a helper",
                        "OpenHands as a helper", "nanobot as a helper",
-                       "Letta Code as a helper", "Pi as a helper"]  # every agent the launcher takes as --helper
+                       "Letta Code as a helper", "Pi as a helper", "oh-my-pi as a helper", "Mistral Vibe as a helper"]  # every agent the launcher takes as --helper
     assert ran(sai, "local", "mcp", "attach") == ("local", "mcp", "attach", "fetch", "api", "--live", "--json")
     assert [action for action, *_ in ui.asked] == ["mcp-attach", "start-restart"]
     assert "reaches the MCP server now. As said there." in ui.asked[1][1], "sandbox-ai's message, as it is"

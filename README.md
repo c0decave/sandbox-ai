@@ -12,7 +12,7 @@ before anything leaves.**
 
 ## Why sandbox-ai
 
-1. **Twelve agents, one place.** Claude Code, Codex, OpenCode, Hermes Agent, Qwen Code, Goose, OpenHands, Pi and more, each with its own login, kits and MCP servers.
+1. **Fourteen agents, one place.** Claude Code, Codex, OpenCode, Hermes Agent, Qwen Code, Goose, OpenHands, Pi, oh-my-pi, Mistral Vibe and more, each with its own login, kits and MCP servers.
 2. **Two sandbox layers, verified.** Rootless Podman or Bubblewrap, then Firejail; the run stops unless the isolation is confirmed. No silent fallback.
 3. **Nothing leaves unasked.** Default-deny network, per-host allows, and a question on your desktop for anything else.
 4. **Secrets never enter the sandbox.** The proxy adds API keys and Git and registry logins on the wire; the agent sees placeholders.

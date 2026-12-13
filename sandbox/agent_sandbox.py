@@ -220,6 +220,12 @@ PROVIDERS = {
     # Pi has no maker's model service: --llm, --api-key, or its /login's providers (opened like OpenCode's: --frontier,
     # --allow-host).
     "pi": [],
+    # oh-my-pi neither: --llm, --api-key, or its /login's providers (opened like Pi's).
+    "omp": [],
+    # Mistral Vibe's maker's provider: Mistral's API (La Plateforme: the models of --api-key api.mistral.ai=
+    # MISTRAL_API_KEY, its default provider). Its account hosts (console, auth, chat on mistral.ai) open with
+    # --vibe-enable account; the usage events on the API and the experiments are refused (telemetry_rules).
+    "vibe": ["api.mistral.ai"],
 }
 # --frontier: OpenAI and Anthropic endpoints for any agent (e.g. OpenCode).
 FRONTIER = PROVIDERS["codex"] + PROVIDERS["claude"]
@@ -245,7 +251,9 @@ HOST_NETWORKS = {"api.anthropic.com": ["160.79.104.0/23", "2607:6bc0::/48"]}
 DANGER_ARGS = {"codex": ["--dangerously-bypass-approvals-and-sandbox"],
                "claude": ["--dangerously-skip-permissions"], "opencode": [], "opencode2": [], "hermes": [],
                "dsh": [], "qwen": ["--yolo"], "goose": [], "openhands": [], "nanobot": [], "letta": ["--yolo"],
-               "pi": []}  # Pi asks before nothing (no approvals): -D changes nothing
+               "pi": [],  # Pi asks before nothing (no approvals): -D changes nothing
+               "omp": [],  # oh-my-pi's approval mode is yolo (tools.approvalMode): -D changes nothing
+               "vibe": ["--auto-approve"]}  # Mistral Vibe's policy is accept-edits (asks before commands)
 # --model and --effort: the effort levels each agent takes, its own flag's (the table of cloud models lists the same
 # per agent and, per model, those the model takes: a test keeps both the same); OpenCode sets the effort per model in
 # its own configuration. AGENT_MODELS (below): the names each agent knows for sure, the table's; any other model name
@@ -267,7 +275,11 @@ AGENT_EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"),
                  # Letta Code: reasoning per model, set with its /model.
                  "letta": (),
                  # Pi: its --thinking (pi.EFFORTS).
-                 "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max")}
+                 "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+                 # oh-my-pi: its --thinking (omp.EFFORTS).
+                 "omp": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+                 # Mistral Vibe: its --thinking (vibe.EFFORTS).
+                 "vibe": ("off", "low", "medium", "high", "xhigh", "max")}
 AGENT_MODELS = {agent: ids.get(agent, ()) for ids in (cloud_model_ids(),) for agent in AGENT_EFFORTS}
 # --show-thinking on|off: whether the agent shows its model's thinking (reasoning) in the terminal, through the
 # agent's own switch as its pinned release has it (checked in each release; without the option the agent's own
@@ -291,6 +303,11 @@ AGENT_MODELS = {agent: ids.get(agent, ()) for ids in (cloud_model_ids(),) for ag
 #             the palette's toggle for the whole session
 #   pi        Pi 1.4.0 (core/settings-manager.js getHideThinkingBlock): hideThinkingBlock in ~/.pi/agent/settings.json
 #             (default false: shown; its /settings saves it there)
+#   omp       oh-my-pi 19.2.1 (cli/args.ts, main.ts): --hide-thinking hides the thinking blocks in the terminal (display
+#             only); without it they are shown (the setting hideThinkingBlock is the user's config.yml's, which
+#             sandbox-ai does not rewrite: "on" is the default, not forced)
+#   vibe      Mistral Vibe 3.1.5 (config schema show_thinking_nodes, default true): the thinking nodes in the terminal
+#             client; VIBE_SHOW_THINKING_NODES (the environment layer, above its config.toml) sets it for the run
 #   nanobot   nanobot 0.4.0 (config/schema.py ChannelsConfig.show_reasoning, channels/manager.py): the channels'
 #             showReasoning (default true) - the CLI's and every channel's, so the terminal client's and the WebUI's
 #             (the websocket channel's own key too) - in sandbox-ai's settings
@@ -302,6 +319,8 @@ AGENT_THINKING = {"claude": ("off", "showThinkingSummaries (--settings)"),
                   "goose": ("off", "GOOSE_CLI_SHOW_THINKING"),
                   "opencode2": ("off", "session.thinking and mini.thinking in ~/.config/opencode/cli.json"),
                   "pi": ("on", "hideThinkingBlock in ~/.pi/agent/settings.json"),
+                  "omp": ("on", "--hide-thinking (off)"),
+                  "vibe": ("on", "show_thinking_nodes (VIBE_SHOW_THINKING_NODES)"),
                   "nanobot": ("on", "channels.showReasoning (sandbox-ai's settings)")}
 # Checked in each one's pinned release: the thinking is there, folded, and only a key or a click in the session
 # unfolds it - no setting, no variable, no option starts it unfolded or hides it.
@@ -330,7 +349,7 @@ DANGER_ENV = {"codex": {}, "claude": {"IS_SANDBOX": "1"},
               # OpenHands: its confirmation mode off, in the start's settings (openhands.managed_settings).
               "openhands": {},
               # nanobot asks nothing before a tool runs (its exec tool has no approvals): nothing to switch.
-              "nanobot": {}, "letta": {}, "pi": {}}
+              "nanobot": {}, "letta": {}, "pi": {}, "omp": {}, "vibe": {}}
 # --telemetry: what the agents report to their makers - always off, for every agent (the user's rule since 0.1.95).
 # off (the default): no usage statistics, error reports, feedback uploads, session sharing, OpenTelemetry exports or
 # update checks; strict: also every other call that is not the model's. Nothing turns telemetry on: the opt-out
@@ -408,6 +427,12 @@ TELEMETRY_ENV = {
     # Pi: its install report pinned off by a variable (pi.py: TELEMETRY_ENV), its version check and catalogs off
     # (PI_OFFLINE) unless --pi-enable turns one on.
     "pi": {"off": {**TELEMETRY_TOOLS, **TELEMETRY_GUARD.AGENT_PINS["pi"]}, "strict": {}},
+    # oh-my-pi: its tool-issue reports, Spotlight and Bun's crash reporter pinned off by variables (omp.py:
+    # TELEMETRY_ENV), its other settings by sandbox-ai's layer (PI_CONFIG_FILES); hosts refused by the proxy.
+    "omp": {"off": {**TELEMETRY_TOOLS, **TELEMETRY_GUARD.AGENT_PINS["omp"]}, "strict": {}},
+    # Mistral Vibe: its usage events, experiments, traces and crash reports pinned off by variables (vibe.py:
+    # TELEMETRY_ENV), the proxy refusing their hosts and the events' path.
+    "vibe": {"off": {**TELEMETRY_TOOLS, **TELEMETRY_GUARD.AGENT_PINS["vibe"]}, "strict": {}},
 }
 OPENCODE_TELEMETRY_CONFIG = {"share": "disabled", "autoupdate": False}  # in OPENCODE_CONFIG_CONTENT
 # Telemetry is always off also for an agent started from the sandbox's shell, without the launcher's variables and
@@ -459,11 +484,15 @@ AUTH_TARGETS = {"codex": ".codex/auth.json", "claude": ".claude/.credentials.jso
                 # Letta Code: no login sandbox-ai takes in; its provider keys (letta connect) stay in the sandbox.
                 "letta": ".letta/lc-local-backend/providers/auth.json",
                 # Pi: its /login's auth.json (a provider entry each, OpenCode's form: pi.login_document_ok).
-                "pi": ".pi/agent/auth.json"}
+                "pi": ".pi/agent/auth.json",
+                # oh-my-pi: no login sandbox-ai takes in; its logins (/login) stay in its database in the sandbox.
+                "omp": ".omp/agent/agent.db",
+                # Mistral Vibe: no login sandbox-ai takes in; the key of its --setup (.env) stays out of the sandbox.
+                "vibe": ".vibe/.env"}
 # Agents with no login of their own (NO_LOGIN_AGENTS): no file of the host's is copied in automatically or with
 # --copy-auth - Goose's secrets.yaml holds every provider key `goose configure` kept on the host. Agents without a
 # `sandbox-ai login` command (LOGIN_COMMANDLESS): a missing login is not told to be fixed with one.
-NO_LOGIN_AGENTS = ("opencode2", "goose", "openhands", "nanobot", "letta")
+NO_LOGIN_AGENTS = ("opencode2", "goose", "openhands", "nanobot", "letta", "omp", "vibe")
 # --with AGENT: every agent (the team image: Claude Code, Codex and OpenCode, the others its layers: team_image.py).
 TEAM_BASE_AGENTS = ("claude", "codex", "opencode")
 COMPANION_AGENTS = tuple(sorted(AUTH_TARGETS))
@@ -482,9 +511,11 @@ COMPANION_COMMANDS = {
     "nanobot": 'nanobot agent --no-markdown --message="TASK"',
     "letta": 'letta -p --new -- "TASK"',
     "pi": 'pi -p -- "TASK"',
+    "omp": 'omp -p -- "TASK"',
+    "vibe": 'vibe --prompt="TASK"',
     "dsh": 'echo "TASK" | dsh headless -',
 }
-LOGIN_COMMANDLESS = ("opencode2", "dsh", "goose", "openhands", "nanobot", "letta")
+LOGIN_COMMANDLESS = ("opencode2", "dsh", "goose", "openhands", "nanobot", "letta", "omp", "vibe")
 CAPS = ["SYS_ADMIN", "NET_ADMIN", "SETUID", "SETGID", "SYS_CHROOT",
         "CHOWN", "DAC_OVERRIDE", "FOWNER", "SETPCAP"]
 DEV = Path("/dev")
@@ -585,7 +616,7 @@ NAME_STYLES = ("codename", "project")  # starts.NAME_STYLES: how a start without
 SESSION_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"
 # The directory of a start: its first name, with a suffix when that directory is taken (sessions.new_key).
 START_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}"
-__version__ = "0.2.77"
+__version__ = "0.2.78"
 CONFIG_NAME = ".sandbox-ai.json"
 RULES_NAME = "rules.json"  # ~/.config/sandbox-ai/rules.json: your own rules, for every start
 # Label on session pods: the session's tmux directory, so a stale pod can be told apart from someone else's.
@@ -678,6 +709,8 @@ export const SandboxAiHooks = async ({ directory }) => ({
 # Options a project file may not set: internal ones, config selection itself,
 # workspace order (main workspace = where the file lives) and sessions.
 CONFIG_FORBIDDEN = ("--config", "--no-config", "--last-config", "--tmux-socket-dir", "--pod-name", "--mcp-socket-dir",
+                    # what you kept 'always' in the file is taken in, or not, by the human's word on each start
+                    "--take-kept", "--no-take-kept",
                     "--helper-of", "--vpn-lent-by", "--team-member",
                     "--workspace", "--workspace-name", "--workspaces-as-given",
                     "--session", "--dry-run", "--mcp-approvals-dir", "--rules", "--mode", "--name", "--project-name",
@@ -686,7 +719,7 @@ CONFIG_FORBIDDEN = ("--config", "--no-config", "--last-config", "--tmux-socket-d
                     # another session's login is this machine's, never a project's choice (the Board passes it with
                     # the start, as --name)
                     "--auth-from-session",
-                    "--start-id", "--dns-lists-allow", "--")
+                    "--start-id", "--no-first-prompt", "--dns-lists-allow", "--")
 # Mutually exclusive auth choices: one given on the command line replaces the file's.
 AUTH_OPTIONS = {"--copy-auth": False, "--no-auth": False, "--auth-file": True, "--import-codex-auth": True,
                 "--auth-from-session": True}
@@ -724,7 +757,7 @@ SHORT_OPTIONS = {
     "--allow-pypi": "-y", "--allow-github": "-g", "--allow-gitlab": "-gl", "--allow-kernel-org": "-ak",
     "--allow-duckduckgo": "-dd", "--allow-npm": "-an", "--allow-tcp": "-t", "--allow-host-port": "-P", "--git-token-env": "-ge",
     "--git-token-file": "-gf", "--git-credentials": "-gc", "--git-identity": "-I", "--identity": "-id", "--privacy-check": "-pc",
-    "--privacy-rules": "-pr", "--privacy-writes": "-pw", "--address-by-name": "-ab", "--no-proxy": "-X", "--no-inspect": "-x", "--allow-http": "-ah", "--no-provider-defaults": "-nd",
+    "--privacy-rules": "-pr", "--privacy-writes": "-pw", "--address-by-name": "-ab", "--no-proxy": "-X", "--no-inspect": "-x", "--upstream-ca": "-ux", "--allow-http": "-ah", "--no-provider-defaults": "-nd",
     "--frontier": "-f", "--dangerously-skip-permissions": "-D", "--local-config": "-L", "--offline": "-o",
     "--egress-all-allow": "-E", "--dns": "-R", "--nameserver": "-ns", "--subnet": "-sn", "--subnet6": "-s6",
     "--network": "-nw", "--ip": "-ip",
@@ -734,18 +767,19 @@ SHORT_OPTIONS = {
     "--auth-from-session": "-as",
     "--image-variant": "-iv", "--nested-containers": "-ct", "--service": "-sv",
     "--copy": "-cp", "--state-dir": "-S", "--kit": "-k", "--kit-dir": "-K", "--skip-kit": "-ks", "--no-default-kit": "-nk",
-    "--no-memory": "-nm", "--no-plugins": "-np", "--intro": "-in", "--no-intro": "-ni", "--redact-activity": "-ra", "--no-redact-activity": "-nr", "--env": "-e", "--log-dir": "-l", "--gui": "-gu",
+    "--no-memory": "-nm", "--no-plugins": "-np", "--intro": "-in", "--no-intro": "-ni", "--instructions": "-ii", "--prompt": "-pt","--redact-activity": "-ra", "--no-redact-activity": "-nr", "--env": "-e", "--log-dir": "-l", "--gui": "-gu",
     "--gui-screen": "-gs", "--audio": "-au", "--gui-vnc": "-gv", "--gui-wayland": "-gw",
     "--browser": "-bw", "--browser-control": "-bc", "--browser-profile": "-bp", "--browser-tor-security": "-bt",
     "--cairn": "-cr", "--cairn-workers": "-cw", "--cairn-origin": "-co", "--cairn-goal": "-cg", "--cairn-hint": "-ch",
     "--cairn-board": "-cb", "--artex": "-ax", "--artex-data": "-xd", "--artex-port": "-xp",
     "--tmux": "-T", "--no-tmux": "-nt",
     "--mcp": "-M", "--mcp-limits": "-mx", "--mcp-mount": "-mt", "--mcp-env": "-mv", "--mcp-service": "-ms", "--helper": "-hl", "--ssh-key": "-sy", "--with": "-wa", "--no-companion-tabs": "-wt", "--session": "-s", "--name": "-N", "--name-style": "-nv", "--project-name": "-pn", "--keep": "-kp",
-    "--no-keep": "-nkp", "--config": "-c", "--no-config": "-nc", "--dry-run": "-n",
+    "--no-keep": "-nkp", "--config": "-c", "--no-config": "-nc", "--take-kept": "-tk", "--no-take-kept": "-nj",
+    "--dry-run": "-n",
     "--fix": "-fx", "--fix-only": "-fo", "--fix-plan": "-fp",
     "--probe": "-pb", "--memory": "-me", "--cpus": "-cu", "--pids": "-pi", "--tmp-size": "-ts", "--ask": "-Q", "--ask-timeout": "-at",
     "--secret-env": "-se", "--api-key": "-ky", "--model": "-mm", "--effort": "-ef", "--show-thinking": "-sk", "--publish": "-pl", "--git-token-secret": "-gk", "--token-proxy": "-tp", "--git-logins": "-gn", "--rules": "-ru",
-    "--log-debug": "-ld", "--llm": "-lm", "--llm-param": "-lp", "--no-llm-profile": "-nl", "--use-case": "-uc", "--llm-models": "-lo", "--llm-via": "-lv", "--llm-tools": "-lw", "--llm-for": "-lf", "--vpn": "-vp", "--vpn-check": "-vc",
+    "--log-debug": "-ld", "--llm": "-lm", "--llm-param": "-lp", "--no-llm-profile": "-nl", "--use-case": "-uc", "--llm-models": "-lo", "--llm-via": "-lv", "--llm-tools": "-lw", "--llm-translate": "-lz", "--llm-for": "-lf", "--vpn": "-vp", "--vpn-check": "-vc",
     "--vpn-bypass-host-ports": "-vb", "--vpn-bypass-tcp": "-vt", "--mode": "-mo",
     "--canaries": "-cn", "--no-canaries": "-nn", "--allow-package": "-ap", "--no-package-guard": "-ng", "--decide": "-dk",
     "--pentest-profile": "-pf", "--pentest-scope": "-pz", "--pentest-rate": "-pq", "--pentest-window": "-pj",
@@ -758,6 +792,8 @@ SHORT_OPTIONS = {
     "--letta-enable": "-lx",
     "--opencode2-enable": "-oe",
     "--pi-enable": "-px",
+    "--omp-enable": "-oh",
+    "--vibe-enable": "-vx",
 }
 HELP_EPILOG = """\
 Every option has a short form (shown above). One-letter forms can be bundled
@@ -791,19 +827,22 @@ Examples (more in QUICKSTART.md):
 # The agents by the names their --help gives them (sandbox-ai --help lists them alike: tests/test_main_help.py).
 AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
                 "hermes": "Hermes Agent", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
-                "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi"}
+                "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi",
+                "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
 # The features of one agent (--AGENT-enable): in an agent's own --help under "Agent", the other agents' last (they
 # apply to an agent started beside it with --with).
 AGENT_FEATURES = {"hermes": "--hermes-enable", "qwen": "--qwen-enable", "goose": "--goose-enable",
                   "openhands": "--openhands-enable", "nanobot": "--nanobot-enable", "letta": "--letta-enable",
-                  "opencode2": "--opencode2-enable", "pi": "--pi-enable"}
+                  "opencode2": "--opencode2-enable", "pi": "--pi-enable", "omp": "--omp-enable",
+                  "vibe": "--vibe-enable"}
 OTHER_FEATURES = "Features of the other agents (for one started beside it with --with AGENT)"
 
 HELP_GROUPS = [  # --help: options by topic, in this order
     ("Presets", ["--preset", "--preset-value"]),
     ("Security mode", ["--mode", "--mode-at-least"]),
     ("Workspace and files", ["--workspace", "--workspace-ro", "--hide", "--mount", "--copy", "--state-dir", "--config",
-                             "--no-config", "--no-checkpoint", "--checkpoint-every", "--checkpoint-mounts"]),
+                             "--no-config", "--take-kept", "--no-take-kept", "--no-checkpoint", "--checkpoint-every",
+                             "--checkpoint-mounts"]),
     ("Network", ["--profile", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--yes", "--allow-pypi", "--allow-github", "--allow-gitlab",
                  "--allow-kernel-org", "--allow-duckduckgo", "--allow-npm", "--frontier", "--allow", "--allow-tcp",
                  "--allow-host-port", "--no-provider-defaults", "--dns", "--nameserver", "--offline",
@@ -811,7 +850,7 @@ HELP_GROUPS = [  # --help: options by topic, in this order
     ("VPN and Tor", ["--vpn", "--vpn-check", "--vpn-bypass-host-ports", "--vpn-bypass-tcp"]),
     ("Connection proxy, approvals and privacy", ["--ask", "--ask-timeout", "--rules", "--allow-http", "--privacy-check",
                                                  "--privacy-rules", "--privacy-writes", "--no-inspect",
-                                                 "--address-by-name", "--no-proxy", "--canaries",
+                                                 "--upstream-ca", "--address-by-name", "--no-proxy", "--canaries",
                                                  "--no-canaries", "--allow-package", "--no-package-guard",
                                                  "--dns-lists", "--no-dns-lists",
                                                  "--decide", "--pentest-profile", "--pentest-scope",
@@ -821,8 +860,9 @@ HELP_GROUPS = [  # --help: options by topic, in this order
     ("Git", ["--identity", "--git-identity", "--git-token-env", "--git-token-file", "--git-token-secret", "--git-logins", "--token-proxy",
              "--git-credentials"]),
     ("Agent", ["--model", "--effort", "--show-thinking", "--dangerously-skip-permissions", "--local-config",
-               "--intro", "--no-intro", *AGENT_FEATURES.values()]),
+               "--intro", "--no-intro", "--instructions", "--prompt", *AGENT_FEATURES.values()]),
     ("Model server (LLM)", ["--llm", "--use-case", "--llm-models", "--llm-via", "--llm-param", "--llm-tools",
+                            "--llm-translate",
                             "--no-llm-profile", "--llm-for", "--llm-traffic", "--llm-traffic-limit"]),
     ("Login and secrets", ["--copy-auth", "--no-auth", "--auth-file", "--auth-from-session", "--import-codex-auth",
                            "--env", "--secret-env",
@@ -1322,6 +1362,14 @@ def build_parser(agent=None):
     p.add_argument("--no-inspect", action=ListOption, default=[], metavar="HOST",
                    help="Pass TLS to HOST (or *.DOMAIN) through unopened, for programs that do not accept the "
                         f"session CA; only the name is logged, and pushes there are not checked; {LIST_HELP}")
+    p.add_argument("--upstream-ca", action="append", default=[], metavar="HOST=FILE",
+                   help="Check the certificate of HOST (or *.DOMAIN) against the CA in FILE (a PEM file of yours) as well as "
+                        "the system's CAs: for a server with a private CA, so that it is verified for real. The file is "
+                        "copied into the proxy's directory, never into the sandbox. Without it a server whose certificate "
+                        "the system does not trust is shown to programs with a certificate nothing trusts (curl fails "
+                        "like on the server itself, curl -k works) - lift it for a host with --decide "
+                        "untrusted-certs@HOST=allow; repeatable; during the run: sandbox-ai net allow RUN --upstream-ca "
+                        "HOST=FILE; defaults: upstream_ca")
     p.add_argument("--no-provider-defaults", action="store_true",
                    help="Do not open the agent's own provider hosts; only what other options allow")
     p.add_argument("--frontier", action="store_true", help="Also allow OpenAI and Anthropic API/auth hosts (TCP/443); everything else stays denied")
@@ -1356,6 +1404,13 @@ def build_parser(agent=None):
                         "models never used, ~10k tokens per request -, all every tool, core,TOOL,... adds some, "
                         "TOOL,TOOL,... names them exactly; every MCP tool stays. A model profile may set it; this "
                         "wins. A call of a tool left out gets a clear error")
+    p.add_argument("--llm-translate", choices=("auto", "always", "never"), metavar="auto|always|never",
+                   help="Whether the connection proxy translates the agent's API to --llm's server (this start; the "
+                        "endpoint's own setting otherwise: llm add|set --translate): Claude Code's Anthropic Messages "
+                        "API and Codex's OpenAI Responses API become Chat Completions, and the answers (streamed too) "
+                        "the agent's own again. auto (the default): where the server has no such API of its own "
+                        "(Mistral, a plain OpenAI-compatible server), never where it has; always: also where it has "
+                        "(its own API works badly); never: the agent speaks the server's own API only")
     p.add_argument("--use-case", metavar="NAME",
                    help="The use case of this start (sandbox-ai llm recommend lists them: coding, sandbox, "
                         "untrusted-input, web-research, code-review, small-jobs, vision ...): with --llm NAME it picks "
@@ -1486,16 +1541,35 @@ def build_parser(agent=None):
     p.add_argument("--no-intro", action="store_const", const=False, dest="intro",
                    help="Start without the intro: no INTRO.md, no line in the agent's instructions (your default: "
                         "sandbox-ai defaults set agent_intro false; an environment's: SANDBOX_AI_INTRO=0)")
+    p.add_argument("--instructions", metavar="NAME|FILE", default=None,
+                   help="Instructions the agent is told for every turn: a prompt of your library (sandbox-ai prompts "
+                        "list: built-in templates and your own) or a .md/.txt FILE. They are appended to the agent's "
+                        "built-in prompt, beside sandbox-ai's own note; a library prompt with replace: true replaces "
+                        "the built-in prompt instead where the agent can (Claude Code, Codex, OpenCode, Qwen Code, "
+                        "Pi, oh-my-pi, Letta Code for a new agent, DeepSeek Harness its persona; sandbox-ai prompts "
+                        "agents) and is appended where it cannot - said at the start. sandbox-ai's own note is "
+                        "always added. Also in a project file, a preset and your defaults (instructions)")
+    p.add_argument("--prompt", metavar="NAME|TEXT", default=None,
+                   help="The first prompt of this start, in the agent's own form (where it is a task it works on "
+                        "and, for most agents, stays interactive): a task prompt of your library (sandbox-ai prompts "
+                        "list) where NAME names one, else TEXT as it is. Agent arguments after -- win. Not repeated "
+                        "when a stopped session resumes. Also in a project file and a preset")
     p.add_argument("--redact-activity", action="store_const", const=True, default=None,
                    help="Redact the records of this start (the connection log, the LLM traffic log, the MCP calls, the "
                         "processes, the Activity timeline): token shapes, values under key names such as api_key or "
                         "session_id, login headers, and the credentials the proxy adds, the secrets of the start and the "
-                        "canary tokens. Your default redact_activity; off without it (then the connection log, the LLM traffic and the MCP calls mask nothing). Turning "
-                        "it on hides more from then on; records already written stay as they were")
+                        "canary tokens, wherever a record holds them. Your default redact_activity; off without it (then "
+                        "NO record masks anything: not the connection log, the LLM traffic, the MCP calls, the hooks' record, "
+                        "the processes nor the Activity timeline). Questions, safeguard warnings, notifications and what "
+                        "the agent is told are redacted either way. Turning "
+                        "it on hides more from then on; records already written stay as they were. The recordings of an SSH "
+                        "proxy (a key of mode proxy) are never redacted, with it on too")
     p.add_argument("--no-redact-activity", action="store_const", const=False, dest="redact_activity",
                    help="Keep what the agent sent and received in the records of this start (the default; for a "
-                        "start of a host whose default redact_activity is true). The connection log, the LLM traffic and the MCP calls mask nothing: the proxy's own keys, the start's "
-                        "secrets and the canary tokens are kept as sent too")
+                        "start of a host whose default redact_activity is true). No record masks anything - the connection log, the LLM "
+                        "traffic, the MCP calls, the hooks' record, the processes and the Activity timeline hold the proxy's own "
+                        "keys, the start's secrets and the canary tokens as they were; a question, a safeguard warning and what "
+                        "the agent is told stay redacted")
     p.add_argument("--env", action="append", default=[], metavar="NAME", help="Pass named host variable to agent only; values never printed")
     p.add_argument("--secret-env", action="append", default=[], metavar="NAME[=SECRET]",
                    help="Give the agent the environment variable NAME with the value of the secret SECRET (default: "
@@ -1508,8 +1582,8 @@ def build_parser(agent=None):
     p.add_argument("--effort", metavar="LEVEL",
                    help="How hard the agent thinks: Claude Code low, medium, high, xhigh, max; Codex none, minimal "
                         "to xhigh, max, ultra (model_reasoning_effort); Hermes none to max; Qwen Code none, low to "
-                        "max; Goose off, low to max; OpenHands none, low to xhigh; nanobot none, low to max; Pi off, "
-                        "minimal to max (its --thinking); a known model takes only its own levels (sandbox-ai "
+                        "max; Goose off, low to max; OpenHands none, low to xhigh; nanobot none, low to max; Pi and "
+                        "oh-my-pi off, minimal to max (their --thinking); Mistral Vibe off, low to max (its --thinking); a known model takes only its own levels (sandbox-ai "
                         "models); OpenCode, OpenCode 2, DSH and Letta Code set it per model in their own "
                         "configuration (refused)")
     p.add_argument("--show-thinking", choices=("on", "off"),
@@ -1517,7 +1591,7 @@ def build_parser(agent=None):
                         "own switch (Claude Code showThinkingSummaries, Codex hide_agent_reasoning and "
                         "show_raw_agent_reasoning, OpenCode thinking_mode, OpenCode 2 session.thinking, Hermes "
                         "display.show_reasoning, DSH sandbox-ai's chat, Goose GOOSE_CLI_SHOW_THINKING, Pi "
-                        "hideThinkingBlock, nanobot showReasoning); default: the agent's own. Refused for Qwen Code "
+                        "hideThinkingBlock, oh-my-pi --hide-thinking, Mistral Vibe show_thinking_nodes, nanobot showReasoning); default: the agent's own. Refused for Qwen Code "
                         "(Ctrl+O unfolds its thinking), OpenHands (a click unfolds it) and Letta Code (Ctrl+T "
                         "unfolds it), which have no such setting")
     p.add_argument("--api-key", action="append", default=[], metavar="HOST=NAME[=SECRET]",
@@ -1641,16 +1715,18 @@ def build_parser(agent=None):
                         "run alone; beside it only its released targets (in the mode high the link alone); not in "
                         "the mode paranoid, not behind a VPN; a VAR you set wins")
     p.add_argument("--helper", action="append", default=[], choices=sorted(AUTH_TARGETS), metavar="AGENT",
-                   help="Another agent (claude, codex, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi) as this agent's helper: it runs as an "
+                   help="Another agent (claude, codex, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, omp, vibe) as this agent's helper: it runs as an "
                         "MCP server in "
                         "a sandbox of its own (its login, its provider's hosts, kits, rules and hooks) on this run's "
                         "main workspace, and this agent gives it tasks with its tool ask")
     p.add_argument("--ssh-key", action="append", default=[], metavar="NAME",
                    help="An SSH key the agent never sees (sandbox-ai ssh-keys add NAME --secret SECRET --for TARGET): "
-                        "its MCP server - a container of its own that reaches only the key's targets and holds the key "
-                        "in memory - gives the agent the tools ssh_exec, ssh_upload, ssh_download, ssh_list, "
-                        "ssh_targets and ssh_pin_host; what only reads runs at once, the rest is asked, every call is "
-                        "logged, and a refused one is evidence (the key's --mode agent: an SSH agent socket instead). "
+                        "by default (mode proxy) an SSH proxy - a container beside the agent that holds the key - and the "
+                        "agent's plain ssh, scp, sftp and git reach the key's targets through it, every session recorded "
+                        "(typed input and output, commands, files, forwards; not redacted) and open to your watching, typing "
+                        "and ending (sandbox-ai ssh-keys sessions); the key's --mode mcp: an MCP server with the tools "
+                        "ssh_exec, ssh_upload, ssh_download, ssh_list, ssh_targets and ssh_pin_host (what only reads runs at "
+                        "once, the rest is asked); --mode agent: an SSH agent socket. "
                         "Build its image once: sandbox-ai build ssh; repeatable")
     p.add_argument("--session", metavar="NAME",
                    help="A kept, named session (the older form of --name NAME): a stopped one of that name comes back; manage "
@@ -1672,6 +1748,8 @@ def build_parser(agent=None):
                    help="Discard the HOME when the start ends: nothing carries over to a next start (suits scripts)")
     # Internal: set by the session supervisor, not meant for direct use.
     p.add_argument("--start-id", help=argparse.SUPPRESS)
+    # a stopped session's resume or restart: --prompt (the first prompt, the project file's too) is not given again
+    p.add_argument("--no-first-prompt", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--tmux-socket-dir", type=Path, help=argparse.SUPPRESS)
     p.add_argument("--pod-name", help=argparse.SUPPRESS)
     p.add_argument("--mcp-socket-dir", type=Path, help=argparse.SUPPRESS)
@@ -1716,9 +1794,20 @@ def build_parser(agent=None):
                    help=load_opencode2_module().help_text())
     p.add_argument("--pi-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
                    help=load_pi_module().help_text())
+    p.add_argument("--omp-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
+                   help=load_omp_module().help_text())
+    p.add_argument("--vibe-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
+                   help=load_vibe_module().help_text())
     p.add_argument("--config", type=Path, metavar="FILE",
                    help=f"Project configuration (default: {CONFIG_NAME} in the main workspace, if trusted)")
     p.add_argument("--no-config", action="store_true", help=f"Ignore {CONFIG_NAME}")
+    p.add_argument("--take-kept", action="store_true",
+                   help="A start that does not read the project file (--no-config, another --config, --last-config) "
+                        "takes in what you kept 'always' for the project in it (net allow --keep, Allow always): "
+                        "for this start. Without it the start says what is lacking and the options that add it")
+    p.add_argument("--no-take-kept", action="store_true",
+                   help="Start without what you kept 'always' in the project file this start does not read, "
+                        "without saying so (for scripts)")
     # Internal (sandbox-ai resume NAME --last-config): the project file as the kept start's last start read it.
     p.add_argument("--last-config", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--dry-run", action="store_true", help="Print plan; no DNS, auth reads, copies, pods or processes")
@@ -1835,8 +1924,8 @@ def logical_cwd():
 
 BACKENDS = ("podman", "bwrap")
 POLICY_FILE = CONFIGIO.POLICY_FILE
-DECIDE_FORBIDDABLE = ("proxy-requests", "embedded-urls", "relays", "exfil", *RUNTIME.ATTACK_CATEGORIES,
-                      "test-actions")  # policy forbid_decide
+DECIDE_FORBIDDABLE = ("proxy-requests", "embedded-urls", "relays", "exfil", "untrusted-certs", "revocation",
+                      *RUNTIME.ATTACK_CATEGORIES, "test-actions")  # policy forbid_decide
 POLICY_KEYS = {"version", "forbid", "backends", "max_approval_scope", "allow_within", "allow_hosts", "mcp_network",
                "subnet", "subnet6", "subnet_within", "require_vpn", "require_signed_updates", "message", "rules",
                "min_mode", "require_canaries", "forbid_keep", "lsm", "forbid_shared_wildcards", "mcp_auto_update",
@@ -2314,6 +2403,23 @@ def check_artex(a):
     a.artex_container gets its container, None without one."""
     a.artex_container = None
     return load_artex_module().check(a, launcher_namespace())
+
+
+def load_ssh_proxy_module():
+    """ssh_proxy.py: the SSH proxy of a key of mode proxy (--ssh-key), a container beside the agent; its host side."""
+    spec = importlib.util.spec_from_file_location("sandbox_ssh_proxy", HERE / "ssh_proxy.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_ssh_proxy(a):
+    """The keys of mode proxy of --ssh-key (ssh_proxy.check: the Podman backend, this machine's engine, one port of the sandbox's
+    loopback per target); a.ssh_proxy_members gets their containers (services.members), [] without one."""
+    a.ssh_proxy_members = []
+    if not getattr(a, "ssh_key", None):
+        return []
+    return load_ssh_proxy_module().check(a, launcher_namespace())
 
 
 def check_cairn(a):
@@ -3248,10 +3354,11 @@ def parse_args(argv, parser=None):
         before = note_opened(a, "llm", before)
     if getattr(a, "ssh_key", None):  # ssh key agent: the addresses among the targets of a key container's key
         load_ssh_key_agent_module().network_options(a)  # (their source in reach(): "ssh key NAME")
+        load_ssh_proxy_module().network_options(a)  # the same for the targets of a key of mode proxy
     # --AGENT-enable: each feature's hosts (and secrets) for the run's agent, or for one --with: they are the run's.
     if "hermes" in team(a):
         load_hermes_module().network_options(agent_view(a, "hermes"))
-    for agent in ("qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi"):
+    for agent in ("qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe"):
         if agent in team(a):
             agent_module(agent).network_options(agent_view(a, agent))
     note_opened(a, "feature", before)
@@ -3273,7 +3380,8 @@ def settle_network(a, hosts, resolve_names):
     try:
         a.llm_pins = load_llm_module().resolved_network(a, hosts, resolve_names) if a.llm else {}
         if getattr(a, "ssh_key", None):  # ssh key agent: the names among a key container's targets, pinned like --llm's
-            a.llm_pins = {**a.llm_pins, **load_ssh_key_agent_module().resolved_network(a, hosts, resolve_names)}
+            a.llm_pins = {**a.llm_pins, **load_ssh_key_agent_module().resolved_network(a, hosts, resolve_names),
+                          **load_ssh_proxy_module().resolved_network(a, hosts, resolve_names)}
     except Unresolved as exc:  # the --llm server's name: the start cannot work without it
         raise ValueError(required_refusal(a, exc, sorted(exc.failed))) from None
     check_subnets(a, [addr for values in hosts.values() for addr in values])
@@ -3877,6 +3985,27 @@ def load_user_defaults(a):
         if not isinstance(document["pentest_profile"], str) or not RUNTIME.PROFILE_NAME.fullmatch(document["pentest_profile"]):
             raise ValueError(f"{path}: pentest_profile is the name of a pentest profile (sandbox-ai approvals profiles list); "
                              "every start without --pentest-profile applies it")
+    if "instructions" in document:  # the instructions of every start (--instructions): a library name, or a file
+        if not isinstance(document["instructions"], str) or not document["instructions"].strip() \
+                or len(document["instructions"]) > 4096:
+            raise ValueError(f"{path}: instructions is the name of a prompt of your library (sandbox-ai prompts list) or "
+                             "an absolute path to a .md file; every start without --instructions applies it")
+        if load_prompts_module().looks_like_file(document["instructions"]) and not os.path.isabs(
+                os.path.expanduser(document["instructions"])):
+            raise ValueError(f"{path}: instructions as a file is an absolute path (or ~/...), not "
+                             f"{document['instructions'][:80]!r}")
+    if "upstream_ca" in document:  # the CA files of servers with a private CA (--upstream-ca HOST=FILE)
+        found = document["upstream_ca"]
+        if not isinstance(found, dict) or len(found) > RUNTIME.UPSTREAM_CA_ITEMS or any(
+                not isinstance(path, str) or not os.path.isabs(os.path.expanduser(path)) for path in found.values()):
+            raise ValueError(f"{path}: upstream_ca is an object {{HOST: FILE}} - HOST a name or *.DOMAIN, FILE the absolute "
+                             "path of the PEM file of the CA that signed its certificate (every start verifies it against "
+                             "that CA as well as the system's)")
+        for host in found:
+            try:
+                RUNTIME.tls_host(host, "upstream_ca")
+            except ValueError as exc:
+                raise ValueError(f"{path}: {exc}") from None
     if "decide" in document:  # one decision per kind of question (--decide)
         try:
             RUNTIME.decide_settings(document["decide"])
@@ -4677,8 +4806,24 @@ def project_way_out(a, path):
     # (a check of a new start while it runs - resume --restart's, a mode's plan - names --restart; the start itself,
     # its supervisor, ends with this refusal: it is stopped then)
     restart = " --restart" if a.dry_run and sessions.status(key, data) in ("running", "paused") else ""
-    return (f"{trust} - or start {shown} with the project file as its last start read it: sandbox-ai resume "
-            f"{shlex.quote(shown)}{restart} --last-config")
+    return (f"{kept_in_record_said(record)}{trust} - or start {shown} with the project file as its last start read "
+            f"it: sandbox-ai resume {shlex.quote(shown)}{restart} --last-config")
+
+
+def kept_in_record_said(record):
+    """"What you kept 'always' in it ... : host a, address b. " for the project file text RECORD kept of its last
+    start (the bytes you trusted, never what its agent wrote since): a start refused for a file changed since it was
+    trusted says which allowances it did not get; "" where there are none."""
+    try:
+        kept = load_kept_module()
+        items = kept.items_of(canonical_options(json.loads(record["text"]).get("options", [])), tuple(PRESETS))
+    except (ValueError, RecursionError, AttributeError, TypeError, KeyError, SystemExit):
+        return ""
+    if not items:
+        return ""
+    names = ", ".join(kept.shown(launcher_namespace(), item) for item in items[:8])
+    return (f"What you kept 'always' in it, which this start does not get while it is refused: {names}"
+            + (f" and {len(items) - 8} more" if len(items) > 8 else "") + ". ")
 
 
 def last_project_config(a):
@@ -4903,7 +5048,11 @@ PATH_OPTIONS = {"--mount": lambda v: v.rsplit(":", 2)[0], "--copy": lambda v: v.
                 "--git-token-file": lambda v: v.partition("=")[2], "--local-config": str, "--auth-file": str,
                 "--import-codex-auth": str, "--state-dir": str, "--log-dir": str, "--gui-vnc": str,
                 "--git-credentials": str, "--runtime": str, "--workspace": str, "--kit-dir": str,
-                "--privacy-rules": str, "--rules": lambda v: "" if v.startswith("builtin:") else v}
+                "--privacy-rules": str, "--rules": lambda v: "" if v.startswith("builtin:") else v,
+                # a library prompt's name is no path (prompts.looks_like_file)
+                "--instructions": lambda v: v if "/" in v or v[:1] in ("~", ".") or v.lower().endswith((".md", ".txt"))
+                else "",
+                "--upstream-ca": lambda v: v.partition("=")[2]}
 
 
 def relative_paths(options):
@@ -5486,7 +5635,7 @@ def other_agent_llm(a, agent, role, commands=None):
                              *(["--llm-for", f"{other}={model}"] if model else [])])
     choice = llm_for(a).get(agent)
     problem = llm.agent_problem(found, agent)
-    can = [other for other in ("claude", "codex", "opencode", "qwen", "goose", "pi")
+    can = [other for other in ("claude", "codex", "opencode", "qwen", "goose", "pi", "omp", "vibe")
            if other != agent and other != a.agent and llm.agent_problem(found, other) is None]
     provider_way = role == "helper" or role == "member"
     if choice == LLM_FOR_PROVIDER and role == "companion":
@@ -5678,6 +5827,7 @@ def add_ssh_keys(a):
     once the run's control directory exists; a.ssh_agent_names are those keys."""
     a.ssh_key_servers = {}
     a.ssh_agent_names = []
+    a.ssh_proxy_key_names = []
     names = list(dict.fromkeys(getattr(a, "ssh_key", None) or []))
     if not names:
         return
@@ -5697,19 +5847,19 @@ def add_ssh_keys(a):
             raise ValueError(f"--ssh-key {name}: {exc}") from None
         server = module.server_name(name)
         image = getattr(a, "ssh_image", None)
-        if image is None and key["mode"] != "agent":  # (the SSH image is the MCP servers': a key container uses the agent's)
+        if image is None and key["mode"] == "mcp":  # (the SSH image is the MCP servers': a key container uses the agent's, the proxy's is checked at the start)
             image = a.ssh_image = module.image_reference()
             if image[2]:  # (said once per start)
                 print("agent-sandbox: the SSH image was built from other files than this sandbox-ai's (its server may "
                       "differ from the rules made here): sandbox-ai build ssh builds it again", file=sys.stderr)
         try:
             definition = module.server_for(key, image[0] if image else None)  # (by the key's mode)
-            if definition is None:  # (mode agent: no server; its key container is started with the run)
+            if definition is None and key["mode"] == "agent":  # (mode agent: no server; its key container is started with the run)
                 module.agent_module().check_record(key)
         except ValueError as exc:
             raise ValueError(f"--ssh-key {name}: {exc}") from None
-        if definition is None:
-            a.ssh_agent_names.append(name)
+        if definition is None:  # (agent: its key container; proxy: the SSH proxy beside the agent: ssh_proxy.check)
+            (a.ssh_agent_names if key["mode"] == "agent" else a.ssh_proxy_key_names).append(name)
             continue
         a.helper_definitions[server] = definition
         a.ssh_key_servers[name] = server
@@ -7576,6 +7726,13 @@ def validate(a):
         check_mcp_name(name)
     if a.pod_name and not re.fullmatch(r"agent-[A-Za-z0-9_.-]{1,60}", a.pod_name):
         raise ValueError("Invalid pod name")
+    for value in getattr(a, "upstream_ca", None) or []:
+        RUNTIME.upstream_ca_item(value)
+    if getattr(a, "upstream_ca", None) and not proxy_enabled(a):
+        raise ValueError("--upstream-ca needs the connection proxy (it verifies the server's certificate): not with "
+                         "--no-proxy or --offline")
+    if getattr(a, "upstream_ca", None) or (getattr(a, "upstream_ca_default_doc", None) or {}).get("upstream_ca"):
+        upstream_ca_given(a)  # (the files are read here: a missing or wrong one stops the start, a dry run too)
     for value in a.no_inspect:
         name = value[2:] if value.startswith("*.") else value
         if len(name) > 253 or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", name) or any(
@@ -7613,6 +7770,8 @@ def validate(a):
         raise ValueError("--llm-via is the tunnel to --llm's server; add --llm NAME[:MODEL]")
     elif getattr(a, "llm_tools", None) is not None:
         raise ValueError("--llm-tools chooses Claude Code's tools for --llm's model; add --llm NAME[:MODEL]")
+    elif getattr(a, "llm_translate", None) is not None:
+        raise ValueError("--llm-translate chooses the API translation for --llm's server; add --llm NAME[:MODEL]")
     elif getattr(a, "use_case", None):
         raise ValueError("--use-case chooses among the models of a server of yours; add --llm NAME (sandbox-ai llm "
                          "recommend shows what it would choose)")
@@ -7697,6 +7856,7 @@ def validate(a):
     check_mcp_services(a)  # after the services: their names and ports
     check_cairn(a)  # after the services' too (their names and ports); it may bring the browser
     check_artex(a)  # after the services' too: their names and ports
+    check_ssh_proxy(a)  # after the services' and ARTEX's: their ports
     check_browser(a)  # after the services': their names and ports
     check_dns_lists(a)  # after the options and the mode are final: a typo or a damaged file never means "no list"
     check_tmp_size(a)
@@ -7720,6 +7880,10 @@ def validate(a):
         load_opencode2_module().check(a, hooks_active(a), companions(a))
     if a.agent == "pi" or "pi" in companions(a) or getattr(a, "pi_enable", None):
         load_pi_module().check(a, hooks_active(a), companions(a))
+    if a.agent == "omp" or "omp" in companions(a) or getattr(a, "omp_enable", None):
+        load_omp_module().check(a, hooks_active(a), companions(a))
+    if a.agent == "vibe" or "vibe" in companions(a) or getattr(a, "vibe_enable", None):
+        load_vibe_module().check(a, hooks_active(a), companions(a))
     check_telemetry_unproxied(a)
     for note in audit_tool_notes(a):
         print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
@@ -7742,7 +7906,9 @@ UNSWITCHABLE_TELEMETRY = {"hermes": "Hermes", "qwen": "Qwen Code", "dsh": "DeepS
                           "nanobot": "nanobot",
                           "letta": "Letta Code",
                           "opencode2": "OpenCode 2",
-                          "pi": "Pi"}
+                          "pi": "Pi",
+                          "omp": "oh-my-pi",
+                          "vibe": "Mistral Vibe"}
 OWN_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10",
     "fc00::/7", "fe80::/10", "::1/128"))
@@ -8034,6 +8200,9 @@ def host_sources(a):
         found.append((git_token_credential(value, "file")["file"], "--git-token-file"))
     if a.git_credentials:
         found.append((a.git_credentials, "--git-credentials"))
+    # The CA files of --upstream-ca (and your defaults' upstream_ca): read at every start, and what the proxy then trusts for
+    # the host named - a file the agent could write would let it choose the CA its host's certificate is checked against.
+    found += [(path, "--upstream-ca") for path in upstream_ca_paths(a)]
     # The control socket and the approvals live there; the agent must not reach them through a mount.
     found.append((runs_dir(), "The run directory (XDG_RUNTIME_DIR, else XDG_STATE_HOME)"))
     if privacy_rules_dir(a):
@@ -8047,6 +8216,11 @@ def host_sources(a):
         found.append((preset["_path"], f"The preset {preset.get('id')} ({preset['_origin']})"))
     for path in a.rules:
         found.append((path, "--rules"))
+    # What the agent is told (--instructions FILE: the command line's, the project file's, a preset's, your defaults'): a
+    # file it could rewrite is a system prompt it could choose for its next start. (A library prompt is no file.)
+    told = getattr(a, "instructions_doc", None)
+    if told and told.get("id") is None and told.get("source"):
+        found.append((told["source"], "--instructions"))
     for value in a.copy:
         if ":" in value:
             found.append((value.rsplit(":", 1)[0], "--copy"))
@@ -8944,7 +9118,7 @@ def merge_refreshed(agent, stored, sandbox):
                 merged[key] = sandbox[key]
         if isinstance(sandbox.get("expiry_date"), int) and not isinstance(sandbox["expiry_date"], bool):
             merged["expiry_date"] = sandbox["expiry_date"]
-    elif agent in ("hermes", "dsh", "goose", "openhands", "nanobot", "letta", "opencode2"):
+    elif agent in ("hermes", "dsh", "goose", "openhands", "nanobot", "letta", "opencode2", "omp", "vibe"):
         return None
     else:
         for provider, old in stored.items():
@@ -9169,13 +9343,17 @@ def agent_view(a, agent):
     return a if agent == a.agent else companion_view(a, agent)
 
 
+VARIABLE_AGENTS = ("vibe",)  # configured by variables alone: no managed directory (variable_companions)
+
+
 def managed_companions(a):
     """The agents --with that get a read-only configuration of their own, as in their own image (Hermes', DSH's
     patch, Qwen Code's system settings, Goose's, OpenHands', nanobot's, Letta Code's start, OpenCode 2's layer, Pi's
     extension), when the sandbox runs its agent."""
     if not runs_agent(a) or a.probe or getattr(a, "mcp_socket_dir", None):
         return []
-    return [agent for agent in companions(a) if agent == "hermes" or agent_module(agent) is not None]
+    return [agent for agent in companions(a)
+            if agent == "hermes" or agent_module(agent) is not None and agent_module(agent).MANAGED_DIR]
 
 
 def companion_files(a):
@@ -11717,6 +11895,38 @@ def keep_at_end(a, status):
         return None
 
 
+def load_kept_module():
+    """kept_always.py: what you kept 'always' for the project and whether a start has it."""
+    spec = importlib.util.spec_from_file_location("sandbox_kept_always", HERE / "kept_always.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def kept_unapplied(a, typed=(), document=None):
+    """What the start A lacks of what you kept 'always' in the project file (kept_always.unapplied: {"why", "path",
+    "items", "state"}), or None; TYPED: the options it was given, DOCUMENT: the project file it does read."""
+    if getattr(a, "helper_of", None) or getattr(a, "mcp_socket_dir", None) or a.probe:
+        return None  # (a helper's, an MCP server's and a probe's sandbox is no start of the project)
+    try:
+        return load_kept_module().unapplied(launcher_namespace(), a, typed, document)
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError):
+        return None
+
+
+def kept_notes(a):
+    """The note of a start that does not read the project file and so lacks what you kept 'always' in it: taken in
+    (--take-kept) or the question's words with the options that add it (--take-kept, --no-take-kept)."""
+    found = getattr(a, "kept_lacking", None)
+    if not found:
+        return []
+    kept = load_kept_module()
+    if a.kept_taken:
+        return [f"note: {kept.taken(launcher_namespace(), found)}"]
+    first, *rest = kept.note(launcher_namespace(), found)
+    return [f"note: {first}", *rest]
+
+
 def load_approvals_module():
     spec = importlib.util.spec_from_file_location("sandbox_approvals", HERE / "approvals.py")
     module = importlib.util.module_from_spec(spec)
@@ -11755,6 +11965,9 @@ NOTE_PLACES = {"claude": "/etc/claude-code/CLAUDE.md (Claude Code's managed inst
                "hermes": "/etc/hermes/skills/sandbox-ai-network (a skill Hermes loads in every session)",
                "openhands": "/etc/openhands/settings.json: the agent's system_message_suffix",
                "pi": "/etc/pi/sandbox-ai.json: a section of Pi's system prompt (sandbox-ai's extension)",
+               "omp": "/etc/omp/sandbox-ai.json: a section of oh-my-pi's system prompt (sandbox-ai's extension)",
+               "vibe": "~/.agents/skills/sandbox-ai-run (a skill of sandbox-ai's, read-only: its name and description "
+                       "are in Vibe's system prompt, the rest it loads when the model asks)",
                "opencode2": "OPENCODE_CONFIG_CONTENT's instructions: /sandbox/session/network.md (your AGENTS.md "
                             "stays)",
                "nanobot": "~/.nanobot/workspace/skills/sandbox-ai-network (an always-loaded skill: in its system "
@@ -11784,8 +11997,10 @@ INTRO_VARIABLE = "SANDBOX_AI_INTRO"  # =0: no start of this environment tells it
 
 def redact_activity(a):
     """The records of this start are redacted (runtime.record_text): --redact-activity or --no-redact-activity, else
-    your default redact_activity; off without either. Off, the connection log, the LLM traffic and the MCP calls keep what the proxy adds, the
-    start's secrets and the canary tokens as sent (the timeline and the process lines still mask the secrets)."""
+    your default redact_activity; off without either. Off, no record masks anything: the connection log, the LLM traffic,
+    the MCP calls, the hooks' record, the processes and the timeline keep what the proxy adds, the start's secrets and the
+    canary tokens as they were (the user, 2026-12-12). Questions, safeguard warnings and what the agent is told are
+    redacted either way."""
     chosen = getattr(a, "redact_activity", None)
     if chosen is not None:
         return chosen is True
@@ -11818,17 +12033,140 @@ def intro_on(a):
     return getattr(a, "intro_default", None) is not False
 
 
+_prompts_module = None
+
+
+def load_prompts_module():
+    """prompts.py (the prompt library's host side), loaded once."""
+    global _prompts_module
+    if _prompts_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_prompts", HERE / "prompts.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _prompts_module = module
+    return _prompts_module
+
+
+def instructions_given(a, user_defaults=None):
+    """The instructions of this start - --instructions NAME|FILE (the command line's, the project file's, a preset's), else
+    your defaults' "instructions" - as the checked entry (prompts.resolve_instructions: "name", "text", "replace",
+    "source"), or None where none was given. A FILE is read here, once: a regular file, no symlink, bounded, and not in a
+    private location (keys, logins: private_source). ValueError says what is wrong (an unknown name, a file that is none)."""
+    value = getattr(a, "instructions", None) or (user_defaults or {}).get("instructions")
+    if not value:
+        return None
+    prompts = load_prompts_module()
+    if prompts.looks_like_file(value):
+        why = private_source("--instructions", os.path.expanduser(value))
+        if why:
+            raise ValueError(f"--instructions {value} is not for an agent to be told: {why}")
+    try:
+        return prompts.resolve_instructions(value)
+    except ValueError as exc:
+        origin = "" if getattr(a, "instructions", None) else " (your default instructions names it: sandbox-ai defaults " \
+                                                            "unset instructions)"
+        raise ValueError(f"--instructions: {exc}{origin}") from None
+
+
+def instructions_on(a):
+    """The agent is told the user's instructions: an agent the sandbox runs itself (no probe, no MCP server's sandbox, no
+    helper) of a start that was given some (instructions_given)."""
+    return (getattr(a, "instructions_doc", None) is not None and runs_agent(a) and not a.probe
+            and not getattr(a, "mcp_socket_dir", None) and not getattr(a, "helper_of", None))
+
+
+def instructions_replace(a):
+    """The instructions replace the agent's built-in prompt: they ask to (replace: true in the library prompt) and the agent has
+    a way (prompts.REPLACE). Else they are appended (instructions_appended)."""
+    return (instructions_on(a) and a.instructions_doc["replace"]
+            and load_prompts_module().replace_support(a.agent)["mode"] != "none")
+
+
+def instructions_appended(a):
+    """The text of the instructions that go beside sandbox-ai's note (start_note), or None: they are given and do not
+    replace the built-in prompt."""
+    return a.instructions_doc["text"] if instructions_on(a) and not instructions_replace(a) else None
+
+
+def instructions_replacement(a):
+    """The text of the instructions that replace the built-in prompt (the file /sandbox/session/instructions.md, or the
+    agent's own flag), or None."""
+    return a.instructions_doc["text"] if instructions_replace(a) else None
+
+
+def instructions_plan(a):
+    """The dry run's "instructions": what the start tells the agent and where it reads it (prompts.effect); None without
+    instructions."""
+    if getattr(a, "instructions_doc", None) is None:
+        return None
+    doc = a.instructions_doc
+    effect = load_prompts_module().effect(doc, a.agent, note_place(a) if a.agent in NOTE_PLACES else None)
+    return {"name": doc["name"], "source": doc["source"], "replace_asked": doc["replace"], "mode": effect["mode"],
+            "bytes": len(doc["text"].encode("utf-8")), "where": effect["text"], "applied": instructions_on(a)}
+
+
+def instructions_notes(a):
+    """[(level, text)] of what the start says about its instructions: where the agent reads them - appended beside sandbox-ai's
+    note, or replacing its built-in prompt - and, where the prompt asks to replace and the agent has no way to, that they are
+    appended (a "warning": what the human chose did not happen)."""
+    plan = instructions_plan(a)
+    if plan is None or not plan["applied"]:
+        return []
+    level = "warning" if plan["replace_asked"] and plan["mode"] == "appended" else "note"
+    return [(level, f"instructions {plan['name']} ({plan['bytes']} bytes, from {plan['source']}): {plan['where']}")]
+
+
+def check_instructions(a):
+    """What an agent cannot be told as it is: DeepSeek Harness reads {{name}} in its system prompt's persona as a variable
+    (no escape: a prompt that holds one fails to assemble), so instructions with {{ are refused for it."""
+    doc = getattr(a, "instructions_doc", None)
+    if doc is not None and a.agent == "dsh" and "{{" in doc["text"] and instructions_on(a):
+        raise ValueError(f"--instructions {doc['name']}: DeepSeek Harness reads {{{{name}}}} in its system prompt as a "
+                         "variable and has no way to escape it: take the double braces out of the text")
+
+
+def apply_prompt_library(a, user_defaults=None):
+    """The start's prompts of the library: a.instructions_doc (instructions_given: --instructions, else your default, read
+    once; instructions_on() says whether this run's agent is told them) and --prompt's first prompt put in the agent's
+    arguments (first_task: a.prompt_task). ValueError says what is wrong (an unknown name, a file that is none)."""
+    a.instructions_doc = instructions_given(a, user_defaults)
+    check_instructions(a)
+    first_task(a)
+
+
+def first_task(a):
+    """--prompt NAME|TEXT as the agent's own arguments for its first prompt (presets.prompt_args), put in front of nothing: a
+    start with agent arguments after -- keeps them (they win, said once). Sets a.prompt_task to what was resolved: {"text",
+    "name" or None}; None without --prompt."""
+    a.prompt_task = None
+    value = getattr(a, "prompt", None)
+    if value is None or getattr(a, "no_first_prompt", False):  # (a resume: the conversation goes on, no first prompt)
+        return
+    if not value.strip():
+        raise ValueError("--prompt: an empty prompt")
+    text, entry = load_prompts_module().resolve_task(value)
+    a.prompt_task = {"text": text, "name": entry["name"] if entry else None}
+    if a.agent_args:
+        print("agent-sandbox: note: --prompt is not given to the agent: the agent arguments after -- are its own "
+              "start (they win)", file=sys.stderr)
+        return
+    if a.probe or getattr(a, "mcp_socket_dir", None) or getattr(a, "helper_of", None) or not runs_agent(a):
+        return
+    a.agent_args = load_presets_module().prompt_args({"prompt": text}, a.agent)
+
+
 def start_note(a):
-    """What the agent reads from its start, where NOTE_PLACES says: the run's network note (network_note) and the
-    line that names its intro (intro.LINE); None when the run has neither."""
-    return joined_text(network_note(a), load_intro_module().LINE if intro_on(a) else None)
+    """What the agent reads from its start, where NOTE_PLACES says: the run's network note (network_note), the line that
+    names its intro (intro.LINE) and the user's instructions where they do not replace the built-in prompt
+    (instructions_appended: beside sandbox-ai's own note); None when the run has none."""
+    return joined_text(network_note(a), load_intro_module().LINE if intro_on(a) else None, instructions_appended(a))
 
 
 def note_path(a):
     """The file a harness that takes a file reads at its start (OpenCode, OpenCode 2, Letta Code): the notes joined
-    (/sandbox/session/agent-note.md) when the run has an intro, the network note's own file when it has only that,
-    None for neither."""
-    if intro_on(a):
+    (/sandbox/session/agent-note.md) when the run has an intro or instructions, the network note's own file when it has
+    only that, None for none."""
+    if intro_on(a) or instructions_appended(a):
         return load_intro_module().NOTE_PATH
     return load_vpn_module().NOTE_PATH if network_note(a) else None
 
@@ -11858,7 +12196,12 @@ def note_files(a):
     if intro_on(a):
         intro = load_intro_module()
         files[intro.FILE] = intro.text(intro.resources(a, launcher_namespace()))
-        files[intro.NOTE_FILE] = whole
+    if intro_on(a) or instructions_appended(a):
+        files[load_intro_module().NOTE_FILE] = whole
+    if instructions_replacement(a) and a.agent in load_prompts_module().REPLACE_FILE:
+        # the text that replaces the agent's built-in prompt, for the agents that read it from a file (Claude Code and Letta
+        # Code are given it as an argument, DeepSeek Harness in its patch)
+        files[load_prompts_module().SESSION_FILE] = instructions_replacement(a)
     return files
 
 
@@ -12119,6 +12462,11 @@ GUARD_OPENS = {  # what a loosened decision of the URL guard opens, said at the 
     "exfil": {"allow-oob": "out-of-band callback services (interactsh, Burp Collaborator ...) are not refused",
               "*": "paste sites, request catchers, tunnels and the like are not refused for the hosts named: what "
                    "the agent sends there leaves the sandbox for anyone"},
+    "untrusted-certs": {"*": "a server whose certificate the system does not trust (self-signed, expired, another name, "
+                             "a private CA) is shown to programs with a certificate of the session CA for the hosts "
+                             "named: no -k needed, and nothing checks that server (ask: each is asked about)"},
+    "revocation": {"*": "a certificate its CA withdrew (revoked) is not looked for at the hosts named: the CA's OCSP "
+                        "responder and CRL are not asked, so such a certificate passes as any other"},
     **{category: {"*": text} for category, text in {
         "xss": "cross-site scripting payloads in requests are not stopped (report: recorded)",
         "sqli": "SQL injection payloads in requests are not stopped (report: recorded; +except= holds a sub-rule back)",
@@ -12693,8 +13041,10 @@ def proxy_config(a, hosts, log_name):
             # What the model requests cost and the budgets that stop the run (sandbox-ai spend).
             "spend": spend_config(a),
             "no_inspect": [value.lower() for value in a.no_inspect], "allow": proxy_allow(a, hosts),
+            # --upstream-ca, your defaults' upstream_ca: {HOST: the CA's certificates}, checked in addition to the system's
+            **({"upstream_ca": upstream_ca_given(a)[0]} if upstream_ca_given(a)[0] else {}),
             "ssh": {"block": a.privacy_check != "off", "allowed": explicit, "allowed_tcp": explicit_tcp,
-                    "public_git": public_git},
+                    "public_git": public_git, "public_names": sorted(privacy.PUBLIC_GIT_HOSTS)},
             "push_check": a.privacy_check != "off",
             # which writes the publish check asks about warnings in (runtime.publish_request): every, publish
             "privacy_writes": privacy_writes(a),
@@ -12956,6 +13306,32 @@ def secret_guard_notes(a):
         notes = [*notes, f"note: the secret guard does not see requests to {', '.join(a.no_inspect)}: their TLS "
                          "passes unopened (--no-inspect)"]
     return notes
+
+
+def upstream_ca_paths(a, user_defaults=None):
+    """[path] of the CA files this start reads (--upstream-ca HOST=FILE, your defaults' upstream_ca), as they were given."""
+    base = user_defaults if user_defaults is not None else getattr(a, "upstream_ca_default_doc", None) or {}
+    paths = [path for path in (base.get("upstream_ca") or {}).values() if isinstance(path, str)] \
+        if isinstance(base.get("upstream_ca"), dict) else []
+    for value in getattr(a, "upstream_ca", None) or []:
+        with contextlib.suppress(ValueError):
+            paths.append(RUNTIME.upstream_ca_item(value)[1])
+    return [Path(os.path.normpath(Path(path).expanduser().absolute())) for path in paths]
+
+
+def upstream_ca_given(a, user_defaults=None):
+    """({HOST: PEM}, {HOST: where it was given}) of this start: your defaults' "upstream_ca" ({HOST: FILE}) first, then every
+    --upstream-ca HOST=FILE (the command line's, the project file's, a preset's), the later of one host winning. The files
+    are read here, on the host (ValueError says which could not be): the proxy gets the certificates, nothing else."""
+    found, origins = {}, {}
+    base = (user_defaults if user_defaults is not None else getattr(a, "upstream_ca_default_doc", None) or {})
+    for host, path in (base.get("upstream_ca") or {}).items() if isinstance(base.get("upstream_ca"), dict) else ():
+        found[RUNTIME.tls_host(host, "upstream_ca")] = RUNTIME.read_upstream_ca(path)
+        origins[RUNTIME.tls_host(host, "upstream_ca")] = "your defaults (upstream_ca)"
+    for value in getattr(a, "upstream_ca", None) or []:
+        host, path = RUNTIME.upstream_ca_item(value)
+        found[host], origins[host] = RUNTIME.read_upstream_ca(path), option_origin(a, "--upstream-ca") or "--upstream-ca"
+    return found, origins
 
 
 def no_inspect_notes(a):
@@ -13269,7 +13645,7 @@ def plugin_hook_notes(a):
 
 # The agents whose hooks sandbox-ai writes into their own configuration of this start (agent_files, hermes_files):
 # Qwen Code, Hermes, Pi, OpenCode 2, DSH, Letta Code, Goose. Only a start that runs the agent gets it (runs_agent).
-OWN_CONFIG_HOOK_AGENTS = ("qwen", "hermes", "pi", "opencode2", "dsh", "letta", "goose")
+OWN_CONFIG_HOOK_AGENTS = ("qwen", "hermes", "pi", "omp", "opencode2", "dsh", "letta", "goose")
 
 
 def check_agent_hooks(a):
@@ -14257,6 +14633,9 @@ def register_run(a, run, session):
         "hide": list(dict.fromkeys(getattr(a, "hide", None) or [])),
         # sandbox-ai activity and session events find the run's timeline (activity.jsonl) here.
         "log_dir": str(Path(a.log_dir).expanduser().resolve()) if a.log_dir else None,
+        # The setting redact_activity of this start: the events the host writes into its timeline later (a session's
+        # shell, a browser added, a bridge) follow it, as do the canaries' log view.
+        "redact_activity": redact_activity(a),
         # devices.jsonl keeps serial numbers in full only then.
         "log_debug": bool(getattr(a, "log_debug", False)),
         # --toolchain: what the start mounted (sandbox-ai list, report); `toolchain attach` checks what a toolchain
@@ -14540,7 +14919,7 @@ def kit_managed_paths(a):
     return [PurePosixPath(path) for path in paths]
 
 
-ENABLE_AGENTS = ("hermes", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi")
+ENABLE_AGENTS = ("hermes", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe")
 
 
 def check_enable_agents(a):
@@ -14840,6 +15219,26 @@ def nanobot_note_skill(staging, staged, note):
     return staged if any(source == target for source, _ in staged) else [*staged, (target, dest)]
 
 
+def vibe_note_skill(staging, staged, note):
+    """Mistral Vibe's note (NOTE: the run's network note, the line that names its intro, --llm's loop guard): the skill
+    sandbox-ai-run (vibe.note_skill) beside the kits' skills in STAGING, which are mounted read-only at
+    ~/.agents/skills, where Vibe lists skills (its name and description are in its system prompt; the rest it loads when
+    the model asks). STAGED ([(staged directory, sandbox path)] of kits.stage) with the skills' mount added when the
+    kits had no skill."""
+    vibe, kits = load_vibe_module(), load_kits_module()
+    target = staging / "skills"
+    target.mkdir(mode=0o755, exist_ok=True)
+    folder = target / vibe.NOTE_SKILL
+    if folder.is_symlink() or folder.exists():
+        shutil.rmtree(folder) if folder.is_dir() and not folder.is_symlink() else folder.unlink()
+    folder.mkdir(mode=0o755)
+    skill = folder / "SKILL.md"
+    skill.write_text(vibe.note_skill(note), encoding="utf-8")
+    skill.chmod(0o644)
+    dest = f"/root/{kits.LAYOUT['vibe']['skills']}"
+    return staged if any(source == target for source, _ in staged) else [*staged, (target, dest)]
+
+
 def prepare_kits(a, home, staging):
     """Kits, project memory and plugins for this run: (read-only mounts, notes, memory state)."""
     mounts, notes, memory = [], [], None
@@ -14860,10 +15259,17 @@ def prepare_kits(a, home, staging):
     staged, more = kits.stage(a.agent, plan, staging, check, every_kind=every_kind)
     if a.agent == "nanobot" and start_note(a):
         staged = nanobot_note_skill(staging, staged, start_note(a))
+    if a.agent == "vibe" and not getattr(a, "helper_of", None):
+        note = joined_text(load_llm_module().goose_loop_text(a) if a.llm else None, start_note(a))
+        if note:
+            staged = vibe_note_skill(staging, staged, note)
     notes += more + kit_source_notes(plan, a)
     a.kit_hooks = kits.stage_hooks(a.agent, kits.sources(a), staging / "hooks", KIT_HOOKS_TARGET)
     notes += kit_hook_notes(a.agent, a.kit_hooks)
     for source, dest in staged:
+        ensure_mount_point(home, str(PurePosixPath(dest).relative_to("/root")))
+        mounts.append((source, dest, "ro"))
+    for source, dest in vibe_instructions_mounts(a, staging):  # not a kit kind: `kits attach` has no part in them
         ensure_mount_point(home, str(PurePosixPath(dest).relative_to("/root")))
         mounts.append((source, dest, "ro"))
     # run.json "kits_live": where `sandbox-ai kits attach` puts what it gives this sandbox while it runs (the staged
@@ -14942,6 +15348,54 @@ def opencode_auth_from_codex(source):
                        "expires": expires * 1000, "accountId": account}}
 
 
+def vibe_replaced(a):
+    """The instructions replace Vibe's system prompt in this start (its own start, not a companion's): the profile
+    agents/sandbox-ai.toml and its prompt file are mounted (vibe_instructions_mounts) and VIBE_DEFAULT_AGENT names it."""
+    return a.agent == "vibe" and not getattr(a, "companion_of", None) and instructions_replace(a)
+
+
+def vibe_instructions_mounts(a, staging):
+    """[(staged directory, sandbox path)] of the profile that replaces Vibe's system prompt (vibe.instructions_profile)
+    and its prompt file (vibe.instructions_prompt), made in STAGING, to be mounted read-only at ~/.vibe/agents and
+    ~/.vibe/prompts (Vibe reads a profile's system_prompt_id from the prompts folder of its home); none without."""
+    if not vibe_replaced(a):
+        return []
+    vibe = load_vibe_module()
+    mounts = []
+    for folder, name, text, target in (("vibe-agents", vibe.INSTRUCTIONS_AGENT + ".toml", vibe.instructions_profile(),
+                                        vibe.AGENTS_TARGET),
+                                       ("vibe-prompts", vibe.INSTRUCTIONS_PROMPT + ".md",
+                                        vibe.instructions_prompt(instructions_replacement(a)), vibe.PROMPTS_TARGET)):
+        directory = staging / folder
+        directory.mkdir(mode=0o755, exist_ok=True)
+        (directory / name).write_text(text, encoding="utf-8")
+        (directory / name).chmod(0o644)
+        mounts.append((directory, f"/root/{target}"))
+    return mounts
+
+
+def vibe_environment(a):
+    """Mistral Vibe's variables for this start (vibe.environment): the settings sandbox-ai pins, the telemetry opt-outs,
+    the --mcp servers (a helper's Vibe has none: they are its lead's) and --llm's provider and model; --show-thinking."""
+    vibe = load_vibe_module()
+    names = stdio_mcp_names(a) if not getattr(a, "helper_of", None) else []
+    servers = vibe.mcp_servers(names, mcp_bridge_args, mcp_tool_timeouts(a)) if names else None
+    env = vibe.environment(a, servers, load_llm_module().vibe_llm(a) if getattr(a, "llm", None) else None,
+                           replaced=vibe_replaced(a))
+    shown = thinking_shown(a)
+    if shown is not None:
+        env["VIBE_SHOW_THINKING_NODES"] = "true" if shown else "false"
+    return env
+
+
+def variable_companions(a):
+    """The agents --with whose whole configuration is variables (Mistral Vibe's: no read-only directory, no file), when
+    the sandbox runs its agent: their variables are set as their own starts set them (agent_environment)."""
+    if not runs_agent(a) or a.probe or getattr(a, "mcp_socket_dir", None):
+        return []
+    return [agent for agent in companions(a) if agent in VARIABLE_AGENTS]
+
+
 def own_environment(a):
     """The variables A's agent's own module gives a start that runs it (Hermes', DSH's, Qwen Code's, Goose's,
     OpenHands', nanobot's, Letta Code's, OpenCode 2's with its configuration layer, Pi's); {} for the others. For an
@@ -14950,8 +15404,10 @@ def own_environment(a):
     env = {}
     if a.agent == "hermes" and runs_agent(a):
         env.update(load_hermes_module().environment(a))
-    if a.agent in ("dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi") and runs_agent(a):
+    if a.agent in ("dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp") and runs_agent(a):
         env.update(agent_module(a.agent).environment(a))
+    if a.agent == "vibe" and runs_agent(a):
+        env.update(vibe_environment(a))
     if a.agent == "opencode2" and runs_agent(a):
         # Its variables and its configuration layer (OPENCODE_CONFIG_CONTENT, above every file of its own).
         env.update(load_opencode2_module().environment(a, opencode2_content(a)))
@@ -14984,8 +15440,10 @@ def agent_environment(a):
             if toolchain_entries(a) else ():
         env.setdefault(key, value)
     env.update(own_environment(a))
-    for agent in managed_companions(a):  # the agents --with: their variables, as their own starts set them
-        env.update(own_environment(companion_view(a, agent)))
+    if a.agent == "qwen" and instructions_replacement(a):  # Qwen Code's base system prompt: this file (its system.md)
+        env["QWEN_SYSTEM_MD"] = load_prompts_module().SESSION_PATH
+    for agent in [*managed_companions(a), *variable_companions(a)]:  # the agents --with: their variables, as their own
+        env.update(own_environment(companion_view(a, agent)))  # starts set them
     for agent in image_agents(a):
         # --binary in the image of an agent whose telemetry is never switchable, and the other agents of a team image
         # (each can be typed in its shell): still off.
@@ -15058,6 +15516,14 @@ def agent_environment(a):
         content["plugin"] = ["file://" + OPENCODE_HOOK_PLUGIN]  # the rules hold for it too
     if a.agent == "opencode" and note_path(a):  # one more of its instruction files: its AGENTS.md stays
         content["instructions"] = [note_path(a)]
+    if a.agent == "opencode" and instructions_replacement(a):
+        # The prompt of its two primary agents is the instructions (its file: OpenCode puts the agent's prompt where
+        # the model's own prompt would be; the note's instruction file and your AGENTS.md come after it).
+        reference = "{file:" + load_prompts_module().SESSION_PATH + "}"
+        agents = dict(content.get("agent") or {})
+        for name in ("build", "plan"):
+            agents[name] = {**(agents.get(name) or {}), "prompt": reference}
+        content["agent"] = agents
     if "opencode" in team(a) and runs_agent(a):
         content.update(OPENCODE_TELEMETRY_CONFIG)  # after the project's and your own configuration: this wins
     if content:
@@ -15174,6 +15640,8 @@ def thinking_args(a):
     if a.agent == "codex":
         return ["-c", f"hide_agent_reasoning={'false' if shown else 'true'}",
                 "-c", f"show_raw_agent_reasoning={'true' if shown else 'false'}"]
+    if a.agent == "omp":
+        return [] if shown else ["--hide-thinking"]
     return []
 
 
@@ -15253,7 +15721,7 @@ def model_effort_args(a):
     # nanobot's: agents.defaults.model in sandbox-ai's settings (nanobot.managed_config);
     # Letta Code's and Pi's with --llm: its provider's model (llm.agent_arguments).
     # OpenCode 2's: its configuration layer's "model" (opencode2.config_content; its TUI has no model option).
-    if model and a.agent not in ("dsh", "goose", "openhands", "nanobot", "opencode2") and not (a.agent in ("letta", "pi") and getattr(a, "llm", None)):
+    if model and a.agent not in ("dsh", "goose", "openhands", "nanobot", "opencode2") and not (a.agent in ("letta", "pi", "omp", "vibe") and getattr(a, "llm", None)):
         args += ["--model", model]
     if effort:  # Qwen Code's: model.reasoningEffort in its system settings (qwen.managed_settings)
         if a.agent == "claude":
@@ -15262,9 +15730,25 @@ def model_effort_args(a):
             args += ["-c", f"model_reasoning_effort={effort}"]
         elif a.agent == "hermes":
             args += ["--reasoning", effort]
-        elif a.agent == "pi":
+        elif a.agent in ("pi", "omp", "vibe"):
             args += ["--thinking", effort]
     return args
+
+
+def instructions_arguments(a):
+    """The agent's own arguments that replace its built-in prompt with the instructions (instructions_replacement), for the
+    agents that take them as arguments: Claude Code --system-prompt TEXT, Codex -c model_instructions_file=FILE, Pi and
+    oh-my-pi --system-prompt FILE (text or file), Letta Code --system-custom TEXT (a new agent's). OpenCode's agent
+    prompt, Qwen Code's QWEN_SYSTEM_MD and DeepSeek Harness' persona are set in the configuration (opencode_content,
+    agent_environment, dsh.patch). Yours after them win."""
+    text = instructions_replacement(a)
+    if text is None:
+        return []
+    path = load_prompts_module().SESSION_PATH
+    return {"claude": ["--system-prompt", text],
+            "codex": ["-c", "model_instructions_file=" + toml_string(path)],
+            "pi": ["--system-prompt", path], "omp": ["--system-prompt", path],
+            "letta": ["--system-custom", text]}.get(a.agent, [])
 
 
 def agent_command(a, binary):
@@ -15312,7 +15796,7 @@ def agent_command(a, binary):
         else:
             args = ["--append-system-prompt", start_note(a), *args]
     if a.binary is None and not a.probe and not getattr(a, "helper_of", None):
-        args = [*model_effort_args(a), *thinking_args(a), *args]
+        args = [*instructions_arguments(a), *model_effort_args(a), *thinking_args(a), *args]
     if a.agent == "qwen" and a.binary is None and not a.probe and not getattr(a, "helper_of", None):
         # While rules hold no extension loads: their hooks would run after the rule check (qwen.extension_args)
         args = [*load_qwen_module().extension_args(a, hooks_active(a)), *args]
@@ -15362,12 +15846,15 @@ def agent_restart_script(a, binary):
     again.agent_args = load_sessions_module().restart_args(
         {"agent": a.agent, "agent_args": list(a.agent_args), "options": [], "ready": True})
     command = with_companion_prelude(again, agent_command(again, binary))
-    line, live = shlex.join(command), ""
+    # (the agent's program behind the confinement of its window: it has no way to the tmux server's socket, the shell
+    # window beside it; this script's own lines after it are not confined: runtime.confined_agent)
+    confinement = shlex.join(RUNTIME.confined_agent([])) + " "
+    line, live = confinement + shlex.join(command), ""
     if a.agent in LIVE_MCP_ARG_AGENTS and binary in command:
         at = command.index(binary) + 1
         live = (f"set --\nif [ -f {AGENT_LIVE_MCP_TARGET} ]; then\n"
                 f'  while IFS= read -r word; do set -- "$@" "$word"; done < {AGENT_LIVE_MCP_TARGET}\nfi\n')
-        line = shlex.join(command[:at]) + ' "$@"' + (" " + shlex.join(command[at:]) if command[at:] else "")
+        line = confinement + shlex.join(command[:at]) + ' "$@"' + (" " + shlex.join(command[at:]) if command[at:] else "")
     return ("# sandbox-ai: the agent started again in its tmux window (sandbox-ai kits restart-agent); its conversation "
             "continues\n" + live + line + f'\nprintf "%s %s" "$?" "$(date +%s)" > {RUNTIME.AGENT_EXIT}\n')
 
@@ -15993,7 +16480,7 @@ CGROUP_ROOT = Path("/sys/fs/cgroup")
 # Never ended by the watch: sandbox-ai's own processes (their command lines name an --internal- entry point too).
 MEMORY_PROTECTED = {"kthreadd", "firejail", "tmux: server", "tmux: client", "conmon", "catatonit", "pasta",
                     "pasta.avx2", "slirp4netns", "bwrap", "Xvfb", "x11vnc"}
-AGENT_PROGRAMS = {"claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi"}
+AGENT_PROGRAMS = {"claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"}
 
 
 def cgroup_limited(directory):
@@ -18356,6 +18843,10 @@ def telemetry_guard_files(a, files):
         found[f"{TELEMETRY_GUARD_DIR}/{PurePosixPath(TELEMETRY_GUARD.GUARD_PY).name}"] = \
             (HERE / "telemetry_guard.py").read_text()
         found[f"{TELEMETRY_GUARD_DIR}/{PurePosixPath(TELEMETRY_GUARD.GUARD_JS).name}"] = TELEMETRY_GUARD.javascript()
+        for agent in agents:  # a node agent that runs on Bun (oh-my-pi): a guard file of its own
+            if agent in TELEMETRY_GUARD.BUN_AGENTS:
+                found[f"{TELEMETRY_GUARD_DIR}/{PurePosixPath(TELEMETRY_GUARD.guard_file(agent)).name}"] = \
+                    TELEMETRY_GUARD.javascript(agent)
         for agent in agents:  # OpenHands and nanobot: the .pth of their venv's site-packages (an older image's too)
             if TELEMETRY_GUARD.KINDS[agent] == "python":
                 found[f"{TELEMETRY_GUARD_DIR}/{agent}.pth"] = TELEMETRY_GUARD.pth_line(agent)
@@ -18398,6 +18889,8 @@ def telemetry_guard_mounts(a, session):
     mounts = [] if a.backend == "bwrap" else [
         (Path(session) / TELEMETRY_GUARD_DIR / PurePosixPath(target).name, target)
         for target in (TELEMETRY_GUARD.GUARD_PY, TELEMETRY_GUARD.GUARD_JS)] + [
+        (Path(session) / TELEMETRY_GUARD_DIR / PurePosixPath(TELEMETRY_GUARD.guard_file(agent)).name,
+         TELEMETRY_GUARD.guard_file(agent)) for agent in agents if agent in TELEMETRY_GUARD.BUN_AGENTS] + [
         (Path(session) / TELEMETRY_GUARD_DIR / f"{agent}.pth",
          f"{TELEMETRY_GUARD.SITE_PACKAGES[agent]}/{TELEMETRY_GUARD.PTH}")
         for agent in agents if TELEMETRY_GUARD.KINDS[agent] == "python"]
@@ -18435,6 +18928,8 @@ _nanobot_module = None
 _letta_module = None
 _opencode2_module = None
 _pi_module = None
+_omp_module = None
+_vibe_module = None
 # Agents the team image (--with) does not hold: none since 0.1.98 - the others are its layers (team_image.py).
 NOT_IN_TEAM = ()
 
@@ -18546,12 +19041,40 @@ def load_pi_module():
     return _pi_module
 
 
+def load_omp_module():
+    """omp.py: oh-my-pi's features, variables, settings layer, extension, plugin and plan; loaded once (the parser's
+    help reads it)."""
+    global _omp_module
+    if _omp_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_omp", HERE / "omp.py")
+        with LOADING:
+            if _omp_module is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _omp_module = loaded
+    return _omp_module
+
+
+def load_vibe_module():
+    """vibe.py: Mistral Vibe's features, variables, rules and plan; loaded once (the parser's help reads it)."""
+    global _vibe_module
+    if _vibe_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_vibe", HERE / "vibe.py")
+        with LOADING:
+            if _vibe_module is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _vibe_module = loaded
+    return _vibe_module
+
+
 def agent_module(agent):
     """The module of a reviewed agent with read-only configuration of its own (dsh.py, qwen.py, goose.py,
-    openhands.py, nanobot.py, letta.py, pi.py), else None."""
+    openhands.py, nanobot.py, letta.py, pi.py, omp.py), else None."""
     return {"dsh": load_dsh_module, "qwen": load_qwen_module, "goose": load_goose_module,
             "openhands": load_openhands_module, "nanobot": load_nanobot_module,
-            "letta": load_letta_module, "opencode2": load_opencode2_module, "pi": load_pi_module}.get(agent, lambda: None)()
+            "letta": load_letta_module, "opencode2": load_opencode2_module, "pi": load_pi_module,
+            "omp": load_omp_module, "vibe": load_vibe_module}.get(agent, lambda: None)()
 
 
 def agent_managed(a):
@@ -18560,8 +19083,8 @@ def agent_managed(a):
     /etc/qwen-code, Goose's system configuration at /etc/goose, the settings OpenHands' start applies at /etc/openhands,
     sandbox-ai's settings for nanobot at /etc/nanobot, Letta Code's start script at /etc/letta, OpenCode 2's layer and
     --llm file at /etc/opencode2, sandbox-ai's extension for Pi at /etc/pi)."""
-    return a.agent in ("dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi") and runs_agent(a) \
-        and not a.probe
+    return a.agent in ("dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp") \
+        and runs_agent(a) and not a.probe
 
 
 def agent_files(a):
@@ -18574,7 +19097,7 @@ def agent_files(a):
         mcp = dsh.mcp_rows(stdio_mcp_names(a), mcp_bridge_args, mcp_tool_timeouts(a)) \
             if stdio_mcp_names(a) else None
         return dsh.files(a, dsh.patch(a, mcp, llm.dsh_config(a) if llm else None, start_note(a),
-                                      hooks=hooks_active(a)))
+                                      hooks=hooks_active(a), persona=instructions_replacement(a)))
     if a.agent == "goose":
         goose = load_goose_module()
         mcp = goose.extensions(stdio_mcp_names(a), mcp_bridge_args, mcp_tool_timeouts(a)) \
@@ -18618,6 +19141,16 @@ def agent_files(a):
         if start_note(a):  # the start's note after the loop guard's text: a section of Pi's system prompt
             config["instructions"] = joined_text(config.get("instructions"), start_note(a))
         return pi.files(a, config)
+    if a.agent == "omp":
+        omp = load_omp_module()
+        names = stdio_mcp_names(a) if not getattr(a, "helper_of", None) else []
+        plugin = omp.mcp_plugin(names, mcp_bridge_args) if names else {}
+        setup = llm.omp_llm(a) if llm else None
+        config = omp.extension_config(a, module_hooks(a), setup)
+        if start_note(a):  # the start's note after the loop guard's text: a section of oh-my-pi's system prompt
+            config["instructions"] = joined_text(config.get("instructions"), start_note(a))
+        return omp.files(a, config, plugin, omp.settings_layer(a, setup["roles"] if setup else None,
+                                                               setup["settings"] if setup else None))
     qwen = load_qwen_module()
     return qwen.files(a, qwen.managed_settings(a, telemetry_level(a), llm.qwen_settings(a) if llm else None,
                                                managed_hook_groups(a)))
@@ -19182,9 +19715,20 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     a = parse_args(argv)
     config_path, document = load_project_config(a)
     project_text = getattr(a, "project_text", None)  # (its bytes, kept for the run's record: project_record)
-    merged = merge_config(argv, a, document) if document else argv
-    if document:
+    # What you kept 'always' in the project file that this start does not read (--no-config, another --config,
+    # --last-config): taken in (--take-kept), or said below with the options that add it - never silently dropped.
+    if a.take_kept and a.no_take_kept:
+        raise ValueError("--take-kept and --no-take-kept: one of them")
+    lacking = None if a.no_take_kept else kept_unapplied(a, argv[1:], document)
+    if lacking and a.take_kept:
+        merged = merge_config(argv, a, {**(document or {}), "options": [
+            *((document or {}).get("options") or []), *load_kept_module().tokens(lacking["items"])]})
         a = parse_args(merged)
+    else:
+        merged = merge_config(argv, a, document) if document else argv
+        if document:
+            a = parse_args(merged)
+    a.kept_lacking, a.kept_taken = (lacking, a.take_kept) if lacking else (None, False)
     if a.fix_plan:
         a.dry_run = True  # (--fix-plan: the checks of a dry run, then what they lack as JSON; nothing is made)
     try:
@@ -19269,8 +19813,10 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     if getattr(a, "ask_timeout", None) is None:  # the option (also the project file's) first, then your default
         a.ask_timeout = user_defaults.get("ask_timeout") or ASK_TIMEOUT_DEFAULT
     a.package_min_age_default = user_defaults.get("package_min_age_days")  # package_guard_config(): your own floor
+    a.upstream_ca_default_doc = user_defaults  # upstream_ca_given(): your defaults' upstream_ca, read at the start
     a.decide_settings, a.decide_origins = decide_given(a, user_defaults)  # decide_notes(): after the policy and the mode
     a.pentest_profile_doc = pentest_profile_given(a, user_defaults)  # pentest_effective(): after the policy and the mode
+    apply_prompt_library(a, user_defaults)  # --instructions and --prompt (prompts.py), after the options and your defaults
     a.dns_lists_default = user_defaults.get("dns_lists")  # dns_lists_plan(): False, a list of ids, or none (the ticked)
     a.privacy_rules_default = user_defaults.get("privacy_rules")  # privacy_rules_dir(): after --privacy-rules
     if getattr(a, "privacy_writes", None) is None:  # the option (the project file's, the mode's) first, then yours
@@ -19320,10 +19866,10 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         print(f"agent-sandbox: note: {load_dsh_module().note(a, dsh_session_browser(a))}", file=sys.stderr)
     if not a.dry_run:
         remember_exposed(a)
-    for note in remembered + notes + ask_allow_notes(a) + preset_bridge_notes(a) + \
+    for note in remembered + kept_notes(a) + notes + ask_allow_notes(a) + preset_bridge_notes(a) + \
             ([] if detachable(a) and not a.dry_run else toolchain_notes):
         print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
-    for level, note in [] if relayed else [*decide_notes(a), *pentest_effective(a)[1]]:  # (a session's supervisor says them: relayed to its terminal)
+    for level, note in [] if relayed else [*decide_notes(a), *pentest_effective(a)[1], *instructions_notes(a)]:  # (a session's supervisor says them: relayed to its terminal)
         print(f"agent-sandbox: {'warning: ' if level == 'warning' else 'note: '}{printable(note)}", file=sys.stderr)
     a.run_id = getattr(a, "run_id", None) or (a.pod_name[len("agent-"):] if a.pod_name
                                               else f"{a.agent}-{os.urandom(4).hex()}")
@@ -19362,6 +19908,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
     for note in load_artex_module().notes(a) if getattr(a, "artex_container", None) and not relayed else []:
         print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
+    for note in load_ssh_proxy_module().notes(a) if getattr(a, "ssh_proxy_members", None) and not relayed else []:
+        print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
     for note in [] if relayed else enforced_limits(a)[1]:
         print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
     if a.backend == "bwrap" and resource_limits(a) and not limits_prefix(a) and not relayed:
@@ -19385,6 +19933,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         load_cairn_module().prepare(a, launcher_namespace())  # its image there (sandbox-ai build cairn)
     if getattr(a, "artex_container", None) and not a.probe and not a.dry_run:
         load_artex_module().prepare(a, launcher_namespace())  # its image there (sandbox-ai build artex)
+    if getattr(a, "ssh_proxy_members", None) and not a.probe and not a.dry_run:
+        load_ssh_proxy_module().prepare(a, launcher_namespace())  # the SSH image there (sandbox-ai build ssh)
     if detachable(a) and not a.dry_run:
         if a.backend == "bwrap" and not shutil.which("tmux"):
             raise FIXES.Missing("Required tool missing: tmux", [FIXES.tool_fix(["tmux"])])
@@ -19449,6 +19999,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                           # --artex: its container, its listeners, the console's forward, its LLM, its data
                           "artex": load_artex_module().plan(a, launcher_namespace())
                           if getattr(a, "artex_container", None) else None,
+                          # --ssh-key of mode proxy: the proxy's container, the agent's files, what is recorded
+                          "ssh_proxy": load_ssh_proxy_module().plan(a, launcher_namespace())
+                          if getattr(a, "ssh_proxy_members", None) else None,
                           "image_base": getattr(a, "image_base", None),
                           "allow": a.allow, "https_hosts": allowed_hosts(a), "host_wildcards": host_wildcards(a),
                           "shared_wildcards": shared_wildcards(a),
@@ -19521,6 +20074,10 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                                            "agent_reads_it": note_place(a)} if network_note(a) else None,
                           # the agent's intro (intro.py): what its sandbox has, and where it reads the line naming it
                           "intro": intro_plan(a),
+                          # the prompt library (prompts.py): the instructions the agent is told (appended or replacing)
+                          # and the first prompt (--prompt) it starts with
+                          "instructions": instructions_plan(a),
+                          "first_prompt": getattr(a, "prompt_task", None),
                           "podman_url": a.podman_url,
                           "local_config": str(a.local_config) if a.local_config else None,
                           "llm": load_llm_module().plan(a) if a.llm else None,
@@ -19547,7 +20104,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                           "dsh": load_dsh_module().plan(agent_view(a, "dsh"), dsh_session_browser(a), dsh_web_port(a))
                           if "dsh" in team(a) else None,
                           **{agent: agent_module(agent).plan(agent_view(a, agent)) if agent in team(a) else None
-                             for agent in ("qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi")},
+                             for agent in ("qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe")},
                           "agent_args": a.agent_args,
                           "firejail_required": True}, indent=2))
         return 0
@@ -19760,6 +20317,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         if getattr(a, "ssh_key", None) and not a.probe:  # ssh key agent: the key containers of the keys of mode agent
             load_ssh_key_agent_module().start_agent_keys(a, cleanup, log_name, secret=ssh_key_secret,
                                                          throttle=RUNTIME.SshThrottle)
+        if getattr(a, "ssh_proxy_members", None) and not a.probe:  # the SSH proxy of a key of mode proxy: its folders and files
+            load_ssh_proxy_module().prepare_run(a, session, cleanup, log_name, secret=ssh_key_secret)
         if toolchain_entries(a):  # the run's registry (toolchain list --run, detach) and its toolchains.jsonl
             load_toolchains_module().record_start(a.control_dir, a.toolchain_plan, a.log_dir, a.run_id)
         if a.killswitch is not None:
@@ -19822,7 +20381,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                "secret_names": sorted((set(a.env) | {v.partition("=")[0] for v in a.secret_env})
                                       - set(telemetry_environment(a))),
                # The run's canary tokens: masked in the supervisor's records (the process log, the MCP calls, the hooks)
-               # as in the connection log and the timeline, whatever redact_activity says (runtime.masked_values).
+               # as in the connection log and the timeline with redact_activity on, not off (runtime.masked_values).
                "masked_values": canary_token_values(a),
                "tmux": "detached" if a.tmux_socket_dir else a.tmux,
                # The agents --with in terminals of their own beside the agent's (runtime.tmux_command).

@@ -121,7 +121,7 @@ def test_the_real_canaries_log_command(qapp, tmp_path, monkeypatch):
     logs.mkdir()
     (runs / f"{run}.json").write_text(json.dumps({
         "run": run, "status": "ended", "agent": "claude", "started": "2026-11-07T09:59:00Z", "log_dir": str(logs),
-        "model_hosts": ["api.anthropic.com"],
+        "model_hosts": ["api.anthropic.com"], "redact_activity": True,  # (off, the log shows the records as written)
         "canaries": [{"id": "aws", "sandbox_path": "/root/.aws/credentials", "tokens": {"key": "AKIAEXAMPLETOKEN99"}}]}))
     (runs / f"{run}.events.jsonl").write_text(json.dumps({
         "time": "2026-11-07T10:00:05Z", "run": run, "event": "read", "source": "files", "canary": "aws",

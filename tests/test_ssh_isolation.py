@@ -35,7 +35,7 @@ def home(tmp_path, monkeypatch):
 
 def plan_of(tmp_path, **more):
     key = keys.checked_record({"name": "web", "secret": "WEB_KEY", "targets": ["deploy@www.example.org", "192.0.2.10:2222"],
-                               **more})
+                               "mode": "mcp", **more})
     workspace = tmp_path / "work"
     workspace.mkdir(exist_ok=True)
     definition = keys.definition(key, IMAGE)
@@ -113,4 +113,26 @@ def test_the_image_has_the_client_and_python_and_no_key_and_runs_the_server():
     text = (SANDBOX / "Containerfile.ssh").read_text()
     assert "openssh-client" in text and "python3" in text and "COPY ssh_mcp.py /opt/sandbox-ai/ssh_mcp.py" in text
     assert 'ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/sandbox-ai/ssh_mcp.py"]' in text
-    assert "ARG DEBIAN_IMAGE" in text and "PRIVATE KEY" not in text and "curl" not in text and "git " not in text
+    assert "ARG DEBIAN_IMAGE" in text and "PRIVATE KEY" not in text and "curl" not in text
+    final = text[text.rindex("\nFROM "):]      # (the image: liboqs is built in a stage of its own with a compiler and git)
+    assert "git" not in final.replace("sandbox-ai.build-hash", "") and "build-essential" not in final and "cmake" not in final
+
+
+def test_the_proxys_part_of_the_image_is_pinned_locked_and_checked_at_the_build():
+    text = (SANDBOX / "Containerfile.ssh").read_text()
+    lock = (SANDBOX / "Containerfile.ssh.lock").read_text()
+    # pinned by hash, nothing resolved or built from source
+    for name in ("asyncssh==2.24.2", "cryptography==50.0.2"):
+        assert name in lock
+    assert "--require-hashes --no-deps --only-binary=:all:" in text and lock.count("--hash=sha256:") >= 6
+    assert all(line.strip().endswith("\\") or line.strip().startswith("--hash") for line in lock.splitlines() if line.strip() and not line.startswith("#"))
+    # liboqs: the release tag and its commit, only sntrup761, and the build fails without it and without ML-KEM
+    assert "LIBOQS_VERSION=0.16.0" in text and "LIBOQS_COMMIT=5a1a854b0dc9f2141bdc771c555ee60c37950183" in text
+    assert 'test "$(git -C /src rev-parse HEAD)" = "${LIBOQS_COMMIT}"' in text and "OQS_MINIMAL_BUILD=KEM_ntruprime_sntrup761" in text
+    assert "assert sntrup_available and mlkem_available" in text
+    assert "COPY ssh_proxy_server.py /opt/sandbox-ai/ssh_proxy_server.py" in text and "/opt/sshproxy" in text
+    # the proxy's launcher uses the paths the image has
+    proxy = importlib.util.spec_from_file_location("ssh_proxy_isolation_test", SANDBOX / "ssh_proxy.py")
+    module = importlib.util.module_from_spec(proxy)
+    proxy.loader.exec_module(module)
+    assert f"COPY ssh_proxy_server.py {module.SERVER_PATH}" in text and f"python3 -m venv {module.PYTHON.rsplit('/bin/', 1)[0]}" in text

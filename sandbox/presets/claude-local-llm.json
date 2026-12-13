@@ -31,7 +31,7 @@
   },
   "notes": [
     "Register the server once: sandbox-ai llm add NAME --kind ollama|lmstudio|llamacpp|vllm|openai-compatible --url URL --model MODEL; sandbox-ai llm check NAME --agent claude asks it for the API Claude Code uses.",
-    "Claude Code talks Anthropic's Messages API: the server must offer it (Ollama 0.14.0, LM Studio 0.4.1, llama.cpp b7187, vLLM 0.11.1 or later); sandbox-ai llm check NAME --agent claude asks it.",
+    "Claude Code talks Anthropic's Messages API: Ollama 0.14.0, LM Studio 0.4.1, llama.cpp b7187 and vLLM 0.11.1 or later offer it, and Claude Code uses it there. Any other server (Mistral, a plain OpenAI-compatible one) has Chat Completions only: the connection proxy translates between the two, both ways, streaming and tool calls included (--llm-translate always|never, llm add --translate); sandbox-ai llm check NAME --agent claude says which it is and what the model cannot do (no tool calls, no images, no reasoning).",
     "The relay sets the model's parameters (sandbox-ai llm params) and the loop guard on the wire, the same for every agent. Agents need a model with tool calls and a long context (qwen3-coder, gpt-oss, ...; Ollama: OLLAMA_CONTEXT_LENGTH=32768 or more). On this host's loopback (http://127.0.0.1:PORT) only with Podman."
   ]
 }

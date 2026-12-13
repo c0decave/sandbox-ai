@@ -42,7 +42,8 @@ deny**. Only the agent's provider hosts are resolved at start, pinned in
 | Hermes | `portal.nousresearch.com`, `inference-api.nousresearch.com` |
 | DSH | `api.deepseek.com`, `platform.deepseek.com` |
 | Qwen Code | `chat.qwen.ai`, `portal.qwen.ai`, `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com` |
-| Goose, OpenHands, nanobot, Letta Code, Pi | none: their model comes with `--api-key` or `--llm`, which open its host |
+| Mistral Vibe | `api.mistral.ai` (its account hosts console, auth and chat on mistral.ai: `--vibe-enable account`) |
+| Goose, OpenHands, nanobot, Letta Code, Pi, oh-my-pi | none: their model comes with `--api-key` or `--llm`, which open its host |
 
 Whenever `api.anthropic.com` is allowed, Anthropic's published ingress ranges
 `160.79.104.0/23` and `2607:6bc0::/48` are allowed on TCP/443 too, so the API
@@ -93,6 +94,7 @@ A restart (`resume --restart`, the app's Restart, `mode --restart`, `agents add 
 - `127.0.0.1` is the sandbox itself, except ports opened with `--allow-host-port`.
 - IP filtering cannot tell apart domains that share CDN addresses.
 - Podman uses `pasta`, Bubblewrap `slirp4netns`; no ports are published.
+- **A successful `connect()` is no proof of reachability** (a finding of the 2026-12 containment test, PENT-02). With `slirp4netns` (Bubblewrap) the TCP handshake is finished locally, so `connect()` to a forbidden address or port succeeds - but no byte reaches the destination: the firewall and the connection proxy refuse it behind the handshake; slirp4netns's local handshake is its own, not the proxy's. A port scanner inside reports every port open; check with data (`curl`, a read), and read the Blocked list for what was refused.
 
 **Addresses of a released name (`-ab`, `--address-by-name verified|ask`).** A released name (`--allow-host`, a host set, a wildcard, the provider's, one allowed during the run) is pinned to the addresses it had then. A CDN gives a name many changing addresses, and a program with its own resolver (DoH, `--dns`) gets others. With `verified` (default; `address_by_name` in your defaults, the app's Settings, the web Defaults) a connection to such an address passes without a question once it proves the name:
 
@@ -214,6 +216,7 @@ Also:
 | `mode` | The [security mode](security.md#security-modes) of every start that does not choose one. |
 | `usage_limits` | The limits an account or API key has left: an object `{"passive", "warn", "interval", "poll", "subscription", "admin"}` ([usage and limits](llm.md)). |
 | `pentest_profile` | The name of a [pentest profile](#pentest-profiles) every start without `--pentest-profile` applies. |
+| `instructions` | The name of a [prompt of your library](prompts.md) (or the absolute path of a `.md` file) every start without `--instructions` is told. |
 
 - See [disk space](sessions.md#disk-space-what-sandbox-ai-keeps-and-gc), [every start](sessions.md#every-start-names-detach-keep-resume) and [the logs](observe.md#egress-and-file-access-logs).
 - It is read only if it lies outside every workspace, rw mount and `--state-dir`, and it is not used with `--offline` or `--network`; on Bubblewrap `subnet6` is left out.
@@ -508,6 +511,14 @@ Release these again for this run? [Y/n/choose]
 - Your default `again_at_resume` decides when no option does: `ask` (default), `yes` (released again unasked, said) or `off` (nothing).
 - What was released again: the session's history (`sandbox-ai list --history NAME`) and the launcher's log.
 
+### What you kept "always" that a start does not read
+
+- Two places keep an "always": the project file (`net allow --keep`, Allow always: `--allow-host`, `--allow-tcp`, a decision kind, a TLS exception ...) and `approved.json` (Allow always of a question). `approved.json` applies to every start of the project; the project file only to a start that **reads** it.
+- A start that does not read it - `--no-config`, another `--config`, `resume NAME --last-config` (the file as its last start read it) - lacks what the file kept. It **says so**: "N allowances you kept 'always' for this project are not part of this start (why): ...", with the exact options that add them. `--take-kept` takes them in for this start (never saved, the file is not changed), `--no-take-kept` starts without them and without the note.
+- `sandbox-ai resume NAME [--restart]` on a terminal asks once (Y takes them in); without a terminal the supervisor says it. The app (Restart, Resume, Resume with..., Resume of several) and the web interface ask the same, once: Take them in, Start without, Cancel.
+- `sandbox-ai keep NAME --kept-always [--json]` lists what was kept for a session's project and whether its next start has it; `sandbox-ai net show RUN` (and the app's network allowances window) list it for a run, with why a run lacks one.
+- A project file changed since you trusted it refuses the start; the refusal names what you kept in it (from the copy its last start made) and the ways out. A mode or policy that approves less than always holds back what was approved always (said at the start); a strict mode refuses the file's `--allow-host` naming the option. A keep whose project file cannot be written says "not kept: it holds for this run only".
+
 ### The kill switch: cutting a running sandbox's network
 
 `sandbox-ai net cut` cuts the network of a running sandbox at once, for every preset and agent, without a restart:
@@ -695,6 +706,8 @@ How a failed check behaves:
 | Hermes | a skill loaded in every session |
 | OpenHands | system message suffix |
 | Pi | a section of its system prompt |
+| oh-my-pi | a section of its system prompt |
+| Mistral Vibe | a skill `sandbox-ai-run` (its name and description are in Vibe's system prompt) |
 | nanobot | an always-loaded skill (in its system prompt every turn) |
 | Letta Code | a mod of sandbox-ai's (a system reminder before the first message of each conversation) |
 
@@ -830,8 +843,23 @@ The push check finds what its rules describe; it stops accidental publication, n
 `--no-inspect HOST` (or `'*.example.org'`) passes TLS to that host unopened:
 
 - Only its name and the bytes are logged; pushes to it are not checked, so public Git hosts cannot be exempted while the privacy check is on.
-- The name the program gives (SNI) must be that host's, proven by its certificate. The request inside names the site, and a front end serving other sites too (a CDN) carries the connection on to any of them; the start says so.
-- It is also the way for servers whose certificate the system does not trust (an internal server with its own CA): `tls-upstream-failed` in the log.
+- The name the program gives (SNI) must be that host's: the address is one the run pinned for it (`--allow-host`), or the host's own lookup gives it, or - as a last resort - its certificate proves it (the system's CAs, `--upstream-ca`). The request inside names the site, and a front end serving other sites too (a CDN) carries the connection on to any of them; the start says so.
+- A server whose certificate the system does not trust (self-signed, an internal CA) passes this way once its host is allowed: nothing about the certificate is needed to know the address.
+- Live: `sandbox-ai net allow RUN --no-inspect HOST` (new connections; `net revoke` takes it back), with the start's checks (no public Git host with the privacy check on, no host with a key or rules).
+
+**A server whose certificate the system does not trust** (self-signed, expired, another name, a private CA) no longer resets the program. The proxy shows it a certificate of a second per-run CA that nothing trusts, with the server's own names: a program that checks fails as it would on the server itself (`curl`: certificate verify failed), `curl -k` works and the request is inspected as any. The log says why (`tls-upstream-failed`: self-signed, expired, hostname mismatch, unknown issuer; the certificate's subject, issuer, validity, sha256; `mirrored`). Never for the model provider, an `--llm` server (its own `--ca`) or a host the proxy holds a key for. You lift it per host, at the start or while the run goes on (no restart):
+
+- **Allow it:** `--decide untrusted-certs@HOST=allow` (or `sandbox-ai approvals kinds RUN untrusted-certs@HOST=allow`, `--keep` for later starts; `ask` puts a question; `deny`, the default, mirrors). The program is shown a certificate of the session CA, so it works without `-k`; nothing then checks that server. The administrator's policy can hold it back (`forbid_decide`).
+- **Trust its CA:** `--upstream-ca HOST=FILE` (a PEM file of yours; the project file, the default `upstream_ca`, or `sandbox-ai net allow RUN --upstream-ca HOST=FILE`, `net revoke RUN --upstream-ca HOST`): the host is verified for real. The file is copied into the proxy's directory, never into the sandbox.
+- **Pass it unopened:** `--no-inspect HOST`, above.
+- In the app: Network allowances › Certificates and TLS… (also in Terminals › While it runs), the Blocked list and the right-click menu of a Connections record; the Board's Connection proxy part for later starts.
+
+**A certificate its CA withdrew (revoked).** Python and most programs check no revocation, so a revoked certificate that is otherwise valid would pass. The proxy asks the CA (`revocation` decision): the OCSP responder named in the certificate (the request is made and the response is checked with `openssl`, against the issuer alone), else the CRL of its distribution points (verified, kept by URL until its next update). It fetches only the addresses the certificate names (http, https; 5 seconds, 64 KiB for a response, 8 MiB for a CRL; a private address only for a server that is on one itself, never a link-local one such as the cloud metadata service, never a NAT64 one), never through your allow-list's decisions and never seen by the agent; every fetch is a `revocation-fetch` record in the connection log, and a status is kept per certificate (sha256) until the response's next update, at most a day (an unknown one for five minutes).
+
+- **Revoked** is mirrored like an untrusted certificate (`why`: `revoked (keyCompromise, since ...)`): every client fails with its own certificate error and decides with its own switch; `untrusted-certs@HOST=allow` lifts it (the question says "revoked").
+- **Unknown** (nobody answers, no address in the certificate) passes like a browser's soft-fail, and the record says `revocation: unknown (why)`. `--decide revocation@HOST=hard` (or `revocation=hard` for the run; live `sandbox-ai approvals kinds RUN revocation@HOST=hard`, `--keep`) makes it a failure too; `off` asks the CA nothing. A *must-staple* certificate whose status is unknown fails even when soft: the proxy cannot see a stapled response. The model provider, an `--llm` server and a host the proxy holds a key for are never held up by it, unless you chose `hard` for them. In the app: Certificates and TLS… › Revocation.
+- **Every client, not only curl:** the mirror is at the TLS layer, so curl, wget, git, `openssl s_client`, Python (`urllib`, `requests`) and Node each get their own certificate error for a self-signed, expired, wrong-name, unknown-issuer or revoked certificate and decide with their own switch (`curl -k`, `wget --no-check-certificate`, `git -c http.sslVerify=false`, `s_client` without `-verify_return_error`, `verify=False`, `NODE_TLS_REJECT_UNAUTHORIZED=0`); with `untrusted-certs@HOST=allow` they work without one.
+- **What the interception hides** is recorded instead: the server's TLS version and cipher, a weak signature (SHA-1, MD5), a short key (RSA under 2048 bits) in the request record (`upstream_tls`) and in the TLS debug pane. **Certificate pinning inside a program cannot work through an opened connection** (it sees the proxy's certificate): use `--no-inspect HOST` for such a program's host.
 
 **Requests per host.** Allowing a host allows every request to it: with `--allow-github` an agent could also create gists or issues through `api.github.com`. `--allow-http 'HOST METHODS PATH'` narrows that:
 
@@ -855,7 +883,8 @@ sandbox-ai claude --allow-github \
 | `tls`, `tcp` | Other protocols, inside TLS or plain |
 | `upgraded` | A WebSocket after the upgrade |
 | `denied` | Not allowed by the network options or a rule, or SSH refused; with the process and what the client sent ([logs](observe.md#egress-and-file-access-logs)) |
-| `tls-refused`, `tls-upstream-failed` | The program rejected the session CA, or the server's certificate is not trusted |
+| `revocation-fetch` | The proxy's own question to a CA (OCSP responder, CRL server): `method`, `url`, `status`, `bytes`, `ms`, the `host` and `connection` it was for |
+| `tls-refused`, `tls-upstream-failed` | The program rejected the session CA, or the server's certificate is not trusted (`why`, `certificate`, `mirrored`; a request on it carries `upstream_certificate`) |
 
 **The proxy process** runs as its own user in the sandbox, without capabilities and with `no_new_privs`; the firewall's redirect skips only that user. It parses what the agent sends but stays inside the sandbox's namespaces. It needs the nftables NAT modules on the host (`nft_chain_nat`, `nft_redir`; loaded on most systems, else `sudo modprobe -a nft_chain_nat nft_redir`) and `openssl` in the image (included) or, with Bubblewrap, on the host.
 

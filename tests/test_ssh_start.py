@@ -31,7 +31,7 @@ def home(tmp_path, monkeypatch):
         monkeypatch.setenv(name, str(tmp_path / name.lower()))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("SANDBOX_AI_MCP_NO_IMAGE_CHECK", "1")
-    keys.save([keys.checked_record({"name": "web", "secret": "WEB_KEY", "targets": ["deploy@www.example.org"]}),
+    keys.save([keys.checked_record({"name": "web", "secret": "WEB_KEY", "targets": ["deploy@www.example.org"], "mode": "mcp"}),
                keys.checked_record({"name": "ag", "secret": "AG_KEY", "targets": ["192.0.2.7"], "mode": "agent"})])
 
 

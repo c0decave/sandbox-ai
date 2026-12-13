@@ -128,7 +128,7 @@ START_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}")  # a start's name or
 NEW_START_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")  # a name given to a start (SESSION_NAME)
 MCP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 APPROVAL_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}")  # never a leading "-": read as an option there
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 # The agents of the commands that take fewer: sandbox-ai login (login.AGENTS) and plugins (plugins.py); a terminal
 # for another one is refused here, not opened to fail there. A team's members are team.AGENTS (team_agents()).
 LOGIN_AGENTS = ("claude", "codex", "opencode", "hermes", "qwen", "pi")
@@ -533,6 +533,9 @@ AGAIN_AT_RESUME_SINCE = (0, 2, 33)  # (the release again_at_resume and resume --
 # The release mcp attach|start --restart and mode --restart take the same answer (--again, --again-only, --no-again) in,
 # and keep NAME --last-run lists what the restart of a running session offers - set by the lead at the merge
 RESTART_AGAIN_SINCE = (0, 2, 55)
+# The release a start that reads no project file lacks what you kept 'always' in it, and says so (keep --kept-always,
+# resume --take-kept, --no-take-kept) - set by the lead at the merge
+KEPT_ALWAYS_SINCE = (0, 2, 78)
 WHY_SINCE = (0, 2, 34)  # (the release sandbox-ai why came with: main.py's "why" is in Release 0.2.34)
 # A question's domain, and a name it only claims, released from it (approvals allow ID --domain) - set by the lead at
 # the merge
@@ -563,8 +566,11 @@ STORAGE_REPORT_SINCE = (0, 2, 73)
 # sqli, path-traversal, command-injection, destructive-http, destructive-sql, test-actions; approvals
 # kinds RUN KIND@HOST=VALUE) ship in - set by the lead at the merge
 URL_GUARD_SINCE = (0, 2, 76)
+# The release a server's untrusted certificate is mirrored and lifted by (--decide untrusted-certs@HOST, --upstream-ca,
+# net allow --upstream-ca / --no-inspect during the run) - set by the lead at the merge
+UNTRUSTED_CERTS_SINCE = (0, 2, 78)
 URL_GUARD_KINDS = ("proxy-requests", "embedded-urls", "relays", "exfil", "test-actions", "xss", "sqli", "path-traversal",
-                   "command-injection", "destructive-http", "destructive-sql")
+                   "command-injection", "destructive-http", "destructive-sql")  # (untrusted-certs: UNTRUSTED_CERTS_SINCE)
 
 
 def decide_names_url_guard(text):
@@ -579,6 +585,11 @@ def decide_names_url_guard(text):
 
 
 NEWER = (
+    (UNTRUSTED_CERTS_SINCE, "a server's untrusted or revoked certificate (--upstream-ca, untrusted-certs and revocation "
+                            "decisions, net allow --no-inspect during the run)",
+     lambda a: any(x.startswith("--upstream-ca") or x.partition("@")[0].partition("=")[0] in ("untrusted-certs", "revocation")
+                   for x in a) or (a[:2] in (["net", "allow"], ["net", "revoke"]) and any(
+                       x == "--no-inspect" or x.startswith("--no-inspect=") for x in a))),
     (URL_GUARD_SINCE, "the URL guard's decisions (proxy requests, URLs in requests, relays, exfiltration services, "
                       "test actions: approvals kinds RUN KIND@HOST=VALUE, the default decide)",
      lambda a: (a[:2] == ["approvals", "kinds"] and any(x.partition("@")[0].partition("=")[0] in URL_GUARD_KINDS
@@ -617,6 +628,10 @@ NEWER = (
      lambda a: (a[:1] == ["keep"] and "--last-run" in a)
      or (a[:1] == ["resume"] and any(x in ("--again", "--no-again") or x.startswith("--again-only") for x in a))
      or (a[:1] == ["defaults"] and a[1:3] in (["set", "again_at_resume"], ["unset", "again_at_resume"]))),
+    (KEPT_ALWAYS_SINCE, "what you kept 'always' that a start does not read (keep --kept-always, resume --take-kept, "
+                        "--no-take-kept)",
+     lambda a: (a[:1] == ["keep"] and "--kept-always" in a)
+     or (a[:1] == ["resume"] and any(x in ("--take-kept", "--no-take-kept") for x in a))),
     (RESTART_AGAIN_SINCE, "what a restart releases again for the run (mcp attach, mcp start and mode --restart with "
                           "--again, --again-only, --no-again)",
      lambda a: a[:1] in (["mcp"], ["mode"]) and any(x in ("--again", "--no-again") or x.startswith("--again-only")
@@ -665,9 +680,9 @@ NEWER = (
     ((0, 1, 168), "net allow --allow-shared-wildcard (a wildcard below a shared service, after its confirmation)",
      lambda a: a[:2] == ["net", "allow"] and any(x.startswith("--allow-shared-wildcard=") for x in a)),
     ((0, 1, 98), "--with an agent beyond Claude Code, Codex and OpenCode", with_beyond_the_trio),
-    ((0, 1, 98), "team members openhands, nanobot, letta, opencode2 and pi", lambda a: any(
+    ((0, 1, 98), "team members openhands, nanobot, letta, opencode2, pi and omp", lambda a: any(
         x.startswith("--agents=") and set(x[len("--agents="):].split(",")) & {"openhands", "nanobot", "letta",
-                                                                              "opencode2", "pi"}
+                                                                              "opencode2", "pi", "omp", "vibe"}
         for x in team_start_words(a))),
     ((0, 1, 98), "team start --role, --member-model, --member-llm, --member-mode, --dry-run and --no-config for every "
                  "member", lambda a: any(
@@ -805,6 +820,8 @@ class Refused(Exception):
 # Session bridges: a session as `bridge add` takes it (NAME, or HOST:NAME of a host of that machine's), a bridge's id
 # (ID or HOST:ID), a capability, --until and a --limit value.
 BRIDGE_SESSION = re.compile(r"(?:[a-z0-9][a-z0-9_-]{0,31}:)?[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+SSH_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+SSH_SESSION = re.compile(r"s[0-9]{4,8}")
 BRIDGE_ID = re.compile(r"(?:[a-z0-9][a-z0-9_-]{0,31}:)?[0-9a-f]{8}")
 BRIDGE_CAP = re.compile(r"message|ask|watch|files:(?:ro|rw):[^,\x00-\x1f\x7f]{1,4096}")
 BRIDGE_UNTIL = re.compile(r"[0-9]{1,6}[smhd]|(?:[01]?[0-9]|2[0-3]):[0-5][0-9]|"
@@ -1245,7 +1262,7 @@ MCP_UNSIGNED_SOURCE = re.compile(r"\((?P<catalog>(?:https://|/)\S+?)\.sig cannot
 SIZE_VALUE = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,6})?[kmgtKMGT]?")
 NET_PRESETS = ("pypi", "github", "gitlab", "kernel-org", "duckduckgo", "npm")  # agent_sandbox.PRESETS (a test agrees)
 NETWORK = re.compile(r"[0-9A-Fa-f:.]{2,45}(?:/[0-9]{1,3})?")
-BUILD_TARGET = re.compile(r"[a-z0-9][a-z0-9_.-]{0,29}(?:@[a-z]{1,20})?")  # (NAME@AGENT: that agent's variant NAME)  # codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, all, team, cairn, artex, vpn, tor, browser or a variant
+BUILD_TARGET = re.compile(r"[a-z0-9][a-z0-9_.-]{0,29}(?:@[a-z]{1,20})?")  # (NAME@AGENT: that agent's variant NAME)  # codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, omp, all, team, cairn, artex, vpn, tor, browser or a variant
 HOOK_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 HOOK_EVENT = re.compile(r"[A-Z][A-Za-z]{1,40}")
 HEADER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
@@ -1623,6 +1640,8 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 "response_body_limit", "response_media", "tls_debug",
                 # the pentest profile every start without --pentest-profile applies (its name; approvals profiles list)
                 "pentest_profile",
+                # the instructions every start without --instructions is told (a prompt of the library, or a file)
+                "instructions",
                 # the storage check and its automatic rules (storage.py checks each value)
                 "storage_check", "storage_threshold_gb", "storage_growth_gb", "storage_caches_days",
                 "storage_compact_days", "storage_pack_days", "storage_logs_days", "package_min_age_days",
@@ -1630,6 +1649,8 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 "prune_caches",
                 # one decision per kind of question (--decide): an allow is asked first
                 "decide",
+                # the CA files of servers with a private CA (--upstream-ca): {HOST: FILE}
+                "upstream_ca",
                 "fix_questions",
                 # what a stop does with what the run got that its project file lacks (keep.py)
                 "keep_at_stop",
@@ -1752,6 +1773,21 @@ def again_words(body, restart=True):
     if ids:
         confirmed(body, "net-allow")
     return [f"--again-only={i}" for i in ids] if ids else ["--no-again"]
+
+
+def kept_words(body):
+    """The answer of BODY["take_kept"] to what you kept 'always' that a start does not read (the page asked with GET
+    .../kept): true - --take-kept (the allowances join this start, widening what the sandbox reaches: asked first,
+    net-allow), false - --no-take-kept; none given: no words (a terminal is asked, a script told)."""
+    value = body.get("take_kept")
+    if value is None:
+        return []
+    if not isinstance(value, bool):
+        raise Refused(400, "take_kept is true or false")
+    if value:
+        confirmed(body, "net-allow")
+        return ["--take-kept"]
+    return ["--no-take-kept"]
 
 
 def net_items(body, key, limit=32):
@@ -1958,6 +1994,7 @@ class Api:
             ("GET", H + r"/starts/(?P<name>[^/]+)/keep", self.keep_list, ()),
             # what a stopped session's last run released for the run: its Resume offers it again (asked)
             ("GET", H + r"/starts/(?P<name>[^/]+)/again", self.again_list, ()),
+            ("GET", H + r"/starts/(?P<name>[^/]+)/kept", self.kept_list, ()),
             ("POST", H + r"/starts/(?P<name>[^/]+)/rename", self.rename, ()),
             # a session as one self-sufficient file (sandbox-ai board export), and such a file taken in (board import)
             ("POST", H + r"/starts/(?P<name>[^/]+)/export", self.export_bundle, ()),
@@ -2240,6 +2277,11 @@ class Api:
             ("GET", H + r"/vpn/(?P<name>[^/]+)", self.vpn_show, ()),
             # session bridges (sandbox-ai bridge), run by HOST's sandbox-ai: with --hosts and HOST:NAME it reaches the
             # sessions and bridges of its own hosts over SSH (the page asks the service's machine, "local")
+            # the SSH sessions of a run with an SSH proxy (sandbox-ai ssh-keys sessions|replay): listed, and a recording
+            # as JSON for the page's player; typing into and ending a session are the app's and the command line's
+            ("GET", H + r"/ssh/sessions", self.ssh_sessions, ()),
+            ("GET", H + r"/ssh/sessions/(?P<run>[^/]+)", self.ssh_sessions, ()),
+            ("GET", H + r"/ssh/recording/(?P<run>[^/]+)/(?P<session>[^/]+)", self.ssh_recording, ()),
             ("GET", H + r"/bridges", self.bridges, ()),
             ("GET", H + r"/bridges/(?P<id>[^/]+)", self.bridge_show, ()),
             ("POST", H + r"/bridges", self.bridge_add, ("bridge-add",)),
@@ -2744,6 +2786,13 @@ class Api:
         return self.json_of(params["host"], ["keep", start_name(params["name"]), "--last-run", "--json"], 60,
                             ok=(0,))
 
+    def kept_list(self, params, body):
+        """sandbox-ai keep NAME --kept-always --json: what was kept 'always' for the project of the session (the project
+        file's allowances, approved always) and whether its next start has it - each item applied, or offered (a start
+        that reads no project file lacks what the file kept: resume --take-kept adds it)."""
+        return self.json_of(params["host"], ["keep", start_name(params["name"]), "--kept-always", "--json"], 60,
+                            ok=(0,))
+
     def start_action(self, params, body):
         """pause, resume, stop or delete a start; stop (it ends what runs, and a HOME that is not kept with it) and
         delete (its kept HOME goes) need {"confirm": true}: the page asks first, naming the host and the start."""
@@ -2817,6 +2866,7 @@ class Api:
             confirmed(body, "start-restart", name)
             options.append("--restart")
         options += again_words(body)
+        options += kept_words(body)
         if widens:
             confirmed(body, "workspace-writable", ", ".join(widens))
         if servers:
@@ -3768,6 +3818,22 @@ class Api:
                 above.append(f"{key} {value} is above the current {key} limit")
         return "; ".join(above) or None
 
+    # the SSH proxy's sessions (sandbox-ai ssh-keys): every value checked here as the command takes it
+    def ssh_sessions(self, params, body):
+        """ssh-keys sessions [RUN] --json: the sessions of the running sandbox RUN with an SSH proxy (live ones from the
+        proxy), or of the only one that runs; the recordings of an ended run need its name."""
+        run = params.get("run")
+        if run is not None and not SSH_RUN.fullmatch(run):
+            raise Refused(400, "a run is 1-128 letters, digits, '_', '.' or '-'")
+        return self.json_of(params["host"], ["ssh-keys", "sessions", *([run] if run else []), "--json"], 60, ok=(0,))
+
+    def ssh_recording(self, params, body):
+        """ssh-keys replay RUN SESSION --json: a recorded shell or command (asciicast v2: header, [seconds, code, text])."""
+        run, session = params.get("run"), params.get("session")
+        if not (isinstance(run, str) and SSH_RUN.fullmatch(run)) or not (isinstance(session, str) and SSH_SESSION.fullmatch(session)):
+            raise Refused(400, "run: a run's name; session: s0001 ...")
+        return self.json_of(params["host"], ["ssh-keys", "replay", run, session, "--json"], 60, ok=(0,))
+
     # session bridges (sandbox-ai bridge): every value checked here as the command takes it, nothing an option
     def bridges(self, params, body):
         """bridge list --hosts --json: this host's bridges and those of its own hosts, each once (HOST:ID)."""
@@ -4697,6 +4763,11 @@ class Api:
             args.append(f"--vpn={vpn_name(body['vpn'])}")
         if flag(body, "anthropic") and provider in (None, ""):
             args.append("--anthropic")
+        translate = body.get("translate")
+        if translate not in (None, ""):  # how Claude Code's and Codex's APIs reach the server (llm add --translate)
+            if translate not in ("auto", "always", "never"):
+                raise Refused(400, "translate is auto, always or never")
+            args.append(f"--translate={translate}")
         memory = body.get("memory_gb")
         if memory not in (None, ""):  # the server's memory for what fits it (0: forgotten)
             if isinstance(memory, bool) or not isinstance(memory, (int, float)) or not (memory == 0 or
@@ -4834,6 +4905,10 @@ class Api:
         if key == "prune_caches" and value is not None and not isinstance(value, bool):
             raise Refused(400, "prune_caches is true or false (false: the download caches of a kept HOME are not "
                                "dropped by themselves)")
+        if key == "instructions" and value is not None and not (
+                isinstance(value, str) and value.strip() and len(value) <= 4096):
+            raise Refused(400, "instructions is the name of a prompt of the library (sandbox-ai prompts list) or the "
+                               "absolute path of a .md file")
         if key == "agent_intro" and value is not None and not isinstance(value, bool):
             raise Refused(400, "agent_intro is true or false (false: a start tells its agent nothing about what its "
                                "sandbox has)")
@@ -4906,11 +4981,13 @@ class Api:
         # rule logged and said: no protection lowered)
         # (pentest_profile: the profile every start applies - allowing everything is one step, the user's rule for the
         # pentest profiles: no question; the administrator's forbid_decide still holds at the start)
+        # (decide: an allow there is the human's own choice, the same step as the default pentest profile - no
+        # nanny, the user 2026-12-12: no question; the answer carries a "note" that says what it loosens)
         if body.get("confirm") is not True and key not in ("name_style", "safeguard_mute", "loop_guard",
                                                            "hide_secrets", "agent_intro", "prune_caches",
                                                            "redact_activity", "usage_limits",
                                                            "response_body_limit", "response_media",
-                                                           "tls_debug", "pentest_profile") \
+                                                           "tls_debug", "pentest_profile", "instructions", "decide") \
                 and not key.startswith("storage_"):
             weakest = {"mode": MODE_ORDER[0]}.get(key)
             if weakest is not None and value == weakest or key == "canaries" and no_canaries(value):
@@ -4918,9 +4995,14 @@ class Api:
             lowered = self.lowered_default(params["host"], key, value)
             if lowered:
                 confirmed(body, "defaults-lower", lowered)
+        loosens = self.lowered_default(params["host"], key, value) if key == "decide" else None
         if value is None:
-            return self.done(params["host"], ["defaults", "unset", key], 30)
-        return self.done(params["host"], ["defaults", "set", key, json.dumps(value)], 30)
+            result = self.done(params["host"], ["defaults", "unset", key], 30)
+        else:
+            result = self.done(params["host"], ["defaults", "set", key, json.dumps(value)], 30)
+        if loosens:
+            result["note"] = loosens  # (said, not asked)
+        return result
 
     def lowered_default(self, host, key, value):
         """Words for how VALUE (None: the default again) lowers KEY from what that host has now, or None."""
@@ -6735,7 +6817,7 @@ def tool_command(kind, query, runner=None):
     if kind == "build":
         target = query.get("target")
         if not (isinstance(target, str) and BUILD_TARGET.fullmatch(target)):
-            raise Refused(400, "target is codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, all, team, cairn, artex, vpn, tor, browser "
+            raise Refused(400, "target is codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, omp, all, team, cairn, artex, vpn, tor, browser "
                                 "or a "
                                 "variant's name")
         only = {"1": True, "0": False, None: False, "": False}.get(query.get("extension_only"), "bad")

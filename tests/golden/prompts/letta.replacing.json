@@ -1,0 +1,8 @@
+{
+  "command": [
+    "--system-custom",
+    "Answer in German, one line."
+  ],
+  "env": {},
+  "files": {}
+}

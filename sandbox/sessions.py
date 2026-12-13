@@ -69,11 +69,14 @@ CONTINUE_ARGS = {"claude": ["--continue"], "codex": ["resume", "--last"], "openc
                  "openhands": [],  # the Canvas lists its own conversations (~/.openhands); a task resumes with --resume
                  "nanobot": [],  # its terminal client's /sessions lists its own (no "the last one" option)
                  "letta": [],  # Letta Code goes on with the project's last conversation by itself
-                 "pi": ["--continue"]}  # the project's last session (~/.pi/agent/sessions)
+                 "pi": ["--continue"],  # the project's last session (~/.pi/agent/sessions)
+                 "omp": ["--continue"],  # the project's last session (~/.omp/agent/sessions)
+                 "vibe": ["--continue"]}  # this terminal's last session in the folder, else the folder's newest
 # Agent arguments that run one task and exit; repeating them on a restart would run it again.
 ONE_SHOT_ARGS = {"-p", "--print", "exec", "e", "run", "-z", "--oneshot", "headless"}
 # The same, an agent's own (Qwen Code's long form of -p; OpenCode's --prompt is no task of its own); also NAME=VALUE.
-ONE_SHOT_OPTIONS = {"qwen": {"--prompt"}, "openhands": {"task"}, "nanobot": {"--message", "-m"}}
+ONE_SHOT_OPTIONS = {"qwen": {"--prompt"}, "openhands": {"task"}, "nanobot": {"--message", "-m"},
+                    "vibe": {"--prompt", "--prompt-file"}}
 # Options whose value is the first task of an interactive session (a preset's prompt, presets.prompt_args): dropped
 # with their value on a restart, which would give the agent that task again.
 PROMPT_OPTIONS = {"opencode": {"--prompt"}, "opencode2": {"--prompt"}, "qwen": {"--prompt-interactive", "-i"},
@@ -112,6 +115,16 @@ VALUE_OPTIONS = {
            "--session-dir", "--name", "-n", "--tools", "-t", "--exclude-tools", "-xt", "--extension", "-e", "--skill",
            "--prompt-template", "--theme", "--use-theme", "--system-prompt", "--append-system-prompt", "--tui-mode",
            "--mode", "--export"},
+    "omp": {"--model", "--smol", "--slow", "--plan", "--goal", "--prewalk-into", "--plan-yolo-into", "--provider",
+            "--api-key", "--system-prompt", "--system-prompt-template", "--append-system-prompt", "--profile", "--alias",
+            "--cwd", "--mode", "--add-dir", "--resume", "-r", "--restore", "--session-dir", "--models", "--tools",
+            "--thinking", "--service-tier", "--skills", "--hook", "--extension", "-e", "--export", "--spinner-interval",
+            "--max-fps", "--motion", "--max-time", "--warn-cost", "--max-cost", "--approval-mode", "--plugin-dir",
+            "--provider-session-id", "--prompt-cache-key"},
+    "vibe": {"--workdir", "--prompt", "-p", "--output", "--max-turns", "--max-price", "--max-tokens", "--time-limit",
+             "--prompt-file", "--system-prompt-file", "--output-dir", "--agent", "--approval-policy", "--model",
+             "--thinking", "--enabled-tools", "--disabled-tools", "--worktree", "--add-dir", "--agent-socket",
+             "--resume"},
 }
 # Options that pick the conversation themselves; the restart adds its own continue arguments.
 SESSION_OPTIONS = {"claude": {"--continue", "-c", "--resume", "-r", "--session-id"},
@@ -124,7 +137,9 @@ SESSION_OPTIONS = {"claude": {"--continue", "-c", "--resume", "-r", "--session-i
                    "letta": {"--resume", "-r", "--new", "--new-agent", "--agent", "-a", "--name", "-n", "--conv",
                              "--conversation"},
                    "pi": {"--continue", "-c", "--resume", "-r", "--session", "--session-id", "--fork",
-                          "--no-session"}}
+                          "--no-session"},
+                   "omp": {"--continue", "-c", "--resume", "-r", "--restore", "--no-session", "--session-dir"},
+                   "vibe": {"--continue", "-c", "--resume"}}
 _launcher = None
 _launcher_source = None  # starts.py's launcher() when starts.py loaded this module: one launcher for all of its modules
 _starts = None
@@ -1324,11 +1339,12 @@ def logout_note(backend="podman"):
     return None
 
 
-def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_config=False):
+def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_config=False, kept=()):
     """Start the session's supervisor. A: the merged launcher arguments if the caller has them. EVENT: what the
     history notes (start, rebirth). EXTRA: launcher options of this run alone (released again at a resume: never
     saved into the session's options). LAST_CONFIG (resume --last-config): this run starts with the project file as
-    its last start read it (agent_sandbox.last_project_config), never saved."""
+    its last start read it (agent_sandbox.last_project_config), never saved. KEPT: --take-kept or --no-take-kept
+    (what you kept 'always' in the project file, taken in for this run or not), never saved."""
     directory = session_dir(name)
     if without_retired_telemetry(data.get("options") or []) != list(data.get("options") or []):
         launcher().note_telemetry_retired()  # (saved before 0.1.95: said here once; its supervisor never gets it)
@@ -1354,7 +1370,9 @@ def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_confi
         data.pop("app_tab", None)
     # Without agent arguments the project configuration's agent_args apply.
     # Without a kept HOME the launcher makes a fresh one and discards it at the end.
-    cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data), *extra,
+    cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data), *extra, *kept,
+           # a restart goes on with the conversation: --prompt (the first prompt of the start) is not given again
+           *(["--no-first-prompt"] if event != "start" else []),
            *(["--last-config"] if last_config else []),
            *state_dir_args(name, data),
            "--tmux-socket-dir", str(directory / "tmux"),
@@ -2407,7 +2425,7 @@ def fix_first(name, data, terminal=None, read=None, run_command=None):
                          **({"run_command": run_command} if run_command else {}))
 
 
-def check_start(name, data, lookup=False, last_config=False):
+def check_start(name, data, lookup=False, last_config=False, take_kept=None):
     """The checks of a new start for the session's options as they are now: the launcher with --dry-run, as the
     supervisor will start (its project file and whether it is trusted, the administrator's policy, the security
     mode, private locations, devices, the network). LOOKUP (a restart, before the running session is stopped): the
@@ -2416,7 +2434,7 @@ def check_start(name, data, lookup=False, last_config=False):
     refuse."""
     directory = session_dir(name)
     cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data),
-           *(["--last-config"] if last_config else []),
+           *(["--last-config"] if last_config else []), *kept_words(take_kept),
            *state_dir_args(name, data),
            "--tmux-socket-dir", str(directory / "tmux"), "--start-id", name, "--dry-run"]
     env = {**os.environ, launcher().DRY_RUN_LOOKUP: "1"} if lookup else None
@@ -2493,7 +2511,7 @@ def concurrently(*calls):
     return answers
 
 
-def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), last_config=False):
+def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), last_config=False, take_kept=None):
     """Before the running session NAME is stopped to start it again (resume --restart, mcp attach --restart), the
     checks of that new start: its MCP servers defined (check_servers), the launcher's own checks of its options
     (check_start: an image that is not there, a server's folder, the policy), room on the file systems it writes
@@ -2514,10 +2532,11 @@ def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
             changed["options"] = changed_options({**changed, "name": display(name, data)}, list(options),
                                                  list(dropped))[0]
         once = {"last_config": True} if last_config else {}  # (--last-config: this start only)
+        starting = {**once, "take_kept": take_kept} if take_kept is not None else once  # (the start's checks only)
         # The three checks are independent (the launcher's dry run is a process of its own and takes seconds, the
         # room check asks Podman): begun together, their answers taken in the order they were made in - the first
         # refusal (servers, start, room) is the one said.
-        later = concurrently(lambda: check_start(name, changed, lookup=True, **once),  # (and the names it cannot
+        later = concurrently(lambda: check_start(name, changed, lookup=True, **starting),  # (and the names it cannot
                              lambda: space_problem_for_restart(name, data))            # work without, looked up now)
         try:
             check_servers(name, changed, **once)
@@ -2548,8 +2567,74 @@ def restart_failed(name, why, exc):
                       + (" (a file system it writes is full: sandbox-ai gc --check shows what can go)" if full else ""))
 
 
+def kept_words(take_kept):
+    """The launcher words for the answer TAKE_KEPT to what you kept 'always' in the project file (--take-kept,
+    --no-take-kept, or none: asked of nobody)."""
+    return ["--take-kept"] if take_kept is True else ["--no-take-kept"] if take_kept is False else []
+
+
+def kept_start(name, data, last_config=False):
+    """(a, document, options) of the next start of the session NAME as far as what you kept 'always' is concerned:
+    its launcher arguments, the project file it reads (None where it reads none or refuses it), its options."""
+    l = launcher()
+    argv = [data["agent"], *run_options(data), *(["--start-id", name, "--last-config"] if last_config else [])]
+    with in_directory(data["cwd"]):
+        a = l.parse_args(argv)
+        try:
+            _, document = l.load_project_config(a)
+        except ValueError:
+            document = None  # (a file it refuses: its start says so, with what was kept - project_way_out)
+        return a, document, argv[1:]
+
+
+def kept_lacking(name, data, last_config=False):
+    """What the next start of the session NAME lacks of what you kept 'always' in the project file (agent_sandbox
+    kept_unapplied: {"why", "path", "items", "state"}), or None: it reads that file as it is, nothing is lacking, or
+    --take-kept / --no-take-kept answer it already (saved options)."""
+    try:
+        a, document, options = kept_start(name, data, last_config)
+        if a.take_kept or a.no_take_kept:
+            return None
+        return launcher().kept_unapplied(a, options, document)
+    except (OSError, ValueError, SystemExit, KeyError, TypeError, AttributeError) as exc:
+        LOG.info("session", f"{data.get('name')}: what it lacks of what you kept is not read here", exc
+                 if not isinstance(exc, SystemExit) else None)
+        return None
+
+
+def kept_listing(name, data, last_config=False):
+    """What was kept 'always' for the project of the session NAME and whether its next start has it (kept_always.listing):
+    {"start", "project", "file", "items": [{"id", "kind", "value", "source", "option", "applied", "offered", "why"}]}."""
+    l = launcher()
+    a, document, options = kept_start(name, data, last_config)
+    return {"start": data.get("name") or name,
+            **l.load_kept_module().listing(l.launcher_namespace(), a, l.kept_unapplied(a, options, document))}
+
+
+def kept_answer(name, data, choice=None, last_config=False, out=print, read=None, tty=None):
+    """True (take in), False (start without) or None (not asked: nothing is lacking, or no terminal to ask on - its
+    start then says what is lacking and how to take it in) for the next start of the session NAME: CHOICE (--take-kept,
+    --no-take-kept) first, else one question on a terminal (TTY/READ for tests)."""
+    if choice is not None:
+        return choice
+    found = kept_lacking(name, data, last_config)
+    if found is None:
+        return None
+    asking = keep_module().terminal() if tty is None else tty
+    if not asking and read is None:
+        return None
+    kept = launcher().load_kept_module()
+    for line in kept.note(launcher().launcher_namespace(), found):
+        out(f"agent-sandbox: {line}")
+    try:
+        answer = str((read or input)("Take them in for this start? [Y/n] ")).strip().lower()
+    except EOFError:
+        answer = "n"
+    return answer in ("", "y", "yes")
+
+
 def resume(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False,
-           checked=False):
+           checked=False, take_kept=None):
     """Thaw or restart the session NAME; with WORKSPACES, MOUNTS or MCP servers a stopped session starts with them
     added, with OPTIONS (launcher options) and DROPPED (--drop-option) its saved options changed (changed_options);
     kept for its later starts. AGAIN: what its last run released for the run, released again for this run (True,
@@ -2560,7 +2645,8 @@ def resume(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again
     with session_lock(name):
         result, restarted = resume_locked(name, workspaces, mounts, mcp, options, dropped, again,
                                           **({"last_config": True} if last_config else {}),
-                                          **({"checked": True} if checked else {}))
+                                          **({"checked": True} if checked else {}),
+                                          **({"take_kept": take_kept} if take_kept is not None else {}))
     return attach_if_terminal(name) if restarted and not result else result
 
 
@@ -2575,7 +2661,7 @@ def add_mcp(name, servers):
 
 
 def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False,
-                  checked=False):
+                  checked=False, take_kept=None):
     data = load(name)
     state = status(name, data)
     shown = launcher().printable(display(name, data))
@@ -2649,8 +2735,10 @@ def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
         name, data, launcher().printable(display(name, data)), choice=again,
         mode=getattr(a, "mode", None) if a is not None else None,
         out=lambda line: print(f"agent-sandbox: {line}", file=sys.stderr))
+    kept = kept_words(kept_answer(name, data, take_kept, last_config,
+                                  out=lambda line: print(line, file=sys.stderr)))  # (what you kept 'always': asked)
     try:
-        return launch(name, data, args, a, extra=extra, **once), True
+        return launch(name, data, args, a, extra=extra, **({"kept": kept} if kept else {}), **once), True
     except BaseException:
         if data["options"] != before:  # refused or failed: the session keeps the options it had
             data["options"] = before
@@ -3832,6 +3920,7 @@ def cli(argv):
             sub.add_argument("-y", "--yes", action="store_true", help="Confirm removal of the session's HOME")
         if command == "resume":
             add_again_options(sub)
+            add_kept_options(sub)
     for command, text in [("copy", "A session with its state to another host (sandbox-ai hosts), continued there"),
                           ("move", "As copy, then stop the session here (its HOME stays until it is deleted)")]:
         sub = commands.add_parser(command, help=text, description=(
@@ -3931,7 +4020,8 @@ def cli(argv):
     if a.command == "stop":  # what it got during its run, into its project file: asked or as your keep_at_stop says
         keep_module().at_stop(key)
     if a.command == "resume":
-        return resume(key, again=again_choice(a))
+        choice = kept_choice(a)
+        return resume(key, again=again_choice(a), **({"take_kept": choice} if choice is not None else {}))
     return {"attach": attach, "pause": pause, "stop": stop}[a.command](key)
 
 
@@ -3945,6 +4035,22 @@ def add_again_options(sub):
                           "the others are forgotten")
     sub.add_argument("--no-again", action="store_true",
                      help="release none of them again, and forget them")
+
+
+def add_kept_options(sub):
+    """--take-kept, --no-take-kept of a resume: what you kept 'always' in the project file that this start does not read."""
+    sub.add_argument("--take-kept", action="store_true",
+                     help="take in what you kept 'always' for the project (net allow --keep, Allow always) that this "
+                          "start does not read - one started with --no-config or another --config, or --last-config "
+                          "-, for this start only; without it a terminal is asked, a script is told what is lacking")
+    sub.add_argument("--no-take-kept", action="store_true", help="start without it and without asking")
+
+
+def kept_choice(a):
+    """What --take-kept and --no-take-kept say (True, False, None: asked): ValueError for both."""
+    if a.take_kept and a.no_take_kept:
+        raise ValueError("--take-kept and --no-take-kept: one of them")
+    return True if a.take_kept else False if a.no_take_kept else None
 
 
 def again_choice(a):

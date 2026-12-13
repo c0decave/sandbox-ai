@@ -17,6 +17,8 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
 die() { echo "build_macos_app: $*" >&2; exit 1; }
 note() { echo "build_macos_app: $*" >&2; }
+# shellcheck source=../packaging/macos-sign.sh
+. "$root/packaging/macos-sign.sh"
 
 bundle="" out="$root/dist" downloads="${XDG_CACHE_HOME:-$HOME/.cache}/sandbox-ai-build" keep=0
 while [[ $# -gt 0 ]]; do
@@ -175,10 +177,9 @@ find "$app" -exec env TZ=UTC touch -h -t "$stamp" {} +
 
 # 5. An ad-hoc signature (no developer ID): Apple silicon runs only signed code, and a signed bundle can be
 #    opened with System Settings > Privacy & Security > Open Anyway; without it macOS calls it "damaged".
-if ! codesign --force --deep --sign - "$app" 2>"$work/codesign.log"; then
-  note "ad-hoc signing failed (the app still runs after: xattr -dr com.apple.quarantine sandbox-ai.app):"
-  cat "$work/codesign.log" >&2
-fi
+#    A failed signature stops the build on arm64 (an unsigned app is killed there) and only warns on x86_64
+#    (packaging/macos-sign.sh).
+ad_hoc_sign "$app" "$arch" "$work/codesign.log"
 
 # 6. The disk image: the app and a link to /Applications to drag it onto.
 ln -s /Applications "$work/stage/Applications"

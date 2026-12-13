@@ -51,7 +51,7 @@ PAGE_SECTIONS = {"launch": "page-launch", "board": "page-board", "sandboxes": "p
                  "monitor": "page-monitor",
                  "files": "page-files",
                  "kits": "page-kits", "mcp": "page-mcp", "llm": "page-llm", "images": "page-images",
-                 "credentials": "page-credentials", "team": "page-team", "system": "page-system",
+                 "credentials": "page-credentials", "team": "page-team", "prompts": "page-prompts", "system": "page-system",
                  "hosts": "page-hosts", "help": "page-help"}
 PAGE_CLI = {"launch": "sandbox-ai AGENT [options]", "board": ".sandbox-ai.json",
             "sandboxes": "sandbox-ai list",
@@ -59,7 +59,7 @@ PAGE_CLI = {"launch": "sandbox-ai AGENT [options]", "board": ".sandbox-ai.json",
             "activity": "sandbox-ai activity", "traffic": "sandbox-ai llm traffic, --llm-traffic",
             "statistics": "sandbox-ai activity", "monitor": "sandbox-ai top, sandbox-ai stats usage", "files": "", "kits": "sandbox-ai kits, --kit",
             "mcp": "sandbox-ai mcp, --mcp", "llm": "sandbox-ai llm, --llm NAME", "images": "sandbox-ai build",
-            "credentials": "sandbox-ai secrets", "team": "sandbox-ai team",
+            "credentials": "sandbox-ai secrets", "team": "sandbox-ai team", "prompts": "sandbox-ai prompts",
             "system": "sandbox-ai doctor", "hosts": "sandbox-ai hosts", "help": ""}
 
 
@@ -927,6 +927,24 @@ AREA_TIPS = (
          ("Talk to the lead afterwards: it hands the others their tasks.",
           "Sprechen Sie danach mit der Leitung: Sie verteilt die Aufgaben an die anderen."),
          "sandbox-ai team start NAME --agents claude,codex -w DIR", "page-team"),
+    # Prompts
+    _tip("prompts.list", ("The prompt library", "Die Prompt-Bibliothek"),
+         ("The built-in templates (read-only) and your own prompts: instructions the agent is told for every turn, and "
+          "tasks it starts with. Select one to see and edit it; the right-click menu has every button's command.",
+          "Die eingebauten Vorlagen (schreibgeschützt) und Ihre eigenen Prompts: Anweisungen, die der Agent in jedem "
+          "Zug bekommt, und Aufgaben, mit denen er startet. Wählen Sie einen, um ihn zu sehen und zu bearbeiten; das "
+          "Kontextmenü hat den Befehl jeder Schaltfläche."),
+         ("Duplicate a template to adapt it.", "Duplizieren Sie eine Vorlage, um sie anzupassen."),
+         "sandbox-ai prompts list", "page-prompts"),
+    _tip("prompts.save", ("Keep a prompt", "Einen Prompt speichern"),
+         ("Name, kind, text: kept as a file of your user. Instructions are appended to the agent's built-in prompt beside "
+          "sandbox-ai's own note, or replace it where the prompt says so and the agent has a way; the preview says what "
+          "each agent gets.",
+          "Name, Art, Text: als Datei Ihres Benutzers gespeichert. Anweisungen werden dem eingebauten Prompt des Agenten "
+          "neben dem eigenen Hinweis von sandbox-ai angehängt oder ersetzen ihn, wo der Prompt es sagt und der Agent "
+          "einen Weg hat; die Vorschau sagt, was jeder Agent bekommt."),
+         ("Start with --instructions NAME or --prompt NAME.", "Starten Sie mit --instructions NAME oder --prompt NAME."),
+         "sandbox-ai prompts save NAME --kind instructions --text TEXT", "page-prompts"),
     # System
     _tip("system.checks", ("Host check", "Host-Prüfung"),
          ("What sandbox-ai needs on this computer, checked by sandbox-ai doctor: Podman or Bubblewrap, images, "
@@ -1183,6 +1201,7 @@ PLACES = {
                     ("secrets", "credentials.secrets", "group"), ("vpn", "credentials.vpn", "group")),
     "team": (("hosts", "team.host", "after"), ("table", "team.teams", "corner"),
              ("board", "team.board", "corner"), ("start_button", "team.start", "after")),
+    "prompts": (("list", "prompts.list", "corner"), ("save_button", "prompts.save", "after")),
     "system": (("checks", "system.checks", "group"), ("theme", "system.settings", "group"),
                ("update_button", "system.update", "after"), ("policy_text", "system.policy", "group")),
     "hosts": (("table", "hosts.table", "corner"), ("starts_button", "hosts.show", "after"),
@@ -1528,6 +1547,10 @@ SETTING_TIPS = _terms(
     ("loop_guard", "What sandbox-ai does against a local model that repeats itself (--llm starts only): each layer on "
      "or off, or a count; empty: sandbox-ai's own default.", "Was sandbox-ai gegen ein lokales Modell tut, das sich "
      "wiederholt (nur mit --llm): jede Schicht an, aus oder eine Anzahl; leer: Standard von sandbox-ai."),
+    ('untrusted_certs_hosts', 'Hosts whose untrusted certificate is allowed: their programs are shown a certificate of the session CA and work without -k.',
+     'Hosts, deren nicht vertrauenswürdiges Zertifikat erlaubt ist: Ihre Programme sehen ein Zertifikat der Sitzungs-CA und funktionieren ohne -k.'),
+    ('upstream_ca', "The CA file (PEM) that signed a host's certificate, as HOST=FILE per line: the host is verified against it for real.",
+     'Die CA-Datei (PEM), die das Zertifikat eines Hosts signiert hat, als HOST=DATEI je Zeile: Der Host wird wirklich dagegen geprüft.'),
 )
 
 

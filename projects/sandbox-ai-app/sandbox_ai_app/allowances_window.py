@@ -232,8 +232,10 @@ class AllowancesPanel(AllowedSection):
         self.make_buttons()
         # (Security test allowances… is the window's own button, below the list: its command is here too)
         tests = getattr(self.owner, "test_actions_button", None)
+        certificates = getattr(self.owner, "certificates_button", None)
         return [self.revoke, self.remove_next, self.revoke_all, None, self.keep, self.keep_all, self.untaint, None,
-                self.copy, self.typed, *([tests] if tests is not None else []), self.expand, self.collapse,
+                self.copy, self.typed, *([tests] if tests is not None else []),
+                *([certificates] if certificates is not None else []), self.expand, self.collapse,
                 self.refresh_button]
 
     def action_buttons(self):
@@ -710,6 +712,13 @@ class AllowancesWindow(QDialog):
                                                "proxy requests, relay services, callback services"))
         self.test_actions_button.clicked.connect(lambda _=False: self.open_test_actions())
         row.addWidget(self.test_actions_button)
+        # A server whose certificate the system does not trust (allow it for a host, trust its CA, pass it unopened).
+        self.certificates_button = QPushButton(tr("Certificates and TLS…"))
+        self.certificates_button.setToolTip(tr("A server whose certificate the system does not trust, for this run now: "
+                                               "allow or deny it per host, trust a CA file for a host, pass a host's TLS "
+                                               "unopened"))
+        self.certificates_button.clicked.connect(lambda _=False: self.open_certificates())
+        row.addWidget(self.certificates_button)
         row.addStretch(1)
         close = QPushButton(tr("Close"))
         close.clicked.connect(lambda _=False: self.close())
@@ -725,6 +734,12 @@ class AllowancesWindow(QDialog):
         """Security test allowances…: the window of this run's URL guard decisions (test_actions_window)."""
         from . import test_actions_window
         test_actions_window.open_window(self.parent() or self, self.panel.sai, self.host, self.run_name, title=self.name,
+                                        alive=self.alive_check)
+
+    def open_certificates(self):
+        """Certificates and TLS…: the window of this run's untrusted-certificate settings (certificates_window)."""
+        from . import certificates_window
+        certificates_window.open_window(self.parent() or self, self.panel.sai, self.host, self.run_name, title=self.name,
                                         alive=self.alive_check)
 
     def type_revoke(self):

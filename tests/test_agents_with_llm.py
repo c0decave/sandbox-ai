@@ -242,7 +242,7 @@ def test_e2e_a_team_of_two_agents_starts_on_a_workspace_whose_project_file_is_fo
 
 HELPER_PLAN = Path(__file__).resolve().parent / "helper_plan.py"
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
-          "pi")
+          "pi", "omp", "vibe")
 
 
 @pytest.fixture
@@ -254,7 +254,9 @@ def served(tmp_path):
     for name, kind, url in (("lm", "lmstudio", "http://127.0.0.1:1234"),
                             ("macbook", "lmstudio", "http://192.168.50.20:1234"),
                             ("plain", "openai-compatible", "http://127.0.0.1:8000")):
-        done = host.run("llm", "add", name, "--kind", kind, "--url", url, "--model", "qwen3-coder")
+        # (plain: no API translation either - Claude Code is not usable there: the refusals these tests are for)
+        done = host.run("llm", "add", name, "--kind", kind, "--url", url, "--model", "qwen3-coder",
+                        *(["--translate", "never"] if name == "plain" else []))
         assert done.returncode == 0, done.stderr
     assert host.run("vpn", "add", "tor", "--tor").returncode == 0
     return host
@@ -344,7 +346,8 @@ def chosen(llm_store, tmp_path, monkeypatch):
     """In this process: the LLM store of llm_store (plain: an OpenAI-compatible server without /v1/messages), the
     terminal's answers ANSWERS (None: no terminal), what was asked and warned."""
     store = llm_store.load_store()
-    store["endpoints"]["plain"] = {"kind": "openai-compatible", "url": "http://127.0.0.1:8000", "model": "qwen3"}
+    store["endpoints"]["plain"] = {"kind": "openai-compatible", "url": "http://127.0.0.1:8000", "model": "qwen3",
+                                   "translate": "never"}  # (no API translation: Claude Code cannot use it)
     llm_store.save_store(store)
     work = tmp_path / "w"
     work.mkdir()
@@ -369,7 +372,7 @@ def test_claude_that_cannot_use_the_server_is_refused_without_a_terminal_with_ev
     text = str(refused.value)
     assert text.startswith("Claude Code cannot be added to this run: the run uses the LLM server plain (--llm) and "
                            "keeps every cloud provider out; Claude Code speaks only the Anthropic Messages API")
-    assert "What works: an agent that can (codex, qwen, goose, pi): --helper codex" in text
+    assert "What works: an agent that can (codex, qwen, goose, pi, omp, vibe): --helper codex" in text
     assert "Claude Code with its own provider, your choice: --helper claude --llm-for claude=provider" in text
 
 
@@ -476,7 +479,8 @@ def llm_run(monkeypatch):
     host.add_image(*[f"localhost/{agent}-sandbox:latest" for agent in AGENTS])
     for name, kind, url in (("lm", "lmstudio", "http://127.0.0.1:1234"), ("plain", "openai-compatible",
                                                                           "http://127.0.0.1:8000")):
-        assert host.run("llm", "add", name, "--kind", kind, "--url", url, "--model", "qwen3-coder").returncode == 0
+        assert host.run("llm", "add", name, "--kind", kind, "--url", url, "--model", "qwen3-coder",
+                        *(["--translate", "never"] if name == "plain" else [])).returncode == 0
     state = host.home / ".local/state/sandbox-ai/sessions/web"
     for folder in ("home", "tmux", "session"):
         (state / folder).mkdir(parents=True)

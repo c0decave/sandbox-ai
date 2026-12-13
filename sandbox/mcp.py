@@ -6952,7 +6952,7 @@ LIVE_AGENTS = {
 }
 AGENT_TITLES = {"hermes": "Hermes", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
                 "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "opencode2": "OpenCode 2",
-                "pi": "Pi"}
+                "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
 
 
 def live_agent(agent):
@@ -8551,7 +8551,7 @@ def parser():
                                           "       sandbox-ai mcp attach --helper AGENT START --live [--json]")
     attaching.add_argument("name", metavar="NAME", help="the server (sandbox-ai mcp list); with --helper: START")
     attaching.add_argument("start", metavar="START", nargs="?", help="the agent start (sandbox-ai list)")
-    attaching.add_argument("-H", "--helper", metavar="AGENT", choices=["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi"],
+    attaching.add_argument("-H", "--helper", metavar="AGENT", choices=["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"],
                            help="the agent AGENT as a helper (an MCP server of its own sandbox), as --helper at a start")
     attaching.add_argument("-r", "--restart", action="store_true",
                            help="a running start is restarted with it now (the agent continues its conversation); "
@@ -8571,7 +8571,7 @@ def parser():
                                           "       sandbox-ai mcp detach --helper AGENT START [--live] [--json]")
     detaching.add_argument("name", metavar="NAME", help="the server; with --helper: START")
     detaching.add_argument("start", metavar="START", nargs="?", help="the agent start (sandbox-ai list)")
-    detaching.add_argument("-H", "--helper", metavar="AGENT", choices=["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi"], help="detach from this agent's helper start instead of NAME's start")
+    detaching.add_argument("-H", "--helper", metavar="AGENT", choices=["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"], help="detach from this agent's helper start instead of NAME's start")
     detaching.add_argument("-l", "--live", action="store_true",
                            help="close its relay in the running sandbox now (the agent's connections to it end)")
     detaching.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")

@@ -54,6 +54,27 @@ DEFAULT_MODE = backend.DEFAULT_MODE
 DEFAULT_CANARIES = backend.DEFAULT_CANARIES  # canary.DEFAULT_CATEGORIES, when the host does not say
 CANARY_LIST = "list"  # the canaries choice "these categories"
 HOSTS_LIST_WIDTH, HOSTS_TABS_WIDTH = 550, 650  # px the hosts list and its tabs ask for (shared out pro rata)
+STACK_BELOW = 900  # px: a page narrower than this puts the host's tabs under the list instead of beside it
+LIST_MIN_ROWS_HEIGHT = 120  # px: the least the hosts list keeps (a few rows) when the page is low
+TABS_MIN_HEIGHT = 240  # px: the least the host's tabs keep when they stand under the list
+
+
+class WrappedColumn(QWidget):
+    """A column of rows that wrap (FlowLayout): its least height is what its rows need at its width now (a splitter
+    asks for the widget's minimum size, which a box layout of wrapping rows reports for one row each), so that the page
+    scrolls up and down instead of laying the rows over each other."""
+
+    def minimumSizeHint(self):  # noqa: N802
+        hint = super().minimumSizeHint()
+        layout = self.layout()
+        if layout is not None and layout.hasHeightForWidth() and self.width() > 0:
+            hint.setHeight(max(hint.height(), layout.minimumHeightForWidth(self.width())))
+        return hint
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.updateGeometry()  # (the rows wrap at the new width: the height they need is another)
 
 
 def is_remote(entry):
@@ -839,11 +860,12 @@ class HostsPage(QWidget):
         layout.addWidget(explanation(tr("Other machines whose sandbox-ai this app manages over SSH (the web "
                                         "interface, sandbox-ai web, uses the same list).")))
         split = QSplitter()
-        left = QWidget()
+        left = WrappedColumn()
         left_layout = QVBoxLayout(left)
         self.table = table([tr("Host"), tr("SSH"), tr("Reachable"), tr("sandbox-ai"), tr("Running"), tr("Questions"),
                             tr("Storage")], stretch=0, compact=(2, 3, 4, 5, 6))
         self.table.setAccessibleName(tr("Hosts"))
+        self.table.setMinimumHeight(LIST_MIN_ROWS_HEIGHT)
         multi_select(self.table)  # several at once (Ctrl, Shift): Remove… takes them all, the rest acts on one
         self.table.itemSelectionChanged.connect(self.host_changed)
         left_layout.addWidget(self.table, 1)
@@ -939,7 +961,7 @@ class HostsPage(QWidget):
              self.stop_all), self.remove_button, None,
             self.add_button, self.update_all_button, self.versions_button, self.refresh_button])
         split.addWidget(left)
-        right = QWidget()
+        right = self.right = QWidget()
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(0, 0, 0, 0)
         self.pane_title = plain_label(role="section")
@@ -1049,6 +1071,7 @@ class HostsPage(QWidget):
         split.setSizes([HOSTS_LIST_WIDTH, HOSTS_TABS_WIDTH])
         self.split = split
         layout.addWidget(split, 1)
+        self.stack_for(self.width())
         # An update or an installation (minutes each): a busy bar naming the host, Cancel, and what sandbox-ai says
         # meanwhile in the Updates tab, as it comes.
         self.task = Task(output=self.updates)
@@ -1273,6 +1296,22 @@ class HostsPage(QWidget):
                            self.update_mode_button, self.uninstall_button):
                 set_enabled(widget, False, why)
             set_enabled(self.remove_button, any(n != "local" for n in names), tr("This machine is always in the list."))
+
+    def stack_for(self, width):
+        """A narrow page (the window's smallest 640 px, a half screen) puts the host's tabs under the list: side by side
+        each had about 280 px, the list showed three columns and its button rows wrapped into each other. The page then
+        scrolls up and down (each part keeps the height it needs)."""
+        stacked = width < STACK_BELOW
+        orientation = Qt.Orientation.Vertical if stacked else Qt.Orientation.Horizontal
+        if self.split.orientation() != orientation:
+            self.split.setOrientation(orientation)
+            if not stacked:
+                self.split.setSizes([HOSTS_LIST_WIDTH, HOSTS_TABS_WIDTH])
+        self.right.setMinimumHeight(TABS_MIN_HEIGHT if stacked else 0)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self.stack_for(event.size().width())
 
     def showEvent(self, event):  # noqa: N802
         """The chosen host's defaults are asked when the page is shown, not when the window is built (no SSH at

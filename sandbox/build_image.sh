@@ -4,7 +4,7 @@ script_path=$(readlink -f -- "${BASH_SOURCE[0]}")
 script_dir=$(dirname -- "$script_path")
 synopsis='Usage:  sandbox-ai build [OPTIONS] TARGET... [PODMAN BUILD OPTIONS]
 
-Targets: codex|claude|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi,
+Targets: codex|claude|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi|omp|vibe,
          all, team, cairn, artex, browser, torbrowser, ssh, vpn|tor, or one of your variants'
 usage='Usage:  sandbox-ai build [OPTIONS] TARGET... [PODMAN BUILD OPTIONS]
 
@@ -12,10 +12,10 @@ Build the images of sandbox-ai: an agent'"'"'s, a variant of yours, or a part be
 agent. What follows the targets goes to podman build.
 
 Targets:
-  AGENT       codex|claude|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi
+  AGENT       codex|claude|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi|omp|vibe
   VARIANT     One of your variants (sandbox-ai images): its agent'"'"'s base, then the
               variant; NAME@AGENT where several agents have one of that name
-  all         Every image: the twelve agents, team, cairn, artex, browser, ssh, vpn|tor and
+  all         Every image: the fourteen agents, team, cairn, artex, browser, ssh, vpn|tor and
               your variants (not torbrowser: build it when you use it)
   team        Claude Code, Codex and OpenCode in one image (a start with --with AGENT);
               team --with AGENT[,AGENT...]: that image with the other agents as layers
@@ -50,7 +50,7 @@ reviewed (Containerfile.hermes: its tag and commit, its Python dependencies
 hash-pinned in Containerfile.hermes.lock); --pin and HERMES_VERSION take no other
 release; "all" builds it too.
 
-"all" builds every image sandbox-ai has: the twelve agents, team, cairn, artex,
+"all" builds every image sandbox-ai has: the fourteen agents, team, cairn, artex,
 browser, ssh, vpn, tor and each of your variants (sandbox-ai images; torbrowser only when
 named: it downloads from archive.torproject.org), one build each, so one
 that fails stops none of the others; the end says what was built and what
@@ -95,6 +95,16 @@ pi builds localhost/pi-sandbox with Pi at the release sandbox-ai reviewed
 --ignore-scripts); --pin and PI_VERSION take no other release, and "all" builds it
 too.
 
+omp builds localhost/omp-sandbox with oh-my-pi at the release sandbox-ai reviewed
+(docs/OMP_REVIEW.md) and the Bun release it runs on: both npm installs hash-locked
+in Containerfile.omp.lock (npm ci --ignore-scripts); --pin and OMP_VERSION take no
+other release, and "all" builds it too.
+
+vibe builds localhost/vibe-sandbox with Mistral Vibe at the release sandbox-ai reviewed
+(docs/VIBE_REVIEW.md): its PyPI wheel and every dependency hash-locked in
+Containerfile.vibe.lock (uv pip install --require-hashes --no-build, CPython 3.14 from
+uv); --pin and VIBE_VERSION take no other release, and "all" builds it too.
+
 Extensions (sandbox-ai images extend/new): the base image is tagged
 localhost/AGENT-sandbox:base; an agent with an extension gets it as a layer on
 top (localhost/AGENT-sandbox:latest), and building an agent also builds its
@@ -111,8 +121,8 @@ image of a start with --with AGENT (each agent at its newest release, or
 --build-arg CLAUDE_VERSION=X.Y.Z and so on; no extensions). team --with A,B (or
 --with A --with B, or --with all) builds localhost/team-A-B-sandbox:latest: that
 image with Hermes, DSH, Qwen Code, Goose, OpenHands, nanobot, Letta Code, OpenCode 2
-or Pi as layers on it (dsh, goose, hermes, letta, nanobot, opencode2, openhands, pi,
-qwen), each made from its own Containerfile at the release sandbox-ai reviewed (its
+Pi, oh-my-pi or Mistral Vibe as layers on it (dsh, goose, hermes, letta, nanobot, omp,
+opencode2, openhands, pi, qwen, vibe), each made from its own Containerfile at the release sandbox-ai reviewed (its
 lock, its checks, its telemetry guard; OpenCode 2 is opencode2 there, opencode stays
 OpenCode 1). The base is built first when it is not there; images whose layers
 begin alike share them, and every one shares the base: building team again builds
@@ -213,8 +223,8 @@ while [[ $# -gt 0 ]]; do
     -p|--pin) [[ $# -ge 2 && -n "$2" ]] || die_usage; pin=$2; shift 2 ;;
     -u|--uv) [[ $# -ge 2 && -n "$2" ]] || die_usage; uv=$2; shift 2 ;;
     -n|--node) [[ $# -ge 2 && -n "$2" ]] || die_usage; node=$2; shift 2 ;;
-    codex|claude|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi) agents=("$1"); shift; break ;;
-    all) agents=(codex claude opencode opencode2 hermes dsh qwen goose openhands nanobot letta pi); shift; break ;;
+    codex|claude|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi|omp|vibe) agents=("$1"); shift; break ;;
+    all) agents=(codex claude opencode opencode2 hermes dsh qwen goose openhands nanobot letta pi omp vibe); shift; break ;;
     vpn) vpn=vpn; shift; break ;;
     tor) vpn=tor; shift; break ;;
     browser) vpn=browser; shift; break ;;
@@ -238,7 +248,7 @@ while [[ $# -gt 0 ]]; do
       # images.py's own refusal (no such variant, a damaged one) is said once, in this command's name
       plan=$("${images[@]}" build-plan "$1" 2>/dev/null) || {
         why=$("${images[@]}" build-plan "$1" 2>&1 >/dev/null | tail -n 1) || true
-        echo "sandbox-ai build: $1 is neither codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, all, team, cairn, artex, vpn, tor, browser, torbrowser, ssh nor a usable variant${why:+ (${why#sandbox-ai images: })}" >&2
+        echo "sandbox-ai build: $1 is neither codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, omp, vibe, all, team, cairn, artex, vpn, tor, browser, torbrowser, ssh nor a usable variant${why:+ (${why#sandbox-ai images: })}" >&2
         exit 2; }
       agents=("${plan%% *}") variant=$1; read -r _ variant_kind _ <<<"$plan"; shift; break ;;
     *) die_usage ;;
@@ -326,7 +336,7 @@ if [[ "$vpn" == browser || "$vpn" == torbrowser || "$vpn" == ssh ]]; then
 digest = hashlib.sha256()
 for path in sys.argv[1:]:
     digest.update(open(path, "rb").read())
-print(digest.hexdigest())' "$script_dir/Containerfile.ssh" "$script_dir/ssh_mcp.py")")
+print(digest.hexdigest())' "$script_dir/Containerfile.ssh" "$script_dir/ssh_mcp.py" "$script_dir/ssh_proxy_server.py" "$script_dir/Containerfile.ssh.lock")")
   fi
   # The Debian base pinned by its digest: pulled once here, built with --pull=never from exactly that one (a
   # --build-arg DEBIAN_IMAGE=... given is used as given).
@@ -391,7 +401,7 @@ reviewed_version() {
 }
 reviewed_name() {
   case "$1" in opencode2) echo "OpenCode 2" ;; hermes) echo Hermes ;; dsh) echo "DeepSeek Harness" ;; qwen) echo "Qwen Code" ;; goose) echo Goose ;;
-    openhands) echo OpenHands ;; nanobot) echo nanobot ;; letta) echo "Letta Code" ;; pi) echo Pi ;; esac
+    openhands) echo OpenHands ;; nanobot) echo nanobot ;; letta) echo "Letta Code" ;; pi) echo Pi ;; omp) echo oh-my-pi ;; vibe) echo "Mistral Vibe" ;; esac
 }
 
 team_build() {
@@ -583,7 +593,7 @@ for agent in "${agents[@]}"; do
   if [[ -n "$given_set" && ! "$given" =~ $semver ]]; then
     echo "sandbox-ai build: ${agent^^}_VERSION expects X.Y.Z: '$given'" >&2; exit 2
   fi
-  if [[ "$agent" == opencode2 || "$agent" == hermes || "$agent" == dsh || "$agent" == qwen || "$agent" == goose || "$agent" == openhands || "$agent" == nanobot || "$agent" == letta || "$agent" == pi ]]; then
+  if [[ "$agent" == opencode2 || "$agent" == hermes || "$agent" == dsh || "$agent" == qwen || "$agent" == goose || "$agent" == openhands || "$agent" == nanobot || "$agent" == letta || "$agent" == pi || "$agent" == omp || "$agent" == vibe ]]; then
     reviewed=$(reviewed_version "$agent")
     for wanted in "$pin" "$given"; do
       [[ -z "$wanted" || "${wanted#v}" == "$reviewed" ]] || {

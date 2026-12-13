@@ -2,7 +2,8 @@
 """sandbox-ai llm: LLM servers for the agents, local or remote, kept by name.
 
   sandbox-ai llm add NAME --kind KIND --url URL [--api-key-secret SECRET] [--header-secret HEADER=SECRET]
-                     [--ca FILE] [--vpn PROFILE] [--model MODEL] [--anthropic] [--insecure-http] [--replace]
+                     [--ca FILE] [--vpn PROFILE] [--model MODEL] [--anthropic] [--translate auto|always|never]
+                     [--insecure-http] [--replace]
   sandbox-ai llm add NAME --provider openrouter|mistral|melious [--api-key-secret SECRET] [--model MODEL] [--url URL]
   sandbox-ai llm providers [--json]
   sandbox-ai llm list [--json]
@@ -37,13 +38,17 @@ for it, the server's other models selectable in the agent (--llm-models all|MODE
 names several itself (the first is the agent's; only these are offered).
 The cloud providers OpenRouter, Mistral and Melious are presets: llm add NAME --provider openrouter|mistral|melious
 (llm providers lists them: their APIs, the key's secret OPENROUTER_API_KEY, MISTRAL_API_KEY or MELIOUS_API_KEY, what each
-agent can do there, what to know of your data). OpenRouter and Melious have an Anthropic-compatible API, so Claude Code
-works with them; Mistral has none (Claude Code is refused there). llm models shows what their APIs report (context, tool
+agent can do there, what to know of your data). OpenRouter and Melious have an Anthropic-compatible API, Claude Code
+uses it; Mistral has none (Claude Code works there through the API translation below). llm models shows what their APIs report (context, tool
 calling, vision, prices); llm check NAME --agent AGENT --model MODEL says whether that agent can use the model. A server
 added by hand (llm add NAME -k openai-compatible -u https://openrouter.ai/api/v1 -s SECRET) is known by its host.
 The key (a secret of sandbox-ai secrets, never stored here) is added by the connection proxy on the wire,
 so the agent only ever sees a placeholder. Endpoints are kept in ~/.config/sandbox-ai/llm.json. An endpoint
 added with --vpn is checked, listed and watched through that VPN (llm check|models|status).
+Claude Code speaks the Anthropic Messages API and Codex the OpenAI Responses API; a server with Chat Completions only (Mistral,
+a plain OpenAI-compatible gateway) gets their requests translated by the connection proxy and the answers translated back
+(streaming and tool calls included): llm add|set NAME --translate auto|always|never (auto: only where the server has no such API
+of its own), --llm-translate per start; llm check NAME --agent AGENT says which applies and what the model cannot do.
 llm share NAME copies an endpoint to every host of sandbox-ai hosts and keeps the copies in sync (its key only to the
 hosts named with --key-to); llm list says per host whether it is copied, in sync, has the key and reaches the server.
 
@@ -110,7 +115,7 @@ def settings_lock(file, timeout=None):
         _filelock = loaded
     return _filelock.locked(file) if timeout is None else _filelock.locked(file, timeout)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")  # the launcher's agents (a test keeps both the same)
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")  # the launcher's agents (a test keeps both the same)
 SECRET = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 HEADER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 VPN_PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")  # as sandbox-ai vpn names them (vpn.PROFILE_NAME)
@@ -380,7 +385,7 @@ def check_record(name, record):
         raise ValueError(f"{where}: invalid entry")
     known = {"kind", "url", "api_key_secret", "headers", "ca", "vpn", "model", "anthropic", "insecure_http",
              "models", "checked", "contexts", "vision", "params", "forced", "loop_guard", "evict", "memory_gb",
-             "shared_from"}
+             "shared_from", "translate", "native"}
     if set(record) - known:
         raise ValueError(f"{where}: unknown fields {sorted(set(record) - known)}")
     if not isinstance(record.get("kind"), str) or record["kind"] not in KINDS:  # (a list in a file edited by hand)
@@ -427,6 +432,11 @@ def check_record(name, record):
     check_params(where, record["kind"], record.get("params", {}), record.get("forced", {}), record.get("loop_guard"))
     if record.get("evict", "never") not in EVICT:
         raise ValueError(f"{where}: evict is never or allow")
+    if record.get("translate", "auto") not in TRANSLATE:
+        raise ValueError(f"{where}: translate is one of {', '.join(TRANSLATE)}")
+    native = record.get("native", [])
+    if not isinstance(native, list) or not all(api in ("messages", "responses") for api in native):
+        raise ValueError(f"{where}: native lists the APIs a check found at the server (messages, responses)")
     if record.get("memory_gb") is not None and memory_value(record["memory_gb"]) is None:
         raise ValueError(f"{where}: memory_gb is the server's memory in GB (a number from 1 to {MEMORY_MAX_GB})")
     shared_from = record.get("shared_from")
@@ -444,7 +454,9 @@ def check_record(name, record):
             "vision": list(vision), "params": {scope: dict(values) for scope, values in record.get("params", {}).items()},
             "forced": {scope: list(keys) for scope, keys in record.get("forced", {}).items()},
             "loop_guard": dict(record.get("loop_guard") or {}), "evict": record.get("evict", "never"),
-            "memory_gb": record.get("memory_gb"), "shared_from": shared_from, "parsed": parsed}
+            "memory_gb": record.get("memory_gb"), "shared_from": shared_from, "parsed": parsed,
+            "translate": record.get("translate", "auto"), "native": [api for api in ("messages", "responses")
+                                                                      if api in native]}
 
 
 MEMORY_MAX_GB = 65536
@@ -2264,8 +2276,13 @@ def proxy_params(a, endpoint, model):
     # "tools": Claude Code's own tools the relay keeps in its requests (--llm-tools; none: every tool).
     keep = kept_tools(start_tools(a)[0]) if runs_claude(a) else None
     provider = provider_of(endpoint)  # (a cloud provider's own field names: runtime.llm_provider_fields)
+    # "translate": the agents' APIs the relay translates to Chat Completions (translation); "lacks" and "reasons": what
+    # the server's listing says of its models (translation_facts); both only where there is something to say.
+    translate = translation(endpoint, getattr(a, "llm_translate", None))
+    facts = translation_facts(a, endpoint) if any(translate.values()) else {}
     return {"kind": endpoint["kind"], "params": endpoint.get("params") or {}, "forced": endpoint.get("forced") or {},
-            **({"provider": provider} if provider else {}), **({"mcp": servers} if servers else {}), **({"tools": {"keep": keep}} if keep is not None else {}),
+            **({"provider": provider} if provider else {}), **({"translate": translate} if any(translate.values()) else {}),
+            **facts, **({"mcp": servers} if servers else {}), **({"tools": {"keep": keep}} if keep is not None else {}),
             **({"keepalive": KEEPALIVE} if local_model_server(endpoint) else {}),
             "override": override, "sent": {api: list(keys) for api, keys in SENT[endpoint["kind"]].items()},
             "nested": {api: list(keys) for api, keys in NESTED.get(endpoint["kind"], {}).items()},
@@ -2273,6 +2290,62 @@ def proxy_params(a, endpoint, model):
             "models": names if limited else None,
             "families": profile_families(endpoint, loop["sampling"]) +
                         ([[pattern.pattern, values] for pattern, values in FAMILY_PRESETS] if loop["sampling"] else [])}
+
+
+def missing_features(endpoint, model, models):
+    """[text] of what the server's listing says MODEL (a name of MODELS, llm models' entries) cannot do that a coding
+    agent works with - only what the listing says: "no tool calls" where the listing reports tools for other models,
+    "no images" where it reports vision, "no reasoning" where it reports that - and the server's own words for what
+    no listing says."""
+    found = {m["name"]: m for m in models}.get(model)
+    if found is None:
+        return []
+    capabilities = found.get("capabilities") or []
+    reports = {word: any(word in (m.get("capabilities") or []) for m in models) for word in ("tools", "vision",
+                                                                                           "reasoning")}
+    names = {"tools": "tool calls (the agent would only chat)", "vision": "images", "reasoning": "reasoning"}
+    return [f"no {names[word]}" for word in ("tools", "vision", "reasoning") if reports[word] and word not in capabilities]
+
+
+def translation_lines(a, found, model, told=False):
+    """The lines a start prints about the API translation for this start's agent: that it is on, and what the model of
+    the server cannot do (missing_features: the start goes on, the agent gets a clear error in its own API's shape for
+    a request that needs it), or []."""
+    text = translation_text(found, a.agent, getattr(a, "llm_translate", None))
+    if not text:
+        return []
+    lines = [] if told else [f"agent-sandbox: note: --llm {found['name']}: {text}"]  # (a provider's own note said it)
+    try:
+        models = [{"name": name, "capabilities": ["vision"] if name in vision_models(a, found) else []}
+                  for name in server_models(a, found)[0]]
+        caps = getattr(a, "_llm_server_caps", None)
+        if caps and caps[0] == found["name"]:
+            models = [{"name": name, "capabilities": caps[1].get(name) or []} for name in caps[1]]
+        missing = missing_features(found, model, models)
+    except Exception:  # noqa: BLE001 - a listing that cannot be read says nothing
+        missing = []
+    if missing:
+        lines.append(f"agent-sandbox: note: --llm {found['name']}: {model} at this server has {'; '.join(missing)} "
+                     "(its listing says so); the agent still runs, and a request that needs it gets an error "
+                     "in the agent's own API's shape")
+    return lines
+
+
+def translation_facts(a, endpoint):
+    """{"lacks": {model: [feature]}, "reasons": [model]} of the server's models as its listing at this start (or the
+    one remembered) says: "images" for a model that reads none where the listing names models that do, the models that
+    reason (a thinking wish of the agent goes to those only) - what the relay's translation needs to refuse an image
+    a model cannot read in the agent's own error shape, and to pass a thinking budget on."""
+    try:
+        found, _ = selection(a)
+        names, _, _ = server_models(a, found)
+        sees = vision_models(a, found)
+        caps = getattr(a, "_llm_server_caps", None)
+        reasoning = [m for m, c in (caps[1].items() if caps and caps[0] == found["name"] else ()) if "reasoning" in c]
+    except Exception:  # noqa: BLE001 - what the start cannot find out it leaves out
+        return {}
+    return {**({"lacks": {m: ["images"] for m in names if m not in sees}} if sees else {}),
+            **({"reasons": reasoning} if reasoning else {})}
 
 
 def agent_context(endpoint, model, a=None, reported=None, loaded=None, served=None):
@@ -2432,6 +2505,21 @@ def served_context(a, found, model, load=True):
     return served, how
 
 
+# Melious' routing flavors (its docs, "Routing"): a model id with :speed, :price or :eco is the same model routed
+# another way, and the listing (GET /v1/models) holds the plain id only - so its context window, its answer limit and its
+# place in the list are the plain id's (the Melious CLI's Pi page warns of the numbers a flavored id borrows otherwise).
+ROUTING_FLAVORS = {"melious": ("speed", "price", "eco")}
+
+
+def listed_name(found, model):
+    """MODEL as the listing of the server FOUND names it: without a routing flavor of its provider (Melious: :speed,
+    :price, :eco), else as it is. Any other colon (an Ollama tag, OpenRouter's :free) stays part of the id."""
+    base, sep, flavor = str(model or "").rpartition(":")
+    if sep and base and flavor in ROUTING_FLAVORS.get(provider_of(found), ()):
+        return base
+    return model
+
+
 def start_context(a, found, model):
     """The context window the agent is told for the start's MODEL: agent_context's (your num_ctx, else the profile's
     at most what the server has loaded or reports, else that), at most the window Ollama serves it with
@@ -2448,7 +2536,7 @@ def start_context(a, found, model):
     if not reported:
         # (what the listing read at this start says - a cloud provider's, which has no per-model call: the first start
         # of a freshly added endpoint, whose record remembers no window yet, was told none for its own model)
-        reported = context_value(server_models(a, found)[1].get(model))
+        reported = context_value(server_models(a, found)[1].get(listed_name(found, model)))
     served, how = served_context(a, found, model)
     told = context_value(agent_context(found, model, a, reported, loaded, served))
     kept = getattr(a, "_ollama_served", None)
@@ -2497,6 +2585,8 @@ AGENT_WINDOWS = {
     "goose": ("Goose", "assumes 128,000 tokens for a model name it does not know"),
     "dsh": ("DSH", "uses its own default (and grew past a window it was told in sandbox-ai's tests)"),
     "pi": ("Pi", "assumes 128,000 tokens"),
+    "omp": ("oh-my-pi", "assumes 128,000 tokens"),
+    "vibe": ("Mistral Vibe", "uses a default window of its own, with a warning"),
     "openhands": ("OpenHands", "takes the window from LiteLLM's catalog, which has none for a local model"),
     "nanobot": ("nanobot", "assumes 200,000 tokens (its contextWindowTokens default)"),
     "hermes": ("Hermes", "asks the server itself, else assumes 256,000 tokens and lowers it after a refusal"),
@@ -2567,9 +2657,9 @@ def set_params(args, out=print):
     """sandbox-ai llm set NAME [--model MODEL] [--param K=V]... [--force-param K=V]... [--unset K]... [--reset]
     [--loop-guard on|off|N]: the parameters of one model (every model without --model), under the store's lock."""
     if not (args.param or args.force_param or args.unset or args.reset or args.loop_guard or args.evict or
-            args.memory is not None):
+            args.translate or args.memory is not None):
         raise ValueError("llm set: nothing to change (--param, --force-param, --unset, --reset, --loop-guard, "
-                         "--evict or --memory)")
+                         "--evict, --translate or --memory)")
     if args.memory is not None and args.memory != 0 and memory_value(args.memory) is None:
         raise ValueError(f"--memory: the server's memory in GB, 1 to {MEMORY_MAX_GB} (0 forgets it)")
     scope = args.model or "*"
@@ -2609,6 +2699,10 @@ def set_params(args, out=print):
             record["evict"] = "allow"
         elif args.evict == "never":
             record.pop("evict", None)
+        if args.translate in ("always", "never"):
+            record["translate"] = args.translate
+        elif args.translate == "auto":
+            record.pop("translate", None)
         if args.memory is not None:
             if args.memory:
                 record["memory_gb"] = memory_value(args.memory)
@@ -3350,10 +3444,80 @@ ANTHROPIC_SINCE = {"ollama": "Ollama 0.14.0", "lmstudio": "LM Studio 0.4.1", "ll
 def anthropic_api(endpoint):
     """Whether the endpoint offers the Anthropic Messages API: the kinds that have it, an endpoint marked with
     --anthropic, and a cloud provider that has it (OpenRouter, Melious) whether or not it was marked."""
-    if endpoint["kind"] in ANTHROPIC_SINCE or endpoint.get("anthropic", False):
+    if endpoint["kind"] in ANTHROPIC_SINCE or endpoint.get("anthropic", False) or \
+            "messages" in (endpoint.get("native") or ()):
         return True
     provider = provider_of(endpoint)
     return bool(provider and providers_module().PROVIDERS[provider]["anthropic"])
+
+
+# What the relay does when an agent's API is not the server's: Claude Code speaks Anthropic's Messages API, Codex
+# OpenAI's Responses API; a server with Chat Completions only gets their requests translated by the connection
+# proxy (runtime.llm_xlate_request) and its answers translated back (runtime.llm_xlate_answer). auto: translate where the
+# server has no such API of its own, the native API where it has; always: translate even where the server has the
+# API (a server whose own Messages or Responses API works badly); never: the agent speaks to the server's own API
+# only (Claude Code is then refused where there is none).
+TRANSLATE = ("auto", "always", "never")
+# Servers with the Responses API (POST /v1/responses), which Codex needs: Ollama, LM Studio, llama.cpp and vLLM have
+# it (stateless), OpenRouter offers it as a beta, OpenAI itself. Any other OpenAI-compatible server is taken to have
+# Chat Completions only.
+RESPONSES_HOSTS = ("api.openai.com",)
+
+
+def native_responses(endpoint):
+    """Whether the endpoint offers the OpenAI Responses API itself: the four kinds of local servers, a cloud provider
+    that has it (OpenRouter), OpenAI."""
+    if endpoint["kind"] != "openai-compatible" or "responses" in (endpoint.get("native") or ()):
+        return True
+    provider = provider_of(endpoint)
+    if provider:
+        return bool(providers_module().PROVIDERS[provider].get("responses"))
+    return endpoint["parsed"]["host"] in RESPONSES_HOSTS
+
+
+def remember_native(name, found):
+    """What `llm check` found at NAME: FOUND {"messages": bool, "responses": bool} (the APIs it probed: the server answered
+    them, or said it has none) kept in the record's "native", so that "auto" uses the server's own API where it has it
+    and translates where it has not. Under the store's lock, and only while NAME is still there."""
+    with settings_lock(store_path()):
+        store = load_store()
+        record = store["endpoints"].get(name)
+        if isinstance(record, dict):
+            kept = {api for api in record.get("native") or [] if api in ("messages", "responses")}
+            for api, has in found.items():
+                (kept.add if has else kept.discard)(api)
+            if kept:
+                record["native"] = [api for api in ("messages", "responses") if api in kept]
+            else:
+                record.pop("native", None)
+            save_store(store)
+
+
+def translate_policy(endpoint, override=None):
+    """The translation policy of a start: OVERRIDE (--llm-translate) over the endpoint's own (llm add --translate)."""
+    return override if override in TRANSLATE else endpoint.get("translate") or "auto"
+
+
+def translation(endpoint, override=None):
+    """{"messages": bool, "responses": bool}: for which of the agents' APIs requests to ENDPOINT are translated to
+    Chat Completions (proxy.json's "translate"; see TRANSLATE)."""
+    policy = translate_policy(endpoint, override)
+    native = {"messages": anthropic_api(endpoint), "responses": native_responses(endpoint)}
+    return {api: policy == "always" or (policy == "auto" and not has) for api, has in native.items()}
+
+
+def translation_text(endpoint, agent, override=None):
+    """What a start or llm check says of the API translation for AGENT at ENDPOINT, or None (an agent that speaks
+    Chat Completions; an API the server has itself)."""
+    api = {"claude": "messages", "codex": "responses"}.get(agent)
+    if api is None or not translation(endpoint, override)[api]:
+        return None
+    own = anthropic_api(endpoint) if api == "messages" else native_responses(endpoint)
+    wanted = "Anthropic Messages API" if api == "messages" else "OpenAI Responses API"
+    why = f"{endpoint['name']} has no {wanted} of its own" if not own else \
+        f"translation is on for {endpoint['name']} (translate {translate_policy(endpoint, override)})"
+    return (f"{why}: the connection proxy translates between it and Chat Completions (/v1/chat/completions), both "
+            "ways, streaming and tool calls included")
 
 
 def article(label):
@@ -3361,22 +3525,17 @@ def article(label):
     return ("an " if label[:1].lower() in "aeiou" else "a ") + label
 
 
-def agent_problem(endpoint, agent):
-    """Why AGENT cannot use ENDPOINT, or None."""
-    provider = provider_of(endpoint)
-    if provider and agent == "claude" and not anthropic_api(endpoint):
-        # A cloud provider without the Anthropic API (Mistral): the reason and the way out, in its words. One that
-        # has it (OpenRouter, Melious) added without --anthropic goes on to the general text below.
-        return providers_module().agent_problem(provider, "claude") or _plain_problem(endpoint, agent)
-    return _plain_problem(endpoint, agent)
-
-
-def _plain_problem(endpoint, agent):
-    if agent == "claude" and not anthropic_api(endpoint):
+def agent_problem(endpoint, agent, override=None):
+    """Why AGENT cannot use ENDPOINT, or None. Claude Code speaks the Anthropic Messages API: a server without it is
+    no problem as long as the relay translates (the default: TRANSLATE); with translation off (--translate never,
+    --llm-translate never) it is one. OVERRIDE: the start's --llm-translate."""
+    if agent == "claude" and not anthropic_api(endpoint) and translate_policy(endpoint, override) == "never":
         return (f"Claude Code speaks only the Anthropic Messages API (/v1/messages); the LLM endpoint "
-                f"{endpoint['name']} is {article(KINDS[endpoint['kind']]['label'])} without it. Use Codex or OpenCode with "
-                f"it, run Ollama (0.14.0 or later), LM Studio (0.4.1), llama.cpp (b7187) or vLLM (0.11.1), or add "
-                f"a server that offers /v1/messages (a LiteLLM gateway, for one) with --anthropic")
+                f"{endpoint['name']} is {article(KINDS[endpoint['kind']]['label'])} without it, and its API translation is "
+                f"off (--translate never). Let the connection proxy translate to Chat Completions (--llm-translate "
+                f"auto, or llm set {endpoint['name']} --translate auto), use Codex or OpenCode with it, run Ollama "
+                f"(0.14.0 or later), LM Studio (0.4.1), llama.cpp (b7187) or vLLM (0.11.1), or add a server that "
+                f"offers /v1/messages (a LiteLLM gateway, for one) with --anthropic")
     return None
 
 
@@ -3935,6 +4094,7 @@ def server_models(a, found):
             source = "server"
             try:
                 a._llm_server_vision = (found["name"], set(reads_images(models)))
+                a._llm_server_caps = (found["name"], {m["name"]: list(m.get("capabilities") or []) for m in models})
                 a._llm_server_outputs = (found["name"], listed_output_limits(models))
             except AttributeError:
                 pass
@@ -4099,9 +4259,10 @@ def model_limits(a, found, names):
     contexts, outputs = {}, {}
     for name in names:
         values = effective_params(found, name, override)[0]
-        contexts[name] = context_value(told_context(found, name, override, context_value(reported.get(name)))[0])
-        if values.get("max_tokens") or listed.get(name):
-            outputs[name] = min(value for value in (values.get("max_tokens"), listed.get(name)) if value)
+        plain = listed_name(found, name)
+        contexts[name] = context_value(told_context(found, name, override, context_value(reported.get(plain)))[0])
+        if values.get("max_tokens") or listed.get(plain):
+            outputs[name] = min(value for value in (values.get("max_tokens"), listed.get(plain)) if value)
     return served_limits(a, found, selection(a)[1], contexts), outputs
 
 
@@ -4129,7 +4290,7 @@ SWITCHING = {
 }
 
 
-# The agents that are given only the start's model (their configuration names that one: pi_llm, letta_model,
+# The agents that are given only the start's model (their configuration names that one: pi_llm, omp_llm, letta_model,
 # nanobot_config, openhands_llm), whatever --llm-models says: SWITCHING has no way for them yet.
 ONE_MODEL = tuple(agent for agent in AGENTS if agent not in SWITCHING)
 
@@ -4143,7 +4304,8 @@ def switch_note(a):
         offer = parse_offer(getattr(a, "llm_models", None))
         found, model = selection(a)
         if offer is not None and any(name != model for name in offer):
-            title = {"pi": "Pi", "letta": "Letta Code", "nanobot": "nanobot", "openhands": "OpenHands"}.get(
+            title = {"pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe", "letta": "Letta Code", "nanobot": "nanobot",
+                     "openhands": "OpenHands"}.get(
                 a.agent, a.agent)
             return (f"--llm-models: {title} is given only the start's model {model} (sandbox-ai sets no other model "
                     f"of {found['name']} in it yet); another one: --llm {found['name']}:MODEL")
@@ -4221,7 +4383,8 @@ def validate(a, proxy_enabled, loopback_reachable, within_ceiling):
     """Refuse what cannot work, before anything starts."""
     found, model = selection(a)
     parsed = found["parsed"]
-    problem = agent_problem(found, a.agent)
+    override = getattr(a, "llm_translate", None)
+    problem = agent_problem(found, a.agent, override)
     if problem:
         raise ValueError(f"--llm {found['name']}: {problem}")
     if a.offline:
@@ -4278,11 +4441,13 @@ def validate(a, proxy_enabled, loopback_reachable, within_ceiling):
         print(f"agent-sandbox: WARNING: --llm {found['name']} uses plain http to a server outside your local "
               "networks (--insecure-http): prompts, code and the key cross the network unencrypted",
               file=sys.stderr)
-    cloud = provider_of(found)
+    cloud, text = provider_of(found), None
     if cloud:  # OpenRouter, Mistral, Melious: what this agent can and cannot do there (cloud_providers.agent_note)
         text = providers_module().agent_note(cloud, a.agent, model)
         if text:
             print(printable(f"agent-sandbox: note: --llm {found['name']}: {text}"), file=sys.stderr)
+    for line in translation_lines(a, found, model, told=bool(cloud and "translat" in (text or ""))):
+        print(printable(line), file=sys.stderr)
     note = switch_note(a)
     if note:
         print(printable(f"agent-sandbox: note: {note}"), file=sys.stderr)
@@ -4445,6 +4610,9 @@ def claude_environment(endpoint, model, given=()):
             "ANTHROPIC_API_KEY": "",
             "ANTHROPIC_MODEL": model, "ANTHROPIC_DEFAULT_OPUS_MODEL": model, "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": model, "CLAUDE_CODE_SUBAGENT_MODEL": model,
+            # The name older Claude Code releases read for background and agent-spawn calls (the Melious CLI pins it
+            # too): unset, it routes to whatever the server maps to haiku - a 404 where it has no such model.
+            "ANTHROPIC_SMALL_FAST_MODEL": model,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             # The attribution block changes per request and defeats the servers' prompt caching.
             "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
@@ -4688,6 +4856,15 @@ LETTA_PROVIDER = "llama-cpp"
 LETTA_URL_VARIABLE = "LLAMA_CPP_BASE_URL"
 LETTA_KEY_VARIABLE = "LLAMA_CPP_API_KEY"
 PI_PROVIDER = "sandbox-ai"  # pi.py's LLM_PROVIDER: the provider sandbox-ai's extension registers for --llm
+OMP_PROVIDER = "sandbox-ai"  # omp.py's LLM_PROVIDER: the provider of the models.yml sandbox-ai writes for --llm
+OMP_MODELS = ".omp/agent/models.yml"  # omp.py's MODELS_FILE (in the sandbox HOME)
+OMP_MARK = "# sandbox-ai: generated for --llm"  # omp.py's MODELS_MARK: the first line of a models.yml of ours
+OMP_BACKUP = OMP_MODELS + ".before-sandbox-ai"  # the user's own models.yml, kept when ours replaces it
+VIBE_PROVIDER = "sandbox-ai"  # vibe.py's LLM_PROVIDER: the provider (and the model's alias) vibe_llm sets
+VIBE_KEY_VARIABLE = "SANDBOX_AI_LLM_KEY"  # vibe.py's LLM_KEY_VARIABLE: the variable that holds the placeholder
+# The model roles oh-my-pi's default selection would fill from other providers (tiny, memory: background work such
+# as titles; commit; task: subagents): all of them the start's model.
+OMP_ROLES = ("default", "smol", "slow", "plan", "commit", "tiny", "memory", "task")
 DSH_PATCH = "/etc/dsh/sandbox-ai.patch.yml"  # dsh.py's PATCH
 DSH_ROUTE = "sandbox-ai"  # dsh.py's LLM_ROUTE
 
@@ -4809,6 +4986,7 @@ def goose_environment(a, found, model):
 
 NANOBOT_SETTINGS = "/etc/nanobot/sandbox-ai.json"  # nanobot.py's SETTINGS
 PI_SETTINGS = "/etc/pi/sandbox-ai.json"  # pi.py's EXTENSION_CONFIG
+OMP_SETTINGS = "/etc/omp/sandbox-ai.yml"  # omp.py's SETTINGS
 
 
 def nanobot_config(a):
@@ -4892,6 +5070,80 @@ def pi_llm(a):
     loop = loop_guard_of(a, found)
     return {"provider": {"id": PI_PROVIDER, "config": provider}, "model": model,
             "instructions": loop_text(loop) if loop.get("instructions") else None, "steps": loop.get("steps")}
+
+
+def omp_llm(a):
+    """oh-my-pi's model for --llm: its own models.yml in the sandbox HOME (a JSON document, which is YAML; first line
+    OMP_MARK) with a provider OMP_PROVIDER - the OpenAI Chat Completions API at the server's /v1 URL, the placeholder
+    as key (oh-my-pi takes a models.yml apiKey that names no variable as the key itself; the proxy swaps it), the
+    model with its context window when known - and in sandbox-ai's read-only settings layer (OMP_SETTINGS, omp.py) the
+    model for every role of OMP_ROLES, the waits of a server of your own (providers.streamFirstEventTimeoutSeconds,
+    providers.streamIdleTimeoutSeconds: agent_wait) and, in the extension, the loop guard's instructions and turn
+    limit. {"provider", "model", "models", "roles", "settings", "instructions", "steps"}."""
+    found, model = selection(a)
+    context = llm_context(a, found, model)
+    unknown_window_note(a, found, model, context, "omp")
+    entry = {"id": model, "name": f"{model} ({found['name']}, sandbox-ai)", "reasoning": False, "input": ["text"],
+             "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}
+    if context:
+        entry["contextWindow"] = context
+    provider = {"name": f"{found['name']} (sandbox-ai)", "baseUrl": agent_url(found),
+                "apiKey": placeholder_for(a, found), "api": "openai-completions", "models": [entry]}
+    loop = loop_guard_of(a, found)
+    wait = agent_wait(a, found, model)
+    selector = f"{OMP_PROVIDER}/{model}"
+    return {"provider": OMP_PROVIDER, "model": model, "models": {"providers": {OMP_PROVIDER: provider}},
+            "roles": {role: selector for role in OMP_ROLES},
+            "settings": {"providers.streamFirstEventTimeoutSeconds": wait, "providers.streamIdleTimeoutSeconds": wait}
+            if wait else {},
+            "instructions": loop_text(loop) if loop.get("instructions") else None, "steps": loop.get("steps")}
+
+
+def vibe_llm(a):
+    """Mistral Vibe's model for --llm: a provider VIBE_PROVIDER (the OpenAI Chat Completions API at the server's /v1 URL,
+    the key from the variable VIBE_KEY_VARIABLE, which holds the placeholder: the proxy swaps it) and the model, with
+    its context window when known, under the alias VIBE_PROVIDER - all as variables (vibe.environment: VIBE_PROVIDERS,
+    VIBE_MODELS, VIBE_ACTIVE_MODEL; no file in the HOME) - and the waits of a server of your own (api_timeout and
+    api_stream_idle_timeout, agent_wait). The loop guard's instructions go into the start's note (a skill; Vibe has no
+    turn limit of its interactive runs). {"providers", "models", "alias", "waits", "key", "instructions", "steps"}."""
+    found, model = selection(a)
+    context = llm_context(a, found, model)
+    unknown_window_note(a, found, model, context, "vibe")
+    provider = {"name": VIBE_PROVIDER, "api_base": agent_url(found), "api_key_env_var": VIBE_KEY_VARIABLE,
+                "api_style": "openai", "backend": "generic"}
+    entry = {"name": model, "provider": VIBE_PROVIDER, "alias": VIBE_PROVIDER,
+             **({"max_context_length": context} if context else {})}
+    loop = loop_guard_of(a, found)
+    wait = agent_wait(a, found, model)
+    return {"providers": [provider], "models": [entry], "alias": VIBE_PROVIDER, "key": placeholder_for(a, found),
+            "waits": {"VIBE_API_TIMEOUT": wait, "VIBE_API_STREAM_IDLE_TIMEOUT": wait} if wait else {},
+            "instructions": loop_text(loop) if loop.get("instructions") else None, "steps": loop.get("steps")}
+
+
+def omp_models_text(setup):
+    """The models.yml of omp_llm's SETUP."""
+    return OMP_MARK + "\n" + json.dumps(setup["models"], indent=2) + "\n"
+
+
+def omp_write_models(a, home, replace_private):
+    """models.yml for --llm in the sandbox HOME (replace_private: the launcher's write that never follows a symlink).
+    A models.yml of the user's own (no OMP_MARK) is kept first as OMP_BACKUP (once), and said. Returns the
+    HOME-relative paths written."""
+    path = Path(home) / OMP_MODELS
+    written = []
+    try:
+        if path.is_file() and not path.is_symlink() and path.stat().st_size <= 1 << 20:
+            old = path.read_bytes()
+            backup = Path(home) / OMP_BACKUP
+            if not old.startswith(OMP_MARK.encode()) and not backup.exists():
+                replace_private(old, home, OMP_BACKUP)
+                written.append(OMP_BACKUP)
+                print(f"agent-sandbox: --llm: your oh-my-pi models.yml is kept as ~/{OMP_BACKUP}; sandbox-ai's "
+                      f"~/{OMP_MODELS} names the server for this run", file=sys.stderr)
+    except OSError:
+        pass
+    replace_private(omp_models_text(omp_llm(a)).encode(), home, OMP_MODELS)
+    return [*written, OMP_MODELS]
 
 
 # The agents' wait for a model server of your own (local_model_server) where stream_idle_timeout is not set: a fresh
@@ -4997,6 +5249,10 @@ def agent_environment(a, windows=True):
         return {}  # its provider, key placeholder included, is in sandbox-ai's settings (nanobot_config)
     if a.agent == "pi":
         return {}  # its provider, key placeholder included, is registered by sandbox-ai's extension (pi_llm)
+    if a.agent == "omp":
+        return {}  # its provider, key placeholder included, is in the models.yml prepare_home writes (omp_llm)
+    if a.agent == "vibe":
+        return {VIBE_KEY_VARIABLE: placeholder_for(a, found)}  # its provider is in the variables vibe.environment sets
     env = {"OPENCODE_CONFIG": "/root/" + OPENCODE_CONFIG, "OPENCODE_DISABLE_MODELS_FETCH": "1",
            "OPENCODE_DISABLE_AUTOUPDATE": "1"}
     if a.agent == "opencode2":
@@ -5081,6 +5337,8 @@ def agent_arguments(a):
         return ["--model", letta_model(a)]  # its provider's handle (a helper's Letta Code finds the model itself)
     if a.agent == "pi" and not getattr(a, "helper_of", None):
         return ["--model", f"{PI_PROVIDER}/{selection(a)[1]}"]  # the provider sandbox-ai's extension registers
+    if a.agent == "omp" and not getattr(a, "helper_of", None):
+        return ["--model", f"{OMP_PROVIDER}/{selection(a)[1]}"]  # the provider of the models.yml prepare_home writes
     if a.agent == "qwen":
         # The loop guard's instructions: Qwen Code appends them to its system prompt for this run.
         try:
@@ -5105,6 +5363,8 @@ def prepare_home(a, home, replace_private, update_json_defaults, state_limit):
     """Write the agent's configuration for the endpoint into the sandbox HOME with the launcher's helpers, which never
     follow a symlink the agent planted. Returns the HOME-relative paths written."""
     found, model = selection(a)
+    if a.agent == "omp":
+        return omp_write_models(a, home, replace_private)
     if a.agent == "pi":
         # Pi's provider is registered by sandbox-ai's extension at /etc/pi; only its waits are settings of the user's
         # (PI_USER_SETTINGS): set there for a server that is waited for (agent_wait), left alone otherwise.
@@ -5118,8 +5378,8 @@ def prepare_home(a, home, replace_private, update_json_defaults, state_limit):
                   "retry.provider.timeoutMs)", file=sys.stderr)
             return []
         return [PI_USER_SETTINGS]
-    if a.agent in ("hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2"):
-        # Their configuration is managed (/etc/hermes, /etc/dsh, /etc/qwen-code, /etc/openhands, OpenCode 2's
+    if a.agent in ("hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "vibe"):
+        # Their configuration is managed (Mistral Vibe's: variables, vibe.environment) (/etc/hermes, /etc/dsh, /etc/qwen-code, /etc/openhands, OpenCode 2's
         # /etc/opencode2; Goose's and Letta Code's variables; nanobot's laid over its own file from /etc/nanobot at
         # its start), nothing in the HOME.
         return []
@@ -5179,7 +5439,11 @@ def plan(a):
               "nanobot": NANOBOT_SETTINGS,
               "letta": f"environment ({LETTA_URL_VARIABLE}, {LETTA_KEY_VARIABLE}) and --model {LETTA_PROVIDER}/MODEL",
               "pi": f"{PI_SETTINGS} (sandbox-ai's extension), --model {PI_PROVIDER}/MODEL and its waits in "
-                    f"/root/{PI_USER_SETTINGS}"
+                    f"/root/{PI_USER_SETTINGS}",
+              "omp": f"{OMP_SETTINGS} (read-only: every model role and the waits), /root/{OMP_MODELS} (sandbox-ai's "
+                     f"provider) and --model {OMP_PROVIDER}/MODEL",
+              "vibe": f"environment (VIBE_PROVIDERS, VIBE_MODELS, VIBE_ACTIVE_MODEL={VIBE_PROVIDER}, {VIBE_KEY_VARIABLE}): "
+                      "no file"
               }[a.agent]
     offered, limited = offered_models(a)
     return {"name": found["name"], "kind": found["kind"], "url": found["url"], "model": model,
@@ -5191,13 +5455,18 @@ def plan(a):
                     "opencode2": "openai-chat",
                     "hermes": "openai-chat", "dsh": "openai-chat", "qwen": "openai-chat",
                     "goose": "openai-chat", "openhands": "openai-chat", "nanobot": "openai-chat", "letta": "openai-chat",
-                    "pi": "openai-chat"}[a.agent],
+                    "pi": "openai-chat", "omp": "openai-chat", "vibe": "openai-chat"}[a.agent],
             "opens": opens, "path_prefix": parsed["prefix"] or None, "http_rule": prefix_rule(a, found),
             "config": config,
             "key_secret": found["api_key_secret"], "header_secrets": found["headers"],
             "ca": str(ca_dir() / found["ca"]) if found["ca"] else None, "vpn": found["vpn"],
             "placeholder": placeholder_for(a, found), "insecure_http": found["insecure_http"],
             "params": plan_params(a, found, model),
+            # The API translation of this start (translation_text): the agent's API and Chat Completions, or None
+            # (the agent speaks the server's own API)
+            "translation": ({"api": "anthropic-messages" if a.agent == "claude" else "openai-responses",
+                             "to": "openai-chat", "policy": translate_policy(found, getattr(a, "llm_translate", None))}
+                            if translation_text(found, a.agent, getattr(a, "llm_translate", None)) else None),
             # Claude Code's own tools the proxy keeps in its requests (--llm-tools; None: no Claude Code in this start).
             "claude_tools": claude_tools_plan(a),
             # The model profile of this model in this agent (None: no family matches): profile_report.
@@ -5424,8 +5693,10 @@ def check(endpoint, agent=None, model=None, get=None, out=print, connect=socket.
          + f"{len(models)} model(s) listed")
     wanted = model or endpoint.get("model")
     if wanted:
-        line(wanted in [m["name"] for m in models], f"model {wanted}"
-             + (" is listed" if wanted in [m["name"] for m in models] else " is not listed"))
+        plain = listed_name(endpoint, wanted)  # (Melious: a routing flavor is the plain model's, routed another way)
+        listed = plain in [m["name"] for m in models]
+        line(listed, f"model {wanted}" + (" is listed" if listed else " is not listed")
+             + (f" (as {plain}, routed {wanted.rpartition(':')[2]})" if listed and plain != wanted else ""))
     elif not models:
         line(False, "the server lists no model; load or pull one first")
     apis = [("claude", "/v1/messages", "the Anthropic Messages API (Claude Code)"),
@@ -5439,13 +5710,17 @@ def check(endpoint, agent=None, model=None, get=None, out=print, connect=socket.
             ("openhands", "/v1/chat/completions", "the OpenAI Chat Completions API (OpenHands)"),
             ("nanobot", "/v1/chat/completions", "the OpenAI Chat Completions API (nanobot)"),
             ("letta", "/v1/chat/completions", "the OpenAI Chat Completions API (Letta Code)"),
-            ("pi", "/v1/chat/completions", "the OpenAI Chat Completions API (Pi)")]
-    found_messages = False
+            ("pi", "/v1/chat/completions", "the OpenAI Chat Completions API (Pi)"),
+            ("omp", "/v1/chat/completions", "the OpenAI Chat Completions API (oh-my-pi)"),
+            ("vibe", "/v1/chat/completions", "the OpenAI Chat Completions API (Mistral Vibe)")]
+    found_messages, chat_answer, native_found = False, None, {}
     for name, path, label in apis:
-        if agent and agent != name or not agent and name in ("opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi"):  # OpenCode's API
+        if agent and agent != name or not agent and name in ("opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"):  # OpenCode's API
             continue
         answer = probe(client, path)
         required = agent == name
+        if answer in ("yes", "no") and name in ("claude", "codex"):
+            native_found["messages" if name == "claude" else "responses"] = answer == "yes"
         if answer == "yes":
             found_messages = found_messages or name == "claude"
             line(True, f"{label} at {path}")
@@ -5454,21 +5729,52 @@ def check(endpoint, agent=None, model=None, get=None, out=print, connect=socket.
         elif answer == "no":
             hint = {"claude": f" (needs {', '.join(ANTHROPIC_SINCE.values())} or later)",
                     "codex": " (Codex needs it; see sandbox-ai llm --help)"}.get(name, "")
-            line(False if required else None, f"no {label} at {path}{hint}")
+            translated = translation_text(endpoint, name)
+            if translated and chat_answer is None:
+                chat_answer = probe(client, "/v1/chat/completions")
+            if translated and chat_answer == "yes":
+                line(True, f"{label} is not at {path}; {translated}")
+            elif translated and chat_answer == "auth":
+                line(False, f"{label}: the server refused the key at /v1/chat/completions, which the translation uses")
+            else:
+                line(False if required else None, f"no {label} at {path}{hint}")
         else:
             line(False if required else None, f"{label}: {answer}")
     provider_checks(endpoint, client, models, agent, wanted, line)
     for text in evict_notes(endpoint):
         line(None, text)
+    if native_found and endpoint["kind"] == "openai-compatible" and not endpoint.get("shared_from"):
+        # (what the probes found is kept: "auto" then uses the server's own API where it has it)
+        with contextlib.suppress(OSError, ValueError):
+            remember_native(endpoint["name"], native_found)
+            if native_found != {api: api in (endpoint.get("native") or ()) for api in native_found}:
+                line(None, "remembered which of these APIs the server has: a start translates for the ones it has "
+                           "not and uses its own API for the others (--translate always|never overrides)")
     if agent:
         problem = agent_problem(endpoint, agent)
-        if problem and agent == "claude" and found_messages:
-            # The server has it; the endpoint is only not marked as having it.
+        if agent == "claude" and found_messages and not anthropic_api(endpoint) and \
+                translate_policy(endpoint) != "never":
+            # The server has it; the endpoint is only not marked as having it: Claude Code goes through the
+            # translation (works), the server's own API is better where it does.
+            line(None, f"the server has the Anthropic Messages API, but the endpoint {endpoint['name']} is not marked "
+                       f"with it, so Claude Code goes through the API translation; to use the server's own: sandbox-ai "
+                       f"llm add {endpoint['name']} --kind {endpoint['kind']} --url {endpoint['url']} --anthropic "
+                       "--replace")
+        elif problem and agent == "claude" and found_messages:
             line(False, f"the server has the Anthropic Messages API, but the endpoint {endpoint['name']} is not marked "
                         f"with it: add it again with sandbox-ai llm add {endpoint['name']} --kind {endpoint['kind']} "
                         f"--url {endpoint['url']} --anthropic --replace")
         elif problem:
             line(False, problem)
+        if translation_text(endpoint, agent):
+            for text in missing_features(endpoint, wanted, models):
+                line(None, f"{wanted}: {text} (the listing says so); {agent} still runs, and a request that needs it "
+                           "gets a clear error in its own API's shape")
+            if not models or not any(m.get("capabilities") for m in models):
+                line(None, "the listing says nothing of the models' tool calling, images or reasoning: what a model "
+                           "cannot do shows as the server's own error, translated")
+            line(None, "streaming is not probed (nothing is generated here): a server that answers a streamed request "
+                       "with one document is streamed to the agent by the relay all the same")
     return not failed
 
 
@@ -5603,6 +5909,14 @@ def describe(endpoint):
         lines.append(f"  models ({endpoint['checked'] or 'listed earlier'}): {', '.join(endpoint['models'][:20])}"
                      + (" ..." if len(endpoint["models"]) > 20 else ""))
     lines.append("  agents: " + ", ".join(a for a in AGENTS if not agent_problem(endpoint, a)))
+    if endpoint.get("native"):
+        lines.append("  APIs its last check found: " + ", ".join(
+            {"messages": "Anthropic Messages", "responses": "OpenAI Responses"}[api] for api in endpoint["native"]))
+    for agent in ("claude", "codex"):
+        if translation_text(endpoint, agent):
+            lines.append(f"  {agent}: via API translation to Chat Completions"
+                         + (f" (translate {endpoint['translate']})" if endpoint.get("translate") not in (None, "auto")
+                            else ""))
     if endpoint.get("memory_gb"):
         lines.append(f"  memory: {endpoint['memory_gb']} GB (what fits: llm recommend, --use-case)")
     lines += params_lines(endpoint)
@@ -5627,6 +5941,9 @@ def public_view(endpoint):
                 contexts=endpoint.get("contexts") or {},
                 evict=endpoint.get("evict") or "never", memory_gb=endpoint.get("memory_gb"))
     view["agents"] = [a for a in AGENTS if not agent_problem(endpoint, a)]
+    view["translate"] = endpoint.get("translate") or "auto"
+    view["native"] = endpoint.get("native") or []  # the APIs `llm check` found at the server (messages, responses)
+    view["translation"] = translation(endpoint)  # the agents' APIs the proxy translates to Chat Completions
     view["provider"] = provider_of(endpoint)  # openrouter, mistral or melious by the URL's host, else None
     view["shared_from"] = endpoint.get("shared_from")
     if endpoint.get("shared_from"):  # a copy: whether this host keeps the key it names (none, there, missing, locked)
@@ -5694,6 +6011,8 @@ def add(args, out=print, get=None):
     if old.get("models") and old.get("url") == record.get("url") and old.get("kind") == record.get("kind"):
         # The same server at the same address: its model list stays until it is read again.
         record["models"], record["checked"] = old["models"], old.get("checked")
+    if old.get("native") and old.get("url") == record.get("url") and old.get("kind") == record.get("kind"):
+        record["native"] = old["native"]  # (what a check found at that server stays until it checks again)
     add_params(args, record, old, out)  # refused here: the stored endpoint and its CA stay as they are
     if isinstance(old.get("shared_from"), str):
         # A copy another machine shares (llm share there): it stays marked as one - its next change there replaces it.
@@ -5796,7 +6115,8 @@ def apply_provider(args):
                          "(drop --kind)")
     preset = module.preset(provider, args.url, args.api_key_secret)
     if args.anthropic and not preset["anthropic"]:
-        raise ValueError(module.agent_problem(provider, "claude") or f"{provider} has no Anthropic API")
+        raise ValueError(f"{provider} has no Anthropic API (Claude Code works with it through the connection proxy's "
+                         "API translation: drop --anthropic)")
     args.kind, args.url = preset["kind"], preset["url"]
     args.api_key_secret = preset["api_key_secret"]
     args.anthropic = bool(args.anthropic or preset["anthropic"])
@@ -5814,11 +6134,13 @@ def provider_lines(endpoint, provider=None):
     name, model = endpoint["name"], endpoint.get("model") or entry["example_model"]
     lines = [f"{entry['label']}: models: sandbox-ai llm models {name}; "
              f"check one: sandbox-ai llm check {name} --agent opencode --model {model}",
-             f"  start: sandbox-ai opencode --llm {name}:{model} --no-provider-defaults"
-             + ("" if anthropic_api(endpoint) else "   (Claude Code cannot use it: no Anthropic Messages API)"),
+             f"  start: sandbox-ai opencode --llm {name}:{model} --no-provider-defaults",
              f"  data: {entry['data']}"]
-    if anthropic_api(endpoint):
-        lines.insert(2, f"  Claude Code: sandbox-ai claude --llm {name}:{model} --no-provider-defaults")
+    lines.insert(2, f"  Claude Code: sandbox-ai claude --llm {name}:{model} --no-provider-defaults"
+                 + ("" if anthropic_api(endpoint) else "   (via API translation: no Anthropic Messages API)"))
+    if not native_responses(endpoint):
+        lines.insert(3, f"  Codex: sandbox-ai codex --llm {name}:{model} --no-provider-defaults   (via API translation: "
+                        "no Responses API)")
     return lines
 
 
@@ -5860,6 +6182,9 @@ def add_params(args, record, old, out):
     evict = getattr(args, "evict", None) or old.get("evict")
     if evict == "allow":
         record["evict"] = "allow"
+    translate = getattr(args, "translate", None) or old.get("translate")
+    if translate in ("always", "never"):
+        record["translate"] = translate
     memory = getattr(args, "memory", None)
     if memory is not None and memory != 0 and memory_value(memory) is None:
         raise ValueError(f"--memory: the server's memory in GB, 1 to {MEMORY_MAX_GB}")
@@ -5884,6 +6209,12 @@ def param_options(parser, every=False):
                         help="never (the default): a start keeps the other models of the server loaded where the "
                              "server lets it (LM Studio: the model is loaded explicitly, which Auto-Evict leaves "
                              "alone); allow: the server's own loading and unloading")
+    parser.add_argument("-T", "--translate", choices=TRANSLATE,
+                        help="auto (the default): the connection proxy translates Claude Code's Anthropic Messages API "
+                             "and Codex's Responses API to Chat Completions where the server has no such API of its "
+                             "own (Mistral, a plain OpenAI-compatible server), and passes them as they are where it "
+                             "has; always: translate even then (a server whose own API works badly); never: never "
+                             "(Claude Code is then refused where the server has no Messages API)")
     parser.add_argument("-M", "--memory", type=float, metavar="GB",
                         help="the server's memory in GB (its RAM, or the GPU's VRAM), for what fits it: llm recommend "
                              "and --use-case (a server on this host's loopback: this host's own); 0 forgets it")
@@ -6021,7 +6352,7 @@ def main(argv, out=print, get=None):
     profiling.add_argument("model", nargs="?", help="a model's name: its profile (in every harness, or --agent's) "
                                                     "and what we know of it: what works, what does not, what "
                                                     "has no data yet")
-    profiling.add_argument("-a", "--agent", choices=list(AGENTS), help="only for this agent")
+    profiling.add_argument("-a", "--agent", choices=list(AGENTS), metavar="AGENT", help="only for this agent: " + ", ".join(AGENTS))
     profiling.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     recommending = commands.add_parser(
         "recommend", help="the best measured model and harness per use case, from the models your servers have",
@@ -6041,8 +6372,8 @@ def main(argv, out=print, get=None):
                                                                        "use case, one line each)")
     recommending.add_argument("-s", "--server", "--llm", dest="server", metavar="NAME",
                               help="only this LLM server (default: every one); --llm NAME is the same")
-    recommending.add_argument("-a", "--agent", choices=list(AGENTS),
-                              help="for this agent: the choices measured in it first")
+    recommending.add_argument("-a", "--agent", choices=list(AGENTS), metavar="AGENT",
+                              help="for this agent: the choices measured in it first (" + ", ".join(AGENTS) + ")")
     recommending.add_argument("-H", "--host", metavar="HOST", help="on a host of sandbox-ai hosts (over SSH)")
     recommending.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     cloud = commands.add_parser("providers", help="the cloud providers llm add --provider knows",
@@ -6181,7 +6512,7 @@ def main(argv, out=print, get=None):
                            help="unload it although a running sandbox uses it")
     checking = commands.add_parser("check", help="reachability, TLS, key, models and the agents' APIs")
     checking.add_argument("name")
-    checking.add_argument("-a", "--agent", choices=list(AGENTS), help="only for this agent")
+    checking.add_argument("-a", "--agent", choices=list(AGENTS), metavar="AGENT", help="only for this agent: " + ", ".join(AGENTS))
     checking.add_argument("-m", "--model", help="check this model (default: the server's first)")
     traffic = load_traffic_module()
     commands.add_parser("traffic", help="what an agent and its model exchanged, request by request",

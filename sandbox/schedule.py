@@ -134,12 +134,14 @@ ONESHOT = {
     "nanobot": lambda task: ["agent", "--no-markdown", "--message=" + NANOBOT_NOTE + task],
     "letta": lambda task: ["-p", "--new", "--", task],
     "pi": lambda task: ["-p", "--", " " + task if task.startswith("@") else task],
+    "omp": lambda task: ["-p", "--", " " + task if task.startswith("@") else task],
+    "vibe": lambda task: ["--prompt=" + task],
     "dsh": lambda task: ["headless", " " + task if task.startswith("-") else task],
 }
 ONESHOT_HINT = {"claude": "-p TASK", "codex": "exec TASK", "opencode": "run TASK", "opencode2": "run TASK",
                 "hermes": "--oneshot=TASK", "qwen": "--prompt=TASK", "goose": "run --text=TASK",
                 "openhands": "task --text=TASK", "nanobot": "agent --message=TASK", "letta": "-p TASK",
-                "pi": "-p TASK", "dsh": "headless TASK"}
+                "pi": "-p TASK", "omp": "-p TASK", "vibe": "--prompt=TASK", "dsh": "headless TASK"}
 
 
 def oneshot_given(agent, args):
@@ -147,8 +149,10 @@ def oneshot_given(agent, args):
     words = [arg.split("=", 1)[0] for arg in args[:args.index("--")] if arg.startswith("-")] \
         if "--" in args else [arg.split("=", 1)[0] for arg in args if arg.startswith("-")]
     head = args[:args.index("--")] if "--" in args else args
-    if agent in ("claude", "letta", "pi"):
+    if agent in ("claude", "letta", "pi", "omp"):
         return "-p" in words or "--print" in words
+    if agent == "vibe":
+        return "-p" in words or "--prompt" in words
     if agent in ("codex",):
         return "exec" in head or "e" in head[:1]
     if agent in ("opencode", "opencode2"):

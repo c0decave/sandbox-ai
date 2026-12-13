@@ -934,7 +934,14 @@ def test_the_supervisor_names_the_processes_holding_a_canary_open(canary_proc):
     assert [(p["pid"], p["comm"]) for p in found] == [(42, "python3"), (41, "cat")]  # the newest first
     assert found[1]["argv"] == ["cat", str(canary)] and found[1]["parents"] == ["bash"] and found[1]["fd"] == 3
     assert found[1]["ns_pid"] == 21
-    assert "SECRETVALUE1" not in json.dumps(found)  # command lines redacted as for connections
+    rt.set_activity_redaction(False)
+    assert "SECRETVALUE1" in json.dumps(rt.Attribution(proc=proc, secret_values=["SECRETVALUE1"]).openers(str(canary)))  # off: as it was
+    rt.set_activity_redaction(True)
+    try:
+        found = who.openers(str(canary))
+        assert "SECRETVALUE1" not in json.dumps(found)  # on: command lines redacted as for connections
+    finally:
+        rt.set_activity_redaction(False)
     watcher = rt.Canaries({"files": [{"id": "aws", "path": str(canary)}]}, proc, who)
     opened = watcher.opened_by(watcher.files[0], "read")
     assert opened["process"]["pid"] == 42 and [p["pid"] for p in opened["processes"]] == [42, 41]
@@ -969,11 +976,14 @@ def jsonl_lines(path, records):
     path.write_text("".join(json.dumps(r) + "\n" for r in records))
 
 
-def canary_log_run(tmp_path):
+def canary_log_run(tmp_path, redact=True):
     """An armed run with a read of the AWS canary at 10:00:05 by cat, a token in a request to the model at
-    10:00:07, the run's activity timeline and its connection log."""
+    10:00:07, the run's activity timeline and its connection log. REDACT: its setting redact_activity (the log view
+    masks the tokens and the patterns with it on, nothing with it off)."""
     plan, control, logs, *_ = armed(tmp_path)
     run = plan.run
+    plan.a.redact_activity = redact
+    plan.save()  # (the run's record says its setting)
     token = next(t for ident, t in plan.tokens() if ident == "aws")
     connections = logs / f"connections-20261107-100000-{run}.jsonl"
     jsonl_lines(connections, [
@@ -1039,6 +1049,17 @@ def test_the_canary_log_links_each_event_to_its_process_tool_call_turn_and_model
     assert netrc["tool_calls"] == [] and netrc["process"] == {"unknown": c.WHY["unrecorded"]}
     # The run's canary tokens never show, wherever they were (an argv, a command in the timeline).
     assert token not in out[0]
+    plan.finish()
+
+
+def test_the_canary_log_shows_everything_as_written_with_redaction_off(tmp_path):
+    plan, run, token, _ = canary_log_run(tmp_path, redact=False)
+    out = []
+    assert c.main(["log", run, "--json"], out.append) == 0
+    assert token in out[0]  # off: the records as they were written, the run's canary token too
+    out.clear()
+    assert c.main(["log", run], out.append) == 0
+    assert "process: cat (pid 41, 21 in the sandbox): cat " + token in "\n".join(out)
     plan.finish()
 
 

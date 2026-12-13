@@ -193,7 +193,7 @@ LIVE_SECRETS_FILE = "secret-env.json"  # = secret_env_live.RECORD_FILE
 def forms_of(values):
     """VALUES (strings of 6 characters or more) and every form a record may carry them in - URL-encoded, JSON-escaped, hex,
     base64 at each offset, a Basic login among them (canary.forms: the forms the connection log's secret guard masks) -
-    longest first: a secret is masked in the timeline as it is in the connection log, whatever redact_activity says."""
+    longest first: a secret is masked in the timeline as it is in the connection log (with redact_activity on)."""
     found = set()
     for value in values:
         if isinstance(value, str) and len(value) >= 6:
@@ -209,8 +209,8 @@ class Redactor:
     changed - the Collector refreshes before every batch it writes, after it read the batch's events, so a value the
     agent could have had in them is known by then; LEARN(value): told of each value learnt so (launcher.log's
     redaction list). A value once known stays. PATTERNS False (the setting redact_activity off, the default of a
-    start's timeline): only the values - the run's secrets, its canary tokens - are masked, no pattern and no key name
-    (clean)."""
+    start's timeline): nothing is masked - no pattern, no key name (clean), no value of the run's secrets or its canary
+    tokens (the values are still learnt: LEARN tells the launcher's own log, which always masks them)."""
 
     def __init__(self, values=(), live=None, learn=None, patterns=True):
         self.patterns = patterns
@@ -248,6 +248,8 @@ class Redactor:
         text = text_of(text)
         if len(text) > limit + 1000:
             text = text[:limit + 1000]
+        if not self.patterns:  # (the setting redact_activity off: a record masks nothing, no value either)
+            return cut(text, limit)
         for value in self.values:
             if value in text:
                 text = text.replace(value, "[redacted]")
@@ -1797,7 +1799,7 @@ FILE_ACTIONS = {"write": "modified", "create": "created", "delete": "deleted", "
 OWN_FILES = ("/root/.claude/", "/root/.claude.json", "/root/.codex/", "/root/.local/share/opencode/",
              "/root/.local/state/", "/root/.cache/", "/root/.npm/", "/root/.config/opencode/", "/root/.bun/",
              "/root/.local/share/claude/", "/root/.hermes/", "/root/.dsh/", "/root/.qwen/",
-             "/root/.config/goose/", "/root/.local/share/goose/", "/root/.openhands/", "/root/.nanobot/", "/root/.letta/", "/root/.pi/",
+             "/root/.config/goose/", "/root/.local/share/goose/", "/root/.openhands/", "/root/.nanobot/", "/root/.letta/", "/root/.pi/", "/root/.omp/", "/root/.vibe/",
              "/tmp/claude-", "/tmp/.X", "/tmp/tmux-")
 
 
@@ -2090,6 +2092,11 @@ class Connections:
                 continue
             self.repeats[key] = {"count": 0, "since": now, "methods": {}, "event": event}
             why = record.get("reason") or record.get("error")
+            if event == "tls-upstream-failed" and isinstance(record.get("why"), str):
+                # the server's certificate is not trusted: why, and what the program was shown (nothing is reset)
+                why = (f"the server's certificate is not trusted: {record['why']}" +
+                       ("; the program was shown a certificate nothing trusts (curl -k goes on, inspected)"
+                        if record.get("mirrored") else ""))
             what = f"{record.get('method')} {record.get('url')}" if record.get("method") and record.get("url") else \
                 target if event in ("denied", "http") else f"{event} {target}"
             if verdict == "failed" and not (record.get("method") and record.get("url")):
@@ -2098,16 +2105,21 @@ class Connections:
             if verdict == "failed":
                 summary += f" - {failure_text(record, failure)}"
             elif verdict == "denied" and why:
-                summary += f" ({one_line(why, 120)})"
+                summary += f" ({one_line(why, 200 if event == 'tls-upstream-failed' else 120)})"
             elif record.get("status"):
                 summary += f" → {record.get('status')}"
+            if isinstance(record.get("upstream_certificate"), dict) and event == "http":  # (an untrusted server, inspected)
+                found = record["upstream_certificate"]
+                summary += (" [untrusted certificate: " + one_line(str(found.get("why") or "?"), 60) +
+                            ("; allowed" if found.get("allowed") else "; the program did not check it") + "]")
             credits = record.get("llm_credits") if isinstance(record.get("llm_credits"), dict) else None
             if credits and isinstance(credits.get("provider"), str):  # the proxy told the agent: credits used up (402)
                 summary += f" (credits used up at {one_line(credits['provider'], 40)})"
             details = {"verdict": verdict, "event": event, "target": target,
                        **{k: record[k] for k in ("destination", "method", "url", "status", "reason", "error",
                                                  "protocol", "bytes_in", "bytes_out", "approval", "failure", "errno",
-                                                 "names", "stage", "llm_credits") if k in record},
+                                                 "names", "stage", "llm_credits", "why", "mirrored", "certificate",
+                                                 "hint", "upstream_certificate") if k in record},
                        **extra}
             events.append(raw("network", summary + attributed, at, details, key=f"proxy:{offset}", source=self.source))
         for key, entry in list(self.repeats.items()):
@@ -2348,8 +2360,8 @@ def start(a, home, connection_log=None, env=None, secret_names=(), workspaces=No
     """The collector of a launch (agent_sandbox.launch), started; None without a log directory. ENV: the
     agent's environment (the values of secret variables are redacted wherever they appear); WORKSPACES:
     [{"host", "sandbox"}] (the app maps paths with it). Never fails the launch: a problem is reported and
-    the sandbox runs without a timeline. REDACT: the setting redact_activity (False: only the values of the secrets
-    and MASKED - the canary tokens - are masked, no pattern and no key name; Redactor)."""
+    the sandbox runs without a timeline. REDACT: the setting redact_activity (False: nothing is masked - no pattern, no
+    key name, no value of the secrets or of MASKED, the canary tokens; Redactor)."""
     try:
         if not getattr(a, "log_dir", None):
             return None
@@ -2428,7 +2440,7 @@ def session_event(name, event, runs_dir=None, command=None, status=None, note=No
             details.update({"change": str(note)[:200], "by": "human"})
         event_record = finalize(raw("session", session_summary(name, event, command, status, note),
                                     stamp(time.time()), details, source="sandbox-ai"),
-                                run, name, record.get("agent"), Redactor())
+                                run, name, record.get("agent"), Redactor(patterns=record.get("redact_activity") is True))
         return append(Path(log_dir) / ACTIVITY_FILE, [event_record])
     except Exception:  # noqa: BLE001 - a session command must not fail over its timeline
         return False
@@ -2445,7 +2457,8 @@ def component_event(record, event, note):
         name = record.get("name") or record.get("run")
         details = {"event": event, "component": str(note)[:200], "by": "human"}
         event_record = finalize(raw("session", session_summary(name, event, note=note), stamp(time.time()), details,
-                                    source="sandbox-ai"), record.get("run"), name, record.get("agent"), Redactor())
+                                    source="sandbox-ai"), record.get("run"), name, record.get("agent"),
+                               Redactor(patterns=record.get("redact_activity") is True))
         return append(Path(log_dir) / ACTIVITY_FILE, [event_record])
     except Exception:  # noqa: BLE001 - the command matters more than its timeline
         return False

@@ -1,0 +1,9 @@
+{
+  "command": [],
+  "env": {
+    "OPENCODE_CONFIG_CONTENT": "{\"agent\": {\"build\": {\"prompt\": \"{file:/sandbox/session/instructions.md}\"}, \"plan\": {\"prompt\": \"{file:/sandbox/session/instructions.md}\"}}, \"share\": \"disabled\", \"autoupdate\": false}"
+  },
+  "files": {
+    "instructions.md": "Answer in German, one line."
+  }
+}

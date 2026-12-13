@@ -12,7 +12,7 @@ und gefragt, bevor etwas hinausgeht.**
 
 ## Warum sandbox-ai
 
-1. **Zwölf Agenten, ein Ort.** Claude Code, Codex, OpenCode, Hermes Agent, Qwen Code, Goose, OpenHands, Pi und mehr, jeder mit eigenem Login, eigenen Kits und MCP-Servern.
+1. **Vierzehn Agenten, ein Ort.** Claude Code, Codex, OpenCode, Hermes Agent, Qwen Code, Goose, OpenHands, Pi, oh-my-pi, Mistral Vibe und mehr, jeder mit eigenem Login, eigenen Kits und MCP-Servern.
 2. **Zwei Sandbox-Schichten, geprüft.** Rootless Podman oder Bubblewrap, darin Firejail; der Lauf bricht ab, wenn die Isolation nicht bestätigt ist. Kein stiller Rückfall.
 3. **Nichts geht ungefragt hinaus.** Netzwerk standardmäßig zu, Freigaben pro Host, und für alles andere eine Frage auf Ihrem Desktop.
 4. **Geheimnisse betreten die Sandbox nie.** Der Proxy setzt API-Schlüssel sowie Git- und Registry-Logins erst auf der Leitung ein; der Agent sieht Platzhalter.

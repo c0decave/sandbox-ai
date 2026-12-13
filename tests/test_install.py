@@ -323,7 +323,7 @@ exec {sys.executable} "$@"
     assert result.returncode == 0, result.stderr
     env = installed(tmp_path) / "app-env/bin/python3"
     assert env.is_file()
-    assert "pip install" in log.read_text() and "PySide6-Essentials>=6.6,!=6.12.0; python_version < '3.12'" in log.read_text()
+    assert "pip install" in log.read_text() and "PySide6-Essentials==6.12.0; python_version >= '3.12'" in log.read_text()
     assert "WebEngine" not in log.read_text()
     assert "--only-binary :all:" in log.read_text(), "wheels only: no setup.py of a source package is ever run"
     assert "Qt does not load" in result.stderr  # the stand-in cannot import PySide6.QtWidgets
@@ -334,8 +334,53 @@ exec {sys.executable} "$@"
         "exec ", f'[[ "$*" == *vendor_xterm.py* ]] && {{ echo "$*" >> {vendored}; exit 0; }}\nexec ', 1))
     again = install(tmp_path, "--from", str(ROOT), "--app-deps", "--force", PATH=f"{fake}:/usr/bin:/bin")
     assert again.returncode == 0, again.stderr
-    assert "PySide6-WebEngine>=6.12; python_version >= '3.12'" in log.read_text()
+    assert "PySide6-WebEngine==6.12.0.140; python_version >= '3.12'" in log.read_text()
     assert "vendor_xterm.py" in vendored.read_text()
+
+
+def _install_sh_pins(array):
+    """The requirement strings of one bash array (APP_PACKAGES, APP_TERMINAL_PACKAGES) in install.sh."""
+    text = (ROOT / "install.sh").read_text()
+    body = re.search(rf"^{array}=\((.*?)\)\s*$", text, re.M | re.S)[1]
+    return re.findall(r'"([^"]+)"', body)
+
+
+def _split(requirement):
+    match = re.fullmatch(r"([A-Za-z0-9._-]+)==([\d.]+); (.+)", requirement)
+    assert match, f"{requirement}: not an exact pin with a Python marker"
+    return match[1].lower(), match[2], match[3]
+
+
+def test_install_sh_pins_the_app_environment_exactly_as_pyproject_does():
+    """The project rule: a third-party release is pinned exactly, and only once it is 14 days old. install.sh used to
+    ask PyPI for ">=6.6" (the newest release, however young); now every package of the app's environment is an exact
+    pin equal to the [gui] extra of pyproject.toml (whose dates test_pypi_package checks), the AppImage's wheels, and
+    the app's own pyproject.toml where that pins."""
+    tomllib = pytest.importorskip("tomllib")  # Python 3.11+
+    app = [_split(r) for r in _install_sh_pins("APP_PACKAGES")]
+    terminal = [_split(r) for r in _install_sh_pins("APP_TERMINAL_PACKAGES")]
+    gui = [_split(r) for r in
+           tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]["gui"]]
+    assert sorted(app) == sorted(gui), "Essentials and shiboken6: the same pins, markers included, as [gui]"
+    # The terminal tabs: Addons at the Essentials release of each Python range, QtWebEngine as the AppImage's.
+    essentials = {marker: version for name, version, marker in gui if name == "pyside6-essentials"}
+    addons = {marker: version for name, version, marker in terminal if name == "pyside6-addons"}
+    assert addons == essentials
+    assert len(terminal) == len(addons) + 1
+    wheels = dict(re.findall(r"^(pyside6-addons|pyside6-webengine)==([\d.]+)",
+                             (ROOT / "packaging/requirements-app-test.txt").read_text(), re.M))
+    assert [(n, v) for n, v, m in terminal if m == "python_version >= '3.12'"] == [
+        ("pyside6-addons", wheels["pyside6-addons"]), ("pyside6-webengine", wheels["pyside6-webengine"])]
+    # The app's own pyproject.toml may say >= (it is the app alone); where it pins with ==, install.sh agrees, and
+    # every package it names is in install.sh.
+    own = tomllib.loads((ROOT / "projects/sandbox-ai-app/pyproject.toml").read_text())["project"]
+    named = set()
+    for requirement in own["dependencies"] + own["optional-dependencies"]["terminal"]:
+        name = re.match(r"[A-Za-z0-9._-]+", requirement)[0].lower()
+        named.add(name)
+        for pinned in re.findall(r"==([\d.]+)", requirement):
+            assert (name, pinned) in {(n, v) for n, v, _ in app + terminal}
+    assert named <= {n for n, _, _ in app + terminal}
 
 
 def test_install_latest_release_with_checksum(scenario, tmp_path, gitea):
@@ -1715,7 +1760,38 @@ def copy_of(tmp_path):
     return tmp_path / "home/.local/share/sandbox-ai/osv-malicious"
 
 
+def room_for_the_osv_build(tmp_path):
+    """A folder with the room the build from OSV's dumps asks for (packages.MIN_FREE, 2 GiB, and a little more) next to
+    the installation's data folder: tmp_path when it has it, else another temporary location of this machine (a small
+    /tmp was the reason this test failed there); None when no place has. (Nothing near that is written: the test
+    serves tiny dumps, the installation only looks at the free space first.)"""
+    import tempfile
+    spec = importlib.util.spec_from_file_location("sandbox_packages_room", ROOT / "sandbox/packages.py")
+    packages = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(packages)
+    needed = packages.MIN_FREE + (64 << 20)
+    for candidate in (tmp_path, tempfile.gettempdir(), "/var/tmp", os.path.expanduser("~/.cache")):
+        folder = Path(candidate)
+        if not folder.is_dir() or not os.access(folder, os.W_OK):
+            continue
+        if shutil.disk_usage(folder).free >= needed:
+            return folder if folder == tmp_path else Path(tempfile.mkdtemp(prefix="sandbox-ai-osv-room-", dir=folder))
+    return None
+
+
 def test_the_installation_builds_the_copy_of_the_malicious_packages_from_osv(tmp_path, osv_server):
+    room = room_for_the_osv_build(tmp_path)
+    if room is None:
+        pytest.skip("no temporary location of this machine has the 2 GiB free that the build from OSV's dumps asks for "
+                    "(packages.MIN_FREE); the check itself is tested in test_packages_cmd.py")
+    try:
+        _the_installation_builds_the_copy_from_osv(room, osv_server)
+    finally:
+        if room != tmp_path:
+            shutil.rmtree(room, ignore_errors=True)
+
+
+def _the_installation_builds_the_copy_from_osv(tmp_path, osv_server):
     result = install(tmp_path, "--from", str(ROOT), SANDBOX_AI_OSV_DUMPS=osv_server,
                      SANDBOX_AI_SOURCE=f"{osv_server}/o/r")
     assert result.returncode == 0, result.stderr
@@ -1731,6 +1807,23 @@ def test_the_installation_builds_the_copy_of_the_malicious_packages_from_osv(tmp
     again = install(tmp_path, "--from", str(ROOT), "--force", SANDBOX_AI_OSV_DUMPS=osv_server,
                     SANDBOX_AI_SOURCE=f"{osv_server}/o/r")
     assert again.returncode == 0 and not [path for path in FakeOsv.asked if path.endswith("/all.zip")]
+
+
+def test_the_osv_build_looks_for_room_and_says_none_when_no_place_has_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(1 << 40, 1 << 40, 1 << 20))
+    assert room_for_the_osv_build(tmp_path) is None  # (the test above skips with its reason)
+    only_here = str(tmp_path)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(
+        1 << 40, 0, (4 << 30) if str(path) == only_here else (1 << 20)))
+    assert room_for_the_osv_build(tmp_path) == tmp_path
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(
+        1 << 40, 0, (1 << 20) if str(path) == only_here else (4 << 30)))
+    other = room_for_the_osv_build(tmp_path)
+    try:
+        assert other is not None and other != tmp_path and other.is_dir()
+    finally:
+        if other is not None:
+            shutil.rmtree(other, ignore_errors=True)
 
 
 def test_an_installation_that_is_offline_goes_on_and_says_so_in_one_line(tmp_path):

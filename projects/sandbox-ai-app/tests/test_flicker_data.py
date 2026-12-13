@@ -270,6 +270,10 @@ def test_every_other_page_with_sandboxes_that_change(big, env, monkeypatch, key)
     monkeypatch.setattr(backend.SandboxAI, "remote_hosts", lambda self: ["ct1", "ct2", "ct3"])
     monkeypatch.setattr(backend.SandboxAI, "host_instances",
                         lambda self, name, timeout=60, watch=False, wait=False: starts_of(name, 8 + len(name) % 3, step[0]))
+    # (no tab of its own for each start that begins: the first tab makes the tab strip 9 px higher and the last one's
+    # going lower again - the strip's own height, which moves every page below it once per start, at a time that
+    # depends on the poll: what is measured here is the page itself)
+    backend.SandboxAI().save_setting("auto_tabs", False)
     window = big()
 
     def change(round_):

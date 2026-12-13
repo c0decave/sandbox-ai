@@ -275,6 +275,16 @@ def tls_lines(debug):
                   "  " + tr("protocol (ALPN): {alpn}, session resumed: {resumed}", alpn=shown(server.get("alpn") or "-"),
                      resumed=tr("yes") if server.get("resumed") else tr("no")),
                   "  " + tr("verification: {result}", result=shown(server.get("verify")))]
+        if server.get("signature") or server.get("key"):
+            lines.append("  " + tr("signature: {signature}, key: {keyinfo}", signature=shown(server.get("signature") or "-"),
+                                   keyinfo=shown(server.get("key") or "-")))
+        if server.get("weak"):
+            lines.append("  " + tr("weak: {weak} (the proxy hides this from the program)",
+                                   weak=shown(", ".join(str(item) for item in server["weak"]))))
+        if isinstance(server.get("revocation"), dict):
+            found = server["revocation"]
+            lines.append("  " + tr("revocation: {status}", status=shown(" ".join(str(found[name]) for name in (
+                "status", "reason", "why") if found.get(name)))))
         for number, certificate in enumerate(server.get("chain") or [], 1):
             lines += ["  " + tr("certificate {number}: {subject}", number=number, subject=shown(certificate.get("subject"))),
                       "    " + tr("issued by {issuer}", issuer=shown(certificate.get("issuer"))),

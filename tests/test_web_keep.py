@@ -221,6 +221,31 @@ def test_the_resume_s_last_run_list_is_the_hosts_own_and_its_answer_is_passed(lo
     assert status == 400 and logged_in.runner.calls == []
 
 
+# --- a resume or restart asks what you kept 'always' that its start does not read (2026-12-12) ------------------------
+
+def test_the_kept_list_is_the_hosts_own_and_the_answer_goes_with_the_resume(logged_in):
+    kept = {"start": "web", "project": "/srv/app/.sandbox-ai.json", "file": "trusted", "items": [
+        {"id": "host:kept.example.org", "kind": "host", "value": "kept.example.org", "source": "project file",
+         "option": ["--allow-host", "kept.example.org"], "applied": False, "offered": True,
+         "why": "it is started with --no-config"}]}
+    logged_in.runner.answers[("keep",)] = (0, json.dumps(kept), "")
+    status, out = logged_in("GET", "/api/hosts/ct1/starts/web/kept")
+    assert status == 200 and out["items"][0]["id"] == "host:kept.example.org"
+    assert logged_in.runner.calls[-1] == ("ct1", ["keep", "web", "--kept-always", "--json"])
+    for answer, words in ((True, ["--take-kept"]), (False, ["--no-take-kept"])):
+        logged_in.runner.calls.clear()
+        status, out = logged_in("POST", "/api/hosts/ct1/starts/web/resume",
+                                {"restart": True, "take_kept": answer, "confirm": True})
+        assert status == 200, out
+        assert logged_in.runner.calls == [("ct1", ["resume", "--restart", *words, "web"])], answer
+    # Taking them in widens what the sandbox reaches: asked first; an answer that is no yes or no is refused.
+    logged_in.runner.calls.clear()
+    status, out = logged_in("POST", "/api/hosts/ct1/starts/web/resume", {"take_kept": True, "confirm": "start-restart"})
+    assert status == 400 and out.get("confirm") == "net-allow" and logged_in.runner.calls == []
+    status, out = logged_in("POST", "/api/hosts/ct1/starts/web/resume", {"take_kept": "--all", "confirm": True})
+    assert status == 400 and logged_in.runner.calls == []
+
+
 # --- every restart asks what the run released for the run (2026-12-02: the restart cards of the page too) ---------------
 
 AGAIN_WORDS = [(True, ["--again"]), (["host:cdn.example.net"], ["--again-only=host:cdn.example.net"]),
@@ -403,6 +428,19 @@ def test_every_restart_card_of_the_page_asks_what_the_run_released_for_the_run(t
                                                                        "again": True}]
     assert result["attachStopped"][0] is False and "again" not in result["attachStopped"][1][1]
     assert result["german"] == ["Neu starten und die angehakten wieder freigeben", "Ohne sie neu starten (sie vergessen)"]
+
+
+def test_a_resume_and_a_restart_of_the_agent_ask_what_you_kept_always_and_mcp_and_mode_do_not():
+    """What you kept 'always' that a start does not read (resume --take-kept) is asked where the page sends a resume - the
+    plain Resume, More… with a restart, the Network card's restart of the agent - and nowhere that is another
+    command (mcp attach|start, mode --restart take no such word)."""
+    script = (tw.ROOT / "sandbox/web/app.js").read_text()
+    assert script.count("await askKept(") == 3
+    assert "askKept(main, s, button)" in script and "askKept(main, { name, host }, again, true)" in script
+    assert "take_kept" in script and script.count("body.take_kept = kept") == 2
+    for other in ('askAgain(main, { name: body.for, host }, null, true)', 'askAgain(main, { name, host }, null, true);'):
+        assert other in script  # (the mcp and mode restarts ask what was released, not what was kept)
+    assert script.index("async function askKept") < script.index("async function reviewThenResume")
 
 
 def test_the_restart_of_the_agent_and_a_server_started_for_a_start_ask_too():

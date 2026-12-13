@@ -75,7 +75,7 @@ def team_start(runner=None, **query):
 # --- the members: team.AGENTS ------------------------------------------------------------------------------------
 
 def test_the_web_takes_every_member_team_py_takes_from_team_py_itself():
-    assert tuple(w.team_agents()) == team.AGENTS and len(team.AGENTS) == 12  # every agent (0.1.98)
+    assert tuple(w.team_agents()) == team.AGENTS and len(team.AGENTS) == 14  # every agent (0.1.98; oh-my-pi, Mistral Vibe 0.2.78)
     source = (ROOT / "sandbox/webui.py").read_text()
     assert "TEAM_AGENTS" not in source, "no copy of team.AGENTS of its own"
     argv = team_start(agents=",".join(reversed(team.AGENTS)))
@@ -217,7 +217,7 @@ const byId = (id) => body.all().find(n => n.id === id);
 (async () => {
   const result = {};
   vm.runInContext('state.me = { user: "admin", csrf: "c", terminals: true }; state.host = "ct1"; state.hosts = [{ name: "local", kind: "local" }, { name: "ct1", kind: "ssh", ssh: "root@ct1" }]; var terminalsOpened = []; openTerminal = (params, title) => { terminalsOpened.push(params); };', context);
-  let choices = { agents: ["claude", "codex", "opencode", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi"], error: null,
+  let choices = { agents: ["claude", "codex", "opencode", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe"], error: null,
     profiles: [{ profile: "anon", type: "tor", provider: "generic" }, { profile: "wg1", type: "wireguard", provider: "mullvad" },
                { profile: "office", type: "openvpn", provider: "generic" }] };
   answer = (method, path) => (path.endsWith("/teams") ? [] : path.endsWith("/team-choices") ? choices : {});

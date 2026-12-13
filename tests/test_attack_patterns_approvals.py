@@ -93,7 +93,8 @@ def test_the_policy_forbids_loosening_live_and_says_so():
 
 def test_the_attack_values_are_known_everywhere_alike():
     assert ap.ATTACK_CATEGORIES == rt.ATTACK_CATEGORIES and ap.DECIDE_CATEGORIES == rt.DECIDE_CATEGORIES
-    assert ap.GUARD_CATEGORIES == ("proxy-requests", "embedded-urls", "relays", "exfil", *rt.ATTACK_CATEGORIES)
+    assert ap.GUARD_CATEGORIES == ("proxy-requests", "embedded-urls", "relays", "exfil", "untrusted-certs", "revocation",
+                                 *rt.ATTACK_CATEGORIES)
     launcher = net.launcher()
     assert set(rt.ATTACK_CATEGORIES) <= set(launcher.DECIDE_FORBIDDABLE) and launcher.RUNTIME.ATTACK_BASES == rt.ATTACK_BASES
 
