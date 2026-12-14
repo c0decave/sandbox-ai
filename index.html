@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sandbox-ai: AI coding agents in verified sandboxes</title>
+<meta name="description" content="Fourteen coding agents in verified sandboxes, on this machine or every host. Default-deny network, approvals, secrets added on the wire, every push checked.">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<a class="skip" href="#main">skip to content</a>
+
+<header class="nav" id="top">
+  <div class="container nav__row">
+    <a class="brand" href="#top" aria-label="sandbox-ai, back to the top">
+      <svg class="mark" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
+        <path class="mark__bracket" d="M40 22 H24 V98 H40"/><path class="mark__bracket" d="M80 22 H96 V98 H80"/>
+        <g class="mark__ai" transform="translate(60 61) scale(1.2) translate(-57.25 -61)">
+          <path fill-rule="evenodd" d="M52 53 a8.5 8.5 0 1 0 0.001 0 Z M52 58 a3.5 3.5 0 1 1 -0.001 0 Z"/>
+          <rect x="56.5" y="53" width="5" height="17" rx="0.6"/><rect x="66" y="53" width="5" height="17" rx="0.6"/><circle cx="68.5" cy="47" r="3.1"/>
+        </g>
+        <rect class="mark__cursor" x="50" y="80" width="20" height="6" rx="2"/>
+      </svg>
+      <span>sandbox-ai</span>
+    </a>
+    <nav class="nav__links" aria-label="site">
+      <a href="#how">how it works</a>
+      <a href="https://github.com/c0decave/sandbox-ai/blob/main/docs/guide/README.md">guide</a>
+      <a href="https://github.com/c0decave/sandbox-ai">source</a>
+    </nav>
+    <button class="cmd" type="button" data-copy="curl -fsSL https://github.com/c0decave/sandbox-ai/releases/latest/download/install.sh | bash" aria-label="copy the install command">
+      <code>curl … install.sh | bash</code><span class="cmd__state" aria-live="polite">copy</span>
+    </button>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero container" aria-labelledby="hero-head">
+    <h1 id="hero-head">agents <span class="verb">ask</span> before anything leaves.</h1>
+    <p class="lead">Fourteen coding agents in verified sandboxes, on this machine or every host.</p>
+    <div class="actions">
+      <a class="btn btn--primary" href="#download">download</a>
+      <a class="btn btn--secondary" href="https://github.com/c0decave/sandbox-ai/blob/main/QUICKSTART.md">fifteen-minute quickstart</a>
+    </div>
+  </section>
+
+  <section class="stack container" id="how" aria-labelledby="how-head">
+    <div class="stack__pane">
+      <h2 id="how-head">you see what it tries.</h2>
+      <p>The network is closed by default. Anything else reaches your desktop as a question: allow it once, always, or not at all.</p>
+    </div>
+    <div class="stack__shots">
+      <figure>
+        <div class="shot" data-slot="approvals" data-kind="product" style="--w: 1600px; --x: -250px; --y: -136px">
+          <img src="assets/approvals.png" width="1600" height="900" alt="The Approvals page: a connection, a URL to open and an MCP tool call, each waiting for an answer" fetchpriority="high">
+        </div>
+        <figcaption><b>approvals.</b> A connection, a login URL and an MCP tool call, each one click from an answer.</figcaption>
+      </figure>
+      <figure>
+        <div class="shot" data-slot="connections" data-kind="product" style="--w: 1600px; --x: -245px; --y: -140px">
+          <img src="assets/connections.png" width="1600" height="900" alt="The Connections page: every request with its method and status; a denied SSH connection and a refused git push in red" loading="lazy">
+        </div>
+        <figcaption><b>connections.</b> Every request, live. The push at the bottom was refused before the server saw it.</figcaption>
+      </figure>
+      <figure>
+        <div class="shot shot--short" data-slot="sessions" data-kind="product" style="--w: 1600px; --x: -250px; --y: -205px">
+          <img src="assets/sandboxes.png" width="1600" height="900" alt="The Sessions page: one claude run with Podman on this machine, the proxy on, state running and asking" loading="lazy">
+        </div>
+        <figcaption><b>sessions.</b> Every run on every host. Detach, and the agent keeps working.</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="path container" aria-labelledby="path-head">
+    <h2 id="path-head">your keys stay outside.</h2>
+    <div class="path__well blueprint">
+      <ol class="path__line" aria-label="the path of one request">
+        <li><span class="node">agent</span><span class="readout">sees placeholders</span></li>
+        <li><span class="node">firewall</span><span class="readout">default deny, two layers</span></li>
+        <li><span class="node">connection proxy</span><span class="readout">adds the key, checks pushes</span></li>
+        <li><span class="node">you</span><span class="readout">allow, refuse, always</span></li>
+        <li><span class="node">api.example.com</span><span class="readout">reached</span></li>
+      </ol>
+      <p class="path__without readout">without it: agent, then anywhere, with the keys in its environment</p>
+    </div>
+  </section>
+
+  <section class="facts container" aria-labelledby="facts-head">
+    <h2 id="facts-head">what is in the box.</h2>
+    <dl class="rows">
+      <div><dt>fourteen agents</dt><dd>Claude Code, Codex, OpenCode, Goose, Qwen Code, OpenHands and more, each with its own login, kits and MCP servers.</dd></div>
+      <div><dt>two layers, verified</dt><dd>Rootless Podman or Bubblewrap, then Firejail. The run stops unless the isolation is confirmed.</dd></div>
+      <div><dt>every push checked</dt><dd>Each git push and publication is scanned for secrets and private data first.</dd></div>
+      <div><dt>decoy files</dt><dd>An agent hunting for credentials finds canaries, and you see it.</dd></div>
+      <div><dt>many machines</dt><dd>Other hosts and LXC containers over SSH, from the app or the web interface.</dd></div>
+      <div><dt>strict on demand</dt><dd>Security modes from lax to paranoid, rulesets and an administrator’s policy.</dd></div>
+    </dl>
+  </section>
+
+  <section class="platforms container" aria-labelledby="where-head">
+    <h2 id="where-head">where it runs.</h2>
+    <dl class="rows rows--three">
+      <div><dt>linux</dt><dd>Rootless Podman, or Bubblewrap with Firejail. x86_64 and aarch64.</dd></div>
+      <div><dt>macos</dt><dd>A rootless podman machine, macOS 14 or newer.</dd></div>
+      <div><dt>not for</dt><dd>Windows, or protection against kernel exploits: use a VM for that.</dd></div>
+    </dl>
+  </section>
+
+  <section class="close container" id="download" aria-labelledby="dl-head">
+    <div class="close__text">
+      <h2 id="dl-head">install it in one line.</h2>
+      <div class="install">
+        <code>curl -fsSL https://github.com/c0decave/sandbox-ai/releases/latest/download/install.sh | bash</code>
+        <button class="btn btn--secondary btn--small" type="button" data-copy="curl -fsSL https://github.com/c0decave/sandbox-ai/releases/latest/download/install.sh | bash"><span class="cmd__state" aria-live="polite">copy</span></button>
+      </div>
+      <ul class="files">
+        <li><a href="https://github.com/c0decave/sandbox-ai/releases/latest/download/sandbox-ai-x86_64.AppImage">sandbox-ai-x86_64.AppImage</a><span>linux</span></li>
+        <li><a href="https://github.com/c0decave/sandbox-ai/releases/latest/download/sandbox-ai-aarch64.AppImage">sandbox-ai-aarch64.AppImage</a><span>linux on arm</span></li>
+        <li><a href="https://github.com/c0decave/sandbox-ai/releases/latest/download/sandbox-ai-arm64.dmg">sandbox-ai-arm64.dmg</a><span>macos, apple silicon</span></li>
+        <li><a href="https://github.com/c0decave/sandbox-ai/releases/latest/download/sandbox-ai-x86_64.dmg">sandbox-ai-x86_64.dmg</a><span>macos, intel</span></li>
+        <li><a href="https://github.com/c0decave/sandbox-ai/releases/latest/download/sandbox-ai.pyz">sandbox-ai.pyz</a><span>any python 3.9+</span></li>
+        <li><a href="https://pypi.org/project/sandbox-ai-app/">pip install sandbox-ai-app</a><span>pypi</span></li>
+      </ul>
+      <p class="signed">Every file is signed; <code>sandbox-ai update</code> keeps it current.</p>
+      <a class="btn btn--primary" href="https://github.com/c0decave/sandbox-ai/releases/latest">all release files</a>
+    </div>
+    <div class="shot shot--close" data-slot="board" data-kind="product" style="--w: 1056px; --x: -296px; --y: -90px">
+      <img src="assets/board.png" width="1600" height="900" alt="The Board: project folder, agent, connection proxy and network joined into one setup, security score 100 of 100, and the Start button" loading="lazy">
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="container foot__row">
+    <p class="foot__statement">sandbox-ai is free software under the MIT licence.</p>
+    <nav class="foot__links" aria-label="footer">
+      <a href="https://github.com/c0decave/sandbox-ai">source on github</a>
+      <a href="https://github.com/c0decave/sandbox-ai/releases">releases</a>
+      <a href="https://github.com/c0decave/sandbox-ai/blob/main/docs/guide/README.md">guide</a>
+      <a href="https://github.com/c0decave/sandbox-ai/blob/main/README_DE.md">deutsch</a>
+    </nav>
+    <p class="foot__note">Screens show staged demo data.</p>
+  </div>
+</footer>
+
+<script>
+  document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
+    const s = b.querySelector('.cmd__state');
+    try { await navigator.clipboard.writeText(b.dataset.copy); s.textContent = 'copied'; }
+    catch { s.textContent = 'select and copy'; }
+    setTimeout(() => { s.textContent = 'copy'; }, 2000);
+  }));
+</script>
+</body>
+</html>
