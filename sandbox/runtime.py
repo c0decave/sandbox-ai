@@ -25759,6 +25759,18 @@ GATE_CHAINS = ("gate", "refused")
 GATE_RESET = "reject with tcp reset"
 
 
+def gate_record_rules():
+    """The rules (no verdict) that put the destination a refused SYN MEANT into the sets of dropped destinations
+    (denied4, denied6: keys of address, protocol and port; the launcher's firewall has them with --log-dir): in the
+    chain "proxied" right before GATE_RESET, where nobody is asked and the connection proxy never sees the
+    connection, so that its refusal is not lost (the sets are read into egress-denied.jsonl: poll_denied). The key
+    is the connection's original destination (ct original): the packet's own, after the redirect, is the proxy's
+    loopback port. Only built-in keywords: no protocol name from /etc/protocols, which the images do not carry."""
+    return [f"meta nfproto ipv{version} add @denied{version} "
+            f"{{ ct original {'ip' if version == 4 else 'ip6'} daddr . meta l4proto . ct original proto-dst }}"
+            for version in (4, 6)]
+
+
 def gate_matches(allow, relays=()):
     """The matches (of ct original: the destination the agent meant) of the connections the proxy's allow-list ALLOW
     ({"all", "nets", "https", "tcp", "loopback"}, as allowed_destination reads it) lets through, RELAYS (host ports
@@ -26141,6 +26153,12 @@ def mode_rules(base, state, start):
         family = "ip" if ipaddress.ip_address(address).version == 4 else "ip6"
         lines += [f"add rule {chain} {family} daddr {address} {proto} dport 53 return" for proto in ("udp", "tcp")]
     if start["log"]:  # as the output chain's end: what is dropped is in the denied sets (egress-denied.jsonl)
+        if any(rule.startswith("ct status dnat") for rule in start["passes"]):
+            # A connection redirected to the proxy that no pass above returned is one the mode took away: it is the
+            # destination the agent MEANT that is recorded (ct original) - the packet's own is the proxy's loopback
+            # port - and it ends here, as it did when the generic rules below recorded it.
+            lines += [f"add rule {chain} ct status dnat {rule}" for rule in gate_record_rules()]
+            lines.append(f"add rule {chain} ct status dnat drop")
         lines += [f"add rule {chain} meta nfproto ipv4 meta l4proto {{ tcp, udp }} add @denied4 "
                   "{ ip daddr . meta l4proto . th dport }",
                   f"add rule {chain} meta nfproto ipv6 meta l4proto {{ tcp, udp }} add @denied6 "

@@ -7,7 +7,9 @@ agent reaches nothing of it - no DevTools port on 127.0.0.1:9222, no abstract X 
 agent: the agent reaches Chromium's DevTools at 127.0.0.1:9222, and a page it opens there takes the sandbox's way out:
 a destination the start allows (--allow-tcp) reaches the connection proxy (it appears in the proxy's log), one outside
 the allow-list never does - since 0.2.81 (the SYN gate) its connection is answered with a reset at the firewall, before
-the proxy (--ask off), so that no log of the proxy names it; before, the proxy refused it and logged it. A profile kept
+the proxy (--ask off), so that no connection log of the proxy names it; before, the proxy refused it and logged it.
+It is not unseen: the firewall records the destination the page meant (the denied sets) and the supervisor writes it
+to egress-denied.jsonl, as a refusal and never as a passed connection. A profile kept
 in a folder of yours (--browser-profile DIR) is written there, stays yours and is used again by the next start.
 
 Needs Podman, the claude image (sandbox-ai build claude) and the network for Debian's packages (the browser image is
@@ -144,6 +146,23 @@ def allowed_server(tmp_path):
         server["stop"]()
 
 
+def egress_log(logs):
+    return "\n".join(p.read_text(errors="replace") for p in logs.rglob("egress-denied.jsonl"))
+
+
+def refused_by_firewall(logs, address, port):
+    """Whether egress-denied.jsonl (the firewall's refusals) names ADDRESS:PORT: where a destination refused at the SYN
+    gate without questions is seen (the connection proxy never saw it)."""
+    for line in egress_log(logs).splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if record.get("address") == address and record.get("port") == port and record.get("protocol") == "tcp":
+            return True
+    return False
+
+
 def start(tmp_path, name, control, profile=None, agent=AGENT, options=()):
     work, logs = tmp_path / "work", tmp_path / "logs"
     work.mkdir(exist_ok=True)
@@ -204,7 +223,8 @@ def test_a_browser_for_the_human_only(tmp_path, browser_image):
 def test_a_browser_the_agent_drives_goes_through_the_proxy(tmp_path, browser_image, allowed_server):
     """The page the start allows passes the connection proxy (its log names the destination); the page outside the
     allow-list does not reach the proxy at all (0.2.81, the SYN gate: no handshake with it, a reset at the firewall -
-    the proxy's log, which refused and named it before, has no record of it)."""
+    the proxy's log, which refused and named it before, has no record of it - the firewall's refusal is in
+    egress-denied.jsonl, with the address and the port the page meant)."""
     name = f"browser-live-agent-{os.getpid()}"
     destination, options, url = allowed_server
     process, logs = start(tmp_path, name, "agent", agent=AGENT.replace("ALLOWED_URL", url), options=options)
@@ -216,6 +236,7 @@ def test_a_browser_the_agent_drives_goes_through_the_proxy(tmp_path, browser_ima
     logged = "\n".join(p.read_text(errors="replace") for p in logs.rglob("connections-*.jsonl"))
     assert destination in logged, "the browser's page did not pass the connection proxy\n" + logged[-3000:]
     assert "198.51.100.7" not in logged, "a page outside the allow-list completed a handshake with the proxy\n" + logged
+    assert refused_by_firewall(logs, "198.51.100.7", 8080), "the refused page is in no record\n" + egress_log(logs)
     assert any(p.name.startswith("service-browser-") for p in logs.iterdir()), "the browser's output was not kept"
 
 
@@ -331,6 +352,7 @@ def test_live_a_browser_added_to_a_running_start(tmp_path, browser_image, allowe
     logged = "\n".join(p.read_text(errors="replace") for p in logs.rglob("connections-*.jsonl"))
     assert destination in logged, "the browser's page did not pass the connection proxy\n" + logged[-3000:]
     assert "198.51.100.7" not in logged, "a page outside the allow-list completed a handshake with the proxy\n" + logged
+    assert refused_by_firewall(logs, "198.51.100.7", 8080), "the refused page is in no record\n" + egress_log(logs)
     assert any(p.name.startswith("service-browser-") for p in logs.iterdir()), "the browser's output was not kept"
     assert path is not None and not path.parent.exists(), "its display folder outlived the run"
 

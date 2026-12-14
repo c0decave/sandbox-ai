@@ -8,7 +8,11 @@ with the kernel's nftables, and prints one JSON report {attempt: outcome}:
   "refused"  the firewall answered with a reset (ECONNREFUSED): a closed port
 
 The point of the gate: a destination that is not allowed never completes a handshake with the proxy ("held" or
-"refused", never "proxy"); one the human allowed meanwhile does. Standard library only.
+"refused", never "proxy"); one the human allowed meanwhile does. Without questions the refusal is also RECORDED where
+the user looks: the firewall puts the destination the agent meant into the denied sets (chain "proxied", before the
+reset) and the supervisor's own reader (runtime.poll_denied, with the real `nft -j list set`) writes it to
+egress-denied.jsonl - the report's "recorded" entries say what that file holds after each round. Standard library
+only.
 Usage: syn_gate_probe.py AGENT_SANDBOX_PY"""
 import errno
 import importlib.util
@@ -16,8 +20,10 @@ import json
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("agent_sandbox_probe", sys.argv[1])
 launcher = importlib.util.module_from_spec(spec)
@@ -101,6 +107,19 @@ def report_of():
     return {name: connect(*attempt) for name, attempt in ATTEMPTS.items()}
 
 
+def recorded():
+    """["protocol address:port"]: what the supervisor's reader of the denied sets (the one the run uses, with the
+    kernel's nft) writes to egress-denied.jsonl now - the visible record of the refusals."""
+    rt.LOG_DIR = Path(tempfile.mkdtemp(prefix="syn-gate-"))
+    if not rt.poll_denied(set()):
+        print("syn_gate_probe: poll_denied could not run nft", file=sys.stderr)
+        sys.exit(4)
+    log = rt.LOG_DIR / "egress-denied.jsonl"
+    found = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    return sorted(f"{r['protocol']} {'[' + r['address'] + ']' if ':' in r['address'] else r['address']}:{r['port']}"
+                  for r in found)
+
+
 def load(ask, refused=(), extra_tcp=()):
     """The firewall as a start writes it (the proxy's allow-list: the address, a network, an --llm server's port)."""
     sh("nft", "flush", "ruleset")
@@ -116,8 +135,10 @@ def load(ask, refused=(), extra_tcp=()):
 report = {}
 load(ask=True)
 report["asking"] = report_of()
+report["asking recorded"] = recorded()  # (the question is the record there: the chain only drops)
 load(ask=False)
 report["not asking"] = report_of()
+report["not asking recorded"] = recorded()
 load(ask=True, refused=[("203.0.113.9", 443), ("2001:db8::9", 443)])
 report["denied"] = report_of()
 load(ask=True, extra_tcp=[("203.0.113.9", 443)])  # the human allowed it while the client's SYN came again

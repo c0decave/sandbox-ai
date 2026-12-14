@@ -45,6 +45,10 @@ class Ruleset:
 
     def __init__(self, text):
         self.chains, self.hooks, self.policy = {}, {}, {}
+        # The dynamic sets the table declares (`set NAME { type A . B; ... }`): NAME -> its key types; what the rules
+        # `add @NAME { KEY }` put into them (the elements, in the order they came) - state that outlives a packet,
+        # as in the kernel. denied(NAME) is what `nft -j list set` shows of one.
+        self.set_types, self.sets = {}, {}
         self.parse(text)
 
     # --- parsing ------------------------------------------------------------------------------------------------
@@ -54,6 +58,11 @@ class Ruleset:
         for raw in text.splitlines():
             line = raw.strip()
             if not line or line.startswith("#"):
+                continue
+            declared = re.match(r"set (\w+) \{ type ([\w. ]+?);", line)
+            if declared:
+                self.set_types[declared[1]] = tuple(word for word in declared[2].split() if word != ".")
+                self.sets.setdefault(declared[1], [])
                 continue
             if line.startswith("table ") or line.startswith("set ") or line == "}":
                 chain = None if line == "}" or line.startswith("table ") else chain
@@ -128,7 +137,8 @@ class Ruleset:
                 packet.dst = "127.0.0.1" if packet.version == 4 else "::1"
                 packet.dport = int(words[at + 2].lstrip(":"))
                 return ("accept",)
-            if word == "add":  # `add @denied4 { ... }`: a set the supervisor reads, no verdict
+            if word == "add":  # `add @denied4 { KEY }`: the destination goes into a set the supervisor reads; no verdict
+                self.add_to_set(words, at, packet)
                 return None
             if kind is None:
                 raise NotImplementedError(f"nft match not understood: {' '.join(words[at:at + 4])!r}")
@@ -136,6 +146,55 @@ class Ruleset:
             if not held:
                 return None
         return None  # (matched, and nothing to decide)
+
+
+    def add_to_set(self, words, at, packet):
+        """`add @NAME { KEY }`: KEY (expressions joined by ".") evaluated for PACKET, into the set NAME - which must be
+        declared, and its key must have the declared types (nft refuses a rule that does not: the firewall would not
+        load)."""
+        name = words[at + 1]
+        if not name.startswith("@") or words[at + 2] != "{" or words[-1] != "}":
+            raise NotImplementedError(f"nft statement not understood: {' '.join(words[at:at + 5])!r}")
+        name = name[1:]
+        if name not in self.set_types:
+            raise ValueError(f"nft: set {name!r} is not declared")
+        key, kinds, nxt = [], [], at + 3
+        while words[nxt] != "}":
+            kind, value, nxt = key_expression(words, nxt, packet)
+            key.append(value)
+            kinds.append(kind)
+            if words[nxt] == ".":
+                nxt += 1
+        if tuple(kinds) != self.set_types[name]:
+            raise ValueError(f"nft: the key {kinds} does not fit the set {name!r} of {list(self.set_types[name])}")
+        if tuple(key) not in self.sets[name]:
+            self.sets[name].append(tuple(key))
+
+    def denied(self, name):
+        """What `nft -j list set inet agent_sandbox NAME` prints of the set (what runtime.poll_denied reads)."""
+        return {"nftables": [{"metainfo": {}}, {"set": {"name": name, "table": "agent_sandbox", "family": "inet",
+                                                        "elem": [{"concat": list(key)} for key in self.sets[name]]}}]}
+
+
+def key_expression(words, at, packet):
+    """(type, value, next index) of the key expression at WORDS[at] of a set element: the packet's destination and
+    protocol and port as they are NOW (`ip daddr`, `th dport`: after a redirect those of the proxy), or those of the
+    connection before it (`ct original ...`)."""
+    original = words[at] == "ct" and words[at + 1] == "original"
+    expression = words[at + 2:at + 4] if original else words[at:at + 2]
+    address, port = (packet.original or (packet.dst, packet.dport)) if original else (packet.dst, packet.dport)
+    if expression == ["ip", "daddr"] or expression == ["ip6", "daddr"]:
+        version = 4 if expression[0] == "ip" else 6
+        if ipaddress.ip_address(address).version != version:
+            raise ValueError(f"nft: {' '.join(expression)} of an IPv{ipaddress.ip_address(address).version} packet")
+        return f"ipv{version}_addr", address, at + (4 if original else 2)
+    if expression == ["meta", "l4proto"] and not original:
+        return "inet_proto", packet.proto, at + 2
+    if expression == ["th", "dport"] and not original:
+        return "inet_service", packet.dport, at + 2
+    if original and words[at + 2] == "proto-dst":
+        return "inet_service", port, at + 3
+    raise NotImplementedError(f"nft set key not understood: {' '.join(words[at:at + 4])!r}")
 
 
 def tokens(line):

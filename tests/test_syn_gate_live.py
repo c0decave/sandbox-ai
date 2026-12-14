@@ -42,6 +42,22 @@ def test_without_questions_a_destination_that_is_not_allowed_is_a_closed_port(re
     assert {outcome for name, outcome in found.items() if name not in ALLOWED} == {"refused"}, found
 
 
+REFUSED_ADDRESSES = ["tcp 1.1.1.1:443", "tcp 169.254.169.254:80", "tcp 192.0.2.10:80", "tcp 192.168.1.20:22",
+                     "tcp 203.0.113.9:443", "tcp [2001:db8::9]:443", "tcp [fd00:1::20]:22"]
+
+
+def test_without_questions_every_refusal_is_recorded_with_the_destination_the_agent_meant(report):
+    """No question and no proxy handshake: the connection proxy's log cannot hold the refusal, so the firewall records
+    it (the denied sets: the connection's original destination, never the proxy's loopback port) and the supervisor's
+    reader writes it to egress-denied.jsonl, which the timeline, the log views and the report read."""
+    assert sorted(report["not asking recorded"]) == sorted(REFUSED_ADDRESSES), report["not asking recorded"]
+    assert not [entry for entry in report["not asking recorded"] if "127.0.0.1" in entry or "::1" in entry]
+
+
+def test_with_questions_the_chain_records_nothing_the_question_is_the_record(report):
+    assert report["asking recorded"] == [], report["asking recorded"]
+
+
 def test_what_the_human_denied_is_a_closed_port_and_the_rest_stays_held(report):
     found = report["denied"]
     assert found["internet 203.0.113.9:443"] == found["internet6 [2001:db8::9]:443"] == "refused", found

@@ -182,7 +182,21 @@ in the firewall's chain `proxied` (`agent_sandbox.firewall_rules(gate=...)`, `ru
 | allowed (the start's allowances, the chain `gate` with what is allowed during the run, a relayed host port, once) | the redirect is accepted: the handshake completes with the proxy, which then checks as before |
 | the human denied it for the run (chain `refused`) | `reject with tcp reset`: a closed port |
 | nobody decided, questions on | **dropped**: the client's TCP stack sends the SYN again (1, 3, 7 ... 63 s); the supervisor asks the human (`runtime.SynWatch` reads the sockets in SYN_SENT of `/proc/net/tcp`, files a `connect` question without waiting); once allowed, the next SYN goes through |
-| nobody decided, questions off (`--ask off`) | `reject with tcp reset` at once |
+| nobody decided, questions off (`--ask off`) | the destination is **recorded**, then `reject with tcp reset` at once (below) |
+
+**What `--ask off` records (fix 0.2.81).** Without questions the proxy never sees the refused connection, so its
+`connections-*.jsonl` cannot hold it (it held an `event: denied` before the gate). The chain `proxied` therefore adds
+the destination the agent **meant** to the sets of dropped destinations right before the reset
+(`runtime.gate_record_rules`: `meta nfproto ipv4 add @denied4 { ct original ip daddr . meta l4proto . ct original
+proto-dst }`, the same for `ip6`/`@denied6`; the packet's own destination is the proxy's loopback port by then, so the
+output chain's recording would name that). The supervisor reads those sets as it reads every dropped destination
+(`runtime.poll_denied`, each destination once) into `egress-denied.jsonl` - `{"address", "protocol": "tcp", "port"}`
+and the process whose socket is still in `/proc/net/tcp`, or why none - which the activity timeline (a `denied` network
+event "denied: tcp to ADDRESS:PORT", the app's Activity page), the Blocked list (with Allow), the safeguards,
+`sandbox-ai logs` (refusals, summary, with the `--allow-tcp` suggestion) and the report already read. No second format; the refusal is
+**not** in `connections-*.jsonl`, which only holds what reached the proxy. With questions the question is the record
+(the chain only drops). A destination the human denied (chain `refused`) was recorded by its question. The mode chain
+(`sandbox-ai mode`) records what a stricter mode took away the same way: it recorded the proxy's loopback port before.
 
 What follows from it, for the owners of these parts:
 

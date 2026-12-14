@@ -1879,7 +1879,8 @@ class EgressDefaultDenyTests(unittest.TestCase):
                                      "passes": s.firewall_passes({"port": s.PROXY_PORT}), "log": True})
         narrowed = s.RUNTIME.mode_base_within({"https": [self.PINNED + "/32"]}, start)
         a = s.parse_args(["codex", "--allow-tcp", "192.0.2.80:8443", "--allow-host-port", "8080"])
-        text = s.firewall_rules(a.allow, [self.PINNED, "192.0.2.11"], tcp=s.tcp_targets(a),
+        # (log=True: the start's "log" says the firewall has the denied sets the mode chain adds to)
+        text = s.firewall_rules(a.allow, [self.PINNED, "192.0.2.11"], log=True, tcp=s.tcp_targets(a),
                                 proxy={"port": s.PROXY_PORT, "loopback": [8080]}, gate={"ask": True})
         text += s.RUNTIME.mode_rules(narrowed, {"nets": set(), "https": set(), "tcp": set(), "dns": set()}, start)
         rules = nft_sim.Ruleset(text)

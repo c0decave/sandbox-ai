@@ -8958,7 +8958,12 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
                   *[f"  {match + ' ' if match else ''}accept" for match in RUNTIME.gate_matches(allow)],
                   "  jump gate", "  jump refused",
                   # Nobody decided (asked about: the SYN comes again) or nobody is asked (a reset: a closed port).
-                  "  drop" if gate.get("ask") else f"  {RUNTIME.GATE_RESET}", " }"]
+                  *(["  drop"] if gate.get("ask") else
+                    # Nobody is asked and the proxy never sees the connection: the destination the agent MEANT (ct
+                    # original; the packet's own is the proxy's loopback port by now) goes into the denied sets, as
+                    # the output chain's end puts what it drops - the supervisor logs it (egress-denied.jsonl).
+                    [*(f"  {rule}" for rule in RUNTIME.gate_record_rules() if log), f"  {RUNTIME.GATE_RESET}"]),
+                  " }"]
     lines += [
              " chain output { type filter hook output priority 0; policy drop;",
              *([f"  meta mark {int(check_mark):#x} accept"] if check_mark else []),

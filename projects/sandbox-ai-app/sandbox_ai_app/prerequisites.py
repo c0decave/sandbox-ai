@@ -212,13 +212,16 @@ def mcp_add_args(argv, name, folders=(), entry=None, network=False, host=None, b
     """`sandbox-ai mcp add NAME` for a server the start ARGV uses, with the folders the start gives it (--mcp-mount
     NAME:TARGET=HOST[:MODE]) and FOLDERS (TARGET=HOST, asked for: ask_mcp_folders) as its --mount: a catalog server
     that must have a folder (engram, memory, exiftool) is not added without one, and the start's is the one it
-    asked for. ENTRY: the catalog entry a preset names for it (hub:binwalk), added as NAME. NETWORK: with the outside
+    asked for. ENTRY: the catalog entry a preset names for it (hub:binwalk), added as NAME (`--as NAME` where NAME is
+    not the entry's own: a hub twin, hub-binwalk = hub:binwalk --as hub-binwalk). NETWORK: with the outside
     network (--network full; a server whose entry lists the hosts it needs gets only those without it). BUILD: its
     build from source, asked for (build_args: an entry without a signed image yet)."""
     mounts = []
     for value in [*start_mounts(argv, name, host), *folders]:
         mounts += ["--mount", value]
-    return ("mcp", "add", entry or name, *mounts, *(["--network", "full"] if network else []), *build)
+    own = str(entry).rpartition(":")[2] if entry else name
+    return ("mcp", "add", entry or name, *(["--as", name] if own != name else []), *mounts,
+            *(["--network", "full"] if network else []), *build)
 
 
 def catalog_entry(entries, name):
@@ -246,6 +249,22 @@ def catalog_prefixes(entries, name):
             if found_prefix not in found:
                 found.append(found_prefix)
     return found
+
+
+def twin_entry(entries, name):
+    """"PREFIX:ENTRY" for the server NAME made of a catalog and its entry (hub-radare2: catalog hub, entry radare2 - the
+    way to have both catalogs' radare2, binwalk or capa side by side, added as `mcp add hub:radare2 --as hub-radare2`)
+    when ENTRIES have that entry in that catalog, else None. The caller looks first for an entry named NAME itself:
+    that one wins (sandbox/agent_sandbox.py's mcp_fixes reads a name the same way)."""
+    prefix, dash, bare = str(name).partition("-")
+    if not (dash and prefix and bare):
+        return None
+    for item in entries or []:
+        found_prefix, entry = item if isinstance(item, tuple) and len(item) == 2 else \
+            ((item or {}).get("prefix"), item)
+        if found_prefix == prefix and isinstance(entry, dict) and entry.get("name") == bare:
+            return f"{prefix}:{bare}"
+    return None
 
 
 def required_folders(entries, name):
@@ -1966,8 +1985,9 @@ class Prerequisites:
     def resolve_mcp_entries(self, host, servers, entries):
         """({server: "prefix:name"} chosen, {server: why it is not added}) for SERVERS, by the catalogs of HOST
         ENTRIES (None: not read - nothing is said, `mcp add` has the last word): a server whose catalog entry the
-        start names (hub:binwalk) or that one catalog has is added as before; one in no catalog is not tried, and
-        said (the MCP servers page defines one of your own); one in several is asked for - Cancel: not added."""
+        start names (hub:binwalk) or that one catalog has is added as before; one made of a catalog and its entry
+        (hub-radare2) that no catalog has by that name is that entry, added under that name (--as); one in no
+        catalog is not tried, and said (the MCP servers page defines one of your own); one in several is asked for - Cancel: not added."""
         from .widgets import choose
         chosen, unknown = {}, {}
         if entries is None:
@@ -1977,6 +1997,12 @@ class Prerequisites:
             if named.get(server) and catalog_entry(entries, named[server]) is not None:
                 continue
             prefixes = catalog_prefixes(entries, named.get(server) or server)
+            twin = None if prefixes or named.get(server) else twin_entry(entries, server)
+            if twin:  # (no catalog has it by that name, one has its entry: hub-radare2 is hub:radare2, added under it)
+                chosen[server] = twin
+                applog.log("INFO", "board", f"MCP server {server}: added from {twin} (a catalog's entry under its "
+                                            f"own name, --as {server})")
+                continue
             if len(prefixes) == 1 or "" in prefixes:  # (one catalog has it, or one that names none: as before)
                 continue
             if not prefixes:

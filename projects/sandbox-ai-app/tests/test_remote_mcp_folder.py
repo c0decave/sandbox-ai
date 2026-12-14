@@ -59,6 +59,8 @@ def lab(sai, monkeypatch):
             if len(matches) != 1:  # (as sandbox-ai's mcp add refuses it)
                 return 1, "", f"sandbox-ai mcp: {name} is in several catalogs" if matches else \
                     f"sandbox-ai mcp: no catalog entry {name}; see sandbox-ai mcp catalog"
+            if "--as" in args:  # (the name it is added under: what the start's --mcp names)
+                name = args[args.index("--as") + 1]
             servers.append(name)
             return 0, f"sandbox-ai mcp: {name} added", ""
         return 1, "", "not reached in the tests"
@@ -558,3 +560,62 @@ def test_an_older_host_that_does_not_know_an_option_is_said_as_the_update_to_do(
     board.check_token += 1
     board.checked(board.check_token, (None, usage), None, "local")
     assert board.verdict.text().startswith("The launcher refuses:")
+
+
+# -- a start that names a hub twin (hub-binwalk: both catalogs have binwalk, capa, radare2; the hub's build is added
+# next to the other as `mcp add hub:binwalk --as hub-binwalk`): user report 2026-12-14, live on a remote host: "MCP-Server
+# hub-binwalk: kein Katalog von ... hat ihn, daher wird er nicht hinzugefuegt und der Start geht nicht weiter" --
+
+def test_the_hub_twin_of_a_server_is_found_in_the_catalog_that_has_its_entry():
+    entries = [("mcp", {"name": "binwalk"}), ("hub", {"name": "binwalk"}), ("hub", {"name": "capa"}),
+               ("mcp", {"name": "exact"}), ("hub", {"name": "hub-exact"})]
+    twin = prerequisites.twin_entry
+    assert twin(entries, "hub-binwalk") == "hub:binwalk" and twin(entries, "mcp-binwalk") == "mcp:binwalk"
+    assert twin(entries, "hub-capa") == "hub:capa"
+    assert twin(entries, "hub-nothing") is None, "the catalog has no such entry"
+    assert twin(entries, "nope-binwalk") is None, "no catalog of that name: a name with a dash, in no catalog"
+    assert twin(entries, "binwalk") is None and twin(entries, "hub-") is None and twin([], "hub-binwalk") is None
+    assert twin([{"prefix": "hub", "name": "radare2"}], "hub-radare2") == "hub:radare2", "mcp catalog --json's form"
+
+
+def test_a_server_added_as_its_twin_is_added_under_the_name_the_start_names():
+    args = prerequisites.mcp_add_args(["--mcp-mount", "hub-binwalk:/work=/data/w:ro"], "hub-binwalk",
+                                      entry="hub:binwalk")
+    assert args == ("mcp", "add", "hub:binwalk", "--as", "hub-binwalk", "--mount", "/work=/data/w:ro")
+    assert prerequisites.mcp_add_args([], "binwalk", entry="hub:binwalk") == ("mcp", "add", "hub:binwalk"), \
+        "its own name: no --as"
+    assert prerequisites.mcp_add_args([], "radare2") == ("mcp", "add", "radare2")
+
+
+def test_a_start_adds_the_hub_twins_its_host_lacks_as_the_names_the_start_names(on_lab, lab, monkeypatch):
+    """hub-binwalk and hub-radare2 (a preset's --mcp: the hub's build next to sandbox-ai-mcp's) are in no catalog under
+    that name, but catalog hub has binwalk and radare2: added as `mcp add hub:NAME --as hub-NAME` with the folder the
+    entry hub:NAME requires, nothing said about 'no catalog', no question which catalog - then the start runs."""
+    board = on_lab(["hub-binwalk", "playwright", "hub-radare2"])
+    answer(lab, monkeypatch)
+    assert board.start() is False, "not at once: the servers are added first"
+    project = on_lab.project
+    assert added(lab) == [("lab", "mcp", "add", "hub:binwalk", "--as", "hub-binwalk", "--mount", f"/work={project}"),
+                          ("lab", "mcp", "add", "playwright"),
+                          ("lab", "mcp", "add", "hub:radare2", "--as", "hub-radare2", "--mount", f"/work={project}")
+                          ], lab.ran
+    assert lab.lab_servers == ["hub-binwalk", "playwright", "hub-radare2"], "the names the start mounts"
+    assert not [1 for title, text, _ in lab.asked if "several" in text], lab.asked
+    assert any(title == "MCP server hub-binwalk" for title, _text, _ in lab.asked), "its /work: asked as any other"
+    assert len(board.started) == 1, (board.started, widgets.SHOWN)
+    shown = "\n".join(text for _title, text, _ in widgets.SHOWN)
+    assert "no catalog" not in shown and "Not started" not in [t for t, _x, _y in widgets.SHOWN], widgets.SHOWN
+
+
+def test_an_entry_of_that_very_name_wins_over_the_twin_reading_and_a_dash_name_without_a_catalog_stays_unknown(
+        on_lab, lab, monkeypatch):
+    """hub-capa is an entry of its own in catalog mcp: added as it is (no --as). nope-binwalk: no catalog 'nope' -
+    in no catalog, as before; the start does not run."""
+    board = on_lab(["hub-capa", "nope-binwalk"], extra_catalog=[{"prefix": "mcp", "name": "hub-capa"},
+                                                                 {"prefix": "hub", "name": "capa"}])
+    answer(lab, monkeypatch)
+    board.start()
+    assert added(lab) == [("lab", "mcp", "add", "hub-capa")], lab.ran
+    assert board.started == []
+    said = "\n".join(text for title, text, _ in widgets.SHOWN if title == "Not started")
+    assert "MCP server nope-binwalk: no catalog of lab has it" in said and "hub-capa" not in said, widgets.SHOWN
