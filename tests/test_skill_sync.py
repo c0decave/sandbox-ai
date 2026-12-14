@@ -127,7 +127,7 @@ def test_only_claude_code_is_told_it_takes_up_a_server_while_it_runs(rendered):
         if agent == "claude":
             assert "look for it in `/mcp`" in text and "does not reach you" not in text
         else:
-            assert "/mcp" not in text, agent
+            assert "/mcp" not in text.replace("/mcp/NAME", ""), agent  # (/mcp: Claude Code's command; /mcp/NAME: the exchange folder)
             assert "only when you start" in text and "`bridge-PEER` does not reach you" in text, agent
 
 

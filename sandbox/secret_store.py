@@ -1178,7 +1178,7 @@ def remove_password(password, directory=None, moved=None):
                 os.close(fd)
         (directory / HEADER).unlink()
         _note_attempt(directory, True)
-    agent_call(header["id"], {"op": "lock"})
+    lock_agents(header["id"])
     _shared().keys.pop(header["id"], None)
     if moved is not None:
         moved += [f"{path.parent.name}/{path.name}" for path in files]
@@ -1368,6 +1368,38 @@ def agent_socket(ident, make=False):
     return None
 
 
+def login_runtime_dir():
+    """Where a login session's XDG_RUNTIME_DIR is on Linux (systemd-logind), also for a process that was not told."""
+    return Path(f"/run/user/{os.getuid()}")
+
+
+def agent_sockets(ident):
+    """Every socket an agent of the store IDENT may listen at: this environment's (agent_socket) first, then where
+    another environment of this user has it - a login with XDG_RUNTIME_DIR and a service, `su` or a cron job without
+    one, a TMPDIR of its own -, each in a folder that is this user's alone; nothing is made. For `lock` and a new
+    unlock: an agent started from elsewhere holds the key just the same ("locked (it was already)" was said while
+    it did, for its eight hours)."""
+    cache = os.environ.get("XDG_CACHE_HOME") or ""
+    tops = [folders[0] for folders in agent_folders(make=False)]
+    tops += [(login_runtime_dir() / "sandbox-ai", 0o002),
+             (Path.home() / "Library" / "Caches" / "sandbox-ai", 0o022), (temp_root("/tmp", make=False), 0o077),
+             (Path(cache if os.path.isabs(cache) else Path.home() / ".cache") / "sandbox-ai" / "run", 0o077)]
+    found = []
+    for top, forbidden in tops:
+        path = top / "secrets" / f"agent-{ident[:16]}.sock"
+        if path in found or len(os.fsencode(path)) > SOCKET_LIMIT:
+            continue
+        with contextlib.suppress(OSError):
+            if private_folder(top, forbidden, False) and private_folder(top / "secrets", 0o077, False):
+                found.append(path)
+    return found
+
+
+def lock_agents(ident):
+    """Every agent of the store IDENT told to forget the key, wherever it listens (agent_sockets). Whether one was."""
+    return any([bool(agent_call(ident, {"op": "lock"}, path=path)) for path in agent_sockets(ident)])
+
+
 def xucred_uid(data):
     """The user of macOS's struct xucred (LOCAL_PEERCRED): its version, then the uid."""
     if len(data) < 8:
@@ -1390,11 +1422,11 @@ def peer_uid(connection, platform=None):
     raise OSError("no peer credentials on this system")
 
 
-def agent_call(ident, request, timeout=5.0):
+def agent_call(ident, request, timeout=5.0, path=None):
     """The agent's answer to REQUEST, or None: no agent, or what answers there is not this user's (the socket's
-    folder, the socket, the process behind it)."""
+    folder, the socket, the process behind it). PATH: one of agent_sockets(IDENT) in place of this environment's."""
     try:
-        path = agent_socket(ident)
+        path = agent_socket(ident) if path is None else path
         if path is None:
             return None
         info = os.lstat(path)
@@ -1594,7 +1626,7 @@ def start_agent(key, ident, lifetime=DEFAULT_LIFETIME, idle=None):
     if path is None:
         raise ValueError("no private folder for the agent's socket (XDG_RUNTIME_DIR, or sandbox-ai-UID in TMPDIR, "
                          "must be yours alone)")
-    if agent_call(ident, {"op": "lock"}):
+    if lock_agents(ident):  # (one agent per store: one that an unlock of another environment started ends too)
         for _ in range(50):
             if not os.path.lexists(path):
                 break
@@ -2060,11 +2092,12 @@ def password_main(args, stdin, out):
         return 0
     header = read_header(directory)
     if args.command == "lock":
-        was = bool(header and agent_call(header["id"], {"op": "lock"}))
+        was = bool(header and lock_agents(header["id"]))
         if header:
             _shared().keys.pop(header["id"], None)
             for _ in range(40):
-                if not was or agent_call(header["id"], {"op": "status"}) is None:
+                if not was or not any(agent_call(header["id"], {"op": "status"}, path=path)
+                                      for path in agent_sockets(header["id"])):
                     break
                 time.sleep(0.05)
         out("locked" if was else "locked (it was already)" if header else

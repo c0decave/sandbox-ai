@@ -146,6 +146,13 @@ def gate(owner, host, options, then, still=None, runner=None, saved=None):
                        f"({applog.error_text(error)}): the launcher there checks it at the start")
             proceed("not read")
             return
+        if found.get("unlock") in ("cancelled", "failed"):
+            reading.discard(key)  # (its secrets stay locked: the start would be refused - it is not made; asked again)
+            applog.log("INFO", "secret_copy", f"the secrets on {host} stay locked ({found['unlock']}): the start is not made"
+                       + (f": {found.get('unlock_words')}" if found.get("unlock_words") else ""))
+            return
+        if found.get("unlock") == "unlocked":
+            applog.log("INFO", "secret_copy", f"the secrets on {host} are unlocked for the start")
         if not found.get("missing"):
             applog.log("DEBUG", "secret_copy", f"{host}: every secret the start names is there ({len(found.get('names') or [])})")
             proceed("nothing missing")

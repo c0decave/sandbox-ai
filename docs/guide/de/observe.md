@@ -502,8 +502,9 @@ sandbox-ai claude --telemetry strict    # nur noch die Aufrufe des Modells
   Sammelstelle, die der Agent selbst in der Sandbox betreibt; ebenso ein eigener
   DSH-Patch, der eine Exporter-Zeile von Hand hinzufügt.
 - **Der Proxy lehnt sie ebenfalls ab**, wo sie an einen Host geht, den der
-  Agent ohnehin braucht (der Regelsatz `telemetry`): das Ereignisprotokoll von
-  Claude Code (`api.anthropic.com/api/event_logging/**`) und die Analytics von
+  Agent ohnehin braucht (der Regelsatz `telemetry`): das Ereignisprotokoll,
+  die Metriken, das Feedback und geteilte Transkripte von Claude Code
+  (`api.anthropic.com/api/event_logging/**` und die übrigen seiner Meldungen) und die Analytics von
   Codex (`chatgpt.com/backend-api/codex/analytics-events/**`), auch wenn ein
   Agent seine Schalter missachtet; die Anfragen an das Modell gehen durch.
   Andere Telemetrie-Hosts (Datadog, Sentry, Statsig) gehören nicht zu dem, was
@@ -531,7 +532,11 @@ Stellen:
   gestagten Änderungen, `pre-push` zu einem öffentlichen Remote **verweigert**
   blockierende Funde und sagt dem Agenten, sie zu entfernen oder Sie zu
   fragen. Danach läuft der eigene Hook des Repositorys (`core.hooksPath` des
-  Repositorys oder `.git/hooks`).
+  Repositorys oder `.git/hooks`). Die Hooks sind ein Hinweis: Der Agent kann
+  sie überspringen (`--no-verify`, ein eigenes `core.hooksPath`), und sie
+  kennen die eingebauten Regeln und was der Agent ohnehin bekommt, nicht Ihre
+  Home-Pfade, E-Mail oder den Rechnernamen. Der Proxy prüft jeden Push mit
+  allen Regeln, mit oder ohne Hooks.
 - **Von Hand**: `sandbox-ai privacy-check [PFAD ...]`, auch für Repositorys,
   die Sie vom Host aus pushen.
 
@@ -738,7 +743,8 @@ die Pause; `sandbox-ai net resume-writes LAUF` („Schreiben fortsetzen…“ ne
 „Untaint“ in App und Weboberfläche) hebt sie auf. Ein „Nein“ von Ihnen und eine
 unbeantwortete Rückfrage zählen nicht, ebenso wenig die Funde der Vorprüfung
 oder ein Push, den der Pre-Push-Hook in der Sandbox angehalten hat (der Hook
-kennt nur die eingebauten und abgeleiteten Regeln, nie Ihre).
+kennt die eingebauten Regeln und die abgeleiteten dessen, was der Agent
+bekommt, nie Ihre).
 
 ```text
 sandbox-ai: privacy: this issue to api.github.com was not sent and not checked: the run's writes are paused until 2026-11-27T10:15:00Z (3 writes or pushes were refused by the privacy check within 5 minutes). Do not try variants of the text; change what the refusals named, wait, or ask the user to lift the pause (sandbox-ai net resume-writes).
@@ -751,7 +757,7 @@ Standardeingabe) den Verbindungs-Proxy, welche Regeln ein Text trifft, bevor
 der Agent ihn sendet: eine Zeile je Fund, `ZEILE: [REGEL-ID] Schwere: Grund`,
 Exit 0 (sauber oder nur Warnungen), 1 (blockierend), 2 (nicht geprüft). Die
 Regeln bleiben außerhalb der Sandbox. Weil es verrät, welche Regeln ein Text
-trifft, ist es begrenzt: 64 KiB je Text, 30 Texte pro Minute, jeder Aufruf ein
+trifft, ist es begrenzt: 64 KiB je Text, 256 KiB und 30 Texte pro Minute insgesamt (20 von einem Prozess), jeder Aufruf ein
 Eintrag - die Aktivität zählt sie („the agent asked the privacy pre-check 211
 more time(s) (212 in this run)“), die Schutzmaßnahmen (`privacy-probe`) nennen
 die ersten und jede Verweigerung, und `sandbox-ai report` listet sie. Es nennt

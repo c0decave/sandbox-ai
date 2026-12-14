@@ -165,7 +165,7 @@ timeout (120 s; writes 300 s) is a refusal.
   LINES (0-2000, default 0) of scrollback above it. It is made *inside* the peer's sandbox: the broker connects to the
   peer's shell relay (`tmux/shell.sock` of its session: the relay `sandbox-ai shell` uses, started by the guard inside
   Firejail with the agent's confinement; opened as `connect_relay` opens it - no link followed, a socket of this user
-  only) and asks it, on pipes, for `tmux capture-pane -p -t sandbox:agent [-S -LINES]`; only frames come back. A tmux
+  only) and asks it, on pipes, for `tmux capture-pane -p -J -t sandbox:agent [-S -LINES]`; only frames come back. A tmux
   client on the host talking to the agent's tmux server is never used (the server is the agent's and could tell a
   client to run commands). The relay and whatever answers on its socket are the peer's, so the result is hostile:
   at most 1 MiB is read within 5 s (a stall, a flood, a frame announced as larger than that, or bytes that are no

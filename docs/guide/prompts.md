@@ -28,7 +28,7 @@ sandbox-ai prompts agents                                      # which agents ca
 
 - The same options work in a **project file** (`"options": ["--instructions", "Code review"]`; a file there is an absolute path), in a **preset**, and as your default: `sandbox-ai defaults set instructions "Code review"` (every start without `--instructions`).
 - A start with agent arguments after `--` keeps them (they win over `--prompt`). A stopped session that resumes goes on with its conversation: the first prompt is not given again.
-- A `FILE` is read once at the start: a regular file (no symlink), at most 64 KiB, never one in a private location (keys, logins).
+- A `FILE` is read once at the start: a regular file (no symlink), at most 64 KiB, never one in a private location (keys, logins) and never a file of logins, tokens or keys (gh's `hosts.yml`, `credentials*`, `auth.json`, `.pem`, `.npmrc`, `.password-store` ...).
 
 ## Appended or replacing
 

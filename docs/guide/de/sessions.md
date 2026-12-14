@@ -142,16 +142,29 @@ tmux-Fenster `shell` (`sandbox-ai attach NAME`, Ctrl-b 1), bis er neu startet
 und die Weboberfläche haben neben Verbinden einen Knopf **Shell**, der sie in
 einem Terminal-Tab öffnet.
 
+**Session HOST Shell.** In der Desktop-App öffnet das kleine Shell-Logo auf dem
+Terminal-Tab einer Sitzung (oder der Rechtsklick › *Session HOST Shell*) eine
+Shell *außerhalb* der Sandbox, mit allen Ihren Rechten, auf dem Host, auf dem
+sie läuft, und in dem Ordner, in dem der Prozess der Sandbox ist, in demselben
+Tab: Das Fenster des Agenten bleibt die Standardansicht, jede weitere Shell
+fügt ein kleines nummeriertes Symbol hinzu, ein Klick auf ein Symbol zeigt
+diese Shell, ein Klick auf den Titel des Tabs wieder den Agenten (Strg+Umschalt+S
+geht sie der Reihe nach durch), und ein Rechtsklick auf ein Symbol schließt sie
+oder öffnet sie in einem Fenster oder einem eigenen Tab.
+
 **Was die Sandbox auf Ihrem Terminal darf.** `sandbox-ai attach` und
 `sandbox-ai shell` schreiben, was die Sandbox sendet, auf *Ihr* Terminal,
 dessen Parser dann danach handelt. Dazwischen steht auf Ihrer Seite ein Filter
 (`runtime.TerminalFilter`): Text, Farben, Cursor, Löschen, Scrollen, Modi und
-Zeichensätze kommen durch, ebenso gesetzte oder zurückgesetzte Farben, ein
-*gesetzter* Zwischenablage-Text (OSC 52: Ihr Terminal - oder die Desktop-App,
-die fragt - entscheidet, ob ein Programm das darf) und die Abfragen, die ein
+Zeichensätze kommen durch, ebenso gesetzte oder zurückgesetzte Farben und die Abfragen, die ein
 Terminal mit Zahlen oder seinem eigenen Namen beantwortet (Cursorposition,
 Geräteattribute, Zustand eines Modus, Fenstergröße, eine Farbe: Oberflächen
-warten darauf). Alles andere wird ganz verworfen und erreicht das Terminal
+warten darauf). Ein *gesetzter* Zwischenablage-Text (OSC 52) wird wie die
+Abfrage danach zurückgehalten und am Ende des Befehls gesagt („the sandbox
+tried to put text on your clipboard 1 time“): Was die Sandbox dorthin legt,
+fügen Sie als Nächstes in eine Shell ein. `SANDBOX_AI_TERMINAL_FILTER=clipboard`
+reicht ihn an ein Terminal weiter, das fragt oder dem Sie vertrauen (die
+Terminal-Tabs der Desktop-App wählen es und fragen Sie). Alles andere wird ganz verworfen und erreicht das Terminal
 nie: die Abfrage des Zwischenablage-Texts oder des Fenstertitels, Titel,
 Hyperlinks (OSC 8), Benachrichtigungen, das Verzeichnis des nächsten Tabs (OSC
 7), iTerm2s Dateiübertragung (OSC 1337), die Schrift (OSC 50), Drucker- und
@@ -198,7 +211,7 @@ Token oder Passwort heißt (`--env NAME` behält eines). Dateien in HOME mit dem
 Sandbox. `--check` statt des Befehls sagt, was auf diesem Kernel gilt, und
 `sandbox-ai doctor` („Landlock (--untrusted)“) sagt es für den Kernel des Hosts,
 den jede Sandbox teilt. Ein
-Kernel ohne Landlock: Der Befehl wird **nicht ausgeführt** („not run - the
+Kernel ohne Landlock oder einer, der den Befehl die Umgebung der Prozesse des Agenten noch lesen lässt (beim Start des Befehls beim Kernel erfragt): Der Befehl wird **nicht ausgeführt** („not run - the
 command cannot be confined“), nie uneingesperrt; was ein älterer Kernel nicht
 verhindern kann, steht in einer Zeile. Wie viele Dateien HOME hat, spielt
 keine Rolle: Nur die Ordner auf dem Weg zu den geschützten (`/`, HOME,

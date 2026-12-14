@@ -8,6 +8,12 @@ merge conflicts. Check: python3 scripts/i18n_coverage.py --check (docs/design/i1
 
 TEXTS = {
     # == tours-01 ==
+    'The prompt library': 'Kehotekirjasto',
+    "The built-in templates (read-only) and your own prompts, each with its kind and whether it replaces the agent's built-in prompt.": 'Sisäänrakennetut mallit (vain luku) ja omat kehotteesi, kullakin laji ja tieto siitä, korvaako se agentin sisäänrakennetun kehotteen.',
+    'Select Code review and read it.': 'Valitse Code review ja lue se.',
+    'Keep your own': 'Tallenna oma',
+    'Duplicate a template, change the text, press Save: a file of your user. Start an agent with --instructions NAME or --prompt NAME, or choose it on the Board.': 'Monista malli, muuta tekstiä, paina Tallenna: tiedosto käyttäjällesi. Käynnistä agentti valitsimella --instructions NAME tai --prompt NAME tai valitse se Boardilla.',
+    'Pick an agent in the preview to see where it reads the prompt.': 'Valitse agentti esikatselussa nähdäksesi, mistä se lukee kehotteen.',
     "The chosen host's doctor, its updates and its defaults for every start there: security mode, canaries, how long kept starts stay, telemetry. A step down in security is asked first. Update sandbox-ai runs its own signed update.": 'Valitun isännän doctor, sen päivitykset ja sen oletukset jokaiselle siellä tehtävälle käynnistykselle: suojaustila, canaryt, kuinka kauan säilytetyt käynnistykset pysyvät, telemetria. Suojauksen alentamisesta kysytään ensin. Päivitä sandbox-ai ajaa sen oman allekirjoitetun päivityksen.',
     'The task board': 'Tehtävätaulu',
     'Start a sandbox: the Expert view': 'Hiekkalaatikon käynnistys: Asiantuntijanäkymä',

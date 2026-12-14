@@ -168,6 +168,10 @@ Home-Ordner als `~` geschrieben - das gehört in einen Fehlerbericht.
 `sandbox-ai-app --debug` (oder `SANDBOX_AI_APP_DEBUG=1`) fügt jeden Schritt
 hinzu.
 
+- **Die App hängt, oder Sie wollen ihren Zustand:** `kill -USR1 PID` (die PID steht in der Startzeile von
+  `app.log`) schreibt den Stack jedes Threads in `app.log`; die App läuft weiter. Ein Absturz schreibt sie von
+  selbst; ein Beenden von außen oder durch den OOM-Killer wird beim nächsten Start gemeldet.
+
 | Symptom | Prüfen |
 |---|---|
 | Claude „not logged in“ / „Login expired · Please run /login“ | `sandbox-ai login --status` zeigt, welches Login die Sandboxen bekommen. `sandbox-ai login claude` gibt ihnen ein eigenes, unabhängig vom Host (empfohlen, wenn Claude auch auf dem Host läuft: Erneuern beide dasselbe Login, ist einer abgemeldet). Der Refresh braucht `console.anthropic.com`/`platform.claude.com`, standardmäßig erlaubt. |

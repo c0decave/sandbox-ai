@@ -92,10 +92,11 @@ def state_text(question):
 
 
 def kind_name(kind):
-    return {"connect": tr("connection"), "dns": tr("name lookup"), "push": tr("push"),
+    return {"connect": tr("connection"), "name": tr("new name on an open address"), "dns": tr("name lookup"),
+            "push": tr("push"),
             "browser": tr("open a URL"), "mcp": tr("MCP tool call"), "http": tr("HTTP request"),
             "tool": tr("agent tool"), "device": tr("device"), "canary": tr("canary"),
-            "bridge": tr("session bridge")}.get(kind, printable(kind))
+            "bridge": tr("session bridge"), "mcp-egress": tr("MCP server connection")}.get(kind, printable(kind))
 
 
 def shown(value, limit=300):
@@ -226,6 +227,13 @@ def describe_rich(question):
                                                "questions)"), name=R.address(name)).lines[0]]
             if count >= 2:
                 parts.append(("text", " " + tr("(the {nth} question for this name)", nth=ordinal(count))))
+        hint = backend.dns_hint_of(question)
+        if hint:  # the names the run's own DNS answered for this address: what the agent may mean, no proof
+            names = ", ".join(hint["names"])
+            if hint["more"]:
+                names = tr("{names} and {count} more", names=names, count=hint["more"])
+            parts += [("text", " "), *R.fmt(tr("(from this run's DNS: {names}; a hint, not a proof)"),
+                                             names=names).lines[0]]
         released = question.get("https_only")
         if isinstance(released, str) and released:  # another port of a released name: why it asks
             parts += [("text", " "), *R.fmt(tr("({name} is released for HTTPS (port 443) only: this port asks)"),
@@ -235,6 +243,10 @@ def describe_rich(question):
             parts += [("text", " "), *R.fmt(tr("(Allow the name: every address that proves to be {host})"),
                                              host=R.address(offer[0])).lines[0]]
         return R.Rich([parts])
+    if kind == "name":  # an address you opened serves many sites: the agent's choice of one is asked about
+        return R.fmt(tr("use the name {name} at {destination} (the address is open because you opened it; the name is "
+                        "the agent's choice, not verified: the address may serve other sites too)"),
+                     name=R.address(question.get("name", "?")), destination=R.address(question.get("destination", "?")))
     if kind == "dns":  # what an answer opens is said: HTTPS of its addresses, never another port
         return R.fmt(tr("look up the name {name} (allowing opens HTTPS (port 443) of its addresses; another port "
                         "asks again)"), name=R.address(question.get("name", "?")))
@@ -309,6 +321,9 @@ def why_asked(question):
     kind = question.get("kind")
     if kind in ("connect", "dns"):
         return tr("Asked because the sandbox's network settings do not allow it.")
+    if kind == "name":
+        return tr("Asked because this name is new on an address you opened: one address can serve many sites, and the "
+                  "agent chose this one. Allow always remembers the name (not the address) for the project.")
     if malicious_package(question):
         return tr("Asked by the package guard: this version is on the list of known malicious packages (advisory "
                   "{advisory}, https://osv.dev/vulnerability/{advisory}). Deny it unless you know why you need it; "
@@ -1077,6 +1092,26 @@ def answers_of(owner):
     return [getattr(owner, name) for name in names if getattr(owner, name, None) is not None]
 
 
+class SteadyColumn(QVBoxLayout):
+    """The column of a box with steady parts (steady_list, steady_room: as high as their share, never asking for more):
+    the height it asks for at a width is never less than the least it needs there. Qt counts a part that ignores its
+    size hint as nothing in the height it would like and with its least height in the least one - a narrow window, the
+    answers wrapped into three rows, and the box liked 341 px where it needs 536: the tabs around it gave it what it
+    liked, and the line under the list stood on the list, the third row of the answers under the fourth."""
+
+    asking = False
+
+    def heightForWidth(self, width):  # noqa: N802 - Qt's name
+        liked = super().heightForWidth(width)
+        if self.asking:  # (Qt's minimumHeightForWidth asks for heightForWidth itself: this one, again)
+            return liked
+        self.asking = True
+        try:
+            return max(liked, super().minimumHeightForWidth(width))
+        finally:
+            self.asking = False
+
+
 def steady_room(widget):
     """WIDGET in a room of its own below the answers: it scrolls when what it shows is higher than the room, and
     what it shows never asks the page for more - the room's height is its share of the page (steady_list)."""
@@ -1268,7 +1303,7 @@ class ApprovalsPage(BulkMixin, QWidget):
         self.sai = sai
         layout = QVBoxLayout(self)
         open_box = QGroupBox(tr("Questions from every host"))
-        open_layout = QVBoxLayout(open_box)
+        open_layout = SteadyColumn(open_box)
         self.url = plain_label()
         font = QFont()
         font.setPointSize(font.pointSize() + 3)

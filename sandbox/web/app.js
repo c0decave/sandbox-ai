@@ -79,6 +79,7 @@ const ERROR_TEXTS = {
   "changed-meanwhile": N_("{host} was changed meanwhile: nothing was done. Look again, then ask again."),
   "nothing-checked": N_("Nothing was checked on {host}: there is no all-clear."),
   "host-too-old": N_("sandbox-ai {version} on {host} does not know {what} yet: update it on the page Hosts (Update, or Update from this machine's copy)."),
+  "secrets-locked": N_("The secrets on {host} are locked (encrypted with the primary password): unlock them, then do it again."),
   "mcp-unsigned-catalog": N_("{entry} was not added on {host}: its catalog is not signed by a trusted key."),
   "mcp-unpublished": N_("{entry} was not added on {host}: its catalog has no signed image of it yet."),
   "mcp-build-asked": N_("{entry} would be built on {host} from {repository} at the commit {commit} ({path}; source archive SHA-256 {archive_sha256}) and added unsigned."),
@@ -109,7 +110,40 @@ function errorNotice(e, prefix) {
   if (detail) box.append(el("div", { class: "hint mono error-detail", lang: "en" }, detail));
   const offer = updateOffer(e);
   if (offer) box.append(offer);
+  const unlock = unlockOffer(e);
+  if (unlock) box.append(unlock);
   return box;
+}
+
+// A refusal because the host's encrypted secrets are locked (secrets-locked: a command there needed a secret and nobody
+// had typed the primary password): Unlock… right here, as the Secrets page has it - a hidden field, the password sent
+// once in the body of POST /vault/unlock (never in a URL, never kept or logged), the field cleared - then said to do
+// it again. A wrong password is said in the same place, and tried again.
+let unlockOffers = 0;  // (each offer's field has an id of its own: two refusals on one page are two hosts' fields)
+function unlockOffer(e) {
+  if (!(e instanceof ApiError) || e.code !== "secrets-locked") return null;
+  const host = String((e.params && e.params.host) || state.host || "local");
+  const id = `unlock-offer-password-${++unlockOffers}`;
+  const out = el("div", { class: "unlock-offer" });
+  const form = el("div", { class: "row" });
+  const button = el("button", { class: "primary", title: "sandbox-ai secrets unlock", onclick: () => {
+    const [password, field] = secretInput({ id, class: "mono", "aria-label": t("Primary password") }, { shown: false, remember: false });
+    const note = el("div", { class: "unlock-note" });
+    const send = el("button", { class: "primary", onclick: (ev) => busy(ev.target, async () => {
+      clear(note);
+      if (!password.value) { note.append(notice(t("Type the primary password."), "warn")); return; }
+      const typed = password.value; password.value = "";
+      try { await api("POST", hostPath("/vault/unlock", host), { password: typed, for: "8h" }); }
+      catch (err) { note.append(errorNotice(err)); return; }
+      clear(out).append(notice(t("Secrets unlocked on {host}: do it again.", { host }), "ok"));
+    }) }, t("Unlock"));
+    clear(form).append(el("label", { for: id }, t("Primary password")), field, send);
+    out.append(note);
+    password.focus();
+  } }, t("Unlock…"));
+  form.append(button);
+  out.append(form);
+  return out;
 }
 
 // A refusal because a host's sandbox-ai is too old for what was asked (host-too-old): its update offered right here
@@ -632,7 +666,15 @@ function toast(level, title, text, options) {
 
 // What failed, as an error toast: catch (e) { failed(t("Could not …", values))(e); }. A known code in the page's
 // words, the service's own below them.
-function failed(title) { return (e) => toast("error", title, [errorText(e), errorDetail(e)].filter(Boolean).join("\n")); }
+// The secrets locked (secrets-locked): Unlock… leads to that host's Secrets page, where the password is typed.
+function failed(title) {
+  return (e) => {
+    const locked = e instanceof ApiError && e.code === "secrets-locked";
+    const host = locked ? String((e.params && e.params.host) || state.host || "local") : null;
+    return toast("error", title, [errorText(e), errorDetail(e)].filter(Boolean).join("\n"),
+      locked ? { action: [t("Unlock…"), () => { state.host = host; show("secrets"); }] } : undefined);
+  };
+}
 
 // The states and results the hosts name (list, doctor, devices), in the page's language; another one as it comes.
 const STATES = { ok: N_("state|ok"), warn: N_("state|warn"), fail: N_("state|fail"), skip: N_("state|skip"), running: N_("state|running"),
@@ -1660,7 +1702,8 @@ function sessionImportLines(r) {
   for (const item of r.warnings || []) lines.push(t("Note: {item}", { item: String(item) }));
   if ((r.approvals || []).length) lines.push((r.granted || []).length ? t("Network approvals granted again: {list}", { list: r.approvals.join(" ") })
     : t("Network approvals not granted (tick Grant its network approvals again): {list}", { list: r.approvals.join(" ") }));
-  if (r.memory) lines.push(t("Memory: {count} files added to the project's memory there", { count: r.memory.added || 0 }));
+  if (r.memory) lines.push(r.memory.own ? t("Memory: {count} files copied as the session's own memory (the project's stays as it is)", { count: r.memory.added || 0 })
+    : t("Memory: {count} files added to the project's memory there", { count: r.memory.added || 0 }));
   if (r.checkpoints) lines.push(t("Checkpoints: {count}", { count: (r.checkpoints.ids || []).length }));
   return lines;
 }
@@ -1672,18 +1715,37 @@ function duplicateCard(main, s) {
   const host = s.host, old = document.getElementById("duplicate-card");
   if (old) dropCard(old);
   const name = el("input", { id: "duplicate-name", class: "mono", size: 20, value: `${s.name}-2`.slice(0, 40) });
-  const files = el("input", { type: "checkbox", id: "duplicate-workspace" });
+  // The working folder, chosen here: the same one shared (the default), a copy of its files in a folder of your choice, or
+  // another folder with nothing copied; a folder that is not there is made first (nothing is asked, nothing refused).
+  const where = s.workspace || "";
+  const radio = (id, value) => { const r = el("input", { type: "radio", name: "duplicate-folder", id, value }); r.checked = value === "shared"; return r; };
+  const shared = radio("duplicate-folder-shared", "shared"), files = radio("duplicate-workspace", "copy"), other = radio("duplicate-folder-other", "other");
+  const copyPath = el("input", { id: "duplicate-copy-path", class: "mono", size: 50, value: where ? `${where.replace(/\/+$/, "")}-${name.value}` : "" });
+  const otherPath = el("input", { id: "duplicate-other-path", class: "mono", size: 50, value: "" });
+  let copyEdited = false;
+  copyPath.addEventListener("input", () => { copyEdited = true; folderNote(); });
+  otherPath.addEventListener("input", () => folderNote());
+  name.addEventListener("input", () => { if (!copyEdited && where) copyPath.value = `${where.replace(/\/+$/, "")}-${name.value.trim()}`; folderNote(); });
+  const folderStatus = el("p", { class: "hint", id: "duplicate-folder-note" });
+  const chosenFolder = () => files.checked ? copyPath.value.trim() : other.checked ? otherPath.value.trim() : "";
+  function folderNote() {
+    folderStatus.textContent = shared.checked ? t("Both agents then change the same files, and the project's .sandbox-ai.json is shared.") : (chosenFolder() ? t("A folder that is not there is made first.") : "");
+  }
+  for (const r of [shared, files, other]) r.addEventListener("change", folderNote);
+  folderNote();
   const secrets = el("input", { type: "checkbox", id: "duplicate-secrets" });
   const grant = el("input", { type: "checkbox", id: "duplicate-grant" });
   const actions = el("div", { class: "row" }), result = el("div");
   const go = el("button", { class: "primary", onclick: () => {
     const value = name.value.trim();
     if (!NEW_START_NAME.test(value) || value.length > 40) { toast("warning", t("Which name?"), t("1-40 letters, digits, '_', '.' or '-', starting with a letter or digit.")); return; }
+    const folder = where ? chosenFolder() : "";
+    if (where && !shared.checked && !folder.startsWith("/")) { toast("warning", t("Which folder?"), t("Choose the folder the new session works in (an absolute path).")); return; }
     const asks = [secrets.checked ? t("its logins, keys and secrets go along: whoever has them can log in as you") : null,
       grant.checked ? t("its network approvals are granted again as options of the duplicate") : null].filter(Boolean);
     const run = () => busy(go, async () => {
       let r;
-      try { r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/session-duplicate`, host), Object.assign({ new: value, with_workspace: Boolean(files.checked), include_secrets: Boolean(secrets.checked), grant_approvals: Boolean(grant.checked) }, asks.length ? { confirm: true } : {})); }
+      try { r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/session-duplicate`, host), Object.assign({ new: value, with_workspace: Boolean(files.checked), include_secrets: Boolean(secrets.checked), grant_approvals: Boolean(grant.checked) }, folder ? { folder } : {}, asks.length ? { confirm: true } : {})); }
       catch (e) { clear(result).append(errorNotice(e)); return; }
       secrets.checked = false;  // (chosen anew each time)
       clear(result).append(el("ul", {}, sessionImportLines(r || {}).map(line => el("li", {}, line))));
@@ -1694,9 +1756,13 @@ function duplicateCard(main, s) {
     else run();
   } }, t("Duplicate"));
   const card = el("div", { class: "card", id: "duplicate-card" }, el("h2", {}, t("Duplicate {name} on {host}", { name: s.name, host })),
-    el("p", { class: "hint" }, t("A second session there from this one's state: its configuration, a copy of its HOME with the conversation, memory and checkpoints; each continues on its own. A running session pauses for the snapshot; the copy is not started.")),
+    el("p", { class: "hint" }, t("A second session there from this one's state: its configuration, a copy of its HOME with the conversation, its agent memory and its checkpoints; each continues on its own - what one changes, the other does not see. Only what belongs to the working folder is shared while both work in the same one: its files, its project file .sandbox-ai.json and the project's always-approvals and allow-lists. A running session pauses for the snapshot; the copy is not started.")),
     el("div", { class: "row" }, el("label", { for: "duplicate-name" }, t("Name of the duplicate")), name),
-    el("label", {}, files, " ", t("Copy its workspace too (beside it as WORKSPACE-NEW)")),
+    el("p", {}, t("Working folder of the new session")),
+    el("label", {}, shared, " ", where ? t("The same folder, shared: {path}", { path: where }) : t("The same folder, shared")),
+    where ? el("label", {}, files, " ", t("A copy of its files in this folder:"), " ", copyPath) : el("label", {}, files, " ", t("A copy of its files beside it")),
+    where ? el("label", {}, other, " ", t("Another folder, nothing is copied:"), " ", otherPath) : null,
+    folderStatus,
     el("label", {}, secrets, " ", t("With logins and keys")),
     el("label", {}, grant, " ", t("Grant its network approvals again")),
     el("div", { class: "row" }, go, el("button", { onclick: () => dropCard(card) }, t("Close"))), actions, result);
@@ -1730,16 +1796,19 @@ function sessionImportCard(main, host) {
   };
   const check = (event) => busy(event.target, async () => {
     clear(actions);
-    let r;
-    try { r = await api("POST", hostPath("/session-import", host), body(true)); } catch (e) { clear(result).append(errorNotice(e)); return; }
+    let r, sent, granting;
+    try { sent = body(true); granting = Boolean(grant.checked); r = await api("POST", hostPath("/session-import", host), sent); } catch (e) { clear(result).append(errorNotice(e)); return; }
     clear(result).append(el("ul", {}, sessionImportLines(r || {}).map(line => el("li", {}, line))));
     const asked = (r.asked || []).map(String);
     const question = t("Import it as {name} on {host}? It is not started.", { name: String(r.name || ""), host })
       + (asked.length ? " " + t("On that machine, its configuration gives the sandbox: {items}", { items: asked.join("; ") }) : "")
-      + (grant.checked && (r.approvals || []).length ? " " + t("Its network approvals are granted again: {list}", { list: r.approvals.join(" ") }) : "");
+      + (granting && (r.approvals || []).length ? " " + t("Its network approvals are granted again: {list}", { list: r.approvals.join(" ") }) : "");
+    // What the question is about is what is imported: the check's own request (not the fields read again), and only
+    // the archive that check looked at ("checked": its manifest's SHA-256; a host before 0.2.81 says none).
+    const digest = /^[0-9a-f]{64}$/.test(String(r.manifest_sha256 || "")) ? { checked: String(r.manifest_sha256) } : {};
     actions.append(el("button", { class: "primary", onclick: (go) => confirmIn(actions, question, t("Yes, import it"), async () => {
       try {
-        const done = await api("POST", hostPath("/session-import", host), body(false));
+        const done = await api("POST", hostPath("/session-import", host), Object.assign({}, sent, { check: false, grant_approvals: granting, confirm: true }, digest));
         clear(result).append(el("ul", {}, sessionImportLines(done || {}).map(line => el("li", {}, line))));
         toast("success", t("Imported as {name} on {host}", { name: String((done && done.name) || ""), host }), t("Not started: Resume starts it."));
         if (state.page === "starts") refreshStarts(main, true);
@@ -4322,6 +4391,11 @@ function resourcesCard(main, s) {
   const mcpBody = el("tbody"), mcpStatus = el("div"), mcpResult = el("div");
   const mcpTable = el("table", {}, el("caption", { class: "sr-only" }, t("MCP servers of {where}", { where })), head([t("Server"), ""]), mcpBody);
   const mcpChoice = el("select", { id: "mcp-live-server" });
+  // what the server has as /work for this start (mcp attach --live --mount /work=...): its own, the exchange folder, an
+  // empty one only it sees, or the project (a folder of yours: the Mounts of Add… in the MCP page)
+  const mcpFolder = el("select", { id: "mcp-live-folder" }, el("option", { value: "" }, t("the server's own")),
+    el("option", { value: "exchange" }, t("an exchange folder of the session")), el("option", { value: "empty" }, t("an empty folder only the server sees")),
+    el("option", { value: "workspace" }, t("the project (read-only)")));
   const mcpActions = el("div", { class: "row" });
   const helperOf = (server) => { const m = /^helper-(claude|codex|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi|omp)-[0-9a-f]{8}$/.exec(server); return m ? m[1] : null; };
   const which = (value) => (value.startsWith("helper:") ? { helper: value.slice("helper:".length) } : { server: value });
@@ -4389,7 +4463,8 @@ function resourcesCard(main, s) {
     confirmIn(mcpActions, text, t("Yes, add it now"), async () => {
       clear(mcpResult);
       try {
-        const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/mcp-live`, host), Object.assign({}, body, { confirm: true }));
+        const folder = body.server && mcpFolder.value ? { folder: mcpFolder.value === "workspace" ? "workspace:ro" : mcpFolder.value } : {};
+        const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/mcp-live`, host), Object.assign({}, body, folder, { confirm: true }));
         toast(r && r.attached === "already" ? "warning" : "success", t("{server} → {where}", { server: shownServer(body), where }), (r && r.message) || "");
         mcpResult.append(el("p", { class: "hint" }, String((r && r.message) || "")));
         // A restart needs a kept start: inside its sandbox where that gives the agent the server (restart_in_place:
@@ -4795,7 +4870,7 @@ function resourcesCard(main, s) {
       const r = await api("POST", hostPath(`/toolchains/${encodeURIComponent(name)}/remove`, host), force ? { toolchain: tc, force: true, confirm: true } : { toolchain: tc });
       toast("success", t("Removed {what} from {where}", { what: tc, where }), (r && r.output) || "");
     } catch (e) {
-      if (!force && /--force/.test(errorText(e))) {
+      if (!force && /--force/.test(String((e && e.message) || ""))) {  // (the command's words: the message, not the page's for its code)
         clear(tcActions).append(...ask(t("{toolchain} is still in use in {name}: a program of it runs or has one of its files open. Detach it anyway? What is open stays usable until it is closed.", { toolchain: tc, name }),
           t("Yes, detach it"), detachToolchain(tc, true), () => { tcButtons(); focusFirst(tcActions); }));
         focusCancel(tcActions);
@@ -5067,7 +5142,8 @@ function resourcesCard(main, s) {
       el("label", { for: "ws-name" }, t("Name (optional)")), wsName,
       el("label", { for: "ws-ro" }, t("Read-only")), readOnly, el("span"), wsActions),
     el("h3", {}, t("MCP servers")), mcpStatus, mcpTable,
-    el("div", { class: "form" }, el("label", { for: "mcp-live-server" }, t("Add an MCP server")), mcpChoice, el("span"), mcpActions),
+    el("div", { class: "form" }, el("label", { for: "mcp-live-server" }, t("Add an MCP server")), mcpChoice,
+      el("label", { for: "mcp-live-folder" }, t("Its /work")), mcpFolder, el("span"), mcpActions),
     mcpResult,
     el("h3", {}, t("Skills and plugins")),
     el("p", { class: "hint" }, t("Given to its agent now, read-only (sandbox-ai kits attach, plugins attach on that host); whether the agent sees it by itself, after a command or after it started again, the answer says.")),
@@ -7231,7 +7307,7 @@ pages.llm = async (main) => {
     el("label", { for: "llm-key-value" }, t("API key (the value, optional)")), keyField,
     el("label", { for: "llm-headers" }, t("Headers from secrets (HEADER=SECRET)")), headerSecrets, el("label", { for: "llm-ca" }, t("CA certificate")), ca, caNote,
     el("label", { for: "llm-vpn" }, t("VPN profile")), vpn, el("label", { for: "llm-anthropic" }, t("Also the Anthropic Messages API")), anthropic,
-    el("label", { for: "llm-translate" }, t("API translation")), translate, el("div", { class: "wide hint", id: "llm-translate-help" }, t("How Claude Code's Anthropic Messages API and Codex's Responses API reach this server. Automatic: the connection proxy translates them to Chat Completions where the server has no such API of its own, and passes them as they are where it has. Always: translate even then (a server whose own API works badly). Never: never (Claude Code is then refused where the server has no Messages API). A start can choose another way (--llm-translate).")),
+    el("label", { for: "llm-translate" }, t("API translation")), translate, el("div", { class: "wide hint", id: "llm-translate-help" }, t("How Claude Code's Anthropic Messages API and Codex's Responses API reach this server. Automatic: the connection proxy translates them to Chat Completions where the server has no such API of its own, and passes them as they are where it has. Always: translate even then (a server whose own API works badly). Never: never (Claude Code and Codex then meet the server's own refusal where it lacks their API; the start says so and goes on). A start can choose another way (--llm-translate).")),
     el("label", { for: "llm-memory", title: t("For what fits the server: the model's size and a quarter more against three quarters of it (sandbox-ai llm set NAME --memory GB)") }, t("Memory (GB)")), memory,
     el("label", { for: "llm-replace" }, t("Replace one of that name")), replace, el("label", { for: "llm-insecure" }, t("Plain http outside the local networks")), insecure,
     el("span"), addRow, status, testBox),
@@ -8616,7 +8692,12 @@ pages.settings = async (main) => {
   // true, or the error (shown, unless it is a refusal that asks for a confirmation: that is asked)
   const save = async (key, value, confirmed) => {
     clear(status);
-    try { await api("POST", hostPath("/defaults", host), Object.assign({ key, value }, confirmed ? { confirm: true } : {})); status.append(notice(t("{key} saved on {host}", { key, host }), "ok")); return true; }
+    try {
+      const r = await api("POST", hostPath("/defaults", host), Object.assign({ key, value }, confirmed ? { confirm: true } : {}));
+      status.append(notice(t("{key} saved on {host}", { key, host }), "ok"));
+      if (r && typeof r.note === "string" && r.note) status.append(notice(r.note, "warn"));  // (said, not asked: what it loosens)
+      return true;
+    }
     catch (e) { if (confirmed || !confirmable(e)) status.append(errorNotice(e)); return e; }
   };
   // CONTROL changed: saved at once, or asked first (WEAKER) with ASKING in the place next to it; the service may
@@ -8685,6 +8766,13 @@ pages.settings = async (main) => {
   hideSecrets.addEventListener("change", async () => {
     const on = hideSecrets.checked;
     if (await save("hide_secrets", on ? true : null) !== true) hideSecrets.checked = !on;
+  });
+  // the TLS name check of an egress-all MCP server's connections (mcp_tls_check): off by default; ticked, a connection must
+  // name a host its session allows
+  const mcpTlsCheck = el("input", { type: "checkbox", id: "mcp-tls-check", checked: values.mcp_tls_check === true });
+  mcpTlsCheck.addEventListener("change", async () => {
+    const on = mcpTlsCheck.checked;
+    if (await save("mcp_tls_check", on ? true : null) !== true) mcpTlsCheck.checked = !on;
   });
   // the records (connection log, LLM traffic, MCP calls, processes, Activity): kept as the agent sent them by default; ticked, redacted
   const redactActivity = el("input", { type: "checkbox", id: "redact-activity", checked: values.redact_activity === true });
@@ -8767,6 +8855,8 @@ pages.settings = async (main) => {
     el("div", {}, answerMedia, el("p", { class: "hint" }, t("On: images, video and audio answers are stored in the connection log. Off (default): only their type, size and SHA-256."))),
     el("label", { for: "tls-debug" }, t("Debug the TLS proxy")),
     el("div", {}, tlsDebug, el("p", { class: "hint" }, t("On: the connection log adds the TLS proxy's debug record to each request, and the Connections page a TLS proxy pane. Off (default): none."))),
+    el("label", { for: "mcp-tls-check" }, t("Check the names of MCP servers' TLS connections")),
+    el("div", {}, mcpTlsCheck, el("p", { class: "hint" }, t("On: the TLS connections of an MCP server that is its session's must name (SNI, or a plain request's Host) a host its session allows; another name, or none, is refused and asked about like a new host. Nothing is decrypted. Off (the default): a connection to a pinned address may name any host of it (mcp_tls_check; mcp set NAME --tls-check)."))),
     el("label", { for: "hide-secrets" }, t("Hide logins and keys in file views")),
     el("div", {}, hideSecrets, el("p", { class: "hint" }, t("Off (the default): files that look like logins or keys (~/.git-credentials, an agent's login, a private key) are listed in Memory and Session files and marked; their text is shown only when you ask. On: they are left out of those lists (hide_secrets). An export leaves them out either way unless you take them in."))),
     el("label", { for: "telemetry" }, t("Telemetry of the agents")), telemetry, el("span"), telemetryAsk,
@@ -8786,6 +8876,7 @@ pages.settings = async (main) => {
     ["keep_at_stop", N_("When a sandbox ends, what it got during its run that its project file lacks: ask, save (the ticked items, unasked) or off (empty: ask)"), "save"],
     ["privacy_rules", N_("Your privacy rules: a folder outside every workspace with global.rules.toml and PROJECT.rules.toml; pushes and what agents publish through an API are checked against it (empty: none)"), "/home/you/not-public"],
     ["privacy_writes", N_("Privacy warnings asked on: every (every write to a public host) or publish (issues, comments, releases, files, packages only; other writes' warnings logged). Blocking findings are refused either way (empty: every)"), "publish"],
+    ["mcp_egress_default", N_("Where an MCP server of the network egress-all may go: session (what its session's agent may reach, a question for the rest) or internet (the whole public internet: a warning; a server set to session keeps to its session) (empty: session)"), "session"],
     ["address_by_name", N_("Addresses of released names: verified (an address nobody released passes for a released name once its certificate, or the host's resolver, proves the name; never a private one) or ask (each such address is a question) (empty: verified)"), "ask"]];
   const asking = el("div", { class: "row" });
   const fields = more.map(([key, label, example]) => {
@@ -9053,7 +9144,9 @@ pages.secrets = async (main) => {
         confirmIn(row, t("Send the secret {name} from {host} to {target}? Its value goes over SSH on standard input into that host's secret store and is kept there from then on: whoever controls {target} can use it.", { name: x.name, host, target: v.host }), t("Yes, send it"), async () => {
           try { done(await post(false)); }
           catch (e) {
-            if (/already/.test(errorText(e)) && /--replace/.test(errorText(e) + errorDetail(e))) {
+            // (the command's own words - the refusal's message; errorText is the page's words for its code)
+            const said = String((e && e.message) || "");
+            if (/already/.test(said) && /--replace/.test(said)) {
               confirmIn(row, t("{target} keeps a secret {name} already: replace its value there? Everything that names it on that host gets the new one.", { name: x.name, target: v.host }), t("Yes, replace it"), async () => {
                 try { done(await post(true)); } catch (err) { clear(result).append(errorNotice(err, t("The secret was not sent"))); }
               }, { trigger });
@@ -10079,7 +10172,8 @@ function mcpOriginCell(x) {
 // catalogs and adding from them.
 // An MCP server's network as `mcp add|set --network` names it, in the agents' words (offline, egress-all, allowlist,
 // lan; 2026-11-24) with what each reaches (mcp_egress.py); keyed and sent as every sandbox-ai stores it (none, full).
-const MCP_NETWORKS = { full: N_("egress-all (the internet, not your LAN)"), allowlist: N_("allowlist (only its hosts)"),
+const MCP_NETWORKS = { full: N_("egress-all (your default: what its session may reach, or the internet)"), session: N_("session (what its session may reach, asks for the rest)"),
+  internet: N_("internet (the whole internet, not your LAN; a warning)"), allowlist: N_("allowlist (only its hosts)"),
   lan: N_("lan (the internet and your LAN; a warning)"), targets: N_("targets (only what you release)"), none: N_("offline") };
 const MCP_NETWORK_ALIASES = { offline: "none", "egress-all": "full" };
 // VALUE (either words) as MCP_NETWORKS keys it.
@@ -10099,12 +10193,14 @@ function mcpNetworkWord(value) {
 function mcpNetworkCell(x) {
   const definition = (x && typeof x.definition === "object" && x.definition) || {};
   if (x.network === null || x.network === undefined) return el("td", { class: "hint" }, t("its sandbox's rules"));
-  const kind = typeof definition.network === "string" ? mcpNetwork(definition.network) : "none";
+  const stored = typeof definition.network === "string" ? mcpNetwork(definition.network) : "none";
+  const kind = stored === "full" && definition.scope === "session" ? "session" : stored;
   const extra = [...(Array.isArray(definition.hosts) && kind === "allowlist" ? definition.hosts : []),
     ...(Array.isArray(definition.allow_hosts) ? definition.allow_hosts : []),
     ...(Array.isArray(definition.allow_private) ? definition.allow_private : []),
     ...(Array.isArray(definition.allow_tcp) ? definition.allow_tcp : [])].filter(v => typeof v === "string");
-  const cell = el("td", { class: kind === "lan" ? "status-warn" : "" }, t(MCP_NETWORKS[kind] || kind),
+  const cell = el("td", { class: kind === "lan" || kind === "internet" ? "status-warn" : "" }, t(MCP_NETWORKS[kind] || kind),
+    definition.tls_check === true ? el("div", { class: "hint" }, t("TLS name check on")) : "",
     extra.length ? el("div", { class: "hint mono" }, extra.join(", ")) : "");
   if (typeof x.egress_note === "string" && x.egress_note) cell.append(el("div", { class: "hint", lang: "en" }, x.egress_note));
   // released while it runs (sandbox-ai mcp allow) and what its rules refused last, each with the command that opens it
@@ -10301,6 +10397,8 @@ pages.mcp = async (main) => {
     }
     return el("tr", {}, el("td", { class: "mono" }, x.name), stateCell, mcpNetworkCell(x), el("td", {}, (x.serves || []).join(", ")), mcpOriginCell(x), el("td", { class: "mono" }, String(x.command || "")), checkCell, actions);
   }), t("No MCP servers on this host yet: add one from a catalog below.")), startBox);
+  // the risks of a folder of yours a server mounts (`/`, your HOME, sandbox-ai's own folders, sockets, /tmp): said here, not only in the launcher's log
+  for (const x of servers) for (const text of (Array.isArray(x.folder_warnings) ? x.folder_warnings : []).filter(w => typeof w === "string").slice(0, 5)) main.append(notice(text, "warn"));
   const serverRow = el("div", { class: "row" });
   if (servers.length) {
     const checkAll = el("button", { id: "mcp-check-all", title: t("Start each server as a start would, ask it for its tools and stop it again (sandbox-ai mcp check --all)"), onclick: () => runCheck(checkAll, []) }, t("Check all"));
@@ -10324,12 +10422,14 @@ pages.mcp = async (main) => {
   const showFolders = (folders) => {
     clear(mountsHelp);
     mountsHelp.append(t("One per line: TARGET=FOLDER - TARGET the folder in the server's container, FOLDER the folder on {host} (:rw writable); FOLDER default: its default.", { host }));
+    mountsHelp.append(" ", t("For /work also exchange (the default: a folder of the session, the agent has it as /mcp/NAME; copies take space on the host's disk), empty (only the server sees it) or workspace (the project)."));
     const list = Array.isArray(folders) ? folders.filter(m => m && typeof m.target === "string") : [];
-    mounts.value = list.filter(m => m.default === "workspace" || m.default === "own").map(m => `${m.target}=default:${m.mode === "rw" ? "rw" : "ro"}`).join("\n");
+    const defaulted = (m) => m.default === "exchange" || m.default === "workspace" || m.default === "own";
+    mounts.value = list.filter(defaulted).map(m => m.default === "exchange" ? `${m.target}=default` : `${m.target}=default:${m.mode === "rw" ? "rw" : "ro"}`).join("\n");
     if (!list.length) return;
     mountsHelp.append(el("ul", {}, list.map(m => el("li", {}, t("Folder on {host} for the container's {target}", { host, target: m.target }),
-      m.default === "workspace" || m.default === "own"
-        ? `: ${t("default")} - ${m.default === "workspace" ? t("the start's workspace") : t("its own folder, made by sandbox-ai")} (${m.mode === "rw" ? t("writable") : t("read-only")})`
+      defaulted(m)
+        ? `: ${t("default")} - ${m.default === "exchange" ? t("an exchange folder of the session (/mcp/NAME for the agent)") : m.default === "workspace" ? t("the start's workspace") : t("its own folder, made by sandbox-ai")} (${m.mode === "rw" ? t("writable") : t("read-only")})`
         : (m.required ? ` (${t("required")})` : ""),
       m.description ? ` - ${m.description}` : ""))));
   };
@@ -10352,7 +10452,9 @@ pages.mcp = async (main) => {
   // where it reaches (mcp add --network): the internet without your local network, only its entry's hosts, your
   // network too (asked first), or nothing
   const network = el("select", { id: "mcp-network" }, el("option", { value: "" }, t("as the entry says")),
-    ["full", "allowlist", "lan", "targets", "none"].map(n => el("option", { value: n }, t(MCP_NETWORKS[n]))));
+    ["full", "session", "internet", "allowlist", "lan", "targets", "none"].map(n => el("option", { value: n }, t(MCP_NETWORKS[n]))));
+  // the TLS name check of this server's connections (mcp add --tls-check): your default, on or off
+  const tlsCheck = el("select", { id: "mcp-tls-check-add" }, Object.entries({ "": N_("your default (Settings)"), on: N_("on"), off: N_("off") }).map(([v, label]) => el("option", { value: v }, t(label))));
   const memory = el("input", { id: "mcp-memory", placeholder: "512m" }), pids = el("input", { id: "mcp-pids", type: "number", min: 1, placeholder: "128" });
   const backend = el("select", { id: "mcp-add-backend" }, el("option", { value: "" }, t("Podman when it is there")), ["podman", "bwrap", "both"].map(b => el("option", { value: b }, b)));
   const vpn = offerNames(el("input", { id: "mcp-add-vpn", class: "mono", placeholder: "home" }), "vpn", host);
@@ -10384,7 +10486,7 @@ pages.mcp = async (main) => {
   });
   const add = (event) => {
     clear(addStatus);
-    const body = { entry: entry.value.trim(), as: as.value.trim(), env: linesOf(env.value), network: network.value, memory: memory.value.trim(), pids: pids.value.trim(),
+    const body = { entry: entry.value.trim(), as: as.value.trim(), env: linesOf(env.value), network: network.value, tls_check: tlsCheck.value, memory: memory.value.trim(), pids: pids.value.trim(),
       catalogs: wordsOf(catalogs.value), no_pull: noPull.checked, backend: backend.value, vpn: vpn.value.trim(), unsigned: unsigned.checked, mounts: [],
       ...(givenTargets.length && given.checked !== false ? { allow_given: true } : {}) };
     for (const line of linesOf(mounts.value)) {
@@ -10436,7 +10538,7 @@ pages.mcp = async (main) => {
   el("h2", {}, t("Add a server")), el("div", { class: "card" }, el("div", { class: "form" },
     el("label", { for: "mcp-entry" }, t("Catalog entry")), entry, el("label", { for: "mcp-as" }, t("Name for --mcp")), as,
     el("label", { for: "mcp-mounts" }, t("Folders (one per line)")), el("div", {}, mounts, mountsHelp), el("label", { for: "mcp-env" }, t("Variables (one per line)")), el("div", {}, env, envHelp),
-    el("label", { for: "mcp-network" }, t("Network")), network, givenLabel, givenBox, el("label", { for: "mcp-memory" }, t("Memory")), memory, el("label", { for: "mcp-pids" }, t("Processes")), pids,
+    el("label", { for: "mcp-network" }, t("Network")), network, givenLabel, givenBox, el("label", { for: "mcp-tls-check-add" }, t("TLS name check")), tlsCheck, el("label", { for: "mcp-memory" }, t("Memory")), memory, el("label", { for: "mcp-pids" }, t("Processes")), pids,
     el("label", { for: "mcp-add-backend" }, t("Backend")), backend, el("label", { for: "mcp-add-vpn" }, t("VPN profile")), vpn,
     el("label", { for: "mcp-no-pull" }, t("The image is there already")), noPull, el("label", { for: "mcp-unsigned" }, t("Also from an unsigned catalog")), unsigned,
     addStatus, el("span"), addRow)));

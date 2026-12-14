@@ -904,13 +904,16 @@ def log(args, out):
         return 0
     if not found:
         out("no uses of SSH keys" + (" refused" if args.refused else "") + " recorded" + (f" for {args.run}" if args.run else ""))
+    # The command, the paths and the target of a call are the agent's words, its process's name too, a failed login's
+    # error the target's: shown, one line each, never acting on this terminal (--json above is for programs).
+    shown = agent_module().one_line
     for item in found:
         who = f" by {item['process'].get('name') or item['process'].get('exe')}" if isinstance(item.get("process"), dict) and (
             item["process"].get("name") or item["process"].get("exe")) else ""
         text = f"{item['time']}  {item['key']}  {item['outcome'].upper():24} {item.get('tool') or ''} {item['target']} {item['what']}".rstrip()
-        out(text + (f"  [{item['rule']}]" if item.get("rule") else "") + who)
+        out(shown(text + (f"  [{item['rule']}]" if item.get("rule") else "") + who, 1000))
         if item.get("reason") and item["outcome"] != "allowed":
-            out(f"    {item['reason']}")
+            out(f"    {shown(item['reason'], 500)}")
     return 0
 
 

@@ -126,6 +126,7 @@ REVIEWED_TIMER_CALLS = {
     "Toast.restyle": "setStyleSheet only `if self.styleSheet() != sheet`",
     "Spotlight.place": "setGeometry/raise_ of the tour's frame, once per step (tests/test_flicker_fixes.py)",
     "MainWindow.fit_nav_width": "setFixedWidth of the navigation: the width its titles need, the same until the theme or language changes",
+    "FileDock.undock": "a file out of its tab into a window, once per double click on the tab; only `if e.docked`",
 }
 WINDOW_CALLS = {"setWindowFlags", "setWindowFlag", "setWindowState", "setParent", "adjustSize", "resize", "move",
                 "setGeometry", "setMinimumSize", "setMinimumWidth", "setMinimumHeight", "setMaximumSize",
@@ -214,6 +215,8 @@ def test_a_timer_callback_that_changes_a_window_is_one_that_was_looked_at():
 REVIEWED_WINDOW_MINIMUMS = {
     "GiveDialog.reserve_room": "the room the dialog needs for its longest row, once, as it is opened (credentials_page)",
     "SettingsDialog.fit": "the tab titles' width and the screen's height, once, as the dialog is made (settings)",
+    "EditorWindow.set_docked": "no least size while a file is in its tab (a child then, no window: nothing told), its "
+                               "own back as it leaves the tab - after setParent, before it is shown (file_dock.undock)",
 }
 HINT_SETTERS = {"setMinimumSize", "setMinimumWidth", "setMinimumHeight", "setMaximumSize", "setMaximumWidth",
                 "setMaximumHeight", "setFixedSize", "setFixedWidth", "setFixedHeight"}

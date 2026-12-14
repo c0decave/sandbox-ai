@@ -241,7 +241,7 @@ TEXT_PROPS = frozenset(("name", "path", "source", "dest", "mode", "agent", "mode
 # (with_start) replaces these and the options, and keeps everything else a part holds (a project's own MCP
 # definition, its ruleset, what a preset noted).
 LINE_PROPS = {"agent": ("agent", "model", "arguments", "effort", "thinking"), "workspace": ("path", "readonly"),
-              "mount": ("source", "dest", "mode"), "mcp": ("name", "limits", "variables", "service_link"),
+              "mount": ("source", "dest", "mode"), "mcp": ("name", "limits", "folder", "variables", "service_link"),
               "proxy": ("enabled",),
               "llm": ("params",), "other": ("tokens",), "companion": ("agent",), "helper": ("agent",),
               "ssh": ("name",)}
@@ -678,6 +678,13 @@ def from_argv(sai, agent, argv, agent_args=(), workspaces=()):
             board.extra += ["--mcp-limits", str(value)]  # (for a server the board does not use: kept as it was)
         else:
             node.props["limits"] = {**node.props.get("limits", {}), **limits}
+    for value in values.pop("--mcp-mount", []) or []:
+        name, folder = parse_mcp_folder(value)
+        node = next((n for n in board.of_kind("mcp") if n.props.get("name") == name), None) if folder else None
+        if node is None:
+            board.extra += ["--mcp-mount", str(value)]  # (another folder, or a server the board does not use: kept)
+        else:
+            node.props["folder"] = folder
     for value in values.pop("--mcp-env", []) or []:
         name, spec = parse_mcp_env(value)
         node = next((n for n in board.of_kind("mcp") if n.props.get("name") == name), None) if spec else None
@@ -854,6 +861,33 @@ def parse_mcp_limits(value):
     return name, limits
 
 
+MCP_FOLDER_WORDS = ("exchange", "empty", "workspace")
+
+
+def parse_mcp_folder(value):
+    """(server name, "exchange" | "empty" | "workspace[:ro|rw]") of one --mcp-mount NAME:/work=WHAT - how the server's
+    /work is chosen for this board's starts (sandbox-ai's mcp_exchange.py); (name, "") for a folder of yours or anything
+    that is not of that form (kept as it was among the part Other options: the launcher's check says what is wrong
+    with it)."""
+    name, colon, rest = str(value).partition(":")
+    target, equals, what = rest.partition("=")
+    if not colon or not equals or target != "/work" or not what:
+        return name, ""
+    word, _, mode = what.rpartition(":")
+    word, mode = (word, mode) if mode in ("ro", "rw") else (what, "")
+    if word in ("exchange", "empty"):
+        return (name, word) if not mode else (name, "")
+    if word == "workspace":  # (a folder of yours stays among the part Other options: the launcher's own --mcp-mount)
+        return name, word + (f":{mode}" if mode else "")
+    return name, ""
+
+
+def mcp_folder_value(name, folder):
+    """--mcp-mount's value of server NAME with its /work FOLDER (props "folder"), or None."""
+    folder = str(folder or "").strip()
+    return f"{name}:/work={folder}" if folder else None
+
+
 MCP_ENV_SPEC = re.compile(r"([A-Za-z_][A-Za-z0-9_]{0,63})(?:=[^\x00-\x1f\x7f]{0,1024}|@[A-Za-z_][A-Za-z0-9_]{0,63})")
 
 
@@ -882,18 +916,23 @@ def adopt_links(board):
     while index < len(board.extra):
         token = str(board.extra[index])
         name, equals, attached = token.partition("=")
-        if name in ("--mcp-service", "--mcp-env", "--mcp-limits") and (equals or index + 1 < len(board.extra)):
+        if name in ("--mcp-service", "--mcp-env", "--mcp-limits", "--mcp-mount") and \
+                (equals or index + 1 < len(board.extra)):
             value = attached if equals else str(board.extra[index + 1])
             width = 1 if equals else 2
             if name == "--mcp-service":
                 server, spec = parse_mcp_service(value)
             elif name == "--mcp-env":
                 server, spec = parse_mcp_env(value)
+            elif name == "--mcp-mount":
+                server, spec = parse_mcp_folder(value)
             else:
                 server, spec = parse_mcp_limits(value)
             node = next((n for n in board.of_kind("mcp") if n.props.get("name") == server), None) if spec else None
             if node is None:
                 kept += board.extra[index:index + width]
+            elif name == "--mcp-mount":
+                node.props["folder"] = spec
             elif name == "--mcp-service":
                 node.props["service_link"] = spec
             elif name == "--mcp-env":
@@ -1188,6 +1227,12 @@ def values(board, sai=None):
               if n.kind == "mcp" and n.props.get("name") and isinstance(n.props.get("limits"), dict)]
     if any(limits):
         found["--mcp-limits"] = [value for value in limits if value]
+    # An MCP node's /work for this board's starts (the server's own is the default: the exchange folder, or what its
+    # definition says): --mcp-mount NAME:/work=exchange|empty|workspace[:ro|rw]|FOLDER[:ro|rw]
+    folders = [mcp_folder_value(n.props["name"], n.props["folder"]) for n in board.included()
+               if n.kind == "mcp" and n.props.get("name") and n.props.get("folder")]
+    if any(folders):
+        found["--mcp-mount"] = [value for value in folders if value]
     # An MCP node's own variables (this board's; the server's own are the default): --mcp-env NAME:VAR=VALUE|VAR@SECRET
     variables = [value for n in board.included() if n.kind == "mcp" and n.props.get("name")
                  for value in mcp_env_values(n.props["name"], n.props.get("variables"))]
@@ -3576,7 +3621,7 @@ def mcp_summary(definition):
     workspace = tr("the start's workspace")
     mounts = [f"{workspace if m.get('host') == WORKSPACE_FOLDER else m.get('host', '?')} → "
               f"{m.get('target', '?')} ({m.get('mode', 'ro')})" for m in definition.get("mounts", []) if isinstance(m, dict)]
-    network = backend.mcp_network_word(definition.get("network", "none"))  # (offline, egress-all, allowlist, lan)
+    network = backend.mcp_network_word(backend.mcp_network_of(definition))  # (offline, egress-all, session, allowlist, lan)
     if "image" not in definition:
         reaches, hosts, _ = server_network(definition)
         network = (", ".join(hosts) or tr("every destination")) if reaches else "offline"

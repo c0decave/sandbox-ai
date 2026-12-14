@@ -812,21 +812,69 @@ def inside(top, path):
     return path == top or path.startswith(top.rstrip(os.sep) + os.sep)
 
 
+ALTERNATES = "info/alternates"  # in an object store: the object stores it borrows from (one path per line)
+ALTERNATES_DEPTH = 4            # a borrowed store may borrow in turn: that far, then it is no workspace's store
+ALTERNATES_LIMIT = 64 << 10     # bytes of one alternates file read
+
+
+def borrowed_stores(objects, depth=ALTERNATES_DEPTH):
+    """The object stores OBJECTS borrows from (its info/alternates, and theirs in turn), as real paths. A file that
+    is a link, or more of them than ALTERNATES_DEPTH deep, counts as one of them: it is not this store's own."""
+    found, seen, left = [], set(), [(os.path.realpath(objects), depth)]
+    while left:
+        store, deep = left.pop()
+        path = os.path.join(store, ALTERNATES)
+        try:
+            if os.path.islink(path) or not os.path.isfile(path):
+                continue
+            with open(path, "rb") as stream:
+                data = stream.read(ALTERNATES_LIMIT)
+        except OSError:
+            continue
+        for line in data.decode("utf-8", "surrogateescape").splitlines():
+            entry = line.strip()
+            if not entry or entry.startswith("#"):
+                continue
+            real = os.path.realpath(entry if os.path.isabs(entry) else os.path.join(store, entry))
+            if real in seen:
+                continue
+            seen.add(real)
+            found.append(real)
+            if deep > 1:
+                left.append((real, deep - 1))
+    return found
+
+
+def head_ref(git):
+    """The ref HEAD names (refs/heads/main), or None for a detached HEAD."""
+    said = git("symbolic-ref", "-q", "HEAD", check=False)
+    name = said.stdout.decode("utf-8", "surrogateescape").strip() if said.returncode == 0 else ""
+    return name if name.startswith("refs/") and "\n" not in name else None
+
+
 def git_folder(repo, branch=None):
     """The repository's own folder of the workspace REPO (absolute), checked: it, the folder its worktrees share,
-    its objects and its branches (BRANCH's file too) lie inside the workspace - a .git that is a file or a link to
-    another repository of this machine (or whose objects or refs are links out of it) would have the host write
+    its objects, the object stores they borrow from, its branches (BRANCH's file too) and the ref HEAD names lie
+    inside the workspace - a .git that is a file or a link to another repository of this machine (or whose objects
+    or refs are links out of it, or which borrows another repository's objects) would have the host read and write
     that one. ValueError otherwise."""
     top = os.path.realpath(repo)
     git = Git(repo)
     found = {}
+    ref = head_ref(git)
     for key, args in (("git", ("--absolute-git-dir",)), ("common", ("--git-common-dir",)),
                       ("objects", ("--git-path", "objects")), ("heads", ("--git-path", "refs/heads")),
+                      *((("head_ref", ("--git-path", ref)),) if ref else ()),
                       *((("branch", ("--git-path", f"refs/heads/{branch}")),) if branch else ())):
         said = git("rev-parse", *args).stdout.decode("utf-8", "surrogateescape").rstrip("\n")
         found[key] = os.path.realpath(os.path.join(top, said))
         if not said or not inside(top, found[key]):
             raise ValueError(OUTSIDE.format(what=printable(found[key], 200)))
+    # The objects of another repository of this machine, borrowed by the workspace's object store: with a commit of
+    # that repository as HEAD the snapshot, the run's commit and the push would carry that project's files.
+    for store in borrowed_stores(found["objects"]):
+        if not inside(top, store):
+            raise ValueError(OUTSIDE.format(what=printable(store, 200)))
     return found
 
 

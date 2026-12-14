@@ -62,7 +62,8 @@ def test_the_api_takes_default_as_a_folder(logged_in):
     status, out = logged_in("POST", "/api/hosts/ct1/mcp", {"entry": "hub:binwalk", "mounts": [
         {"target": "/work", "host": "default", "mode": "ro"}, {"target": "/out", "host": "default", "mode": "rw"}]})
     assert status == 200, out
-    assert "--mount=/work=default:ro" in logged_in.runner.calls[-1][1]
+    # (the default of /work is the exchange folder since 0.2.80: always writable, so its word carries no mode)
+    assert "--mount=/work=default" in logged_in.runner.calls[-1][1]
     assert "--mount=/out=default:rw" in logged_in.runner.calls[-1][1]
     status, out = logged_in("POST", "/api/hosts/ct1/mcp", {"entry": "hub:binwalk", "mounts": [
         {"target": "/work", "host": "defaults", "mode": "ro"}]})

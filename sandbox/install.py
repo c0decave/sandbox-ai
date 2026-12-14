@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""sandbox-ai install: build or add what starts need, all of it, nothing, or a part.
+"""sandbox-ai install: build or add what starts need, all of it, nothing, or a part - with the size shown first.
 
   sandbox-ai install --list [--kind KIND] [--json]   what there is, what is installed, what each costs
   sandbox-ai install ITEM... [--dry-run]             these (a preset: what it needs)
-  sandbox-ai install --all [--kind KIND] [--dry-run] everything signed that is not installed yet
+  sandbox-ai install --all [--groups G] [--only N] [--skip N] [--dry-run]    everything signed that is not installed yet
+  sandbox-ai install --plan [--all | ITEM...] [--json]    what it would download and take on disk, and the free room
 
 ITEM is KIND:NAME - image:AGENT (claude, codex ...), image:team, image:cairn, image:artex, image:browser, image:vpn,
 image:tor; mcp:NAME or mcp:CATALOG:NAME (mcp:duckduckgo, mcp:hub:binwalk); toolchain:NAME[@VERSION] (toolchain:go,
@@ -12,14 +13,32 @@ package guard's copy of the known malicious packages: the signed copy when the r
 built from OSV's dumps - sandbox-ai packages update; first, as it is the quickest and what a start's guard needs).
 KIND for --list and --all: images, mcp, toolchains, presets, data.
 
-Each item runs the command that does it, one after the other, in this terminal: sandbox-ai build TARGET, sandbox-ai
-mcp add ENTRY, sandbox-ai toolchain add NAME[@VERSION], sandbox-ai packages update. Their checks stay as they are: only entries of the signed
-catalogs (an MCP server's image pulled by its digest, a toolchain's archive checked against its SHA-256); an MCP
-server the catalog has no signed image of yet (pending) is built from its reviewed source only when named, after
-mcp add --build's own question; --all leaves it out, and so an MCP server that needs a secret of yours (named: set
-the secret first). What is installed already is skipped. The end says what was installed, skipped and what failed.
+--all takes the groups images, mcp, toolchains and data (--groups images,mcp: only those; --only and --skip name
+items by id or name: --only claude,codex, --skip team,android-sdk). Of the toolchains it takes the newest of each name
+(--all-versions: every line of the catalog). It leaves out what needs a decision of yours: Tor Browser's image (build it
+when you use it), an MCP server that has no signed image yet (built from its reviewed source, after a question) or
+needs a secret (set it first), and anything under a license you did not accept - CodeQL, the Android SDK: they are
+listed with the license, and --accept-license NAME says that YOU accept it (the command's own flag, asked nowhere
+else). Nothing is accepted for you.
 
-On another host: sandbox-ai hosts run HOST -- install ... (the app's Install menu chooses the host).
+The size comes first: --plan (and the start of --all) say what the steps download and take on disk - the catalogs'
+sizes for toolchains, an MCP server's rootfs archive times three, the images' estimates (install_plan.py; a built image
+shows its real size) - and the free room where each goes: Podman's image store (for images and MCP servers; on a Mac
+inside its machine) and the toolchain store; places on one disk are counted together. Where it does not fit there is a
+warning, never a refusal: the human decides.
+
+Each item runs the command that does it, one after the other: sandbox-ai build TARGET, sandbox-ai mcp add ENTRY,
+sandbox-ai toolchain add NAME[@VERSION], sandbox-ai packages update. Their checks stay as they are: only entries of the
+signed catalogs (an MCP server's image pulled by its digest, a toolchain's archive checked against its SHA-256). What is
+installed already is skipped; one that fails stops none of the others; the end says what was installed, skipped,
+failed (and why) and, after a cancel, what was not run - a second run does what is left.
+
+--progress json says it as lines of standard error ({"event": "phase", ...} per step with its sizes, {"event":
+"progress", "text": ...} for what the step prints, {"event": "done", ...} at the end; transfer_progress.parse reads them),
+for the app and scripts; a child's output is read then, not shown, and it asks nothing. SIGTERM, SIGINT, SIGHUP (and a
+closed standard error in that mode) end the step running with its process group: exit status 128 + the signal.
+
+On another host: sandbox-ai hosts run HOST -- install ... (the app's Install window chooses the host).
 """
 import argparse
 import importlib.util
@@ -28,8 +47,10 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 
 HERE = Path(__file__).resolve().parent
 KINDS = ("images", "mcp", "toolchains", "presets", "data")
@@ -61,6 +82,20 @@ def launcher():
         spec.loader.exec_module(loaded)
         _launcher = loaded
     return _launcher
+
+
+_plan = None
+
+
+def plan_module():
+    """install_plan.py: the size tables, the free space, the report of a plan."""
+    global _plan
+    if _plan is None:
+        spec = importlib.util.spec_from_file_location("sandbox_install_plan", HERE / "install_plan.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _plan = loaded
+    return _plan
 
 
 def printable(text):
@@ -109,12 +144,33 @@ def present_images(run=subprocess.run):
     return found
 
 
-def item(kind, name, title, installed, size=None, note="", pending=False, every=True, command=None, needs=None):
+def item(kind, name, title, installed, size=None, note="", pending=False, every=True, command=None, needs=None,
+         download=None, disk=None, where=None, estimate=False, license=None, latest=True, secret=False):
     """One thing that can be installed: KIND (image, mcp, toolchain, preset) and NAME make its id; INSTALLED True,
-    False or None (not known); SIZE in bytes where known; EVERY: part of --all; COMMAND: the argv after sandbox-ai."""
+    False or None (not known); SIZE in bytes where known; EVERY: part of --all; COMMAND: the argv after sandbox-ai.
+    What it costs where it is not installed yet: DOWNLOAD and DISK in bytes (None: not known; ESTIMATE: about), WHERE
+    it goes (podman, toolchains, state); LICENSE {"name", "url", "accepted", "option"} of terms you accept before it is
+    added; LATEST False: an older line of a toolchain (--all takes the newest of each name only); SECRET: it needs a
+    secret of yours first."""
     return {"id": f"{kind}:{name}", "kind": KIND_OF_PREFIX[kind], "name": name, "title": title, "installed": installed,
             "size": size, "note": note, "pending": pending, "all": every and not pending, "command": command or [],
+            "download": download, "disk": disk, "where": where, "estimate": bool(estimate),
+            "license": license, "latest": bool(latest), "secret": bool(secret),
             **({"needs": list(needs)} if needs is not None else {})}
+
+
+def image_row(target, title, name, present, note, command=None):
+    """The row of one image: built (its real size) or not (the estimate of install_plan.IMAGE_SIZES); Tor Browser's
+    only when asked."""
+    have = None if present is None else name in present
+    download, disk = plan_module().image_sizes(target)
+    only_asked = target == "torbrowser"
+    return item("image", target, title, have, present.get(name) if have else None,
+                ("only when named: it downloads Tor Browser from archive.torproject.org (sandbox-ai build torbrowser)"
+                 if only_asked else "") or note or "a build of several minutes",
+                every=not only_asked, command=command or ["build", target],
+                download=0 if have else download, disk=(present.get(name) if have else disk), where="podman",
+                estimate=not have)
 
 
 def image_items(present):
@@ -122,15 +178,22 @@ def image_items(present):
     rows = []
     note = "" if present is not None else "Podman is not installed or does not answer: not known whether it is built"
     for agent, title in l.AGENT_TITLES.items():
-        name = f"localhost/{agent}-sandbox:latest"
-        have = None if present is None else name in present
-        rows.append(item("image", agent, f"{title}'s image", have, present.get(name) if have else None,
-                         note or "a build of several minutes", command=["build", agent]))
+        rows.append(image_row(agent, f"{title}'s image", f"localhost/{agent}-sandbox:latest", present, note))
     for target, (name, what) in OTHER_IMAGES.items():
-        have = None if present is None else name in present
-        rows.append(item("image", target, what, have, present.get(name) if have else None,
-                         note or "a build of several minutes", command=["build", target]))
+        rows.append(image_row(target, what, name, present, note))
     return rows
+
+
+def license_of(terms, option=None):
+    """{"name", "url", "accepted", "option"} of the terms a catalog entry says (mcp's terms or a toolchain's), or None
+    (no terms, or terms that are malformed: those are shown as a refusal by the command that adds it)."""
+    if not isinstance(terms, dict) or terms.get("error"):
+        return None
+    name = terms.get("name") or terms.get("title")
+    if not isinstance(name, str) or not name:
+        return None
+    return {"name": printable(name)[:120], "url": printable(terms.get("url") or "")[:300],
+            "accepted": bool(terms.get("accepted")), "option": option or terms.get("option")}
 
 
 def mcp_items(catalog, defined):
@@ -154,24 +217,44 @@ def mcp_items(catalog, defined):
                          "(sandbox-ai mcp add NAME --build), unsigned")
         if secrets:
             notes.append(f"needs {', '.join(secrets)}: set it first (sandbox-ai secrets set NAME)")
-        rows.append(item("mcp", ref, str(entry.get("title") or name), name in defined, None,
+        have = name in defined
+        download, disk = plan_module().mcp_sizes(entry.get("rootfs_size"))
+        rows.append(item("mcp", ref, str(entry.get("title") or name), have, None,
                          "; ".join(notes) or "an image pulled by its digest", pending=pending,
-                         every=not secrets, command=["mcp", "add", ref, *(["--build"] if pending else [])]))
+                         every=not secrets, command=["mcp", "add", ref, *(["--build"] if pending else [])],
+                         download=0 if have else download, disk=None if have else disk, where="podman",
+                         estimate=not have, license=license_of(entry.get("terms")), secret=bool(secrets)))
     return rows
 
 
 def toolchain_items(catalog):
-    rows = []
+    """The toolchains of the signed catalog (CATALOG: `toolchain catalog --json`, the newest line of a name first):
+    the download is the archive, the disk its archive and its files; a toolchain built here from its publisher's
+    downloads (a recipe: the Android SDK) has no archive of ours, its files are the estimate."""
+    rows, first = [], set()
     for entry in (catalog or {}).get("toolchains") or []:
         if not isinstance(entry, dict) or not entry.get("signed") or not isinstance(entry.get("toolchain"), str):
             continue
         spec = entry["toolchain"]
         requires = [str(r) for r in entry.get("requires") or []]
+        size = entry.get("size") if isinstance(entry.get("size"), int) else None
+        unpacked = entry.get("unpacked") if isinstance(entry.get("unpacked"), int) else None
+        have = bool(entry.get("installed"))
+        recipe = bool(entry.get("recipe"))
+        latest = entry.get("name") not in first
+        first.add(entry.get("name"))
+        terms = entry.get("terms")
+        if have:
+            download, disk = 0, unpacked
+        else:
+            download = size or (unpacked if recipe else None)
+            disk = (unpacked or 0) + (size or 0) if unpacked is not None or size else None
         rows.append(item("toolchain", spec, f"{entry.get('title') or entry.get('name')} {entry.get('version') or ''}"
-                         .strip(), bool(entry.get("installed")),
-                         entry.get("size") if isinstance(entry.get("size"), int) else None,
+                         .strip(), have, size,
                          "a download" + (f"; needs {', '.join(requires)} (added with it)" if requires else ""),
-                         command=["toolchain", "add", spec]))
+                         command=["toolchain", "add", spec], download=download, disk=disk, where="toolchains",
+                         estimate=recipe and not have, latest=latest,
+                         license=license_of(terms, terms.get("option") if isinstance(terms, dict) else None)))
     return rows
 
 
@@ -234,11 +317,33 @@ def packages_item(info):
     return item("data", "malicious-packages", "the package guard's copy of the known malicious packages",
                 bool(info.get("present")) and not info.get("problem"), None,
                 "a download of OSV's dumps (some hundred MB, deleted after the build) unless the release source "
-                "publishes the signed copy", command=["packages", "update"])
+                "publishes the signed copy", command=["packages", "update"], where="state")
 
 
-def listing(kinds=KINDS, run=subprocess.run):
-    """{"items": [...], "problems": [...]}: what can be installed here, each with its state (item())."""
+def toolchain_store():
+    """The toolchain store's folder (toolchains.store()), or None where that module cannot be read."""
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_toolchains_for_install", HERE / "toolchains.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        return str(loaded.store())
+    except Exception:  # noqa: BLE001 - only the place the free space is read at: install_plan's own default then
+        return None
+
+
+def free_space(run=subprocess.run):
+    """The free bytes where Podman's store and the toolchain store are (install_plan.free_space); what cannot be read is
+    not known (None), never an error: the numbers only advise."""
+    try:
+        return plan_module().free_space(run, toolchain_store())
+    except Exception:  # noqa: BLE001 - advice only: the installation does not depend on it
+        unknown = {"path": None, "free": None, "device": None}
+        return {"podman": dict(unknown), "toolchains": dict(unknown)}
+
+
+def listing(kinds=KINDS, run=subprocess.run, space=False):
+    """{"items": [...], "problems": [...]}: what can be installed here, each with its state (item()); SPACE: and
+    "space", the free room where it goes (free_space())."""
     problems, rows = [], []
     if "images" in kinds or "presets" in kinds:
         rows += image_items(present_images(run))
@@ -265,7 +370,8 @@ def listing(kinds=KINDS, run=subprocess.run):
         if why:
             problems.append(f"presets: {why}")
         rows += preset_items(presets, {r["id"]: r for r in rows})
-    return {"items": [r for r in rows if r["kind"] in kinds], "problems": [str(p) for p in problems]}
+    return {"items": [r for r in rows if r["kind"] in kinds], "problems": [str(p) for p in problems],
+            **({"space": free_space(run)} if space else {})}
 
 
 def size_text(size):
@@ -292,53 +398,223 @@ def show_listing(found, out=print):
         width = max(len(r["id"]) for r in rows) + 2
         for r in rows:
             note = r["note"] if r["kind"] != "presets" else "needs " + ", ".join(r.get("needs") or [])
-            out(f"  {printable(r['id']).ljust(width)}{state_text(r).ljust(11)}{size_text(r['size']).rjust(9)}  "
+            size = size_text(r["size"]) if r["size"] is not None or not r.get("disk") or r["installed"] else \
+                "~" + size_text(r["disk"])
+            out(f"  {printable(r['id']).ljust(width)}{state_text(r).ljust(11)}{size.rjust(9)}  "
                 f"{printable(r['title'])}" + (f" - {printable(note)}" if note else ""))
         out("")
     for problem in found["problems"]:
         out(f"note: {printable(problem)}")
 
 
-def plan(found, wanted, every=False, kinds=KINDS):
+def bare_name(row):
+    """The name of a row without its catalog or line: binwalk of hub:binwalk, go of go@1.26."""
+    bare = row["name"].rsplit(":", 1)[-1]
+    return bare.split("@", 1)[0] if row["kind"] == "toolchains" else bare
+
+
+def names_of(row):
+    """The names a row answers to in --only, --skip and --accept-license: its id, its name, and the bare name (an MCP
+    server of any catalog, a toolchain of any line)."""
+    return {row["id"], row["name"], bare_name(row)}
+
+
+def license_why(row):
+    """What stands in the way of an item whose license is not accepted yet (a sentence), else None."""
+    terms = row.get("license")
+    if not terms or terms.get("accepted"):
+        return None
+    return (f"under {terms['name']} ({terms['url']}), which you accept yourself: sandbox-ai install --accept-license "
+            f"{bare_name(row)}")
+
+
+def accepted_command(row):
+    """The row's command with the flag that says the human accepted its license."""
+    option = "--accept-terms" if row["kind"] == "mcp" else (row["license"].get("option") or "")
+    return [*row["command"], *([option] if option else [])]
+
+
+def plan(found, wanted, every=False, kinds=KINDS, only=(), skip=(), all_versions=False, accept=()):
     """(steps, skipped, unknown): STEPS [(id, argv after sandbox-ai)] for WANTED (ids; a preset: what it needs) or,
-    EVERY, each item of KINDS that --all takes, in the order images, toolchains, MCP servers; SKIPPED [(id, why)]."""
-    by_id = {r["id"]: r for r in found["items"]}
+    EVERY, each item of KINDS that --all takes (ONLY: of these only the named; SKIP: not the named; names by id or
+    name), in the order images, toolchains, MCP servers; SKIPPED [(id, why)]. Of the toolchains --all takes the newest
+    of each name (ALL_VERSIONS: every line). An item under a license is a step only when ACCEPT names it (or the
+    license was accepted before): the command then gets its own flag. UNKNOWN: the names no item answers to."""
+    rows = found["items"]
+    by_id = {r["id"]: r for r in rows}
+    only, skip, accept = ([str(n) for n in names] for names in (only, skip, accept))
     unknown = [w for w in wanted if w not in by_id]
-    chosen = [r["id"] for r in found["items"] if r["all"] and r["kind"] in kinds and r["kind"] != "presets"] \
-        if every else [w for w in wanted if w in by_id]
+    for names, licensed in ((only, False), (skip, False), (accept, True)):
+        unknown += [n for n in names if n not in unknown and not any(n in names_of(r) and (r.get("license") or not
+                                                                                           licensed) for r in rows)]
+    if every:
+        chosen = [r["id"] for r in rows if r["kind"] in kinds and r["kind"] != "presets"
+                  and (not only or names_of(r) & set(only))]
+    else:
+        chosen = [w for w in wanted if w in by_id]
     expanded = []
     for name in chosen:
         expanded += by_id[name].get("needs") or [] if by_id[name]["kind"] == "presets" else [name]
     order = {"images": 0, "toolchains": 1, "mcp": 2, "data": -1}
-    steps, skipped = [], []
+    steps, skipped = [], {}
     for name in sorted(dict.fromkeys(expanded), key=lambda n: order.get(by_id[n]["kind"], 3)):
         row = by_id[name]
-        if row["installed"]:
-            skipped.append((name, "installed already"))
+        said = names_of(row)
+        taken = bool(said & set(accept))
+        if every and said & set(skip):
+            skipped[name] = "skipped by --skip"
+        elif row["installed"]:
+            if row["all"] or not every:
+                skipped[name] = "installed already"
+        elif every and row["kind"] == "toolchains" and not row["latest"] and not all_versions and name not in only:
+            skipped[name] = "an older line: only with --all-versions"
+        elif license_why(row) and not taken:
+            skipped[name] = license_why(row)
+        elif every and not row["all"] and not (taken and row.get("license") and not row.get("secret")):
+            skipped[name] = row["note"]
         else:
-            steps.append((name, row["command"]))
-    if every:
-        skipped += [(r["id"], r["note"]) for r in found["items"] if r["kind"] in kinds and r["kind"] != "presets"
-                    and not r["all"] and not r["installed"]]
-    return steps, skipped, unknown
+            steps.append((name, accepted_command(row) if taken and license_why(row) else row["command"]))
+    return steps, list(skipped.items()), unknown
 
 
-def install(steps, out=print, call=subprocess.call):
-    """Run each step's command in this terminal (its questions asked here), one after the other; one that fails stops
-    none of the others. (installed, failed) ids."""
-    done, failed = [], []
-    for number, (name, argv) in enumerate(steps, 1):
-        out(f"sandbox-ai install: [{number}/{len(steps)}] {name}: sandbox-ai {' '.join(argv)}")
-        sys.stdout.flush()
+def report(found, steps, skipped, space):
+    """The plan as the JSON of --plan: the steps with their sizes, the totals, the free room, the warnings."""
+    return plan_module().report(found["items"], steps, skipped, space)
+
+
+class Cancelled(Exception):
+    """A signal (or a closed progress stream) ended the installation: args[0] is the signal's number."""
+
+
+CHILDREN = []  # the processes of the steps running now (on_signal ends them with their group)
+
+
+def end_group(child):
+    """End CHILD's process group: politely, then for good."""
+    for number in (signal.SIGTERM, signal.SIGKILL):
         try:
-            status = call(own_command(*argv))
-        except OSError as exc:
-            status = 1
-            out(f"sandbox-ai install: {name}: {printable(exc)}")
-        (done if status == 0 else failed).append(name)
-        out(f"sandbox-ai install: [{number}/{len(steps)}] {name}: " + ("done" if status == 0 else
-                                                                      f"failed (exit status {status})"))
+            os.killpg(child.pid, number)
+        except OSError:
+            break
+        try:
+            child.wait(5)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def on_signal(number, frame):
+    """The handler of SIGTERM, SIGINT and SIGHUP while steps run: the steps' processes end, Cancelled is raised."""
+    for child in list(CHILDREN):
+        end_group(child)
+    raise Cancelled(number)
+
+
+def run_captured(argv, on_line):
+    """(exit status, last line) of ARGV run in a process group of its own, standard input closed, its output (both
+    streams) handed to ON_LINE(line) as it comes. Whatever raises (a cancel) ends it with its group."""
+    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             start_new_session=True, text=True, errors="replace")
+    CHILDREN.append(child)
+    last = ""
+    try:
+        for line in child.stdout:
+            line = line.rstrip("\n")
+            if line.strip():
+                last = line
+            on_line(line)
+        return child.wait(), last
+    except BaseException:
+        end_group(child)
+        raise
+    finally:
+        CHILDREN.remove(child)
+        child.stdout.close()
+
+
+def say_event(event, **fields):
+    """One line of --progress json on standard error: {"event": ..., "phase": ...} (transfer_progress.parse reads it).
+    A stream nobody reads any more is a cancel."""
+    try:
+        sys.stderr.write(json.dumps({"event": event, **fields}) + "\n")
+        sys.stderr.flush()
+    except (OSError, ValueError) as exc:
+        raise Cancelled(signal.SIGPIPE) from exc
+
+
+def short(text, limit=300):
+    return printable(text)[:limit]
+
+
+def install(steps, out=print, call=subprocess.call, rows=None, json_progress=False, capture=None, outcome=None,
+            quiet=False):
+    """Run each step's command, one after the other; one that fails stops none of the others. (installed, failed) ids.
+    In a terminal (default) the command is run there, its questions asked there; JSON_PROGRESS: standard error gets
+    the events of say_event, CAPTURE(argv, on_line) -> (status, last line) runs the command with its output read and
+    no question asked. ROWS: the items by id (their sizes go into the events). OUTCOME, a dict, is filled with "why"
+    {failed id: why}, "cancelled" (signal number or None) and "not_run" (ids). QUIET: no line per step."""
+    done, failed = [], []
+    outcome = outcome if outcome is not None else {}
+    outcome.update(why={}, cancelled=None, not_run=[])
+    capture = capture or run_captured
+    total = len(steps)
+    try:  # (around the whole loop: a signal's handler raises wherever the program is, between two steps too)
+        for number, (name, argv) in enumerate(steps, 1):
+            row = (rows or {}).get(name) or {}
+            shown = {"step": number, "steps": total, "id": name}
+            if json_progress:
+                say_event("phase", phase="installing", group=row.get("kind"), text=short(row.get("title") or name),
+                          download=row.get("download"), disk=row.get("disk"), estimate=bool(row.get("estimate")),
+                          **shown)
+            elif not quiet:
+                out(f"sandbox-ai install: [{number}/{total}] {name}: sandbox-ai {' '.join(argv)}")
+            sys.stdout.flush()
+            why = ""
+            try:
+                if json_progress:
+                    status, last = capture(own_command(*argv), lambda line: say_event(
+                        "progress", phase="installing", text=short(line), **shown))
+                    why = short(last)
+                else:
+                    status = call(own_command(*argv))
+            except OSError as exc:
+                status, why = 1, short(exc)
+                if not json_progress:
+                    out(f"sandbox-ai install: {name}: {printable(exc)}")
+            if status != 0:
+                outcome["why"][name] = why or f"exit status {status}"
+            (done if status == 0 else failed).append(name)
+            if json_progress:
+                say_event("progress", phase="installing", state="done" if status == 0 else "failed",
+                          ok=status == 0, text="done" if status == 0 else outcome["why"][name], **shown)
+            elif not quiet:
+                out(f"sandbox-ai install: [{number}/{total}] {name}: " + ("done" if status == 0 else
+                                                                          f"failed (exit status {status})"))
+    except Cancelled as exc:
+        outcome.update(cancelled=exc.args[0] if exc.args else signal.SIGTERM,
+                       not_run=[n for n, _ in steps if n not in done and n not in failed])
     return done, failed
+
+
+def signalled(function):
+    """FUNCTION() with SIGTERM, SIGINT and SIGHUP ending the steps (on_signal) - only in the main thread, which is
+    where Python delivers them."""
+    if threading.current_thread() is not threading.main_thread():
+        return function()
+    numbers = [getattr(signal, name) for name in ("SIGTERM", "SIGINT", "SIGHUP") if hasattr(signal, name)]
+    saved = {number: signal.signal(number, on_signal) for number in numbers}
+    try:
+        return function()
+    finally:
+        for number, handler in saved.items():
+            signal.signal(number, handler)
+
+
+def signal_name(number):
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return f"signal {number}"
 
 
 def help_style(prog):
@@ -355,27 +631,64 @@ def parser():
     p = argparse.ArgumentParser(prog="sandbox-ai install", formatter_class=help_style, allow_abbrev=False,
                                 description="Build or add what starts need - agent images, MCP servers of the "
                                             "signed catalogs, toolchains, what a preset needs: all of it, nothing, "
-                                            "or a part, through sandbox-ai build, mcp add and toolchain add.",
+                                            "or a part, through sandbox-ai build, mcp add and toolchain add - with "
+                                            "the download and disk size shown first.",
                                 epilog="\n\n".join(__doc__.split("\n\n")[1:5]))
     p.add_argument("items", nargs="*", metavar="ITEM",
                    help="KIND:NAME - image:claude, mcp:duckduckgo, mcp:hub:binwalk, toolchain:go, toolchain:jdk@17, "
                         "preset:python, data:malicious-packages")
     p.add_argument("-l", "--list", action="store_true", help="what there is, whether it is installed, its size")
     p.add_argument("-a", "--all", action="store_true",
-                   help="everything signed not installed yet (not: pending MCP servers, those that need a secret)")
+                   help="everything signed not installed yet (not: Tor Browser's image, pending MCP servers, those "
+                        "that need a secret, anything under a license you did not accept)")
+    p.add_argument("-p", "--plan", action="store_true",
+                   help="what it would download and take on disk, and the free room where it goes; nothing is run "
+                        "(of ITEM... or, without, of --all)")
+    p.add_argument("-g", "--groups", action="append", default=[], metavar="LIST",
+                   help="with --all or --plan: only these groups of " + ", ".join(plan_module().GROUPS)
+                        + " (comma-separated)")
     p.add_argument("-k", "--kind", action="append", choices=KINDS, default=[],
                    help="only this kind with --list or --all; repeatable")
+    p.add_argument("--only", action="append", default=[], metavar="NAMES",
+                   help="with --all or --plan: only these items, by id or name (claude,codex,go; comma-separated)")
+    p.add_argument("--skip", action="append", default=[], metavar="NAMES",
+                   help="with --all or --plan: not these items, by id or name (comma-separated)")
+    p.add_argument("--all-versions", action="store_true",
+                   help="with --all or --plan: every line of each toolchain, not only the newest")
+    p.add_argument("--accept-license", action="append", default=[], metavar="NAMES",
+                   help="YOU accept the license of these items (CodeQL, the Android SDK; comma-separated): they are "
+                        "installed with the command's own flag; without it they are only listed")
+    p.add_argument("--progress", choices=("text", "none", "json"), default="text", metavar="MODE",
+                   help="text (default: a line per step, the commands' own output), none (only the summary) or "
+                        "json (events on standard error for programs; the commands' output is read, they ask "
+                        "nothing)")
     p.add_argument("-n", "--dry-run", action="store_true", help="say the commands, run none")
-    p.add_argument("-j", "--json", action="store_true", help="with --list or --dry-run: as JSON, for programs")
+    p.add_argument("-j", "--json", action="store_true", help="with --list, --plan or --dry-run: as JSON, for programs")
     return p
 
 
-def main(argv, out=print, run=subprocess.run, call=subprocess.call):
+def names_list(values):
+    return [name for value in values for name in value.split(",") if name]
+
+
+def main(argv, out=print, run=subprocess.run, call=subprocess.call, capture=None):
     args = parser().parse_args(argv)
-    kinds = tuple(args.kind) or KINDS
-    if sum((bool(args.list), bool(args.all), bool(args.items))) != 1:
-        print("sandbox-ai install: give one of --list, --all or the items (KIND:NAME)", file=sys.stderr)
+    groups = names_list(args.groups)
+    every = args.all or (args.plan and not args.items)
+    if sum((bool(args.list), bool(every), bool(args.items))) != 1:
+        print("sandbox-ai install: give one of --list, --all, --plan or the items (KIND:NAME)", file=sys.stderr)
         return 2
+    wrong = [g for g in groups if g not in plan_module().GROUPS]
+    if wrong:
+        print(f"sandbox-ai install: not a group: {printable(wrong[0])} (one of {', '.join(plan_module().GROUPS)})",
+              file=sys.stderr)
+        return 2
+    narrowing = [word for word, given in (("--groups", groups), ("--only", args.only), ("--skip", args.skip),
+                                          ("--all-versions", args.all_versions)) if given]
+    if narrowing and not every:
+        print(f"sandbox-ai install: {narrowing[0]} goes with --all or --plan (without items)", file=sys.stderr)
+        return 2
+    kinds = tuple(dict.fromkeys([*groups, *args.kind])) or KINDS
     bad = [i for i in args.items if not ITEM.fullmatch(i)]
     if bad:
         print(f"sandbox-ai install: {printable(bad[0])} is no KIND:NAME (image:claude, mcp:duckduckgo, "
@@ -385,37 +698,69 @@ def main(argv, out=print, run=subprocess.run, call=subprocess.call):
         KIND_OF_PREFIX[i.split(":", 1)[0]] for i in args.items)) + (("images", "mcp", "toolchains")
                                                                      if any(i.startswith("preset:") for i in args.items)
                                                                      else ())
-    found = listing(wanted_kinds if not args.list else kinds, run)
+    found = listing(wanted_kinds if not args.list else kinds, run, space=args.list and args.json)
     if args.list:
         if args.json:
             out(json.dumps(found, indent=1))
         else:
             show_listing(found, out)
         return 0
-    steps, skipped, unknown = plan(found, args.items, every=args.all, kinds=kinds)
+    steps, skipped, unknown = plan(found, args.items, every=every, kinds=kinds, only=names_list(args.only),
+                                   skip=names_list(args.skip), all_versions=args.all_versions,
+                                   accept=names_list(args.accept_license))
     if unknown:
         print(f"sandbox-ai install: not known here: {printable(', '.join(unknown))} (sandbox-ai install --list)",
               file=sys.stderr)
         return 2
-    if args.dry_run:
+    json_progress = args.progress == "json" and not args.dry_run and not args.plan
+    wanted_space = args.plan or args.dry_run and args.json or not args.dry_run and not json_progress
+    shown = report(found, steps, skipped, free_space(run) if wanted_space else {})
+    if args.plan or args.dry_run and args.json:
         if args.json:
-            out(json.dumps({"steps": [{"id": n, "command": ["sandbox-ai", *a]} for n, a in steps],
-                            "skipped": [{"id": n, "why": w} for n, w in skipped], "problems": found["problems"]},
-                           indent=1))
+            out(json.dumps({**shown, "problems": found["problems"]}, indent=1))
             return 0
+        if args.plan:
+            for problem in found["problems"]:
+                out(f"sandbox-ai install: note: {printable(problem)}")
+            for line in plan_module().lines(shown):
+                out(line)
+            return 0
+    if args.dry_run:
         for name, argv_ in steps:
             out(f"{name}: sandbox-ai {' '.join(argv_)}")
         for name, why in skipped:
             out(f"{name}: skipped ({printable(why)})")
         return 0
-    for problem in found["problems"]:
-        out(f"sandbox-ai install: note: {printable(problem)}")
-    done, failed = install(steps, out, call)
+    if not json_progress:
+        for problem in found["problems"]:
+            out(f"sandbox-ai install: note: {printable(problem)}")
+        for line in plan_module().lines(shown, items=False, skipped=False):  # (the size first, then the steps)
+            out(line)
+    outcome = {}
+    rows = {r["id"]: r for r in found["items"]}
+    done, failed = signalled(lambda: install(steps, out, call, rows, json_progress, capture, outcome,
+                                             quiet=args.progress == "none"))
+    cancelled, why = outcome.get("cancelled"), outcome.get("why") or {}
+    if cancelled:
+        out(f"sandbox-ai install: cancelled ({signal_name(cancelled)}): what ran stays, the rest was not started")
     out(f"sandbox-ai install: {len(done)} installed, {len(skipped)} skipped, {len(failed)} failed"
         + (f": {', '.join(failed)}" if failed else ""))
-    for name, why in skipped:
-        out(f"  skipped {name}: {printable(why)}")
-    return 1 if failed else 0
+    for name in failed:
+        out(f"  failed {name}: {printable(why.get(name) or 'failed')}")
+    for name in outcome.get("not_run") or []:
+        out(f"  not run {name}: cancelled")
+    for name, reason in skipped:
+        out(f"  skipped {name}: {printable(reason)}")
+    if failed or cancelled:
+        out("sandbox-ai install: run it again to do what is left (what is installed is skipped)")
+    if json_progress:
+        try:
+            say_event("done", phase="done", ok=not failed and not cancelled, done=done, cancelled=bool(cancelled),
+                      failed=[{"id": n, "why": short(why.get(n) or "failed")} for n in failed],
+                      skipped=[{"id": n, "why": short(w)} for n, w in skipped], not_run=outcome.get("not_run") or [])
+        except Cancelled:
+            pass
+    return 128 + cancelled if cancelled else 1 if failed else 0
 
 
 if __name__ == "__main__":

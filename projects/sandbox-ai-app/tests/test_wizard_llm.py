@@ -184,7 +184,7 @@ def test_claude_needs_the_anthropic_messages_api():
     assert WL.usable_by({**LOCAL, "agents": ["codex", "opencode"]}, "opencode")
     llm = real_llm()
     if llm is not None:  # sandbox-ai's own words, when its module loads
-        assert "Codex or OpenCode" in WL.agent_hint({**GATEWAY, "translate": "never"}, "claude", FakeSai(llm=llm))
+        assert "use OpenCode or another agent that speaks Chat Completions" in WL.agent_hint({**GATEWAY, "translate": "never"}, "claude", FakeSai(llm=llm))
 
 
 def test_rows_names_loopback_and_placeholder_choices():

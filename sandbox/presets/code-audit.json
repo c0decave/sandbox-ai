@@ -21,7 +21,9 @@
     "--mode",
     "high",
     "--mcp",
-    "{github}"
+    "{github}",
+    "--mcp-mount",
+    "*:/work=workspace:ro"
   ],
   "values": {
     "github": {

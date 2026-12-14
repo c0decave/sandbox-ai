@@ -222,7 +222,8 @@ def connect(host, instance, requests):
 def test_e2e_a_start_s_server_answers_the_handshake_where_podman_sets_no_limits(host, tmp_path):
     catalog = tmp_path / "catalog.json"
     catalog.write_text(json.dumps({"schema": "axross-mcp-catalog", "version": 1, "entries": [ENTRY]}))
-    added = host.run("mcp", "add", "radare2", "--catalog", str(catalog), "--no-pull", "--unsigned", timeout=120)
+    added = host.run("mcp", "add", "radare2", "--catalog", str(catalog), "--no-pull", "--unsigned",
+                     "--mount", "/work=workspace", timeout=120)
     assert added.returncode == 0, added.stderr
     (host.workspace / "a.bin").write_bytes(b"\x7fELF")
     # The start runs for a while (its sandbox is up for 40 s): its server answers while it does, and goes with it.
@@ -247,7 +248,7 @@ def test_e2e_a_start_s_server_answers_the_handshake_where_podman_sets_no_limits(
     assert answers[1]["result"]["tools"][0]["name"] == "open_file"
     runs = [json.loads(line) for line in (host.directory / "stand-in.log").read_text().splitlines()
             if json.loads(line)[:1] == ["run"] and IMAGE in json.loads(line)]
-    assert runs and all(f"--volume={host.workspace.resolve()}:/work:ro" in run for run in runs), runs
+    assert runs and all(f"--volume={host.workspace.resolve()}:/work:ro,bind" in run for run in runs), runs
     if not Path(f"/run/user/{os.getuid()}/bus").exists():
         assert "are not enforced here" in started_stderr, started_stderr[-2000:]
     # The zombie check: the start that started the server was its only user, so it ended with the start.
@@ -290,3 +291,43 @@ def test_e2e_a_clean_exit_ends_the_server_it_alone_used_and_leaves_one_started_o
     started = host.run(*argv, timeout=600)
     assert started.returncode == 0, started.stderr[-3000:]
     assert Path(f"/proc/{on_its_own['pid']}").exists(), "the server started on its own was ended"
+
+
+def test_e2e_the_default_work_is_the_exchange_folder_of_the_session_never_recursive(host, tmp_path):
+    """Security report M1 (2026-12-13), through the real entry point: without --mount the server's /work is an empty
+    folder of the session (its directory's mcp-folders/exchange/NAME), bound non-recursively (`bind`, Podman's -v is rbind
+    otherwise), the agent's sandbox has the same folder at /mcp, the start says where it is and what a copy costs -
+    and the project is nowhere in the server's mounts."""
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"schema": "axross-mcp-catalog", "version": 1, "entries": [ENTRY]}))
+    added = host.run("mcp", "add", "radare2", "--catalog", str(catalog), "--no-pull", "--unsigned", timeout=120)
+    assert added.returncode == 0, added.stderr
+    assert json.loads((host.home / ".config/sandbox-ai/mcp.json").read_text())["radare2"]["mounts"] == [
+        {"target": "/work", "host": "@exchange", "mode": "rw"}]
+    process = host.popen("codex", "--backend", "podman", "--workspace", str(host.workspace), "--mcp", "radare2",
+                         "--no-auth", "--", "true", env={"FAKE_PODMAN_RUN": "0:40"})
+    root = host.home / ".local/state/sandbox-ai/mcp"
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline and process.poll() is None and not any(root.glob("radare2.*/sock/server.sock")):
+        time.sleep(0.2)
+    instances = [p.name for p in root.iterdir() if p.name.startswith("radare2.")]
+    assert len(instances) == 1 and process.poll() is None, (instances, process.poll())
+    connect(host, instances[0], [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                                  "params": {"protocolVersion": "2025-06-18"}}])
+    state = host.home / ".local/state/sandbox-ai"
+    exchange = next(iter([*state.glob("sessions/*/mcp-folders/exchange"), *state.glob("exchange/*/exchange")]))
+    process.terminate()
+    _, started_stderr = process.communicate(timeout=300)
+    runs = [json.loads(line) for line in (host.directory / "stand-in.log").read_text().splitlines()]
+    server = [run for run in runs if run[:1] == ["run"] and IMAGE in run]
+    assert server and all(f"--volume={exchange.resolve()}/radare2:/work:rw,bind" in run for run in server), server
+    assert not any(str(host.workspace.resolve()) in word for run in server for word in run), "the project is not there"
+    assert not any("rbind" in word for run in server for word in run)
+    agent = [run for run in runs if run[:1] == ["run"] and any("dst=/mcp," in word for word in run)]
+    points = exchange.parent / "points"  # (/mcp: a read-only folder of mount points; each server's folder on its own)
+    assert agent and any(f"src={points.resolve()},dst=/mcp,ro" in " ".join(run) for run in agent), runs
+    assert any(f"src={exchange.resolve()}/radare2,dst=/mcp/radare2,rw" in " ".join(run) for run in agent), runs
+    said = " ".join(started_stderr.split())
+    assert "its /work is an exchange folder of this session" in said and "/mcp/radare2" in said, said[-2000:]
+    assert "copies take space on the host's disk" in said
+    assert not list(state.glob("exchange/*")), "the folders of a run without a session went with it"

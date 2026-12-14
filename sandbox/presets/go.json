@@ -29,7 +29,9 @@
     "--allow-host",
     "dl.google.com",
     "--mcp",
-    "{lsp}"
+    "{lsp}",
+    "--mcp-mount",
+    "*:/work=workspace:ro"
   ],
   "values": {
     "lsp": {

@@ -922,6 +922,64 @@ def test_a_git_folder_outside_the_workspace_is_never_written(repo, tmp_path):
     assert git(other, "branch", "--list", "result") == ""
 
 
+def other_repository(tmp_path, name="other"):
+    """A second repository of this machine, as one beside the workspace (another project of the human)."""
+    other = tmp_path / name
+    other.mkdir()
+    git(other, "init", "-q", "-b", "main")
+    (other / "theirs.txt").write_text("another project's file\n")
+    git(other, "add", "theirs.txt")
+    git(other, "commit", "-q", "-m", "theirs")
+    return other
+
+
+def test_objects_borrowed_from_another_repository_are_refused(repo, tmp_path):
+    """The .git of the workspace is the agent's to write: objects/info/alternates named another repository of this
+    machine, so its objects were in the workspace's object store. With HEAD pointing at one of its commits the
+    snapshot took that commit as the workspace's head, --commit built the run's commit on its tree, and --push sent
+    that project's files and history to the schedule's remote. Borrowed objects are refused."""
+    other = other_repository(tmp_path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (repo / ".git" / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    (repo / ".git" / "objects" / "info" / "alternates").write_text(f"{other / '.git' / 'objects'}\n")
+    with pytest.raises(ValueError, match="outside the workspace"):
+        S.snapshot(repo, scratch)
+    with pytest.raises(ValueError, match="outside the workspace"):
+        S.commit_changes(repo, {"tree": git(repo, "rev-parse", "HEAD^{tree}"), "head": None}, "result", "x")
+    # a relative entry, and one reached through a second alternates file: the same
+    (repo / ".git" / "objects" / "info" / "alternates").write_text("../../../../other/.git/objects\n")
+    with pytest.raises(ValueError, match="outside the workspace"):
+        S.snapshot(repo, scratch)
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    git(inner, "init", "-q", "--bare", str(inner / "x.git"))
+    (inner / "x.git" / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    (inner / "x.git" / "objects" / "info" / "alternates").write_text(f"{other / '.git' / 'objects'}\n")
+    (repo / ".git" / "objects" / "info" / "alternates").write_text(f"{inner / 'x.git' / 'objects'}\n")
+    with pytest.raises(ValueError, match="outside the workspace"):
+        S.snapshot(repo, scratch)
+    (repo / ".git" / "objects" / "info" / "alternates").unlink()
+    assert S.snapshot(repo, scratch)["files"] == 1  # (without them the workspace is read as before)
+
+
+def test_a_head_that_names_a_ref_outside_the_workspace_is_refused(repo, tmp_path):
+    """HEAD is the agent's to write too: `ref: refs/x/main` with .git/refs/x a link to another repository's branches
+    made rev-parse HEAD a commit of that repository, which the run's commit was then built on. Only refs inside the
+    workspace count."""
+    other = other_repository(tmp_path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    os.symlink(other / ".git" / "refs" / "heads", repo / ".git" / "refs" / "x")
+    (repo / ".git" / "HEAD").write_text("ref: refs/x/main\n")
+    with pytest.raises(ValueError, match="outside the workspace"):
+        S.snapshot(repo, scratch)
+    with pytest.raises(ValueError, match="outside the workspace"):
+        S.commit_changes(repo, {"tree": git(repo, "rev-parse", "main^{tree}"), "head": None}, "result", "x")
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    assert S.snapshot(repo, scratch)["head"] == git(repo, "rev-parse", "main")
+
+
 def test_the_summary_keeps_a_file_name_inside_its_code_block(repo):
     entry = {"run": "20261117-010000-abcd", "reason": "now", "status": "ok", "started": utc(2026, 11, 17, 1),
              "seconds": 5, "start": "nightly-1", "agent": "claude",

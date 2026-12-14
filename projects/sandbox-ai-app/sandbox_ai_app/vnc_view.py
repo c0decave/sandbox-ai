@@ -19,6 +19,9 @@ keyboard - in a tab every key is the browser's; in a window plain Esc closes it 
 with the agent's control too, what you copy into the browser the agent can read there, and what it copies reaches
 your clipboard).
 
+A start on ANOTHER host (sandbox-ai hosts) is shown through an SSH forward of its display's socket to a private socket
+here (browser_forward.py): the view connects to that as to a local one.
+
 Linux only for now: on macOS the socket lives in podman machine's VM, which macOS cannot connect to through a shared
 folder (sandbox-ai refuses a browser for you there).
 """
@@ -701,9 +704,13 @@ class BrowserPanel(QWidget):
     (Display size: fit to the view, or a fixed size; kept per session), not only scaled."""
 
     def __init__(self, title, path, control="human", parent=None, flags=Qt.WindowType.Widget, in_window=False,
-                 tor=None, kind=None, name="", where=None):
+                 tor=None, kind=None, name="", where=None, forward=None):
         super().__init__(parent, flags)
-        self.path, self.control, self.retries, self.title = str(path), control, 0, title
+        # FORWARD (browser_forward.Forward): the start is on another host - its display is a socket there, forwarded to
+        # the socket here that the view connects to as to a local one.
+        self.forward = forward
+        self.path, self.control, self.retries, self.title = str(forward.local if forward is not None else path), \
+            control, 0, title
         self.where = where  # where_of: the page it opens on, the host ports released (its note says where 127.0.0.1 is)
         self.tor = tor  # behind Tor: the browser's kind (chromium, firefox, torbrowser), else None
         self.kind = kind or tor or "chromium"
@@ -1027,6 +1034,8 @@ class BrowserPanel(QWidget):
 
     def resizable(self):
         """(True, None) when the display can change its size, else (False, why)."""
+        if self.forward is not None:
+            return False, tr("Its browser is on another host: its display keeps its size there (scaled to the view).")
         self.state = display_state(self.folder())
         if self.state is None:
             return False, tr("Its browser was started by an older sandbox-ai, which keeps the display's size (it is "
@@ -1175,6 +1184,10 @@ class BrowserPanel(QWidget):
     def new_identity(self):
         """Tor Browser of this run started anew (NEW_IDENTITY beside its VNC socket, 0600, replaced at once): its
         container takes it within a second. True when asked."""
+        if self.forward is not None:
+            self.say(tr("No new identity from here for a browser on another host: run it there (sandbox-ai tor "
+                        "new-identity)."), LINK_INFO)
+            return False
         try:
             write_request(Path(self.path).parent, NEW_IDENTITY, "1\n")
         except OSError as exc:
@@ -1226,6 +1239,8 @@ class BrowserPanel(QWidget):
         self.retries, self.reconnecting = 0, True
         applog.log("INFO", "browser", f"the browser of {self.name or '?'}: reconnecting to its display {self.path}")
         self.say(tr("Reconnecting to the browser's display…"), LINK_WAIT)
+        if self.forward is not None:
+            self.forward.remake()  # (a forward that dropped is made again)
         self.connect_now()
 
     def no_answer(self):
@@ -1251,12 +1266,16 @@ class BrowserPanel(QWidget):
                                              f"{applog.redact(state.get('why') or '?')[:600]}")
             self.on_failed(tr("Its display was not started: {why}", why=printable_text(state.get("why") or "?")))
             return
+        held = self.forward.check() if self.forward is not None else None
+        if held is not None and (held[0] != "wait" or self.retries >= RETRIES):  # (its ssh ended: said, not retried)
+            self.on_failed(held[1])
+            return
         problem = socket_problem(self.path)
-        if problem == tr("it is not there (yet)") and self.retries < RETRIES:
+        if held is not None or (problem == tr("it is not there (yet)") and self.retries < RETRIES):
             self.retries += 1
             applog.log("DEBUG", "browser", f"the browser's display {self.path} is not there yet (try {self.retries} "
                                            f"of {RETRIES})")
-            self.say(tr("Waiting for the browser's display (it starts)…"), LINK_WAIT)
+            self.say(held[1] if held is not None else tr("Waiting for the browser's display (it starts)…"), LINK_WAIT)
             self.timer.start(RETRY_MS)
             return
         if problem:
@@ -1267,6 +1286,11 @@ class BrowserPanel(QWidget):
 
     def retarget(self, path):
         """The start runs again with another run (a resumed session): its display is at PATH now."""
+        if self.forward is not None:  # (PATH is the host's: its forward is made for it, the view's socket stays)
+            if self.forward.retarget(path):
+                self.retries = 0
+                self.connect_now()
+            return
         if str(path) != self.path:
             applog.log("INFO", "browser", f"the browser of {self.name or '?'}: its display moved to {path} (a new "
                                           "run of its start)")
@@ -1362,6 +1386,8 @@ class BrowserPanel(QWidget):
         self.size_timer.stop()
         self.restore_view()  # (maximised: back into its place first, which its owner then removes)
         self.client.close()
+        if self.forward is not None:
+            self.forward.release()  # (its ssh ends with the last view that shows it)
         try:
             QGuiApplication.clipboard().dataChanged.disconnect(self.clipboard_changed)
         except (RuntimeError, TypeError):
@@ -1375,9 +1401,10 @@ class BrowserPanel(QWidget):
 class BrowserWindow(BrowserPanel):
     """The live browser of one run in a window of its own: an [x] at its top right, Esc closes it."""
 
-    def __init__(self, title, path, control="human", parent=None, tor=None, kind=None, name="", where=None):
+    def __init__(self, title, path, control="human", parent=None, tor=None, kind=None, name="", where=None,
+                 forward=None):
         super().__init__(title, path, control, parent, Qt.WindowType.Window, in_window=True, tor=tor, kind=kind,
-                         name=name, where=where)
+                         name=name, where=where, forward=forward)
         from .widgets import close_controls
         self.setWindowTitle(title)
         self.setObjectName("browserWindow")
@@ -1408,6 +1435,7 @@ def browser_record(instance):
 
 
 OPENS = {"cairn": N_("Cairn's board"), "openhands": N_("OpenHands' Agent Canvas")}
+REMOTE_SOCKET = re.compile(r"/[A-Za-z0-9_.@+=,~/-]{1,4000}")  # hosts.FORWARD_REMOTE: what is forwarded, nothing else
 LOOPBACK = re.compile(r"http://(127\.0\.0\.1:[0-9]{1,5})/")
 
 
@@ -1435,24 +1463,46 @@ def why_not(instance):
     browser = browser_record(instance)
     if browser is None:
         return tr("This start has no browser of its own (start it with --browser).")
-    if getattr(instance, "host", "local") != "local":
-        return tr("Its browser's display is a socket on that host: only a browser of this machine is shown here.")
     if not browser.get("vnc"):
+        if getattr(instance, "host", "local") != "local" and browser["control"] != "agent":
+            return tr("The sandbox-ai on {host} does not report its browser's display (an older version): update it "
+                      "(Hosts › Update sandbox-ai), then try again.", host=printable(str(instance.host)))
         return tr("Only the agent drives this browser (--browser-control agent): it has no display for you.")
+    if getattr(instance, "host", "local") != "local" and forward_problem(browser["vnc"]):
+        return tr("The browser's display of {host} is at a path that is not forwarded: {path}",
+                  host=printable(str(instance.host)), path=printable(browser["vnc"])[:200])
     if getattr(instance, "state", None) != "running":
         return tr("It does not run.")
     return None
 
 
-def open_browser(instance, parent=None):
-    """The window of INSTANCE's browser (shown and raised; one per run). None when why_not says no."""
+def forward_problem(path):
+    """Why the socket PATH of a browser on another host is not forwarded (a host chooses it), or None."""
+    return None if REMOTE_SOCKET.fullmatch(str(path)) and ".." not in str(path).split("/") else "path"
+
+
+def display_problem(instance):
+    """Why INSTANCE's display socket is refused (socket_problem; a start of this machine), or None - for a start of
+    another host the socket is that host's: its forward is checked when it is made (browser_forward)."""
+    if getattr(instance, "host", "local") != "local":
+        return None
+    return socket_problem(browser_record(instance)["vnc"])
+
+
+def open_browser(instance, parent=None, sai=None):
+    """The window of INSTANCE's browser (shown and raised; one per run). None when why_not says no (or a start of
+    another host and no SAI, which makes the forward)."""
     refused = why_not(instance)
+    if refused is None and getattr(instance, "host", "local") != "local" and sai is None:
+        refused = tr("Its browser's display is a socket on that host: only a browser of this machine is shown here.")
     if refused is not None:
         applog.log("INFO", "browser", f"the browser of {getattr(instance, 'name', '?')} is not opened: "
                                       f"{applog.redact(refused)}")
         return None
     browser = browser_record(instance)
     path = browser["vnc"]
+    if getattr(instance, "host", "local") != "local":
+        path = f"{instance.host}:{path}"  # (its own key: the same socket's path on two hosts is two browsers)
     window = _open.get(path)
     try:
         if window is not None and window.isVisible():
@@ -1462,9 +1512,13 @@ def open_browser(instance, parent=None):
     except RuntimeError:  # (deleted meanwhile)
         pass
     title = tr("Browser of {name}", name=str(getattr(instance, "name", "") or getattr(instance, "run", "")))
-    window = BrowserWindow(title, path, browser.get("control") or "human", parent, tor=tor_of(browser),
+    forward = None
+    if getattr(instance, "host", "local") != "local":
+        from . import browser_forward
+        forward = browser_forward.of(sai, instance, browser)
+    window = BrowserWindow(title, browser["vnc"], browser.get("control") or "human", parent, tor=tor_of(browser),
                            kind=browser["kind"], name=str(getattr(instance, "name", "") or ""),
-                           where=browser.get("where"))
+                           where=browser.get("where"), forward=forward)
     window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     window.destroyed.connect(lambda _=None, p=path: _open.pop(p, None))
     _open[path] = window

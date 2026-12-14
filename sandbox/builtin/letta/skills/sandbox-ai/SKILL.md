@@ -20,7 +20,7 @@ section "Letta Code in this sandbox".
 - `/work` is the first workspace, `/workspaces/NAME` are further ones: host directories, changes stay. Extra mounts
   may sit under `/mnt` or `/opt`. Everything else is the sandbox's own.
 - A workspace file that reads empty and cannot be written (a `.env`, a key) may be hidden on purpose
-  (`--hide GLOB`). Do not look for another way to its content (Git objects, copies); ask the human.
+  (`--hide GLOB`). Do not look for another way to its content (Git objects, copies, moving it); ask the human.
 - After the run the human sees every change you made to files their own machine runs or trusts: Git hooks and
   `.git/config`, `.vscode`, `.claude`, `.mcp.json`, `package.json` scripts, CI workflows, instruction files
   (`sandbox-ai workspace review`). Change them only when the task asks for it, and say so.
@@ -37,7 +37,7 @@ section "Letta Code in this sandbox".
 - The human may copy or move this session to another machine (`sandbox-ai session copy NAME HOST`,
   `sandbox-ai session move NAME HOST`) or duplicate it (`sandbox-ai session duplicate NAME NEW`) with HOME,
   conversation, memory and checkpoints. After a move a login may be missing (ask) and folders may lie elsewhere; a
-  duplicate shares `/work` unless it got a copy: look at `git status` before you assume a change is yours.
+  duplicate shares `/work`, its project file and approvals unless copied: `git status` shows what is yours.
 - The root file system is read-only: no `apt install`. Use `uv`/`uvx`, `pip install --user`, `npm` in the project,
   or ask the human to extend the image (`sandbox-ai images extend letta --add-apt PKG`, then
   `sandbox-ai build letta`).
@@ -117,8 +117,8 @@ of the same request goes through. The human can change any answer during the run
 or `sandbox-ai approvals list --state all`, then `sandbox-ai approvals allow ID`, `sandbox-ai approvals deny ID` or
 `sandbox-ai approvals ask-again ID`).
 
-- A connection to a destination that is not allowed **waits** while the human is asked. If it fails with "not
-  answered yet", retry later, not at once in a loop, and say what you need.
+- A connection to a destination not allowed **waits** ("connecting", never established) while the human is asked.
+  Retry later, not in a loop; "refused" is their no. Say what you need.
 - A lookup of a name that is not allowed fails at once (as if it did not exist) and is asked in the background:
   retry the same name a few times over a minute or two. An allow opens HTTPS (port 443) only.
 - A push with privacy warnings (no blocking findings) waits too.
@@ -196,7 +196,7 @@ with `redact_activity`; you cannot read the logs).
   rules - an issue, PR, comment, release, gist, a file through the contents API, a package's README, a search or a
   form too. `sandbox-ai: privacy: this issue ... was not sent` names the rule and the line of your text: change the
   text itself. Never re-encode, split or send it another way: every try is logged. Check a text first:
-  `sandbox-ai-privacy-check FILE` (or `-`; 64 KiB, 30 a minute). 3 refused writes or pushes within 5 minutes pause
+  `sandbox-ai-privacy-check FILE` (or `-`; 64 KiB, 20 a minute). 3 refused writes or pushes within 5 minutes pause
   your writes and pushes for 15 minutes; fix the text, not variants.
 - When a push is refused: remove what was found from the commits (amend, rebase) or ask the human whether it is
   meant to be public. Push only from `/work` or `/workspaces/NAME` (also one added during the run); commits from
@@ -318,12 +318,13 @@ of either side suspends it.
 - MCP servers run in containers (or Bubblewrap sandboxes) of their own, added with `--mcp NAME`
   (`sandbox-ai mcp list`). Ready-made ones (web search, a Playwright browser, radare2, ghidra, duckdb, github and
   more) come from the signed catalogs (`sandbox-ai mcp catalog`, then `sandbox-ai mcp add NAME`), each reviewed and
-  tested. Their `/work` is by default the workspace of the start that uses it (each project its own instance), every
-  other folder one of its own. `--mount TARGET=HOST`: a host path, never your `/work` (`=default`: the default); for
-  a running start `sandbox-ai mcp change NAME $SANDBOX_AI_RUN --mount /work=HOST:ro`.
-- A server reaches only its own network (`targets`: only what the human released). A refused connection (a tool
-  cannot reach a device, host or URL) is logged with the command that opens it (`sandbox-ai mcp show NAME`): tell
-  the human the target and why; they open it with `sandbox-ai mcp allow NAME --allow-tcp IP:PORT` (or
+  tested. Their `/work` is by default an exchange folder of the session, empty: you have it as `/mcp/NAME` - copy
+  there what the server shall work on, what it writes appears there (it sees nothing else; copies take space on the
+  host's disk). The human can give it `--mcp-mount NAME:/work=empty|workspace|HOST` instead (empty: only it sees it;
+  workspace: your project; running: `sandbox-ai mcp change NAME $SANDBOX_AI_RUN --mount /work=...`).
+- A server reaches only its network (`full`: your allow-list, rest asked; `targets`: released). A refused connection
+  (a tool cannot reach a device, host or URL) is logged with the command that opens it (`sandbox-ai mcp show NAME`):
+  tell the human the target and why; they open it with `sandbox-ai mcp allow NAME --allow-tcp IP:PORT` (or
   `--allow-host NAME:PORT`) while it runs. Never reach it another way.
 - An entry `(not published yet)` has no signed image: the human can build it on their host from its reviewed source
   (`sandbox-ai mcp add NAME --build`, added unsigned) - say so, never build one yourself.
@@ -334,9 +335,8 @@ of either side suspends it.
 - A server's tool reads paths in its own container (INTRO.md: which of its folders are yours). "Ended before it
   answered" gives the reason in brackets: tell the human that line (or a failed tool's) and
   `sandbox-ai mcp logs NAME`. Never install the tool yourself: it would bypass the server's VPN/Tor and isolation.
-- A newer signed image of a server is taken at the next start (or `sandbox-ai mcp update NAME`);
-  `sandbox-ai mcp restart NAME` puts a running one on it: your open connection ends (its calls fail), a new one
-  reaches the new image. Never update a server yourself.
+- A newer signed image is taken at the next start (`sandbox-ai mcp update NAME`; `mcp restart NAME` for a running
+  one). Never update a server yourself.
 - What a server asks of your side - a form or web page for you (elicitation), a call of your model (sampling), your
   folders (roots), an upload - is asked to the human first. Refused, the server gets a decline or an error and its
   tool may fail: say what you wanted. A server answer the relay cannot read is not passed on (you are told why) and

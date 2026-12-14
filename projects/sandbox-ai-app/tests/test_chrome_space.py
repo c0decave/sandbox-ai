@@ -89,6 +89,9 @@ def test_there_is_no_project_drop_down_and_every_page_still_has_its_project(wind
     assert window.project_bar.findChildren(QtWidgets.QComboBox) == []
     assert set(ui.PROJECT_PAGES) <= set(ui.PROJECT_TAB_PAGES), "every page that follows the project shows the tabs"
     window.set_project(folder)
+    # (the strip is on fewer pages by default since 2026-12-13: with every page of the old list ticked, it is on all)
+    window.sai.save_setting("project_tab_pages", list(ui.PROJECT_TAB_PAGES))
+    window.apply_setting("project_tab_pages")
     for key in ui.PROJECT_PAGES:
         window.show_page(key, raise_window=False)
         assert window.project == str(folder)

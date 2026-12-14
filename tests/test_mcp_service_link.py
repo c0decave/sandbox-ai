@@ -193,7 +193,7 @@ def test_the_network_plan_of_a_linked_server(scenario, tmp_path):
         command = m.connection_command(plan)
         assert command[2].endswith("mcp_egress.py") and command[3] == "--internal-egress-guard"
         config = eg.decoded(command[4])
-        assert config["kind"] == "internet" and config["link"] == {"service": "adb", "port": 5038, "run": "claude-1"}
+        assert config["kind"] == "session" and config["link"] == {"service": "adb", "port": 5038, "run": "claude-1"}
     elif scenario == "sad":  # behind a VPN: refused in the one place that gives a server its network
         with pytest.raises(ValueError, match="behind a VPN"):
             m.server_network("frida.1234abcd", {**FRIDA, "service_link": link_, "vpn": "wg-home"},

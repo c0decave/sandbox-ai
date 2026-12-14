@@ -188,6 +188,10 @@ SECRET_KEY = re.compile(r"^(?:.*(?:token|secret|password|passwd|api_?key|apikey|
 
 
 LIVE_SECRETS_FILE = "secret-env.json"  # = secret_env_live.RECORD_FILE
+# The start's secret values (its secret variables, the canary tokens, the keys the proxy adds) for an agent that watches
+# this run through a bridge (watch_activity, watch_llm): in the run's own directory (0600, on the host, never in the
+# sandbox), so that what an agent is told is masked whatever redact_activity says (user 2026-12-13).
+OBSERVER_SECRETS_FILE = "observer-secrets.json"
 
 
 def forms_of(values):
@@ -2355,6 +2359,44 @@ def session_name(a):
     return getattr(a, "session", None)
 
 
+def keep_observer_secrets(directory, values):
+    """OBSERVER_SECRETS_FILE in the run's DIRECTORY (0600, written whole): the VALUES an observing agent never sees in
+    clear (observer_redactor). Nothing without a directory or a value; a failure is no failure of the start."""
+    values = sorted({v for v in values if isinstance(v, str) and len(v) >= 6})
+    if not directory or not values:
+        return False
+    target = Path(directory) / OBSERVER_SECRETS_FILE
+    temporary = target.with_name(f".{OBSERVER_SECRETS_FILE}.{os.getpid()}.{os.urandom(4).hex()}")
+    try:
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump({"version": 1, "values": values}, stream)
+        os.replace(temporary, target)
+        return True
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        return False
+
+
+def observer_redactor(directory):
+    """The Redactor for what an agent is told of the run in DIRECTORY (a bridge's watch tools): its patterns always, and
+    the run's secret values - those of its start (OBSERVER_SECRETS_FILE) and those given while it runs
+    (LIVE_SECRETS_FILE) - whatever its redact_activity says. Without a directory: the patterns alone."""
+    values = []
+    if directory:
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            path = Path(directory) / OBSERVER_SECRETS_FILE
+            if not path.is_symlink():
+                with open(path, encoding="utf-8") as stream:
+                    document = json.loads(stream.read(1 << 22))
+                found = document.get("values") if isinstance(document, dict) else None
+                values = [v for v in found or () if isinstance(v, str)]
+    redactor = Redactor(values, live=Path(directory) / LIVE_SECRETS_FILE if directory else None, patterns=True)
+    redactor.refresh()
+    return redactor
+
+
 def start(a, home, connection_log=None, env=None, secret_names=(), workspaces=None, learn=None, redact=True,
           masked=()):
     """The collector of a launch (agent_sandbox.launch), started; None without a log directory. ENV: the
@@ -2371,6 +2413,7 @@ def start(a, home, connection_log=None, env=None, secret_names=(), workspaces=No
                   if isinstance(value, str) and (name in names or SECRET_NAME.search(name))]
         values += [value for value in masked if isinstance(value, str)]
         workspaces = list(workspaces or [])
+        keep_observer_secrets(getattr(a, "control_dir", None), values)
         collector = Collector(log_dir, home, a.run_id, a.agent, session=session_name(a),
                               control_dir=getattr(a, "control_dir", None), connection_log=connection_log,
                               secrets=values, learn=learn, patterns=redact)
@@ -2466,10 +2509,13 @@ def component_event(record, event, note):
 
 # -- reading the timeline --
 
-def read_records(path, keep=None, tail=0, position=None):
+def read_records(path, keep=None, tail=0, position=None, line_keep=None):
     """The records of activity.jsonl PATH that KEEP(record) wants (all without KEEP); with TAIL, only the
     last TAIL of them. Damaged lines are skipped. POSITION (a Follow) is set to the end of the last complete line
-    read, so that --follow goes on exactly there: a record appended meanwhile is neither lost nor shown twice."""
+    read, so that --follow goes on exactly there: a record appended meanwhile is neither lost nor shown twice.
+    LINE_KEEP(line): a look at the raw bytes of a line before it is parsed (a log of a busy folder holds hundreds of
+    thousands of records, and JSON is the cost) - a line it refuses is skipped unparsed, so it must refuse only lines
+    KEEP would refuse as well. Not with TAIL."""
     found = deque(maxlen=tail) if tail else []
     try:
         fd = os.open(path, FILE_FLAGS)
@@ -2493,6 +2539,8 @@ def read_records(path, keep=None, tail=0, position=None):
                     break  # still being written: --follow reads it once it is complete
                 if position is not None:
                     position.offset += len(line)
+                if line_keep is not None and not line_keep(line):
+                    continue
                 record = json_object(line)
                 if record is not None and isinstance(record.get("kind"), str) and (keep is None or keep(record)):
                     found.append(record)

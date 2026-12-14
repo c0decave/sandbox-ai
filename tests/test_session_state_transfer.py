@@ -537,3 +537,30 @@ def test_ended_while_it_starts_there_says_that_it_was_imported_and_how_to_go_on(
         st.transfer(m, "work", "ct1", move=True, run=host.run, run_stream=host.run_stream, out=lines.append)
     assert any("was imported on ct1 as work; its start there was ended" in line and "resume work" in line
                and "stays here as it was" in line for line in lines), lines
+
+
+# --- a folder of two spellings (a link in its path): the map holds for both (user 2026-12-13) -----------------------
+
+def test_a_map_of_one_spelling_of_a_folder_holds_for_the_spelling_the_session_recorded(tmp_path, st):
+    """User 2026-12-13: a session move made the session's old folder on the other host although another place was
+    given in the window ("cannot be made here ... --map"). HOME was a link to another disk (/home/NAME -> /disk/NAME):
+    the window listed the folder as the session's options spell it, the session recorded its workspace resolved, and
+    the host compared the --map with that one only. The copy sends the map for every spelling of the same folder."""
+    real = tmp_path / "mnt" / "ext" / "home" / "user"
+    (real / "c0de" / "proj").mkdir(parents=True)
+    link = tmp_path / "home" / "user"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(real)
+    data = {"workspace": str(real / "c0de" / "proj"), "cwd": str(real / "c0de" / "proj" / "sub"),
+            "options": ["--workspace", str(link / "c0de" / "proj")]}
+    sent = st.spelled_maps([f"{link}/c0de/proj=/srv/proj"], data)
+    assert f"{link}/c0de/proj=/srv/proj" in sent
+    assert f"{real}/c0de/proj=/srv/proj" in sent, sent  # (the resolved spelling, which the session recorded)
+    # the other way round: mapped by its resolved name, the options' spelling follows
+    sent = st.spelled_maps([f"{real}/c0de=/srv/code"], data)
+    assert f"{link}/c0de=/srv/code" in sent or f"{link}/c0de/proj=/srv/code/proj" in sent, sent
+    # nothing to add for a folder without a link, and a wrong value is left for the check to refuse
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert st.spelled_maps([f"{plain}=/srv/p"], {"workspace": str(plain)}) == [f"{plain}=/srv/p"]
+    assert st.spelled_maps(["nonsense"], data) == ["nonsense"]

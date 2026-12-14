@@ -1,5 +1,6 @@
 import importlib.util
 import base64
+import ipaddress
 import contextlib
 import io
 import json
@@ -19,6 +20,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import home_guard  # noqa: E402
+import nft_sim  # noqa: E402
 
 home_guard.ensure()  # tests write logins: never into the real HOME, also when conftest.py was not run
 
@@ -1641,6 +1643,261 @@ class SandboxTests(unittest.TestCase):
         with patch.object(s, "auth_sources", side_effect=AssertionError("dry-run must not discover credentials")), contextlib.redirect_stdout(io.StringIO()) as stdout:
             self.assertEqual(s.main(["codex", "--dry-run"]), 0)
         self.assertEqual(json.loads(stdout.getvalue())["auth_mode"], "auto")
+
+
+class EgressDefaultDenyTests(unittest.TestCase):
+    """The sandbox's default is deny: the firewall a start writes (firewall_rules, as the launcher calls it, with the
+    run-time chains runtime_rules and cut_rules fill) lets out nothing the human did not allow, whatever the protocol,
+    the address family or the address. Judged with tests/nft_sim.py - an interpreter of exactly the rules sandbox-ai
+    writes, so no kernel is needed - and by packets of every class: TCP, UDP, ICMP, ICMPv6, SCTP and the other IP
+    protocols, IPv4 and IPv6, public, private, link-local, metadata, multicast, broadcast and NAT64 addresses
+    (review of 2026-12-10, "bei all deny auch wirklich all deny")."""
+    PINNED = "192.0.2.10"            # a name the start allowed (--allow-host), pinned
+    PUBLIC = ["192.0.2.50", "198.51.100.7", "203.0.113.9", "2001:db8::50"]
+    NEARBY = ["10.0.2.2", "169.254.1.2", "169.254.169.254", "192.168.1.1", "172.16.0.9", "100.64.0.1",
+              "fe80::1", "fd00::1", "fd00:ec2::254"]
+    GROUP = ["224.0.0.251", "239.255.255.250", "255.255.255.255", "ff02::1", "ff02::fb", "ff02::1:ff00:1"]
+    TRANSLATED = ["64:ff9b::c000:201", "2002:c000:201::1"]
+    OTHER_PROTOCOLS = ["sctp", "dccp", "gre", "esp", "ah", "ipip", "udplite", "ospf", "253"]
+
+    @classmethod
+    def rules(cls, *options, runtime=None, cut=None, proxy=True, pinned=False, ask=True, refused=(), relays=()):
+        """The ruleset of the start `codex OPTIONS` as the launcher writes it (PINNED: one allowed name's address;
+        ASK: the start asks questions), with the run-time state (STATE of runtime_rules), what the human denied
+        (REFUSED) and the kill switch (cut_rules of CUT) applied as the supervisor applies them."""
+        a = s.parse_args(["codex", *options])
+        text = s.firewall_rules(
+            a.allow, [cls.PINNED] if pinned else [], log=True, dns=s.nameservers(a), allow_all=a.egress_all_allow,
+            tcp=s.tcp_targets(a), proxy={"port": s.PROXY_PORT, "loopback": s.host_ports(a)} if proxy else None,
+            gate={"ask": ask} if proxy else None)
+        if runtime is not None or refused or relays:
+            state = {"nets": set(), "https": set(), "tcp": set(), "dns": set(), **(runtime or {})}
+            text += s.RUNTIME.runtime_rules(state)
+            if proxy:
+                base = s.proxy_allow(a, {"example.org": [cls.PINNED]} if pinned else {})
+                text += s.RUNTIME.gate_rules(s.RUNTIME.merged_allow(base, state), list(relays), refused)
+                text += s.RUNTIME.relay_rules(list(relays), s.PROXY_PORT)
+        if cut is not None:
+            text += s.RUNTIME.cut_rules(cut)
+        return nft_sim.Ruleset(text)
+
+    @staticmethod
+    def outcome(ruleset, dst, proto="tcp", dport=443, **packet):
+        """"drop", "reject" (answered: a TCP reset), "proxy" (accepted as redirected to the connection proxy: the
+        handshake completes with it), "lo" (the sandbox's own loopback) or "out" (leaves the sandbox)."""
+        sent = nft_sim.Packet(dst, proto, dport, **packet)
+        fate = ruleset.verdict(sent, detail=True)
+        if fate != "accept":
+            return fate
+        return "proxy" if sent.dnat else "lo" if sent.oif == "lo" else "out"
+
+    def test_a_start_without_allowances_lets_nothing_leave_and_no_handshake_complete(self):
+        rules = self.rules()
+        seen = 0
+        for dst in self.PUBLIC + self.NEARBY + self.GROUP + self.TRANSLATED:
+            version = ipaddress.ip_address(dst).version
+            for proto in ["tcp", "udp", *self.OTHER_PROTOCOLS, "icmp" if version == 4 else "icmpv6"]:
+                for port in ([22, 53, 80, 443, 8080] if proto in ("tcp", "udp") else [0]):
+                    with self.subTest(dst=dst, proto=proto, port=port):
+                        seen += 1
+                        # (a TCP SYN is held - dropped, the client sends it again, a question is asked - and never
+                        # redirected to the proxy: the handshake would complete for any destination)
+                        self.assertEqual(self.outcome(rules, dst, proto, port), "drop")
+        self.assertGreater(seen, 300)
+
+    def test_the_proxys_own_user_reaches_only_what_the_start_allowed(self):
+        """The redirect leaves the proxy's connections alone (its uid): the filter still judges every one."""
+        rules = self.rules("--allow-tcp", "192.0.2.80:8443", pinned=True)
+        proxy = {"uid": s.PROXY_UID}
+        for dst in self.PUBLIC + self.NEARBY + self.GROUP + self.TRANSLATED + ["127.0.0.1"]:
+            if dst in (self.PINNED, "192.0.2.80"):
+                continue
+            with self.subTest(dst=dst):
+                self.assertEqual(self.outcome(rules, dst, "tcp", 443, **proxy), "drop")
+        self.assertEqual(self.outcome(rules, self.PINNED, "tcp", 443, **proxy), "out")
+        for port in (80, 22, 8443, 53, 15001):
+            self.assertEqual(self.outcome(rules, self.PINNED, "tcp", port, **proxy), "drop", port)
+        for proto in ["udp", "icmp", *self.OTHER_PROTOCOLS]:  # a pinned name's addresses are HTTPS only
+            self.assertEqual(self.outcome(rules, self.PINNED, proto, 443, **proxy), "drop", proto)
+            self.assertEqual(self.outcome(rules, self.PINNED, proto, 443), "drop", proto)
+        self.assertEqual(self.outcome(rules, "192.0.2.80", "tcp", 8443, **proxy), "out")
+        self.assertEqual(self.outcome(rules, "192.0.2.80", "tcp", 443, **proxy), "drop")
+        self.assertEqual(self.outcome(rules, "192.0.2.80", "udp", 8443, **proxy), "drop")
+
+    def test_the_agents_loopback_is_its_own_and_a_host_port_goes_through_the_proxy(self):
+        rules = self.rules("--allow-host-port", "8080")
+        for dst, proto in (("127.0.0.1", "udp"), ("127.0.0.2", "tcp"), ("::1", "udp"), ("::1", "tcp")):
+            self.assertEqual(self.outcome(rules, dst, proto, 9999, oif="lo"), "lo", (dst, proto))
+        for dst in ("127.0.0.1", "::1"):  # pasta forwards only TCP (-T): the host's port meets the proxy first
+            self.assertEqual(self.outcome(rules, dst, "tcp", 8080, oif="lo"), "proxy", dst)
+            self.assertEqual(self.outcome(rules, dst, "tcp", 8080, oif="lo", uid=s.PROXY_UID), "lo", dst)  # (its own)
+
+    def test_pasta_gives_the_sandbox_no_way_to_the_host_beyond_its_firewall(self):
+        """The network under the firewall: nothing forwarded in either direction, the gateway not mapped to the host,
+        UDP never forwarded; a host port is a TCP forward of exactly that port."""
+        plain = s.pod_network(s.parse_args(["codex"])).replace("pasta:", "").replace(" ", ",").split(",")
+        for option in ("--no-map-gw", "-t", "-u", "-T", "-U"):
+            self.assertIn(option, plain)
+        self.assertEqual([plain[plain.index(flag) + 1] for flag in ("-t", "-u", "-T", "-U")], ["none"] * 4)
+        forwarded = s.pod_network(s.parse_args(["codex", "--allow-host-port", "8080"])).replace("pasta:", "").split(",")
+        self.assertEqual([forwarded[forwarded.index(flag) + 1] for flag in ("-t", "-u", "-U")], ["none"] * 3)
+        self.assertEqual(forwarded[forwarded.index("-T") + 1], "8080")
+        self.assertEqual(s.pod_network(s.parse_args(["codex", "--offline"])), "none")
+
+    def test_only_the_kernels_neighbour_discovery_passes_besides(self):
+        rules = self.rules()
+        for kind in ("nd-neighbor-solicit", "nd-neighbor-advert", "nd-router-solicit"):
+            self.assertEqual(self.outcome(rules, "ff02::1", "icmpv6", 0, icmpv6_type=kind, hoplimit=255), "out", kind)
+            self.assertEqual(self.outcome(rules, "ff02::1", "icmpv6", 0, icmpv6_type=kind, hoplimit=64), "drop", kind)
+        for kind in ("echo-request", "echo-reply", "nd-router-advert", "nd-redirect", "mld-listener-report",
+                     "packet-too-big", "destination-unreachable"):
+            self.assertEqual(self.outcome(rules, "ff02::1", "icmpv6", 0, icmpv6_type=kind, hoplimit=255), "drop", kind)
+            self.assertEqual(self.outcome(rules, "2001:db8::50", "icmpv6", 0, icmpv6_type=kind, hoplimit=255), "drop",
+                             kind)
+
+    def test_what_the_start_allows_is_exactly_that(self):
+        rules = self.rules("--allow", "198.51.100.0/24", "--allow", "2001:db8:1::/48", "--dns")
+        for dst, proto in (("198.51.100.9", "udp"), ("198.51.100.9", "icmp"), ("2001:db8:1::9", "sctp")):
+            self.assertEqual(self.outcome(rules, dst, proto, 5000), "out", (dst, proto))  # a network: all protocols
+        for dst in ("198.51.101.9", "198.51.99.255", "2001:db8:2::9", "192.0.2.50"):
+            for proto in ("udp", "icmp", "sctp"):
+                self.assertEqual(self.outcome(rules, dst, proto, 5000), "drop", (dst, proto))
+        for server in s.nameservers(s.parse_args(["codex", "--dns"])):  # --dns: port 53 of its two resolvers, only
+            self.assertEqual(self.outcome(rules, server, "udp", 53), "out", server)
+            self.assertEqual(self.outcome(rules, server, "tcp", 53, uid=s.PROXY_UID), "out", server)
+            for port in (443, 123, 5353, 853):
+                self.assertEqual(self.outcome(rules, server, "udp", port), "drop", (server, port))
+            self.assertEqual(self.outcome(rules, server, "icmp", 0), "drop", server)
+
+    def test_the_run_time_chain_opens_what_was_allowed_and_a_revoke_closes_it_for_every_protocol(self):
+        state = {"nets": {"198.51.100.0/24"}, "https": {"192.0.2.77/32"}, "tcp": {("192.0.2.80", 8443)},
+                 "dns": {"9.9.9.9"}}
+        rules = self.rules(runtime=state)
+        self.assertEqual(self.outcome(rules, "198.51.100.9", "udp", 5000), "out")
+        self.assertEqual(self.outcome(rules, "192.0.2.77", "tcp", 443, uid=s.PROXY_UID), "out")
+        self.assertEqual(self.outcome(rules, "192.0.2.77", "udp", 443), "drop")
+        self.assertEqual(self.outcome(rules, "192.0.2.80", "tcp", 8443, uid=s.PROXY_UID), "out")
+        self.assertEqual(self.outcome(rules, "9.9.9.9", "udp", 53), "drop")  # DNS: the stub's marked questions only
+        self.assertEqual(self.outcome(rules, "9.9.9.9", "udp", 53, mark=s.RUNTIME.DNS_STUB_MARK), "out")
+        self.assertEqual(self.outcome(rules, "9.9.9.9", "udp", 53, mark=0x1), "drop")
+        revoked = self.rules(runtime={})
+        for dst, proto, port in (("198.51.100.9", "udp", 5000), ("198.51.100.9", "icmp", 0), ("198.51.100.9", "sctp", 0),
+                                 ("192.0.2.77", "tcp", 443), ("9.9.9.9", "udp", 53)):
+            self.assertEqual(self.outcome(revoked, dst, proto, port, uid=s.PROXY_UID), "drop", (dst, proto))
+
+    def test_a_revoked_flow_does_not_ride_on_its_state(self):
+        """What was open while a rule allowed it (UDP, ICMP echo, SCTP: a conntrack flow) must end with the rule:
+        only an established TCP connection - the proxy's, which it ends itself - and the ICMP errors the kernel
+        answers with pass by state (review 2026-12-10: `ct state established,related accept` took every protocol)."""
+        rules = self.rules()
+        for proto, port in (("udp", 5000), ("icmp", 0), ("sctp", 0), ("gre", 0), ("udp", 53), ("udplite", 5000)):
+            for state in ("established", "related"):
+                for dst in ("198.51.100.9", "192.0.2.50"):
+                    if proto in ("icmp", "icmpv6") and state == "related":
+                        continue  # (the kernel's errors: below)
+                    self.assertEqual(self.outcome(rules, dst, proto, port, state=state), "drop", (dst, proto, state))
+        self.assertEqual(self.outcome(rules, "2001:db8::50", "icmpv6", 0, state="established"), "drop")
+        self.assertEqual(self.outcome(rules, "198.51.100.9", "tcp", 443, state="established", uid=s.PROXY_UID), "out")
+        for proto, dst in (("icmp", "198.51.100.9"), ("icmpv6", "2001:db8::50")):  # the kernel's own errors
+            self.assertEqual(self.outcome(rules, dst, proto, 0, state="related"), "out", proto)
+
+    def test_without_the_proxy_the_filter_alone_denies(self):
+        rules = self.rules(proxy=False, pinned=True)
+        for dst in self.PUBLIC + self.NEARBY + self.GROUP + self.TRANSLATED:
+            for proto in ("tcp", "udp", *self.OTHER_PROTOCOLS):
+                self.assertEqual(self.outcome(rules, dst, proto, 443), "drop", (dst, proto))
+        self.assertEqual(self.outcome(rules, self.PINNED, "tcp", 443), "out")
+        for port in (22, 80, 8443, 53):
+            self.assertEqual(self.outcome(rules, self.PINNED, "tcp", port), "drop", port)
+
+    def test_every_mode_that_opens_more_says_so(self):
+        everything = self.rules("--egress-all-allow")
+        for dst in self.PUBLIC + self.NEARBY:
+            self.assertEqual(self.outcome(everything, dst, "udp", 53), "out", dst)
+        plain = self.rules()
+        self.assertEqual(self.outcome(plain, "192.0.2.50", "udp", 53), "drop")
+        only_dns = self.rules("--dns")  # the resolvers, port 53 only: no other port, no other address
+        self.assertEqual(self.outcome(only_dns, "192.0.2.50", "udp", 53), "drop")
+        self.assertEqual(self.outcome(only_dns, "1.1.1.1", "udp", 123), "drop")
+        self.assertEqual(self.outcome(only_dns, "1.1.1.1", "udp", 53), "out")
+
+    def test_a_destination_that_is_not_allowed_never_completes_a_handshake_with_the_proxy(self):
+        """Review 2026-12-10 (a user's run with --allow-pypi --allow-github): the redirect to the connection proxy took
+        every TCP connection, so the kernel completed the handshake for any destination - a connect scan saw every
+        port open and an HTTP proxy answered 200 for 1.1.1.1:443; only then the refusal came. Now the SYN is judged by
+        the destination the agent meant (ct original): allowed ones reach the proxy, others are dropped (asked: the SYN
+        comes again) or reset (not asked, or denied)."""
+        for ask in (True, False):
+            rules = self.rules("--allow", "198.51.100.0/24", "--allow-tcp", "192.0.2.80:8443", "--allow-host-port",
+                               "8080", "--dns", pinned=True, ask=ask)
+            refusal = "drop" if ask else "reject"
+            for dst, port in (("198.51.100.9", 25), ("198.51.100.9", 443), (self.PINNED, 443), ("192.0.2.80", 8443),
+                              ("127.0.0.1", 8080), ("::1", 8080), ("1.1.1.1", 53),
+                              ("198.51.100.200", 1)):
+                self.assertEqual(self.outcome(rules, dst, "tcp", port, oif="lo" if dst in ("127.0.0.1", "::1")
+                                              else "eth0"), "proxy", (ask, dst, port))
+            for dst, port in (("1.1.1.1", 443), ("8.8.8.8", 443), (self.PINNED, 80), (self.PINNED, 22),
+                              ("192.0.2.80", 443), ("192.0.2.80", 22), ("198.51.101.1", 443), ("169.254.169.254", 80),
+                              ("10.0.2.2", 53), ("2001:db8::50", 443), ("fe80::1", 22), ("64:ff9b::c000:201", 443),
+                              ("1.1.1.1", 22), ("9.9.9.9", 53)):
+                self.assertEqual(self.outcome(rules, dst, "tcp", port), refusal, (ask, dst, port))
+            self.assertEqual(self.outcome(rules, "127.0.0.1", "tcp", 9090, oif="lo"), "lo")  # (the sandbox's own)
+
+    def test_what_the_human_allows_opens_the_gate_and_what_is_taken_back_closes_it(self):
+        state = {"nets": {"198.51.100.0/24"}, "https": {"192.0.2.77/32"}, "tcp": {("192.0.2.80", 8443)}}
+        rules = self.rules(runtime=state)
+        for dst, port in (("198.51.100.9", 25), ("192.0.2.77", 443), ("192.0.2.80", 8443)):
+            self.assertEqual(self.outcome(rules, dst, "tcp", port), "proxy", (dst, port))
+        for dst, port in (("192.0.2.77", 80), ("192.0.2.80", 22), ("198.51.101.9", 443)):
+            self.assertEqual(self.outcome(rules, dst, "tcp", port), "drop", (dst, port))
+        revoked = self.rules(runtime={})
+        for dst, port in (("198.51.100.9", 25), ("192.0.2.77", 443), ("192.0.2.80", 8443)):
+            self.assertEqual(self.outcome(revoked, dst, "tcp", port), "drop", (dst, port))
+        relayed = self.rules(relays=[7000])  # a host port relayed during the run
+        self.assertEqual(self.outcome(relayed, "127.0.0.1", "tcp", 7000, oif="lo"), "proxy")
+        self.assertEqual(self.outcome(relayed, "127.0.0.1", "tcp", 7001, oif="lo"), "lo")
+
+    def test_a_denied_destination_is_answered_with_a_reset_and_a_later_allow_wins(self):
+        rules = self.rules(refused=[("192.0.2.66", 443), ("2001:db8::66", 22)])
+        self.assertEqual(self.outcome(rules, "192.0.2.66", "tcp", 443), "reject")  # a closed port, as a scan sees it
+        self.assertEqual(self.outcome(rules, "2001:db8::66", "tcp", 22), "reject")
+        self.assertEqual(self.outcome(rules, "192.0.2.66", "tcp", 80), "drop")  # (nothing decided about that port)
+        allowed = self.rules(refused=[("192.0.2.66", 443)], runtime={"tcp": {("192.0.2.66", 443)}})
+        self.assertEqual(self.outcome(allowed, "192.0.2.66", "tcp", 443), "proxy")
+
+    def test_an_open_connection_keeps_flowing_and_the_proxys_own_user_is_not_gated(self):
+        rules = self.rules()
+        # (the SYN is the only packet the gate judges: the rest of a connection passes by state, and ends with the
+        # proxy when its destination is taken back - tests/test_revoke_ends_open_flows.py)
+        self.assertEqual(self.outcome(rules, "198.51.100.9", "tcp", 443, state="established", dnat=True,
+                                      original=("198.51.100.9", 443)), "proxy")
+        self.assertEqual(self.outcome(rules, "198.51.100.9", "tcp", 443, uid=s.PROXY_UID), "drop")  # (its own: filter)
+
+    def test_a_stricter_mode_gates_the_redirect_by_what_it_leaves(self):
+        start = s.RUNTIME.mode_base({"all": False, "nets": [], "https": [self.PINNED + "/32", "192.0.2.11/32"],
+                                     "tcp": [["192.0.2.80", 8443]], "dns": [], "loopback": [8080],
+                                     "passes": s.firewall_passes({"port": s.PROXY_PORT}), "log": True})
+        narrowed = s.RUNTIME.mode_base_within({"https": [self.PINNED + "/32"]}, start)
+        a = s.parse_args(["codex", "--allow-tcp", "192.0.2.80:8443", "--allow-host-port", "8080"])
+        text = s.firewall_rules(a.allow, [self.PINNED, "192.0.2.11"], tcp=s.tcp_targets(a),
+                                proxy={"port": s.PROXY_PORT, "loopback": [8080]}, gate={"ask": True})
+        text += s.RUNTIME.mode_rules(narrowed, {"nets": set(), "https": set(), "tcp": set(), "dns": set()}, start)
+        rules = nft_sim.Ruleset(text)
+        self.assertEqual(self.outcome(rules, self.PINNED, "tcp", 443), "proxy")
+        for dst, port in (("192.0.2.11", 443), ("192.0.2.80", 8443)):  # the start allowed them, the mode took them
+            self.assertEqual(self.outcome(rules, dst, "tcp", port), "drop", (dst, port))
+
+    def test_the_kill_switch_holds_over_every_other_rule_and_over_open_flows(self):
+        cut = {"mode": "all", "modes": ["all"], "host_ports": []}
+        for options in ((), ("--egress-all-allow",), ("--allow", "198.51.100.0/24")):
+            rules = self.rules(*options, runtime={"nets": {"192.0.2.0/24"}}, cut=cut)
+            for dst, proto in (("192.0.2.50", "udp"), ("198.51.100.9", "udp"), ("198.51.100.9", "icmp"),
+                               ("2001:db8::50", "tcp"), ("1.1.1.1", "tcp"), ("192.0.2.50", "sctp")):
+                for state in ("new", "established"):
+                    for uid in (0, s.PROXY_UID):
+                        self.assertIn(self.outcome(rules, dst, proto, 443, state=state, uid=uid), ("drop", "reject"),
+                                      (options, dst, proto, state, uid))  # (the cut answers: a reject)
+            self.assertEqual(self.outcome(rules, "127.0.0.1", "tcp", 4000, oif="lo"), "lo")  # the sandbox's own
 
 
 if __name__ == "__main__":

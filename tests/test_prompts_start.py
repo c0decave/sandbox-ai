@@ -261,6 +261,27 @@ def test_a_file_in_a_private_location_is_not_what_an_agent_is_told(home):
         begin("claude", "--instructions", str(key))
 
 
+@pytest.mark.parametrize("relative", [".config/gh/hosts.yml", ".cargo/credentials.toml", ".config/gcloud/credentials.db",
+                                      ".composer/auth.json", ".password-store/work.gpg", ".m2/settings.xml",
+                                      "projects/deploy.pem"])
+def test_a_file_of_logins_or_tokens_is_not_what_an_agent_is_told(home, relative):
+    """The user (2026-12-13): token files are refused too - beyond the private places (~/.ssh, ~/.aws), a file of logins,
+    tokens or keys anywhere (its text would go to the model provider), however the start names it."""
+    found = Path(os.environ["HOME"]) / relative
+    found.parent.mkdir(parents=True, exist_ok=True)
+    found.write_text("token: t0ps3cret\n")
+    with pytest.raises(ValueError, match="not for an agent to be told"):
+        begin("claude", "--instructions", str(found))
+
+
+def test_an_ordinary_instructions_file_is_still_read(home):
+    found = Path(os.environ["HOME"]) / "notes" / "house-rules.md"
+    found.parent.mkdir()
+    found.write_text("Write tests first.\n")
+    a = begin("claude", "--instructions", str(found))
+    assert "Write tests first." in (s.instructions_given(a) or {}).get("text", "")
+
+
 def test_your_defaults_name_instructions_for_every_start_and_the_option_wins(home):
     path = Path(os.environ["XDG_CONFIG_HOME"]) / "sandbox-ai" / "defaults.json"
     path.parent.mkdir(parents=True, exist_ok=True)

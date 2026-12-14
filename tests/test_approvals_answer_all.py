@@ -4,6 +4,7 @@ of its own kind, the security mode and the administrator's policy - counted, wit
 could not be answered; a registered run whose supervisor is a real control_server thread with a real broker."""
 import json
 import os
+from pathlib import Path
 import time
 
 import pytest
@@ -259,3 +260,35 @@ def test_only_answers_the_questions_named_and_leaves_one_that_arrived_after_the_
 def test_only_goes_with_all_alone(sandbox):
     status, out, err = command("allow", "--only", "x")
     assert status != 0 and "--all" in (err + out)
+
+
+def mcp_server_run(server="search"):
+    """An MCP server's own sandbox as its launcher registers it (run mcp-SERVER: its proxy's questions) and the server's
+    state directory (its gateway's tool-call questions), which approvals.mcp_runs lists as mcp-SERVER too."""
+    run = net.launcher().runs_dir() / f"mcp-{server}"
+    (run / "approvals").mkdir(parents=True)
+    (run / "run.json").write_text(json.dumps({"run": f"mcp-{server}", "agent": "mcp", "kind": "mcp", "pid": os.getpid(),
+                                              "started": "now", "session": None}))
+    state = Path(os.environ["XDG_STATE_HOME"]) / "sandbox-ai" / "mcp" / server
+    (state / "approvals").mkdir(parents=True)
+    return run, state
+
+
+def test_all_answers_both_folders_of_an_mcp_server_that_are_listed_under_one_name(sandbox):
+    """An MCP server's sandbox asks in its run's folder (its proxy) and in its state directory (its gateway), both listed
+    as mcp-NAME: --all answers the questions of both, as `approvals list` shows both (one dict of the two hid the first:
+    Deny all left the proxy's questions open and said nothing of them)."""
+    run, state = mcp_server_run()
+    ask_file(run, "1763600000-7-1")
+    ask_file(state, "1763600000-8-1", kind="mcp", server="search", tool="web_search")
+    assert {entry["id"] for entry in json.loads(command("list", "--json")[1])} == {"1763600000-7-1", "1763600000-8-1"}
+    status, out, err = command("deny", "--all", "--run", "mcp-search", "--json")
+    assert status == 0, err
+    assert {q["id"] for q in json.loads(out)["questions"]} == {"1763600000-7-1", "1763600000-8-1"}, out
+    assert (run / "approvals" / "1763600000-7-1.answer").exists()
+    assert (state / "approvals" / "1763600000-8-1.answer").exists()
+    ask_file(run, "1763600000-7-2")
+    ask_file(state, "1763600000-8-2", kind="mcp", server="search", tool="web_search")
+    status, out, err = command("deny", "--all", "--json")  # no --run: every sandbox
+    assert status == 0, err
+    assert {q["id"] for q in json.loads(out)["questions"]} == {"1763600000-7-2", "1763600000-8-2"}, out

@@ -188,3 +188,82 @@ def test_copy_with_state_by_default_or_only_its_configuration(ui, sai, monkeypat
     dialog.host.set_host("ct1")
     dialog.go_button.click()
     assert sai.calls[-1] == ("session", "copy", "web", "ct1", "--progress", "json")
+
+
+def test_duplicate_offers_the_working_folder_as_a_choice_in_the_dialog_itself(ui, sai, tmp_path):
+    from sandbox_ai_app.session_state_dialogs import DuplicateDialog
+    place = tmp_path / "Mein Projekt ä"
+    dialog = DuplicateDialog(None, sai, "web", workspace=str(place))
+    assert unnamed(dialog) == []
+    sai.answer = (0, json.dumps(IMPORTED), "")
+    # 1. the same folder, shared: the default, with its note
+    assert dialog.folders.shared.isChecked()
+    assert "same files" in dialog.folders.note.text() and ".sandbox-ai.json" in dialog.folders.note.text()
+    dialog.go_button.click()
+    assert sai.calls[-1] == ("session", "duplicate", "web", "web-2", "--json")
+    # 2. a copy at an editable path, prefilled WORKSPACE-NEW; a folder that is not there is made (and said)
+    dialog = DuplicateDialog(None, sai, "web", workspace=str(place))
+    dialog.folders.copy.setChecked(True)
+    assert dialog.folders.copy_path.text() == f"{place}-web-2"
+    dialog.new_name.setText("web-3")
+    assert dialog.folders.copy_path.text() == f"{place}-web-3", "follows the name until it was typed"
+    assert "made first" in dialog.folders.status.text()
+    dialog.folders.copy_path.setText(str(tmp_path / "Kopie ü"))
+    dialog.folders.copy_path.textEdited.emit("x")
+    dialog.new_name.setText("web-4")
+    assert dialog.folders.copy_path.text() == str(tmp_path / "Kopie ü")
+    dialog.go_button.click()
+    assert sai.calls[-1] == ("session", "duplicate", "web", "web-4", "--json", "--folder", str(tmp_path / "Kopie ü"),
+                             "--with-workspace")
+    # 3. another folder, nothing copied (missing: made)
+    dialog = DuplicateDialog(None, sai, "web", workspace=str(place))
+    dialog.folders.other.setChecked(True)
+    dialog.go_button.click()
+    assert "Choose the folder" in dialog.status.text() and sai.calls[-1][-1] == "--with-workspace"
+    dialog.folders.other_path.set_value(str(tmp_path / "Anderer Ordner"))
+    assert "made first" in dialog.folders.status.text()
+    dialog.go_button.click()
+    assert sai.calls[-1] == ("session", "duplicate", "web", "web-2", "--json", "--folder",
+                             str(tmp_path / "Anderer Ordner"))
+    with pytest.raises(ValueError):
+        backend.SandboxAI().session_duplicate("web", "web-2", folder="relative")
+
+
+SHA = "ab" * 32
+
+
+def test_the_words_of_an_import_name_the_archive_that_was_checked():
+    """Review 0.2.81 c: the check and the import are two commands, and the import says --yes for what the check
+    showed: only the archive the check looked at is imported (--checked: its manifest's SHA-256)."""
+    assert backend.session_import_args("/tmp/a.tar.gz", yes=True, checked=SHA) == [
+        "session", "import", "--json", "--yes", f"--checked={SHA}", "--", "/tmp/a.tar.gz"]
+    assert "--checked" not in " ".join(backend.session_import_args("/tmp/a.tar.gz", yes=True))
+    for bad in ("--yes", "AB" * 32, "ab" * 31, 5, ["ab" * 32], SHA + "\n"):
+        with pytest.raises(ValueError):
+            backend.session_import_args("/tmp/a.tar.gz", yes=True, checked=bad)
+
+
+def test_import_names_the_archive_its_check_looked_at(ui, sai, tmp_path):
+    from sandbox_ai_app.session_state_dialogs import ImportDialog
+    archive = tmp_path / "web.tar.gz"
+    archive.write_bytes(b"x")
+    dialog = ImportDialog(None, sai, path=str(archive))
+    sai.answer = (0, json.dumps({**IMPORTED, "imported": False, "manifest_sha256": SHA}), "")
+    dialog.check_button.click()
+    sai.answer = (0, json.dumps(IMPORTED), "")
+    dialog.go_button.click()
+    assert sai.calls[-1] == ("session", "import", "--json", "--yes", f"--checked={SHA}", "--", str(archive))
+    # a check by a sandbox-ai that says no digest (an older one): imported as before, never a word it does not know
+    dialog.new_name.setText("other")
+    sai.answer = (0, json.dumps({**IMPORTED, "imported": False}), "")
+    dialog.check_button.click()
+    sai.answer = (0, json.dumps(IMPORTED), "")
+    dialog.go_button.click()
+    assert sai.calls[-1] == ("session", "import", "--json", "--as", "other", "--yes", "--", str(archive))
+    # and what is no digest in a check's answer is no word of the command
+    dialog.new_name.setText("third")
+    sai.answer = (0, json.dumps({**IMPORTED, "imported": False, "manifest_sha256": "--replace"}), "")
+    dialog.check_button.click()
+    sai.answer = (0, json.dumps(IMPORTED), "")
+    dialog.go_button.click()
+    assert sai.calls[-1] == ("session", "import", "--json", "--as", "third", "--yes", "--", str(archive))

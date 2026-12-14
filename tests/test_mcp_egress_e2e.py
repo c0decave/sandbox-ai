@@ -37,9 +37,9 @@ elif args[:1] == ["init"] or args[:1] == ["rm"]:
     pass
 elif args[:2] == ["container", "inspect"]:
     print("pasta|/run/user/1000/netns/netns-egress|" + os.environ["EGRESS_RESOLV"] + "|false")
-elif args[:1] == ["unshare"] and args[-1:] == ["egress-watch"]:
+elif args[:1] == ["unshare"] and "egress-watch" in args[-2:]:
     # (the watch of its rules in its namespace: ready, each release answered, until its stdin ends)
-    print(json.dumps({"watching": True}), flush=True)
+    print(json.dumps({"watching": True, **({"dns": True} if "--dns-gate" in args else {})}), flush=True)
     for line in sys.stdin:
         with open(nft + ".released", "a") as out:
             out.write(line)
@@ -78,12 +78,13 @@ def host(tmp_path):
     config = found.home / ".config/sandbox-ai"
     config.mkdir(parents=True)
     (config / "mcp.json").write_text(json.dumps({
-        "web": {"image": IMAGE, "network": "full", "source": "mcp:web-fetch"},
+        "web": {"image": IMAGE, "network": "internet", "source": "mcp:web-fetch"},
+        "sess": {"image": IMAGE, "network": "full", "source": "mcp:web-fetch"},
         # (its one host answers with a loopback address here - as a rebinding name would)
         "ddg": {"image": IMAGE, "network": "allowlist", "hosts": ["localhost.localdomain:443"]},
     }))
     yield found
-    for name in ("web", "ddg"):
+    for name in ("web", "ddg", "sess"):
         found.run("mcp", "stop", name, timeout=60)
 
 
@@ -122,6 +123,25 @@ def test_e2e_a_server_with_network_starts_only_behind_its_egress_rules(host):
     assert unit.verdict(rules, "169.254.1.1", "udp", 53) == "accept", "pasta's resolver, port 53 only"
     assert unit.verdict(rules, "169.254.1.1", "tcp", 80) == "reject"
     assert unit.verdict(rules, "93.184.216.34", "tcp", 443) == "accept"
+
+
+def test_e2e_an_egress_all_server_starts_with_its_stub_and_a_table_that_opens_nothing_yet(host):
+    """Pentest 0.2.77 M2/M8/M10: an egress-all server (started on its own here: no session) reaches nothing until its
+    lookups pin what its session may reach or you answer a question - the table refuses the public address too, and
+    its only resolver is the stub of its namespace, which its watch runs."""
+    started = host.run("mcp", "start", "sess", timeout=120)
+    assert started.returncode == 0, started.stderr
+    done = connect(host, "sess", [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}])
+    assert '"echo": "initialize"' in done.stdout, (done.stdout, done.stderr)
+    create = calls(host)[[c[0] for c in calls(host)].index("create")]
+    assert "--dns=127.0.0.1" in create and len([t for t in create if t.startswith("--network")]) == 1, create
+    watch = [call for call in calls(host) if call[-2:] == ["egress-watch", "--dns-gate"]]
+    assert len(watch) == 1, calls(host)
+    rules = Path(host.env["EGRESS_NFT"]).read_text()
+    for address in ("93.184.216.34", "169.254.169.254", "192.168.1.1"):
+        assert unit.verdict(rules, address, "tcp", 443) == "reject", address
+    assert unit.verdict(rules, "169.254.1.1", "udp", 53) == "reject", "no lookup leaves its namespace"
+    assert unit.verdict(rules, "127.0.0.1", "udp", 53) == "accept", "its stub, on its own loopback"
 
 
 def test_e2e_a_targets_server_reaches_what_was_released_and_mcp_allow_opens_more(host):

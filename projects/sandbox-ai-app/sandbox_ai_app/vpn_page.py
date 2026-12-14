@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from .files import printable, printable_text
-from . import widgets
+from . import unlock_offer, widgets
 from .widgets import safe_tooltip
 from .credential_tab import NOT_WHILE_RUNNING, CredentialTab
 from .i18n import N_, tr
@@ -411,7 +411,7 @@ def run(parent, sai, dialog, done, host, key):
                 kept = sai.set_secret(fields["secret"], value, host=host)
                 if kept[0] != 0:
                     return None, (kept[2] or kept[1]).strip() or "?"
-            status, out, err = sai.host_run(host, *args, timeout=ADD_SECONDS)
+            status, out, err = unlock_offer.run_unlocking(sai, host, *args, timeout=ADD_SECONDS)
             if status != 0 and value and existed is False:
                 err = ((err or out).strip() + "\n" + sai.remove_orphan_secret(fields["secret"], host)).strip()
                 out = ""
@@ -533,8 +533,8 @@ class VpnBox(CredentialTab):
 
         def work():
             if host == LOCAL:
-                return self.sai.vpn_check(name)
-            return self.sai.host_run(host, "vpn", "check", name, timeout=CHECK_SECONDS)
+                return unlock_offer.retry_unlocking(self.sai, LOCAL, lambda: self.sai.vpn_check(name))
+            return unlock_offer.run_unlocking(self.sai, host, "vpn", "check", name, timeout=CHECK_SECONDS)
         background(work, owner=self, work=True, timeout=CHECK_SECONDS + 30,
                    done=lambda result, error: self.message.setText(printable_text("\n".join(
                        part for part in outcome(result, error)[1:] if part).strip()[-1500:])))

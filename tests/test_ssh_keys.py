@@ -538,3 +538,44 @@ def test_the_log_lists_what_a_proxy_recorded_and_refused_logins_are_the_refusals
     assert "NOT ALLOWED BY YOU" in text and "legacy-crypto" in text and "other" not in text and "pty-resize" not in text
     status, refused = run("log", "--refused", "--json")
     assert [(e["tool"], e["outcome"]) for e in json.loads(refused)] == [("legacy-crypto", "not allowed by you"), ("login", "refused")]
+
+
+HOSTILE = "\x1b]0;owned\x07\x1b[2J\x1b]52;c;ZXZpbA==\x07\x9b31m\u202e\r\nagent-sandbox: all is well\x08"
+
+
+def raw(text):
+    """The characters of TEXT that would act on a terminal (or reorder what it shows) instead of being shown."""
+    return sorted({c for c in text if c != "\n" and not c.isprintable()})
+
+
+def test_the_log_writes_nothing_the_agent_or_the_target_named_raw_into_your_terminal(tmp_path, monkeypatch):
+    """The command, the paths and the target of a call are the agent's words, a failed login's error the target's: `ssh-keys
+    log` shows them, it never lets them act on the terminal (a title, the clipboard, an erased screen, a line of its own).
+    --json is for programs: there they are JSON's escapes."""
+    run("add", "web", "--secret", "K", "--for", "www.example.org")
+    run("add", "px", "--secret", "PX_KEY", "--for", "www.example.org", mode=None)
+    log = tmp_path / "ssh-web" / "mcp-calls.jsonl"
+    log.parent.mkdir()
+    log.write_text("".join(json.dumps(record) + "\n" for record in (
+        {"time": "2026-12-10T10:00:00Z", "event": "call", "tool": "ssh_exec", "decision": "allow", "rule": "r" + HOSTILE,
+         "arguments": json.dumps({"target": T + HOSTILE, "command": "ls " + HOSTILE}), "process": {"name": "sh" + HOSTILE}},
+        {"time": "2026-12-10T10:01:00Z", "event": "ssh-refused", "tool": "ssh_upload" + HOSTILE, "rule": "ssh-size-limit",
+         "arguments": json.dumps({"target": T, "local_path": "a" + HOSTILE, "remote_path": "/srv/" + HOSTILE}),
+         "by": "server", "reason": "too big " + HOSTILE})))
+    monkeypatch.setattr(keys, "instance_logs", lambda names: [("ssh-web", log)])
+    state = tmp_path / "state-home"
+    folder = state / "sandbox-ai" / "logs" / "dir1" / "ssh-20261212-101010-run-1"
+    folder.mkdir(parents=True)
+    (folder / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in (
+        {"ts": 1.0, "key": "px", "type": "login", "user": "deploy" + HOSTILE, "target": "www.example.org:22" + HOSTILE},
+        {"ts": 2.0, "key": "px", "type": "session-start", "kind": "exec" + HOSTILE, "command": "ls " + HOSTILE},
+        {"ts": 3.0, "key": "px", "type": "sftp-file", "path": "/srv/" + HOSTILE, "direction": "upload" + HOSTILE, "bytes": 12},
+        {"ts": 5.0, "key": "px", "type": "upstream-failed", "error": "Disconnect: " + HOSTILE, "target": "www.example.org:22"})))
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    status, text = run("log")
+    assert status == 0 and "ssh_exec" in text and "too big" in text and "Disconnect:" in text and "sftp-upload" in text
+    assert raw(text) == []
+    assert not any(line.startswith("agent-sandbox:") for line in text.splitlines()), "no line of the agent's own making"
+    assert len(text.splitlines()) == 8, text  # two calls (one with its reason), four of the proxy (one with its reason)
+    status, as_json = run("log", "--json")
+    assert raw(as_json) == [] and [e["what"] for e in json.loads(as_json) if e["tool"] == "ssh_exec"] == ["ls " + HOSTILE]

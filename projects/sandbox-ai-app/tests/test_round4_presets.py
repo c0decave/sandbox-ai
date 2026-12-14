@@ -561,16 +561,25 @@ def test_the_project_tabs_show_only_on_the_pages_the_project_changes(qt, tmp_pat
     monkeypatch.setattr(window.team, "set_project", lambda path: applied.append(path))
     window.apply_project(str(project))
     assert applied == [str(project)], "Teams follows the project (a new team is offered its workspace)"
-    shown = []
-    height = window.tabs.parentWidget().height()
-    for key, _title in ui.PAGES:
-        window.show_page(key, raise_window=False)
-        if window.tabs.isVisibleTo(window):
-            shown.append(key)
-        assert window.add_tab_button.isVisibleTo(window) == window.tabs.isVisibleTo(window)
-        assert window.tabs.parentWidget().height() == height, "the strip keeps its height: nothing below moves"
-    assert shown == ["launch", "board", "sandboxes", "approvals", "files", "kits", "team", "connections",
-                     "statistics"]
+    # By default the strip is on Start (both views), Kits and Statistics (user 2026-12-13); with every page of the old list
+    # ticked in the settings the old behaviour is back: the strip keeps its height, nothing below moves.
+    for pages, expected in ((list(ui.PROJECT_TAB_DEFAULT), ["launch", "board", "kits", "statistics"]),
+                            (list(ui.PROJECT_TAB_PAGES), ["launch", "board", "sandboxes", "approvals", "files", "kits",
+                                                          "team", "connections", "statistics"])):
+        window.sai.save_setting("project_tab_pages", pages)
+        window.apply_setting("project_tab_pages")
+        shown = []
+        height = None
+        for key, _title in ui.PAGES:
+            window.show_page(key, raise_window=False)
+            if window.tabs.isVisibleTo(window):
+                shown.append(key)
+            assert window.add_tab_button.isVisibleTo(window) == window.tabs.isVisibleTo(window)
+            if window.tabs.isVisibleTo(window):
+                height = height or window.tabs.parentWidget().height()
+                assert window.tabs.parentWidget().height() == height, "the strip keeps its height: nothing below moves"
+        assert shown == expected
+        assert set(ui.PROJECT_TAB_PAGES) >= set(shown)
     assert set(ui.PROJECT_TAB_PAGES) == set(shown)
     window.shutdown()
 

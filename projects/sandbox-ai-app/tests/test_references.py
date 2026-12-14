@@ -89,11 +89,14 @@ BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's 
                 "local_list_json", "host_policy",  # (0.2.76: `sandbox-ai policy show` on the board's host: BoardPolicy, in the background)
                 "host_mcp_logs", "remove_orphan_secret", "host_receive_rules",  # (0.2.53: mcp logs NAME there; rules receive over SSH)
                 "unlock_for_store",  # (2026-12-11: the locked question's unlock, run in a thread of the asker)
+                # (0.2.81: Unlock… everywhere: a command of a worker thread run once more after the unlock asked there)
+                "retry_unlocked", "host_run_unlocking",
                 "start_secret_names", "start_secret_check", "send_secret", "copy_secrets",  # (2026-12-12: secret_copy: the secrets a start names that its host lacks, read and copied in the background)
                 "agents_swap_check",  # (0.2.53: agents swap --dry-run on the start's host)
                 "tor_status", "tor_new_identity",  # (0.2.53: `sandbox-ai tor status / new-identity` on the start's host: tor_view)
                 "agents_json", "agents_list", "agents_add", "agents_check", "agents_helper_check", "agents_remove",  # agents_live_view.py
                 "browser_start", "browser_stop", "service_add", "service_remove", "mcp_change", "host_mcp_allow",  # while it runs
+                "mcp_exchange", "mcp_exchange_empty",  # (2026-12-13: a running start's exchange folder, its size, emptied)
                 "host_mcp_selftest", "session_parts_all", "watched_instances", "watched_questions",  # (0.2.69: mcp self-test, the long polls)
                 "session_parts",  # `sandbox-ai session parts` (the Board's parts beside the running start's)
                 "team_from_session", "team_add_member", "team_add_member_check", "team_remove_member",
@@ -264,7 +267,10 @@ BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "de
                                "folder_states", "make_folders"},
                     # operator_agents.py: the live-agents commands on the start's host (`agents ...`, `team ...`),
                     # the run's image read from its record (the operator window's threads only)
-                    "OA": OPERATOR_AGENTS, "operator_agents": OPERATOR_AGENTS}
+                    "OA": OPERATOR_AGENTS, "operator_agents": OPERATOR_AGENTS,
+                    # unlock_offer.py: a command that may read a secret, the unlock asked from its worker thread and
+                    # the command run once more (`secrets send`, host_run, any run)
+                    "unlock_offer": {"run_unlocking", "send_unlocking", "retry_unlocking"}}
 # widgets.background, ThreadCall, Task.thread and call_watched; the Kits page's start_change (its Task.call_watched);
 # the Files page's root_job, on_root (at once for a local root, in a thread - Task with Cancel / background - for a
 # remote one) and run_job (its Task.thread, the remote roots named for Cancel). Each with the position of its work
@@ -301,7 +307,10 @@ HELPER_MODULES = {"backend.py", "widgets.py", "files.py", "project_store.py", "w
                   # (sandbox-ai why on a start's host: in the pages' threads only, BLOCKING_HELPERS["why_view"])
                   "why_view.py",
                   # (sandbox-ai tor status on a start's host: in the pages' threads only, BLOCKING_HELPERS["tor_read"])
-                  "tor_read.py"}
+                  "tor_read.py",
+                  # (Unlock… everywhere: its commands run in the pages' threads only, BLOCKING_HELPERS["unlock_offer"];
+                  # the unlock a password was typed for in the asker's thread)
+                  "unlock_offer.py"}
 
 
 def call_name(node):

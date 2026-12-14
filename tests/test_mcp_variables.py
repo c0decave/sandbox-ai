@@ -581,7 +581,7 @@ def test_mcp_catalog_json_names_the_folders_each_entry_takes(tmp_path, capsys):
     assert m.cli(["catalog", "--json", "-c", str(path)]) == 0
     entries = {entry["name"]: entry for entry in json.loads(capsys.readouterr().out)["entries"]}
     assert entries["exiftool"]["mounts"] == [  # (0.1.212: each with its default and the mode its entry declares)
-        {"target": "/work", "required": True, "description": "the files to read", "default": "workspace", "mode": "ro"},
+        {"target": "/work", "required": True, "description": "the files to read", "default": "exchange", "mode": "rw"},
         {"target": "/out", "required": False, "description": "", "default": "own", "mode": "ro"}]
     assert entries["gowitness"]["mounts"] == []
 

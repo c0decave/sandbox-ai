@@ -8,6 +8,7 @@ merge conflicts. Check: python3 scripts/i18n_coverage.py --check (docs/design/i1
 
 TEXTS = {
     # == labels-01 ==
+    'oh-my-pi: features turned on again': 'oh-my-pi: uudelleen käyttöön otetut ominaisuudet',
     'Trust a CA for a host (HOST=FILE)': 'Luota isännän CA:han (HOST=TIEDOSTO)',
     'Files hidden from the agent (globs)': 'Agentilta piilotetut tiedostot (glob-kuviot)',
     'Extra mounts': 'Lisäliitokset',

@@ -256,8 +256,19 @@ def read_frames(buffer):
     return frames, buffer
 
 
+def not_dumpable(libc=None):
+    """PR_SET_DUMPABLE 0 for this process: a process of the same user - the agent's - cannot open /proc/PID/fd/N, environ
+    or mem of it (without CAP_SYS_PTRACE, which it has not), so it cannot write into the pipes this process holds to the
+    supervisor (system lines of the log and the notes: "agent-sandbox: ..." forged) nor read its memory. True when set."""
+    try:
+        return (libc or ctypes.CDLL(None, use_errno=True)).prctl(4, 0, 0, 0, 0) == 0
+    except (OSError, AttributeError):
+        return False
+
+
 def attach_relay(socket_path, command):
     """Inside the sandbox: run COMMAND (tmux attach) on its own pty per connection."""
+    not_dumpable()  # (what it runs is not: exec makes a process dumpable again)
     return serve_relay(socket_path, relay_terminal, command, at_once=RELAY_AT_ONCE["attach"])
 
 
@@ -554,6 +565,31 @@ class TerminalBursts:
         return data
 
 
+EXCLUSIVE_SHELL_ENV = "SANDBOX_AI_EXCLUSIVE_SHELL"  # "1": the human's shells' ptys are exclusive as well (--env NAME of the host)
+
+
+def exclusive_tty(fd, ioctl=fcntl.ioctl):
+    """TIOCEXCL on the pty slave FD: a further open of the slave (/dev/pts/N, or /proc/PID/fd/N of a process that holds
+    it) fails with EBUSY for a process without CAP_SYS_ADMIN - the agent's, which has none (Firejail drops them). Every
+    pty of the sandbox is in one devpts instance with one user, so without it the agent could open the slave of the
+    human's pty, read what is typed there (a passphrase) and paint into it. It also fails the command's own open of
+    /dev/tty (its controlling terminal: the kernel checks the flag there too - tested, Linux 7): git's prompt for a
+    login, sudo and a pinentry then find no terminal, ssh falls back to its standard input. So it is set where no such
+    prompt is: the attach client's pty (tmux's client alone runs on it, and every key the human types passes through
+    it); the human's shells (the window "shell", `sandbox-ai shell`) only when asked for (EXCLUSIVE_SHELL_ENV). True
+    when set."""
+    try:
+        ioctl(fd, termios.TIOCEXCL)
+        return True
+    except OSError:
+        return False
+
+
+def shells_exclusive(environ=None):
+    """Whether the human's shells' ptys are made exclusive (EXCLUSIVE_SHELL_ENV is 1 in ENVIRON, default this process's)."""
+    return (os.environ if environ is None else environ).get(EXCLUSIVE_SHELL_ENV) == "1"
+
+
 def relay_terminal(connection, command):
     connection.settimeout(10)
     frames, buffer = [], b""
@@ -571,6 +607,7 @@ def relay_terminal(connection, command):
         return
     connection.settimeout(None)
     master, slave = os.openpty()
+    exclusive_tty(slave)
     def resize(payload):
         if len(payload) == 4:
             rows, columns = struct.unpack("!HH", payload)
@@ -647,8 +684,10 @@ def relay_terminal(connection, command):
 # - text (valid UTF-8; never a C1 control character, raw or encoded), the usual C0 controls;
 # - the cursor, colour, erase, scroll, mode and charset sequences an interface draws with (CSI and ESC sequences,
 #   bounded, of a known shape);
-# - colours set or reset (OSC 4, 10-12, 104, 110-112) and, unless "strict", a clipboard text SET (OSC 52: your
-#   terminal - or the desktop app, which asks - decides whether a program may; read never);
+# - colours set or reset (OSC 4, 10-12, 104, 110-112) and, only with "clipboard" (the desktop app's terminal, which
+#   asks), a clipboard text SET (OSC 52: your terminal - or the desktop app - decides whether a program may; read never.
+#   By default it is held back like the read and said at the end: what the sandbox puts on your clipboard is what you
+#   paste into a shell next - security check 2026-12-13, F2);
 # - unless "strict": the queries whose answer is numbers or the terminal's own name and version (the cursor's
 #   position, device attributes, a mode's state, the window's size, a colour) - interfaces wait for them (crossterm
 #   ends when the cursor's position does not come), and nothing of the human's is in them;
@@ -657,12 +696,13 @@ def relay_terminal(connection, command):
 # title's query, the answerback (ENQ), printer and window operations, sequences too long, malformed or cut off.
 # What is dropped never reaches the terminal, so it is in no state the stream left it in.
 #
-# SANDBOX_AI_TERMINAL_FILTER on the host chooses: unset or "on" (above), "strict" (no query at all, no clipboard), or
-# "off" (the bytes as they come: only for a terminal you trust with them). Output that goes to a file or a pipe is
+# SANDBOX_AI_TERMINAL_FILTER on the host chooses: unset or "on" (above), "clipboard" ("on" and a clipboard text set
+# passes: for a terminal that asks or that you trust with it), "strict" (no query at all, no clipboard), or "off" (the
+# bytes as they come: only for a terminal you trust with them). Output that goes to a file or a pipe is
 # never changed (sandbox-ai shell NAME -- cat FILE > COPY): only a terminal is a parser.
 
 TERMINAL_FILTER_ENV = "SANDBOX_AI_TERMINAL_FILTER"
-TERMINAL_FILTERS = ("on", "strict", "off")
+TERMINAL_FILTERS = ("on", "clipboard", "strict", "off")
 FILTER_CSI_LIMIT = 256       # bytes of one CSI sequence (parameters and all)
 FILTER_OSC_LIMIT = 1 << 20   # bytes of one OSC string that may pass (a clipboard text as base64)
 # Text: runs of the C0 controls a screen needs (BEL BS HT LF VT FF CR SO SI), printable ASCII, DEL and well-formed
@@ -700,8 +740,8 @@ class TerminalFilter:
     """What of the sandbox's output reaches the human's terminal (above): feed(DATA) is what to write for it. STRICT:
     no query passes and no clipboard text. `dropped` counts what was held back, by kind (for a note and the tests)."""
 
-    def __init__(self, strict=False):
-        self.strict = strict
+    def __init__(self, strict=False, clipboard=False):
+        self.strict, self.clipboard = strict, clipboard and not strict
         self.pending = b""           # the start of a sequence or character whose end has not come
         self.string = None           # "osc" (kept in `held`) or "drop" (DCS, APC, PM, SOS) while a string is open
         self.held = bytearray()
@@ -746,7 +786,9 @@ class TerminalFilter:
         if number == 52:
             if rest.endswith(b";?") or rest == b"?":
                 return "clipboard read"
-            return "clipboard" if self.strict or FILTER_CLIPBOARD.fullmatch(rest) is None else "pass"
+            if self.strict or FILTER_CLIPBOARD.fullmatch(rest) is None:
+                return "clipboard"
+            return "pass" if self.clipboard else "clipboard write"
         if number in FILTER_OSC_COLOURS:
             return "osc" if not rest else "query" if b"?" in rest else "pass"
         if number in FILTER_OSC_RESETS:
@@ -923,17 +965,24 @@ def terminal_filter(fd, environ=None):
             return None
     except (OSError, ValueError, TypeError):
         return None
-    return TerminalFilter(strict=choice != "on")
+    return TerminalFilter(strict=choice not in ("on", "clipboard"), clipboard=choice == "clipboard")
 
 
 def filter_note(filters):
-    """One line (or None) for the human after an attach or a shell: the sandbox asked their terminal for its
-    clipboard, and how often - never answered, but worth knowing."""
-    asked = sum(screen.dropped.get("clipboard read", 0) for screen in filters if screen is not None)
-    if not asked:
-        return None
-    return (f"agent-sandbox: the sandbox asked your terminal for the clipboard's text {asked} time"
-            f"{'s' if asked != 1 else ''} (OSC 52); the request was not passed on")
+    """The lines (or None) for the human after an attach or a shell: the sandbox asked their terminal for its clipboard,
+    or tried to set it, and how often - not passed on, but worth knowing."""
+    screens = [screen for screen in filters if screen is not None]
+    asked = sum(screen.dropped.get("clipboard read", 0) for screen in screens)
+    sets = sum(screen.dropped.get("clipboard write", 0) for screen in screens)  # (strict: the human chose, no word)
+    lines = []
+    if asked:
+        lines.append(f"agent-sandbox: the sandbox asked your terminal for the clipboard's text {asked} time"
+                     f"{'s' if asked != 1 else ''} (OSC 52); the request was not passed on")
+    if sets:
+        lines.append(f"agent-sandbox: the sandbox tried to put text on your clipboard {sets} time"
+                     f"{'s' if sets != 1 else ''} (OSC 52); it was not passed on ({TERMINAL_FILTER_ENV}=clipboard "
+                     "lets it through)")
+    return "\n".join(lines) or None
 
 
 def attach_frame(kind, payload):
@@ -1164,6 +1213,8 @@ def relay_shell(connection, cwd=SHELL_CWD):
     try:
         if tty:
             master, slave = os.openpty()
+            if shells_exclusive():
+                exclusive_tty(slave)
             # Session leader with the pty as controlling terminal, so SIGWINCH and Ctrl-C arrive.
             child = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
                                      cwd=cwd if os.path.isdir(cwd) else None, env=env,
@@ -1271,6 +1322,7 @@ def relay_shell(connection, cwd=SHELL_CWD):
 
 def shell_relay(socket_path, cwd=SHELL_CWD):
     """--internal-shell-relay: inside the sandbox, beside the attach relay: one shell (relay_shell) per connection."""
+    not_dumpable()
     return serve_relay(socket_path, relay_shell, cwd, at_once=RELAY_AT_ONCE["shell"])
 
 
@@ -4029,6 +4081,39 @@ def mcp_answer_refused(connection, reason, wait=MCP_REFUSE_SECONDS):
                         return
 
 
+class ServerFolderCheck:
+    """The output of an MCP server's process (an image server's container, a rootfs server's bwrap) that looks at the
+    host folders it was given (MOUNTS: [{"path", "dev", "ino"}], mounts_changed) once more when its first line arrives -
+    when it is certainly up, and the engine has resolved the paths itself - and ends it there if one is not the folder
+    that was checked: the server is stopped at once and its line never reaches the agent, which is told why (LATE gets the
+    reason, which the end of the connection says: McpConnection's ended). The check before the start is only as good as
+    the path the engine then resolved by itself; a folder the agent could write (an exchange folder, review 0.2.80 F)
+    swapped for a link in between would have been the server's /work. Fail closed."""
+
+    def __init__(self, process, mounts, late):
+        self.stream, self.process, self.mounts, self.late, self.checked = process.stdout, process, mounts, late, False
+
+    def readline(self, limit=-1):
+        line = self.stream.readline(limit)
+        if line and not self.checked:
+            self.checked = True
+            why = mounts_changed(self.mounts)
+            if why:
+                text = f"the MCP server was stopped: {why}"
+                self.late.append(text)
+                print(f"agent-sandbox: {text}", file=sys.stderr, flush=True)
+                with contextlib.suppress(Exception):
+                    mcp_failure_record("MCP server: a folder changed while it started", why,
+                                       "start the server again (sandbox-ai mcp stop NAME; the next start starts it) after "
+                                       "checking that folder")
+                stop_process(self.process, grace=0)
+                return b""
+        return line
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
 def mcp_serve(socket_path, command, cwd="/work", out=None, gateway=None, spawn=None, relay=None, name=None):
     """Server sandbox: one instance of the stdio MCP server per connection, behind the gateway (GATEWAY: its
     configuration, see McpGateway). Every tool call is written as a line `sandbox-ai-mcp-call {json}` to OUT
@@ -4116,6 +4201,11 @@ def mcp_serve(socket_path, command, cwd="/work", out=None, gateway=None, spawn=N
                     finally:
                         slots.release()
                     return
+                # Looked at again when the server first answers (see ServerFolderCheck): the check above is only as good
+                # as the path the engine then resolves by itself.
+                late = []
+                if mounts and isinstance(process, subprocess.Popen):
+                    process.stdout = ServerFolderCheck(process, mounts, late)
                 pump, ended = None, None
                 try:
                     # Inside the try: a thread that cannot start (the sandbox's process limit) ends this connection
@@ -4125,7 +4215,8 @@ def mcp_serve(socket_path, command, cwd="/work", out=None, gateway=None, spawn=N
                         reader = threading.Thread(target=relay_server_stderr,
                                                   args=(process.stderr, None, tail, gate.hidden), daemon=True)
                         reader.start()
-                        ended = (lambda process=process, reader=reader, tail=tail: tail.why(process, reader))
+                        ended = (lambda process=process, reader=reader, tail=tail, late=late:
+                                 late[0] if late else tail.why(process, reader))
                     session = McpConnection(gate, connection, process, ended=ended, name=name)
                     pump = threading.Thread(target=session.pump, daemon=True)
                     pump.start()
@@ -5374,6 +5465,7 @@ def inner_bootstrap():
     policy = cfg.get("policy") or {}
     network = RuntimeNetwork(base, PROXY_RUN / "allow.json" if cfg.get("proxy") else None,
                              within=policy.get("allow_within"))
+    network.gated = bool(cfg.get("gate")) and bool(cfg.get("proxy"))  # the firewall has the SYN gate (GATE_CHAINS)
     # A strict security mode (the launcher's modes.py): it caps answers and refuses what `sandbox-ai net` would open.
     # (always a dict, changed in place when `sandbox-ai mode` changes the mode during the run: RunMode)
     mode = dict(cfg["mode"]) if isinstance(cfg.get("mode"), dict) else {}
@@ -5920,11 +6012,17 @@ def start_loggers(broker=None, quiet=(), who=None, canaries=None, network=None):
             return starting | WILDCARDS
     pending_hosts = frozenset(str(v).lower() for v in cfg.get("pending_hosts", []) or [] if isinstance(v, str))
     blocklists = DnsBlocklists(cfg["dns_lists"]) if isinstance(cfg.get("dns_lists"), dict) else None
+    hints = DnsHints()  # what the stub answers: the SYN gate's questions name it (a hint)
     dns = (set(cfg["pinned"]), 53, stop, broker, quiet, who, canaries, network.nameservers if network else None, 53,
-           wildcards, HostsPins(), lambda: pending_hosts, blocklists)
+           wildcards, HostsPins(), lambda: pending_hosts, blocklists, hints)
+
+    def syn_loop():
+        SynWatch(network, broker, who, hints=hints).run(stop)
     loggers = [(denied_loop, ()), (dns_logger, dns), (process_logger, (stop, 0.5, Path("/proc"),
                                                                      [cfg.get("env", {})[k] for k in cfg.get("secret_names", [])
                                                                       if k in cfg.get("env", {})]))]
+    if network is not None and network.gated and who is not None:  # the SYN gate's questions and resets
+        loggers.append((syn_loop, ()))
     if cfg["watch"]:  # file access only with an explicit --log-dir
         loggers.append((file_logger, (cfg["watch"], stop, FILE_PRUNE_SECONDS, cfg.get("file_reads") or "folders")))
     # The logs that grow during a long run, rotated while it runs (the connection log too: the proxy holds it open).
@@ -6428,12 +6526,20 @@ def redaction_values(values):
     return sorted(found, key=lambda text: (-len(text), text))
 
 
-def masked_values(cfg, env):
+def masked_values(cfg, env, directory=None):
     """What the supervisor masks in its records, from the start's configuration CFG and the agent's environment ENV: the
-    values of the variables named in secret_names (--env, --secret-env) and the run's canary tokens (masked_values), in
-    every form (redaction_values)."""
+    values of the variables named in secret_names (--env, --secret-env) and the run's canary tokens, in every form
+    (redaction_values). The tokens come in the run's folder (DIRECTORY, default CONTROL_DIR: masked-values.json, hidden
+    from the agent), not in config.json, which a program of the sandbox reads - a list of the decoys in its reach lets it
+    take every secret but them (report NV39); a start of an older version has them in cfg["masked_values"] still."""
     given = [env[name] for name in cfg.get("secret_names", []) if name in env]
-    return redaction_values([*given, *(cfg.get("masked_values") or [])])
+    tokens = list(cfg.get("masked_values") or [])
+    with contextlib.suppress(OSError, ValueError, RecursionError, TypeError):
+        with open(Path(directory or CONTROL_DIR) / "masked-values.json", "rb") as stream:
+            record = json.loads(stream.read(1 << 20))
+        if isinstance(record, dict) and isinstance(record.get("values"), list):
+            tokens += record["values"]
+    return redaction_values([*given, *tokens])
 
 
 LIVE_SECRETS = LiveSecrets()
@@ -6646,6 +6752,102 @@ class DeniedWatch:
         self.last, self.checked = counts, now
 
 
+SYN_HINT_NAMES = 3  # names of the run's DNS a question names; the others are counted
+SYN_WATCH_EVERY = 1.0  # seconds between two looks at the connections waiting for the gate
+DESTINATION = LazyRegex(r"\[?([0-9A-Fa-f:.]+)\]?:([0-9]{1,5})")
+SKUID_MARK = LazyRegex(r"meta skuid ([0-9]{1,10})")  # a VPN "mark" that is a user of its own (tor's)
+
+
+class SynWatch:
+    """What the SYN gate holds (GATE_CHAINS): the connections of the agent that no rule lets through yet. Their SYN
+    is dropped and the client's TCP stack sends it again - the socket waits in SYN_SENT, which Attribution reads in
+    /proc/net/tcp with the destination the agent meant. For each such destination nobody decided about, the run's
+    broker is asked (a "connect" question, as the proxy asks it for a connection it holds; WAIT=False: the SYN is
+    held by the firewall, no thread waits) and, once the human allowed it, the next SYN goes through to the proxy.
+    The destinations the human denied (the broker's decisions "deny" for a connect, and what it refused for good: a
+    "block always") are given to the firewall as REFUSED: their SYN is answered with a reset, a closed
+    port. A destination whose sockets are gone is asked afresh at the agent's next try; one asked and not answered
+    is asked again after the question's timeout. NETWORK: the RuntimeNetwork (allows, set_refused), BROKER: the
+    ApprovalBroker (None: nobody is asked, the gate then answers with a reset itself), WHO: the Attribution. HINTS (a
+    DnsHints): the names the run's own DNS answered for an address lately - the question names up to SYN_HINT_NAMES of
+    them and how many more ("dns_hint"), as a hint and no proof: allowing opens the address and port, and the name the
+    connection asks for is judged by the proxy."""
+
+    def __init__(self, network, broker, who, clock=time.monotonic, hints=None):
+        self.network, self.broker, self.who, self.clock, self.hints = network, broker, who, clock, hints
+        self.asked, self.refused = {}, set()
+
+    def waiting(self):
+        """{(address, port): socket info} of the sandbox's TCP sockets in SYN_SENT to a destination outside the
+        sandbox (a loopback address is the gate's own, a reset). Not the proxy's own and not tor's: the firewall
+        redirects neither (meta skuid), the gate holds none of them - the proxy's socket to a destination allowed
+        once or by name waits there for the server's answer, and was asked about as the agent's."""
+        found = {}
+        mark = SKUID_MARK.fullmatch(str(getattr(self.network, "vpn_mark", None) or ""))
+        own = {PROXY_UID, *([int(mark[1])] if mark else [])}
+        for candidate in self.who.sockets():
+            if candidate["protocol"] != "tcp" or candidate["state"] != "SYN_SENT" or candidate.get("uid") in own:
+                continue
+            address, port = candidate["remote"]
+            ip = ipaddress.ip_address(address)
+            if ip.is_loopback or ip.is_unspecified or ip.is_multicast:
+                continue
+            found.setdefault((address, port), candidate)
+        return found
+
+    def denied(self):
+        """{(address, port)} the broker denied for the run (or always): the decisions of its connect questions."""
+        found = set()
+        decided = getattr(self.broker, "decided", None)
+        if not decided:
+            return found
+        with self.broker.lock:
+            entries = list(decided.items())
+        for key, entry in entries:
+            match = DESTINATION.fullmatch(str(key[1])) if isinstance(key, tuple) and len(key) == 2 and \
+                key[0] == "connect" else None
+            if match and entry.get("decision") == "deny":
+                with contextlib.suppress(ValueError):
+                    found.add((str(ipaddress.ip_address(match[1])), int(match[2])))
+        return found
+
+    def look(self):
+        """One look: ask about what waits and nobody decided, hand the firewall what was denied."""
+        now = self.clock()
+        waiting = self.waiting()
+        self.asked = {key: when for key, when in self.asked.items() if key in waiting}
+        for (address, port), found in waiting.items():
+            if self.broker is None or self.network.allows(address, port):
+                continue
+            when = self.asked.get((address, port))
+            if when is not None and now - when < self.broker.timeout + 5:
+                continue
+            self.asked[(address, port)] = now
+            destination = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+            details = {"destination": destination, "address": address, "port": port, "protocol": "tcp"}
+            with contextlib.suppress(Exception):  # (what the process is: asked of /proc, never a reason not to ask)
+                details.update({key: found_by[key] for found_by in [self.who.by_remote("tcp", address, port)]
+                                for key in ("process", "sandbox") if key in found_by})
+            # (the agent chose the name, a forwarded lookup's is any bytes: only a plain host name is named - one
+            # with a comma or a space read as two names in the list, one nobody looked up beside one somebody did)
+            named = [name for name in self.hints.names(address) if question_name(name) == name] \
+                if self.hints is not None else []
+            if named:  # (escaped here and where it is shown)
+                details["dns_hint"] = {"names": [printable_text(name, 253) for name in named[:SYN_HINT_NAMES]],
+                                       "more": max(0, len(named) - SYN_HINT_NAMES)}
+            answer = self.broker.ask("connect", details, wait=False)
+            if isinstance(answer, dict) and answer.get("decision") == "deny" and answer.get("scope") in ("run", "always"):
+                # (refused outright: a "block always"; or denied before; a deny "once" - too many questions - is a try)
+                self.refused.add((address, port))
+        wanted = self.refused | self.denied()
+        return self.network.set_refused(wanted)
+
+    def run(self, stop, every=SYN_WATCH_EVERY):
+        while not stop.wait(every):
+            with contextlib.suppress(Exception):  # (a look that fails is made again: the gate holds meanwhile)
+                self.look()
+
+
 def dns_query_fault(query):
     """Why QUERY is not one plain DNS query the stub may answer or forward, or None. The stub checks one name (the
     canaries, the log, the human's question): a query must carry exactly that one - a standard query (QR 0, opcode
@@ -6780,6 +6982,103 @@ def dns_pinned_reply(query, addresses, refusal):
     if answer is not None:
         return answer
     return refusal[:3] + bytes([0x80]) + refusal[4:] if len(refusal) >= 12 and (refusal[3] & 0xF) == 3 else refusal
+
+
+DNS_ANSWER_RECORDS = 32  # the answer records of a reply read at most (a reply holds a few; a flood of them is not read)
+
+
+def dns_answer_addresses(reply):
+    """The addresses (A and AAAA records, as text) in the answer section of the DNS REPLY, at most DNS_ANSWER_RECORDS
+    records read; [] for a reply that cannot be read - a name that is cut, a count the packet does not hold, a record
+    that is no address. Never raises: the stub's lookups go on whatever the nameserver sent."""
+    found = []
+    try:
+        questions, answers = struct.unpack("!HH", reply[4:8])
+        pos = 12
+        for _ in range(min(questions, 4)):  # the question: its name, type and class
+            pos = dns_name_end(reply, pos) + 4
+        for _ in range(min(answers, DNS_ANSWER_RECORDS)):
+            pos = dns_name_end(reply, pos)
+            kind, _, _, length = struct.unpack("!HHIH", reply[pos:pos + 10])
+            pos += 10
+            data = reply[pos:pos + length]
+            pos += length
+            if len(data) != length:
+                break
+            if (kind, length) in ((1, 4), (28, 16)):
+                found.append(str(ipaddress.ip_address(data)))
+    except (struct.error, ValueError, IndexError):
+        pass
+    return found
+
+
+def dns_name_end(packet, pos):
+    """The position after the name at POS of a DNS PACKET: its labels up to the zero byte, or a pointer (two bytes,
+    never followed - only where the name ends matters). IndexError for a name the packet cuts."""
+    while True:
+        size = packet[pos]
+        if size == 0:
+            return pos + 1
+        if size & 0xC0 == 0xC0:
+            packet[pos + 1]
+            return pos + 2
+        if size & 0xC0:
+            raise ValueError("a label of a kind no name has")
+        pos += 1 + size
+
+
+class DnsHints:
+    """What the run's own DNS answered for an address, lately: {address: {name: when}}, for the question of a connection
+    to an address nobody decided about (SynWatch: "from this run's DNS: NAME (a hint, not a proof)"). A hint, never
+    a proof: the agent chose the name it looked up, and a connection to the address may name any other - the proxy
+    judges that name when the connection arrives (name_gate). Bounded as what an untrusted agent can fill must be: a
+    name is kept SECONDS, NAMES names to an address, ADDRESSES addresses (the oldest go), a name at most 253
+    characters; a lookup never waits for more than the lock of a few dictionary operations."""
+
+    SECONDS = 300.0
+    NAMES = 4
+    ADDRESSES = 2048
+
+    def __init__(self, clock=time.monotonic, seconds=None):
+        self.clock, self.seconds = clock, self.SECONDS if seconds is None else seconds
+        self.entries = collections.OrderedDict()
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def address(value):
+        """VALUE as the one text an address has, or None."""
+        try:
+            return str(ipaddress.ip_address(value)) if isinstance(value, str) else None
+        except ValueError:
+            return None
+
+    def note(self, name, addresses):
+        """The run's DNS answered NAME with ADDRESSES: kept (names that are no text, empty or only controls are not)."""
+        if not isinstance(name, str) or not name.strip():
+            return
+        name = name[:253]
+        now = self.clock()
+        with self.lock:
+            for value in list(addresses or ())[:DNS_ANSWER_RECORDS]:
+                address = self.address(value)
+                if address is None:
+                    continue
+                names = self.entries.pop(address, {})
+                names.pop(name, None)
+                names[name] = now  # (the newest last)
+                while len(names) > self.NAMES:
+                    names.pop(next(iter(names)))
+                self.entries[address] = names
+                while len(self.entries) > self.ADDRESSES:
+                    self.entries.popitem(last=False)
+
+    def names(self, address):
+        """The names answered for ADDRESS within the last SECONDS, the newest first."""
+        address = self.address(address)
+        now = self.clock()
+        with self.lock:
+            names = self.entries.get(address, {}) if address else {}
+            return [name for name, when in reversed(list(names.items())) if now - when <= self.seconds]
 
 
 # Host wildcards (--allow-host *.DOMAIN): the suffixes, from the start (config.json "wildcards") and added during the
@@ -7140,7 +7439,9 @@ class HostsPins:
 
 
 def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, canaries=None, forward=None,
-               upstream_port=53, wildcards=None, pins=None, pending=None, blocklists=None):
+               upstream_port=53, wildcards=None, pins=None, pending=None, blocklists=None, hints=None):
+    # HINTS (DnsHints): told what the stub answers with addresses (a pinned name, one below a wildcard, a forwarded lookup),
+    # for the question about a connection to such an address (SynWatch).
     # BLOCKLISTS (DnsBlocklists): a name on a list the human ticked (or below one) gets no address, whatever else
     # would have answered it (a pin, a wildcard, a forwarding): NXDOMAIN, and a record "dns_list" in egress-denied.jsonl.
     # Unpinned names never get an address unless DNS was allowed during the run (FORWARD: the nameservers
@@ -7168,6 +7469,8 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
                 sock.sendto(reply, peer)  # the token stays here
                 return
             answered = forward_dns(query, servers, port=upstream_port, failed=failed)
+            if answered and hints is not None:
+                hints.note(name, dns_answer_addresses(answered[0]))
             # Logged before the answer goes out: once a program has its address, the record of it exists.
             log_event("dns.jsonl", {"host": name, "forwarded": answered[1] if answered else None,
                                     **({} if answered else {"error": "no nameserver answered"}), **found})
@@ -7189,6 +7492,8 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
             answer = broker.ask("dns", {"name": name, "wildcard": suffix, **({"pending": True} if released else {}),
                                         **found}, wait=True) or {}
             addresses = (answer.get("addresses") or []) if answer.get("decision") == "allow" else []
+            if addresses and hints is not None:
+                hints.note(name, addresses)
             # Nobody answered in time (NOT_ANSWERED: the host is busy, its watch is not there): a failure for now, which
             # the resolver reports as one - a refusal (NXDOMAIN) says the name does not exist.
             sock.sendto(dns_pinned_reply(query, addresses, reply) if addresses else
@@ -7228,6 +7533,8 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
                 continue
             held_now = pins() if pins is not None else {}
             if name in held_now:  # pinned at the start or during the run: its addresses, nothing else
+                if hints is not None:
+                    hints.note(name, held_now[name])
                 sock.sendto(dns_pinned_reply(query, held_now[name], reply), peer)
                 continue
             if name not in pinned and broker is not None and wildcards is not None and \
@@ -7787,6 +8094,80 @@ TMUX_OPTIONS = ("set-option", "-s", "escape-time", "10", ";",
 # Written inside the sandbox: the host reads them as the sandbox's word (sessions.tmux_ended), never as more.
 AGENT_EXIT = f"{TMUX_DIR}/agent-exit"
 TMUX_ENDED = f"{TMUX_DIR}/ended"
+RECORD_END = "--internal-record-end"
+AGENT_EXIT_ARG = "--internal-agent-exit"
+AGENT_EXIT_FORM = LazyRegex(rb"([0-9]{1,10}) ([0-9]{1,12})[ \t\r\n]*")
+AGENT_EXIT_LIMIT = 64  # bytes of the agent's exit file read
+
+
+def read_agent_exit(path):
+    """(status, seconds since the epoch) of the agent's exit file PATH, or None. The folder is the agent's to write
+    (security check 2026-12-13, R2): a named pipe there is not opened for reading (the guard waited for a writer for ever
+    and the sandbox never ended: O_NONBLOCK, regular files only), a link is not followed, at most AGENT_EXIT_LIMIT bytes
+    are read, and only "NUMBER NUMBER" counts. What it says is still the agent's word: any status can be written there."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    except (OSError, ValueError):
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = os.read(fd, AGENT_EXIT_LIMIT + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    found = AGENT_EXIT_FORM.fullmatch(data) if len(data) <= AGENT_EXIT_LIMIT else None
+    return (int(found.group(1)), int(found.group(2))) if found else None
+
+
+def replace_file(path, content):
+    """CONTENT (text) as the file PATH, whatever the agent left there (a named pipe, a file it holds open, a link): written
+    to a file of its own made here (O_EXCL, never opened by name twice) and renamed over PATH, which a rename replaces
+    without opening it. False when that cannot be (a folder there)."""
+    directory = os.path.dirname(path) or "."
+    for number in range(100):
+        temporary = os.path.join(directory, f".{os.path.basename(path)}.{os.getpid()}.{number}.{os.urandom(4).hex()}")
+        try:
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            break
+        except FileExistsError:
+            continue
+        except OSError:
+            return False
+    else:
+        return False
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(content)
+        os.replace(temporary, path)
+        return True
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        return False
+
+
+def write_agent_exit(status, at, path=AGENT_EXIT):
+    """--internal-agent-exit STATUS AT [PATH]: the agent's window says how the agent ended (read_agent_exit reads it) - by
+    replace_file, so that a named pipe left there by the agent does not hold the window's script for ever."""
+    if not re.fullmatch(r"[0-9]{1,10}", str(status)) or not re.fullmatch(r"[0-9]{1,12}", str(at)):
+        return 2
+    return 0 if replace_file(path, f"{status} {at}") else 1
+
+
+def record_end(begun, exit_path=AGENT_EXIT, ended_path=TMUX_ENDED, out=None):
+    """--internal-record-end BEGUN [EXIT [ENDED]]: the guard's account of the end for the host - the agent's exit status and
+    how long it ran (read_agent_exit; BEGUN: when the session began, seconds since the epoch) - written as TMUX_ENDED
+    (replace_file) and printed as "STATUS SECONDS" ("null null" without one) for the guard's note."""
+    found = read_agent_exit(exit_path) if re.fullmatch(r"[0-9]{1,12}", str(begun)) else None
+    status, seconds = (found[0], found[1] - int(begun)) if found and found[1] >= int(begun) else (None, None)
+    document = json.dumps({"status": status, "seconds": seconds}) + "\n"
+    replace_file(ended_path, document)
+    print(f"{'null' if status is None else status} {'null' if seconds is None else seconds}", file=out or sys.stdout)
+    return 0
+
+
 
 
 COMPANION_SESSION = "agent-{agent}"  # agent_sandbox.COMPANION_TAB_SESSION, agents_live.TMUX_SESSION
@@ -7840,8 +8221,43 @@ def agent_end_note(program):
             "read -r -t 2 _ && break; done; fi; fi")
 
 
-def tmux_command(command, detached=False, sealed=None, companions=(), confine=False):
-    """tmux session: the agent in window 0, a sandboxed bash in window 1. CONFINE: the agent's program (and each
+EXCLUSIVE_TTY = "--internal-exclusive-tty"
+
+
+def exclusive_shell():
+    """The command line of the human's shell window when its pty is made exclusive (shells_exclusive): bash behind
+    exclusive_window."""
+    return shlex.join([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", EXCLUSIVE_TTY, "--", "bash"])
+
+
+def exclusive_window(arguments, execute=None, ioctl=fcntl.ioctl, out=None):
+    """--internal-exclusive-tty [--] COMMAND ...: TIOCEXCL on the terminal this window runs on (standard input), then
+    COMMAND in this process's place. Never a refusal to start: a window whose terminal cannot be made exclusive says so
+    on it, and runs. 127 / 126 when COMMAND cannot be started, 2 for no command."""
+    out = out or sys.stderr
+    arguments = list(arguments)
+    if arguments[:1] == ["--"]:
+        arguments.pop(0)
+    if not arguments:
+        print(f"agent-sandbox: no command; usage: {EXCLUSIVE_TTY} [--] COMMAND [ARGUMENT]...", file=out)
+        return 2
+    try:
+        tty = os.isatty(0)
+    except OSError:
+        tty = False
+    if tty and not exclusive_tty(0, ioctl):
+        print("agent-sandbox: this window's terminal could not be made exclusive: the agent may open it", file=out)
+    try:
+        (execute or os.execvp)(arguments[0], arguments)
+    except OSError as exc:
+        print(f"agent-sandbox: {printable_text(arguments[0], 200)}: {exc.strerror or exc}", file=out)
+        return 127 if isinstance(exc, FileNotFoundError) else 126
+    return 0
+
+
+def tmux_command(command, detached=False, sealed=None, companions=(), confine=False, exclusive=False):
+    """tmux session: the agent in window 0, a sandboxed bash in window 1 (EXCLUSIVE: behind exclusive_window, its pty
+    not the agent's to open: exclusive_tty). CONFINE: the agent's program (and each
     companion's) runs behind confined_agent, without a way to the server's socket, so that it cannot type into the
     shell window (pentest PENT-06); what the window's script runs around it is not confined.
 
@@ -7867,11 +8283,12 @@ def tmux_command(command, detached=False, sealed=None, companions=(), confine=Fa
     agent = ("trap : INT; agent_begun=$(date +%s); " + shlex.join(confined_agent(command) if confine else command)
              + "; agent_status=$?; agent_ended=$(date +%s); trap - INT")
     if detached:  # the agent's exit status and when, for the guard's account of the end
-        agent += f'; printf "%s %s" "$agent_status" "$agent_ended" > {AGENT_EXIT}'
+        agent += f'; {shlex.join([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", AGENT_EXIT_ARG])} "$agent_status" "$agent_ended" {AGENT_EXIT}'
     # (in bash: the note's wait reads with a timeout, which sh's read has not)
     agent = shlex.join(["bash", "-c", agent + "; " + agent_end_note(shown_program(command))])
     tmux = ["tmux", "-u", *TMUX_OPTIONS, "new-session", *(["-d"] if detached else []), "-s", "sandbox", "-n", "agent",
-            "-c", "/work", agent, ";", "new-window", "-d", "-n", "shell", "-c", "/work", "bash"]
+            "-c", "/work", agent, ";", "new-window", "-d", "-n", "shell", "-c", "/work",
+            exclusive_shell() if exclusive else "bash"]
     for name, line in companion_lines(companions, confine):
         tmux += [";", "new-session", "-d", "-s", COMPANION_SESSION.format(agent=name), "-n", name, "-c", "/work",
                  line] if detached else [";", "new-window", "-d", "-t", "sandbox:", "-n", name, "-c", "/work", line]
@@ -7887,6 +8304,7 @@ def tmux_command(command, detached=False, sealed=None, companions=(), confine=Fa
     relay = shlex.join([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", "--internal-attach-relay", attach_at])
     # `sandbox-ai shell`: a shell of the human is started here too, under the same rules as the window "shell".
     shells = shlex.join([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", "--internal-shell-relay", shell_at])
+    record = shlex.join([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", RECORD_END])
     # Sealed: the listeners are closed for the script itself before it runs anything more (date, tmux, sleep).
     start = f"""{relay}{no_shell} &
 relay=$!
@@ -7903,9 +8321,12 @@ tmux set-hook -g session-closed "if-shell -F '#{{==:#{{hook_session_name}},sandb
 while tmux has-session -t sandbox 2>/dev/null; do if [ -n "$hooked" ]; then timeout 30 tmux wait-for sbx-ended 2>/dev/null || sleep 1; else sleep 1; fi; done
 kill "$relay" 2>/dev/null
 kill "$shells" 2>/dev/null
-status=null seconds=null exited=
-read -r exited at 2>/dev/null < {AGENT_EXIT}
-case "$exited$at" in ''|*[!0-9]*) ;; *) status=$exited seconds=$((at - begun)) ;; esac
+# The agent's exit file and the record for the host are in a folder the agent writes: read and written by a helper that
+# never waits on a named pipe there (record_end).
+read -r status seconds <<RECORD
+$({record} "$begun" {AGENT_EXIT} {TMUX_ENDED} 2>/dev/null)
+RECORD
+case "$status$seconds" in ''|*[!0-9null]*) status=null seconds=null ;; esac
 if [ "$status" = null ]; then
   echo "agent-sandbox: the terminal's tmux session has ended without the agent's exit status (tmux, or the agent's \
 window, was ended); the sandbox ends" >&2
@@ -7913,7 +8334,6 @@ else
   echo "agent-sandbox: the agent exited with status $status after $seconds s, and the shell window closed: the \
 terminal's tmux session has ended; the sandbox ends" >&2
 fi
-printf '{{"status": %s, "seconds": %s}}\n' "$status" "$seconds" > {TMUX_ENDED}
 wait "$relay" 2>/dev/null
 wait "$shells" 2>/dev/null
 exit 0"""]
@@ -7961,7 +8381,8 @@ def inner_guard(before):
             return 1
     # Both tmux windows start here, after verification and inside Firejail.
     cmd = tmux_command(cfg["command"], detached=cfg["tmux"] == "detached", sealed=sealed,
-                       companions=cfg.get("companion_tabs") or (), confine=True) if cfg.get("tmux") else cfg["command"]
+                       companions=cfg.get("companion_tabs") or (), confine=True,
+                       exclusive=shells_exclusive(env)) if cfg.get("tmux") else cfg["command"]
     if isinstance(cfg.get("nested"), dict):  # after the check: capabilities in its own user namespace only
         enter_nested_userns(cfg["nested"].get("reserved", []))
     os.chdir("/work")
@@ -8050,8 +8471,13 @@ SECRET_TEXT = [
     (LazyRegex(r"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1 [redacted]"),
     (LazyRegex(r"(\b[a-z][a-z0-9+.-]{0,20}://[^/\s:@]{0,200}:)[^@\s/]{1,500}@", re.I), r"\1[redacted]@"),
     # (the value never takes the backslash of an escaped quote or line break after it: the text may be JSON)
-    (LazyRegex(r"(--?[a-z0-9_-]*(?:token|secret|password|passwd|api-?key|apikey|credential)[a-z0-9_-]*(?:=|\s+))"
-                r"[^\s\"'\\-](?:[^\s\"'\\]|\\[^nrt\"'\s])*", re.I), r"\1[redacted]"),
+    # (?<![a-z0-9_-])[a-z0-9_]*: a match begins where its run of letters, digits, "_" and "-" begins and goes to the
+    # run's first "-" (every match the same: the first "-" of a run that holds a name after it is where the leftmost one
+    # began). Without it the search began at every "-" of the run and read the rest of it each time: 64 KiB of dashes,
+    # or of base64url, took minutes in one call of the expression engine - which holds the interpreter, so every
+    # connection of the proxy waited - and a URL of 8000 dashes four seconds of each request (review 0.2.80 a).
+    (LazyRegex(r"((?<![a-z0-9_-])[a-z0-9_]*--?[a-z0-9_-]*(?:token|secret|password|passwd|api-?key|apikey|credential)"
+                r"[a-z0-9_-]*(?:=|\s+))[^\s\"'\\-](?:[^\s\"'\\]|\\[^nrt\"'\s])*", re.I), r"\1[redacted]"),
     (LazyRegex(r"((?:^|\s)(?:-u|--user)\s+[^\s:]{1,200}:)\S+"), r"\1[redacted]"),
     # (the token forms the privacy check of pushes blocks: privacy.BUILTIN)
     (LazyRegex(r"\b(?:hf_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|pypi-AgE[A-Za-z0-9_-]{50,}|[rs]k_live_[0-9A-Za-z]{20,}|"
@@ -8398,6 +8824,17 @@ def revocation_fetch(url, body=None, content_type=None, limit=None, allow_privat
     deadline = deadline if deadline is not None else time.monotonic() + REVOCATION_FETCH_SECONDS
     connect = connect or socket.create_connection
     sock = None
+
+    def cut():
+        # The deadline, for all of the fetch: each read waits no longer than what is left of it, but a server that
+        # sends a byte at a time (its answer's head, its TLS handshake) never meets that - it held the connection's
+        # thread, and every connection to the server whose certificate was asked about, for as long as it sent (review
+        # 0.2.80 a). The connection is shut down (the plain socket's: SSLSocket's own would unwrap first).
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    late = threading.Timer(max(0.0, deadline - time.monotonic()), cut)
+    late.daemon = True
+    late.start()
     try:
         for _ in range(REVOCATION_REDIRECTS + 1):
             parts = urllib.parse.urlsplit(url)
@@ -8449,6 +8886,8 @@ def revocation_fetch(url, body=None, content_type=None, limit=None, allow_privat
                 sock.settimeout(left)
                 chunk = response.read1(65536)
                 if not chunk:
+                    if time.monotonic() >= deadline:  # (the end is the deadline's own cut, not the answer's)
+                        raise RevocationUnknown("timed out")
                     return b"".join(chunks)
                 size += len(chunk)
                 if size > limit:
@@ -8459,8 +8898,9 @@ def revocation_fetch(url, body=None, content_type=None, limit=None, allow_privat
         raise
     except (OSError, ValueError, http.client.HTTPException) as exc:
         raise RevocationUnknown(printable_text(f"{type(exc).__name__}: {exc}" if not isinstance(exc, TimeoutError)
-                                               else "timed out", 160)) from None
+                                               and time.monotonic() < deadline else "timed out", 160)) from None
     finally:
+        late.cancel()
         if sock is not None:
             with contextlib.suppress(OSError):
                 sock.close()
@@ -8537,11 +8977,13 @@ class RevocationCheck:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.directory) as work:
             work = Path(work)
+            (work / "leaf.pem").write_text(ssl.DER_cert_to_PEM_cert(der))
             if issuer is None:
-                issuer = self.issuer_of(details, private, deadline, tag, notes)
+                issuer = self.issuer_of(details, private, deadline, tag, notes, work)
+            if issuer is None:  # (Python before 3.10 gives no chain: a CA the proxy trusts that issued it directly)
+                issuer = self.trusted_issuer(der)
             if issuer is None:
                 return {"status": "unknown", "why": "; ".join(notes) or "the issuer's certificate is not known"}
-            (work / "leaf.pem").write_text(ssl.DER_cert_to_PEM_cert(der))
             (work / "issuer.pem").write_text(ssl.DER_cert_to_PEM_cert(issuer))
             for method, urls in (("ocsp", details["ocsp"]), ("crl", details["crl"])):
                 for url in urls[:REVOCATION_URLS]:
@@ -8583,8 +9025,51 @@ class RevocationCheck:
             raise RevocationUnknown(f"openssl: {exc}") from None
         return result.returncode, (result.stdout + result.stderr).decode("utf-8", "replace")
 
-    def issuer_of(self, details, private, deadline, tag, notes):
-        """The DER of the issuer's certificate from the certificate's CA Issuers URL (DER or PEM), or None."""
+    def trusted_issuer(self, der):
+        """The DER of the CA among those the proxy trusts (its context's) whose name is the issuer of the certificate DER,
+        or None: where Python gives no verified chain (before 3.10) and the certificate names no CA Issuers URL. Its
+        signature is not checked here - the OCSP or CRL answer is checked against it, so a wrong one says nothing."""
+        wanted = self.names(der)[0]
+        if wanted is None or self.context is None:
+            return None
+        with contextlib.suppress(Exception):
+            for ca in self.context.get_ca_certs(binary_form=True):
+                if self.names(ca)[1] == wanted:
+                    return ca
+        return None
+
+    @staticmethod
+    def names(der):
+        """(issuer, subject) of the certificate DER as their DER bytes (compared as they are), or (None, None)."""
+        def end_of(pos):  # the element whose tag is at POS: (where its content starts, where it ends)
+            length, pos = der[pos + 1], pos + 2
+            if length & 0x80:
+                count = length & 0x7F
+                if not 0 < count <= 4:
+                    raise ValueError("length")
+                length, pos = int.from_bytes(der[pos:pos + count], "big"), pos + count
+            if pos + length > len(der):
+                raise ValueError("short")
+            return pos, pos + length
+        try:
+            pos = end_of(end_of(0)[0])[0]   # Certificate -> TBSCertificate's content
+            if der[pos] == 0xA0:            # [0] version
+                pos = end_of(pos)[1]
+            pos = end_of(pos)[1]            # serial
+            pos = end_of(pos)[1]            # signature algorithm
+            after = end_of(pos)[1]
+            issuer, pos = der[pos:after], after
+            pos = end_of(pos)[1]            # validity
+            return issuer, der[pos:end_of(pos)[1]]
+        except (IndexError, ValueError):
+            return None, None
+
+    def issuer_of(self, details, private, deadline, tag, notes, work):
+        """The DER of the issuer's certificate from the certificate's CA Issuers URL (DER or PEM), or None: the one
+        that signed WORK/leaf.pem (issued). The URL is plain http and nobody verified this chain (a resumed session,
+        Python before 3.10): an answer taken as it came made whoever answers there the issuer - a CA of the same
+        name with their own key, whose OCSP answer then verified against it ("good" for a certificate its CA
+        withdrew, "revoked" for any; review 0.2.80 a)."""
         import ssl
         for url in details["issuers"][:REVOCATION_URLS]:
             try:
@@ -8592,12 +9077,29 @@ class RevocationCheck:
             except RevocationUnknown as exc:
                 notes.append(f"CA Issuers {printable_text(url, 100)}: {exc}")
                 continue
+            found = None
             if data.startswith(b"-----BEGIN"):
                 with contextlib.suppress(ValueError):
-                    return ssl.PEM_cert_to_DER_cert(data.decode("ascii", "replace"))
+                    found = ssl.PEM_cert_to_DER_cert(data.decode("ascii", "replace"))
             elif data[:1] == b"\x30":
-                return data
+                found = data
+            if found is not None and self.issued(found, work):
+                return found
+            notes.append(f"CA Issuers {printable_text(url, 100)}: " + (
+                "the certificate there did not issue this one" if found is not None else "the answer is no certificate"))
         return None
+
+    def issued(self, issuer, work):
+        """True where the certificate ISSUER (DER) signed WORK/leaf.pem: `openssl verify` with ISSUER as the one trust
+        anchor (-trusted: no CA file, directory or store of the system's beside it), whatever the date."""
+        import ssl
+        try:
+            (work / "candidate.pem").write_text(ssl.DER_cert_to_PEM_cert(issuer))
+            code, _ = self.openssl(["verify", "-partial_chain", "-no_check_time", "-trusted", "candidate.pem", "leaf.pem"],
+                                   work)
+        except (OSError, ValueError, RevocationUnknown):
+            return False
+        return code == 0
 
     @staticmethod
     def seconds(text):
@@ -8797,7 +9299,13 @@ def client_hello_sni(data):
             kind, size = struct.unpack("!HH", body[pos:pos + 4])
             pos += 4
             if kind == 0:  # server_name: list length, type 0 (host_name), name length, name
-                name_length = struct.unpack("!H", body[pos + 3:pos + 5])[0]
+                # Exactly one host_name that fills its list and its extension, as OpenSSL takes it - what a server
+                # reads. A name length past the extension read on into the next one, and a first entry of another
+                # type was taken for the name where a server that skips it reads the host_name behind it (the user's
+                # security check 2026-12-13, P3): such a list names no server here.
+                listed, entry, name_length = struct.unpack("!HBH", body[pos:pos + 5])
+                if entry != 0 or not name_length or listed != name_length + 3 or size != listed + 2 or pos + size > end:
+                    return "tls", None
                 return "tls", body[pos + 5:pos + 5 + name_length].decode("ascii")
             pos += size
     except (IndexError, struct.error, UnicodeDecodeError):
@@ -9164,6 +9672,89 @@ SPEND_SUFFIX = LazyRegex(r"(?:-\d{8}|-\d{4}-\d{2}-\d{2})?(?:-v\d+)?(?::[\w.-]*)?
 
 SPEND_QUERY_KEY = LazyRegex(rb"[?&](?:api[_-]?key|key|access[_-]?token|token)=", re.I)
 SPEND_KEY_HEADER = LazyRegex(rb"(?:key|token)$|^proxy-authorization$", re.I)  # (not authorization: looked at itself)
+
+
+class WebSocketFrames:
+    """The payloads of a WebSocket's frames as they pass (RFC 6455: FIN/RSV/opcode, a length of 7, 16 or 64 bits, a
+    client's masking key), those of a client unmasked: feed(DATA) gives the payload pieces DATA holds, of any frame
+    (data and control), wherever a frame or its head is cut. "packed": a frame had RSV1 set - permessage-deflate, whose
+    payload is not what the server reads."""
+
+    def __init__(self):
+        self.head, self.left, self.mask, self.offset, self.packed = b"", 0, None, 0, False
+
+    def feed(self, data):
+        pieces = []
+        while data:
+            if self.left:
+                piece, data = data[:self.left], data[self.left:]
+                self.left -= len(piece)
+                if self.mask is not None:
+                    key = (self.mask * (len(piece) // 4 + 2))[self.offset % 4:self.offset % 4 + len(piece)]
+                    self.offset += len(piece)
+                    piece = (int.from_bytes(piece, "big") ^ int.from_bytes(key, "big")).to_bytes(len(piece), "big")
+                pieces.append(piece)
+                continue
+            need = 2
+            if len(self.head) >= 2:
+                size = self.head[1] & 0x7F
+                need += (2 if size == 126 else 8 if size == 127 else 0) + (4 if self.head[1] & 0x80 else 0)
+            if len(self.head) < need:
+                take = need - len(self.head)
+                self.head, data = self.head + data[:take], data[take:]
+                continue  # (its first two bytes say how long the head is)
+            size, at = self.head[1] & 0x7F, 2
+            if size >= 126:
+                at = 4 if size == 126 else 10
+                size = int.from_bytes(self.head[2:at], "big")
+            self.packed = self.packed or bool(self.head[0] & 0x40)
+            self.mask = self.head[at:at + 4] if self.head[1] & 0x80 else None
+            self.head, self.left, self.offset = b"", size, 0
+        return pieces
+
+
+class WebSocketGuard:
+    """What a WebSocket's client sends after the handshake, searched as a request's body is: guard(DATA) for each piece
+    before it goes on (relay's OUTBOUND). After the 101 the proxy only relayed: a canary token, or a secret the secret
+    guard holds, went out in a frame - masked, as every client's frame is (the user's security check 2026-12-13,
+    F1+P1). The frames are read as the server reads them (WebSocketFrames; the handshake offers no permessage-deflate
+    then): a canary token raises CanaryRefused where the run blocks (canary_found: reported as context on the way to
+    the model provider), and CHECK (the request's SecretCheck) takes what the secret guard finds, SecretRefused where
+    it holds. ENTRY (the record of the upgraded connection) gets what was found. Frames that cannot be read (a parser's
+    error, RSV1) pass unread and the record says so ("websocket_unread"): never a broken connection for it."""
+
+    def __init__(self, server, entry, record, origin, check=None):
+        self.server, self.entry, self.record, self.origin, self.check = server, entry, record, origin, check
+        forms = canary_matchers(server)[0]
+        self.forms, self.keep = (forms or None), max(forms.longest - 1, 0) if forms else 0
+        self.frames, self.tail, self.unread = WebSocketFrames(), b"", False
+        self.hold = False  # (as secret_request: nothing is held where the run only reports, or on the provider's way)
+        if check is not None:
+            check.entry, check.past = entry, False
+            check.scan = SecretScan(check.guard, check.home, check.context, [])
+            self.hold = not check.context and check.guard.strictest != "report"
+
+    def __call__(self, data):
+        if self.unread:
+            return
+        try:
+            pieces = self.frames.feed(data)
+        except Exception as exc:  # noqa: BLE001 - what cannot be read passes unread, and is said
+            self.unread, self.entry["websocket_unread"] = True, type(exc).__name__
+            return
+        if self.frames.packed:
+            self.unread, self.entry["websocket_unread"] = True, "permessage-deflate"
+            return
+        for piece in pieces:
+            if self.forms is not None and piece:
+                window = self.tail + piece
+                hit = self.forms.find(window)
+                self.tail = window[-self.keep:] if self.keep else b""
+                if hit is not None:
+                    hit["encoding"] = f"{hit.get('encoding') or 'plain'}+websocket"
+                    canary_found(self.server, hit, "body", self.entry, self.record, self.origin)
+            if self.check is not None and piece:
+                self.check.take(self.check.searched(piece, self.hold))
 
 
 def spend_billing(host, path, head, llm_target=None):
@@ -9693,6 +10284,15 @@ def spend_fallback_price(prices):
     return highest
 
 
+def json_bytes(text):
+    """TEXT (JSON made of a parsed document with ensure_ascii=False) as the UTF-8 bytes that go on the wire. A lone
+    surrogate - JSON's "\\ud83d", what JSON.stringify of a JavaScript agent writes for a text cut inside an emoji, and
+    what a model server may stream - is no UTF-8: it goes on as the escape it came as (inside a JSON string, the only
+    place one can be). A strict encode raised there: the relay dropped the request, and every later one of the
+    conversation that keeps the message (review 0.2.80 a)."""
+    return text.encode("utf-8", "backslashreplace")
+
+
 def spend_include_usage(head, parts, headers, provider=None):
     """(HEAD, PARTS, added) of a Chat Completions request on a run with a budget: a streamed one ("stream": true)
     whose stream_options do not ask for the usage gets stream_options.include_usage true - its answer said no usage
@@ -9743,7 +10343,7 @@ def spend_include_usage(head, parts, headers, provider=None):
             document["stream_options"] = {**(options if isinstance(options, dict) else {}), "include_usage": True}
         if ask_cost:
             document["usage"] = {"include": True}
-        body = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = json_bytes(json.dumps(document, ensure_ascii=False, separators=(",", ":")))
     lines = [line for line in head[:-4].split(b"\r\n")
              if line.split(b":", 1)[0].strip().lower() not in (b"content-length", b"transfer-encoding")]
     head = b"\r\n".join(lines + [b"Content-Length: %d" % len(body)]) + b"\r\n\r\n"
@@ -10595,10 +11195,11 @@ def send_all(sock, data):
             raise socket.timeout(f"the peer took nothing for {IDLE_TIMEOUT} s")
 
 
-def relay(left, right, counts, idle=IDLE_TIMEOUT, grace=30, watch=None):
+def relay(left, right, counts, idle=IDLE_TIMEOUT, grace=30, watch=None, outbound=None):
     """Copy bytes both ways until both sides closed (or one did and the other stays quiet for GRACE
     seconds); COUNTS[0] gets left->right, COUNTS[1] the rest. WATCH(data), when given, sees each piece from RIGHT
-    once it went on to LEFT; a true answer ends the relay (the caller closes both)."""
+    once it went on to LEFT; a true answer ends the relay (the caller closes both). OUTBOUND(data), when given, sees
+    each piece from LEFT before it goes on to RIGHT; what it raises ends the relay there (the piece is not sent)."""
     import ssl
     peers = {left: (right, 0), right: (left, 1)}
     open_ = {left, right}
@@ -10625,6 +11226,8 @@ def relay(left, right, counts, idle=IDLE_TIMEOUT, grace=30, watch=None):
                         # The plain socket's half-close: SSLSocket.shutdown would drop the TLS state.
                         socket.socket.shutdown(other, socket.SHUT_WR)
                     continue
+                if outbound is not None and index == 0:
+                    outbound(data)
                 send_all(other, data)
                 counts[index] += len(data)
                 if watch is not None and index == 1 and watch(data):
@@ -11107,6 +11710,22 @@ def host_authority(value):
     return name, port
 
 
+def host_routed(value):
+    """The name a server that routes by the Host header reads in VALUE, or None for an address, a value in brackets or
+    none: host_authority's, and for a value that one takes as malformed what stands before its first colon, in lower
+    case without a trailing dot - "NAME:" (an empty port, which RFC 3986 allows), a port of 0, of six digits or of
+    letters is the site NAME to a front end that reads the name and leaves the port alone. Where a name is a claim (an
+    address open for the run's hosts, a new name on an address the human opened) such a value claims as "NAME" does."""
+    found = host_authority(value)
+    if found is not None:
+        return None if maybe_address(found[0]) else found[0]
+    text = (value or "").strip().lower()
+    if text.startswith("["):
+        return None
+    name = text.split(":", 1)[0].strip().rstrip(".")
+    return name if name and not maybe_address(name) else None
+
+
 def host_agrees(value, names, port):
     """The Host header VALUE names one of NAMES (see host_authority), on PORT when it names a port: clients leave
     out only the scheme's default port, and a name without one still names that server, so only the name decides
@@ -11464,8 +12083,12 @@ def llm_apply_params(document, entry, api, extra=None):
 
 # A provider's own names for fields the agents (and `llm set --param`) say the OpenAI way: Mistral's Chat Completions
 # has random_seed and max_tokens, no seed and no max_completion_tokens, and refuses a field it does not know (HTTP 422,
-# extra_forbidden). {provider: {OpenAI's name: the provider's}}.
-LLM_PROVIDER_FIELDS = {"mistral": {"seed": "random_seed", "max_completion_tokens": "max_tokens"}}
+# extra_forbidden); OpenAI's own API takes max_completion_tokens where agents send max_tokens.
+# {provider: {the agent's name: the provider's}}.
+LLM_PROVIDER_FIELDS = {"mistral": {"seed": "random_seed", "max_completion_tokens": "max_tokens"},
+                       # OpenAI's o-series and gpt-5 refuse max_tokens (HTTP 400 "Use 'max_completion_tokens'"); every
+                       # chat model of its API takes max_completion_tokens
+                       "openai": {"max_tokens": "max_completion_tokens"}}
 
 
 def llm_provider_fields(document, entry, api):
@@ -11606,7 +12229,10 @@ def llm_meaningful_arguments(name, arguments, schemas=None):
 # for the guard: Hermes' five identical terminal calls got no note (g5_repeat__hermes__qcn__r2). Hermes also replaces
 # a result of 512 characters or more that is the same as before by a stub that names the first call's id
 # (LLM_SAME_RESULT): that call's result counts for it.
-LLM_RESULT_NOTE = LazyRegex(r"\n*^\[(?:hermes note|Tool loop (?:warning|hard stop)): [^\n]*", re.M)
+# (?<!\n): a match begins at the first line break of a run, never inside one - without it the search began at each of
+# them and read the rest of the run every time: 64 KiB of empty lines in a tool result took ten seconds, per result and
+# per request of the conversation, with the interpreter held - every connection of the proxy waited (review 0.2.80 a).
+LLM_RESULT_NOTE = LazyRegex(r"(?<!\n)\n*^\[(?:hermes note|Tool loop (?:warning|hard stop)): [^\n]*", re.M)
 LLM_SAME_RESULT = LazyRegex(r"\A\s*\[hermes note: this result is byte-identical to the [^\n]{1,200}? result earlier "
                              r"this turn \(tool_call_id ([^)\s]{1,200})\)")
 
@@ -12848,14 +13474,18 @@ def llm_translation(entry, api):
     return isinstance(translate, dict) and translate.get(api) is True and api in ("messages", "responses")
 
 
-def llm_xlate_path(path):
+def llm_xlate_path(path, entry=None):
     """PATH (a request target) of the agent's API as the server's Chat Completions path: ".../messages" and
     ".../responses" become ".../chat/completions", the query (Claude Code's ?beta=true) dropped; None for any other
-    path (count_tokens ...)."""
+    path (count_tokens ...). ENTRY (the --llm entry) with "no_v1" (the server's base has no /v1: --no-v1): Claude Code's
+    ".../v1/messages" is the server's ".../chat/completions"."""
     stripped = (path or "").partition("?")[0].rstrip("/")
     for tail in ("/messages", "/responses"):
         if stripped.endswith(tail):
-            return stripped[:-len(tail)] + "/chat/completions"
+            base = stripped[:-len(tail)]
+            if tail == "/messages" and isinstance(entry, dict) and entry.get("no_v1") and base.endswith("/v1"):
+                base = base[:-3]
+            return base + "/chat/completions"
     return None
 
 
@@ -13430,17 +14060,17 @@ def llm_xlate_error(api, status, data):
     kind = LLM_XLATE_ERROR_TYPES.get(status) or ("invalid_request_error" if 400 <= status < 500 else "api_error")
     if api == "messages":
         if overflow and "prompt is too long" not in message.lower():
-            counts = LLM_XLATE_COUNTS.search(message)
+            counts = LLM_XLATE_COUNTS.search(message[:2000])  # (its first words: a run of digits is read again from each)
             sizes = [int(n.replace(",", "")) for n in counts.groups()] if counts else []
             message = (f"prompt is too long: {max(sizes)} tokens > {min(sizes)} maximum" if len(sizes) == 2 else
                        "prompt is too long") + f" ({message})"
             kind = "invalid_request_error"
-        return json.dumps({"type": "error", "error": {"type": kind, "message": message}},
-                          ensure_ascii=False).encode()
-    return json.dumps({"error": {"message": message, "type": error.get("type") if isinstance(error.get("type"), str)
-                                 else kind, "param": error.get("param"),
-                                 "code": "context_length_exceeded" if overflow else code}},
-                      ensure_ascii=False).encode()
+        return json_bytes(json.dumps({"type": "error", "error": {"type": kind, "message": message}},
+                                     ensure_ascii=False))
+    return json_bytes(json.dumps({"error": {"message": message, "type": error.get("type")
+                                            if isinstance(error.get("type"), str) else kind, "param": error.get("param"),
+                                            "code": "context_length_exceeded" if overflow else code}},
+                                 ensure_ascii=False))
 
 
 def llm_xlate_refusal(api, feature, text):
@@ -13450,7 +14080,7 @@ def llm_xlate_refusal(api, feature, text):
         body = {"type": "error", "error": {"type": "invalid_request_error", "message": text}}
     else:
         body = {"error": {"message": text, "type": "invalid_request_error", "param": None, "code": feature}}
-    return llm_xlate_reply(400, json.dumps(body, ensure_ascii=False).encode())
+    return llm_xlate_reply(400, json_bytes(json.dumps(body, ensure_ascii=False)))
 
 
 def llm_xlate_count_tokens(document):
@@ -13553,7 +14183,7 @@ class LlmXlateAnswer:
     def event(self, name, data):
         """One server-sent event, as bytes."""
         return (f"event: {name}\n" if name else "").encode() + b"data: " + \
-            llm_xlate_json(data).encode("utf-8") + b"\n\n"
+            json_bytes(llm_xlate_json(data)) + b"\n\n"
 
     def line(self, line):
         """The bytes for one line of the server's stream."""
@@ -13871,7 +14501,7 @@ class LlmXlateMessages(LlmXlateAnswer):
         stop = self.stop_reason(bool(calls))
         found = self.message(self.usage_block(), content, stop)
         if not self.stream:
-            return json.dumps(found, ensure_ascii=False).encode()
+            return json_bytes(json.dumps(found, ensure_ascii=False))
         # the agent asked for a stream and the server sent one document: the same message as events
         out = self.event("message_start", {"type": "message_start", "message": {**found, "content": [],
                                                                                 "stop_reason": None}})
@@ -14102,7 +14732,7 @@ class LlmXlateResponses(LlmXlateAnswer):
         found = self.response("completed", self.items, self.usage_block())
         if self.finish == "length":
             found["status"], found["incomplete_details"] = "incomplete", {"reason": "max_output_tokens"}
-        return json.dumps(found, ensure_ascii=False).encode()
+        return json_bytes(json.dumps(found, ensure_ascii=False))
 
 
 
@@ -14222,7 +14852,7 @@ class LlmStructuredAnswer:
                     changed = self.delta(choice.get("delta")) or changed
             if changed:
                 self.changed += 1
-                return b"data: " + json.dumps(event, separators=(",", ":"), ensure_ascii=False).encode() + end
+                return b"data: " + json_bytes(json.dumps(event, separators=(",", ":"), ensure_ascii=False)) + end
         except (ValueError, RecursionError, TypeError, AttributeError):
             pass
         return line
@@ -14264,7 +14894,7 @@ class LlmStructuredAnswer:
         if not changed:
             return data
         self.changed += 1
-        return json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode()
+        return json_bytes(json.dumps(document, separators=(",", ":"), ensure_ascii=False))
 
 
 # A streamed answer kept alive while a local model server reads a long prompt. LM Studio sends the headers of a
@@ -14584,7 +15214,7 @@ def llm_body(head, parts, headers, entry, api, turns=None, keep=False, resources
         except LlmXlateRefused as refused:
             return head, iter(raw), {**done, "xlate_refused": {"api": api, "feature": refused.feature,
                                                                 "text": refused.text}}
-        path = llm_xlate_path(head.split(b"\r\n", 1)[0].split(b" ")[1].decode("latin-1")) \
+        path = llm_xlate_path(head.split(b"\r\n", 1)[0].split(b" ")[1].decode("latin-1"), entry) \
             if head.count(b" ", 0, head.find(b"\r\n")) == 2 else None
         if path is None:
             return head, iter(raw), {**done, "xlate_refused": {"api": api, "feature": "path", "text":
@@ -14592,7 +15222,7 @@ def llm_body(head, parts, headers, entry, api, turns=None, keep=False, resources
                                                                 "counterpart"}}
         done["translate"] = {"api": api, "to": "chat", "request": chat, "info": info}
         done["xlate"] = llm_xlate_answer(api, entry, document, chat, info, getattr(turns, "memory", None))
-        body = json.dumps(chat, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = json_bytes(json.dumps(chat, ensure_ascii=False, separators=(",", ":")))
         done["digest"] = hashlib.sha256(body).hexdigest()
         head = llm_xlate_credentials(llm_xlate_head(head, path))
         lines = [line for line in head[:-4].split(b"\r\n")
@@ -14603,7 +15233,7 @@ def llm_body(head, parts, headers, entry, api, turns=None, keep=False, resources
             not done.get("tools") and not done.get("folded") and not done.get("lifted") and not done.get("renamed"):
         done["digest"] = hashlib.sha256(b"".join(data)).hexdigest()  # the body as it goes (LlmRejected)
         return head, iter(raw), done
-    body = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    body = json_bytes(json.dumps(document, ensure_ascii=False, separators=(",", ":")))
     done["digest"] = hashlib.sha256(body).hexdigest()
     lines = [line for line in head[:-4].split(b"\r\n")
              if line.split(b":", 1)[0].strip().lower() not in (b"content-length", b"transfer-encoding")]
@@ -16368,6 +16998,12 @@ def identity_head(head):
 
 PROXY_CONTEXTS = 256    # TLS contexts the proxy keeps (one per host name it opens)
 PROXY_VERIFIED = 4096   # (address, port, name) answers of serves_name it keeps
+# How long such an answer is kept: the proof is a probe of the proxy's own (an unopened connection cannot be read), and
+# an address that stopped being the host's passed on the old one for ten minutes (security check 2026-12-13, P4).
+PROXY_VERIFIED_SECONDS = 60
+# How long a connection that names a host nobody released waits for the name to appear (ProxyServer.stranger): a lookup
+# below a wildcard is answered a moment before the host has pinned its name.
+NAMED_GRACE = 0.6
 
 
 # How a connection of the proxy to its destination failed - the host's own network, not a rule of the sandbox (the
@@ -18045,13 +18681,17 @@ class GuardList:
         return None
 
 
-def proxy_request_of(method, target, origin):
+def proxy_request_of(method, target, origin, served=None):
     """None for an ordinary request. A proxy request - one that asks the server it reaches to go on to another (it
     names where it really goes, which the connection hides) - is {"kind": "absolute" or "connect", "scheme", "host",
     "port", "url"}: a target that begins with SCHEME:// (RFC 9112's absolute-form; a "://" anywhere else, in a query,
     is an ordinary request), or the CONNECT method. An absolute target that names the server ORIGIN itself is an
     ordinary request (every server must accept it): {"kind": "same"}, "path" its path and query. Host and port are
-    None where the target is no URL the proxy could read."""
+    None where the target is no URL the proxy could read. SERVED: the port the connection goes to - the server itself
+    is that port of it (its own, or the scheme's where the target names none) and an authority of a host and a port
+    alone: https://HOST:8080/ on a connection to HOST:443, or http://HOST/ there, asks a server that forwards to go
+    on to another service of its host, and user@HOST or a backslash in it is read differently by parsers (review
+    0.2.80 a: each was "the server itself", and the proxy-requests decision never saw it)."""
     method = str(method or "").upper()
     if method == "CONNECT":
         found = host_authority(target)
@@ -18066,7 +18706,8 @@ def proxy_request_of(method, target, origin):
         return {"kind": "absolute", "scheme": target.split(":", 1)[0].lower(), "host": None, "port": None, "url": target}
     scheme = split.scheme.lower()
     port = port or DEFAULT_PORTS.get(scheme)
-    if host and host == origin_host(origin) and scheme in DEFAULT_PORTS:
+    if host and host == origin_host(origin) and scheme in DEFAULT_PORTS and \
+            (served is None or (port == served and host_authority(split.netloc) is not None)):
         return {"kind": "same", "path": (split.path or "/") + (f"?{split.query}" if split.query else "")}
     return {"kind": "absolute", "scheme": scheme, "host": host, "port": port, "url": target}
 
@@ -18356,6 +18997,23 @@ def embedded_request(server, current, target, headers, parts, entry, record, ori
     kind = (header(headers, "content-type") or "").split(";")[0].strip().lower()
     # (read before anything of the request goes out, and passed on as it came)
     parts, data = body_head(parts, kind, headers, EMBED_BODY_LIMIT)
+    note = {}
+    if data and packed_encoding(headers)[1]:
+        # A body in a Content-Encoding the proxy cannot undo (br, zstd, a stack): the server unpacks it, and the URLs it
+        # may carry were never judged (the user's security check 2026-12-13, P5). The record says so ("unread"), always;
+        # where the run BLOCKS a URL to a host it may not reach (embedded-urls=block, a security mode that blocks) it
+        # blocks what it cannot read, as the secret guard holds what it cannot search. Where it asks, nothing is asked:
+        # there is no URL to show (as a body the secret guard only reports on goes out, recorded as unsearched).
+        note = {"unread": printable_text(header(headers, "content-encoding") or "", 60)}
+        entry["embedded_urls"] = {**note, "decided": key}
+        if value == "block" or (value not in ("report", "ask") and server.guard_settings().get("strict")):
+            entry["embedded_urls"]["action"] = "block"
+            raise GuardRefused(
+                f"embedded URLs refused: this request's body is in a Content-Encoding the proxy cannot undo "
+                f"({note['unread']}), so the URLs it may carry to {printable_text(host, 253)} could not be judged, and "
+                "this run blocks what it cannot read (plain, gzip and deflate are read). "
+                + guard_unblock("embedded-urls", host, "allow", server.guard_settings().get("forbid", ())),
+                "embedded-url", embedded_urls=entry["embedded_urls"])
 
     def judge(item):  # (what matters: a URL to another server that the run may not reach, or reach through no harmless parameter)
         if item["host"] == host or decide_covers(host, item["host"]):
@@ -18369,7 +19027,7 @@ def embedded_request(server, current, target, headers, parts, entry, record, ori
         return parts
     shown = [{"url": redact_text(printable_text(item["url"], 300)), "host": item["host"], "where": item["where"],
               "encoding": item["encoding"], "allowed": item["allowed"]} for item in seen[:8]]
-    entry["embedded_urls"] = {"found": shown, "count": len(seen), "decided": key}
+    entry["embedded_urls"] = {**entry.get("embedded_urls", {}), "found": shown, "count": len(seen), "decided": key}
     unlisted = [item for item in seen if not item["allowed"]]
     if not unlisted or value == "report":
         return parts
@@ -19609,7 +20267,7 @@ class ProxyServer:
             text = json.dumps(logged_once(record, bodies), ensure_ascii=False)
             for value in secrets:
                 text = text.replace(value, "[redacted]")
-            return gap + (text + "\n").encode()
+            return gap + (text + "\n").encode("utf-8", "replace")  # (a lone surrogate of a parsed JSON string: "?")
         gap = b""
         with self.lock:
             # A record that cannot be written (the disk of the run's logs full, a quota) is counted and the
@@ -19956,10 +20614,21 @@ class ProxyServer:
             self.config["canary"] = {**self.config["canary"], "block": settings["canary_block"]}
             self._canary = None  # (canary_matchers builds it anew)
 
-    def close_unallowed(self, serial):
+    def close_revoked(self, serial):
+        """After `sandbox-ai net revoke` took something back (the allow-list's "revoke_serial" changed): end every open
+        connection whose destination the allow-list no longer holds, as a stricter security mode ends them
+        (close_unallowed) - except one allowed "once", which passed on its own answer and is in no list. Logged as
+        "revoked". The number ended. Review 2026-12-10: a revoke changed the firewall's rules at once, but a stream, a
+        websocket or a kept-alive connection to the revoked destination went on for as long as its peer wished."""
+        return self.close_unallowed(serial, keep_once=True, event="revoked",
+                                    reason="the destination was taken back during the run (sandbox-ai net revoke): "
+                                           "the allow-list no longer holds it")
+
+    def close_unallowed(self, serial, keep_once=False, event="mode", reason=None):
         """After the run's security mode narrowed what it may reach (the allow-list's "mode_serial" changed): end
         every open connection whose destination the allow-list no longer holds, as the kill switch ends what it
-        forbids (both sides, a reset); logged as "mode". The number ended."""
+        forbids (both sides, a reset); logged as "mode". KEEP_ONCE: not one allowed "once" (close_revoked). The
+        number ended."""
         allow = self.allow()
         self.pool_drop(lambda address, port, name: allowed_destination(allow, address, port))
         with self.lock:
@@ -19967,7 +20636,7 @@ class ProxyServer:
         ended = 0
         for number, entry in entries:
             try:
-                if allowed_destination(allow, entry["address"], entry["port"]):
+                if allowed_destination(allow, entry["address"], entry["port"]) or keep_once and entry.get("once"):
                     continue
                 named = entry.get("by_name")
                 if isinstance(named, dict) and by_name_allowed(allow, entry["address"], entry["port"], named.get("name")):
@@ -19982,9 +20651,9 @@ class ProxyServer:
             ended += 1
             address, port = entry["address"], entry["port"]
             self.log({"connection": number, "destination": f"[{address}]:{port}" if ":" in address else
-                      f"{address}:{port}", **({"host": entry["name"]} if entry["name"] else {}), "event": "mode",
-                      "reason": f"the security mode was changed during the run ({serial}): it no longer allows this "
-                                "destination"})
+                      f"{address}:{port}", **({"host": entry["name"]} if entry["name"] else {}), "event": event,
+                      "reason": reason or f"the security mode was changed during the run ({serial}): it no longer "
+                                          "allows this destination"})
         return ended
 
     def allow(self):
@@ -20216,6 +20885,7 @@ class ProxyServer:
         every = CUT_POLL if every is None else every
         seen = None
         mode_seen = self.allow().get("mode_serial")
+        revoke_seen = self.allow().get("revoke_serial")
         while stop is None or not stop.is_set():
             # `sandbox-ai mode` narrowed what the run may reach: the open connections it no longer allows end, and
             # the guards' settings are read now (not only with the next request).
@@ -20229,6 +20899,12 @@ class ProxyServer:
                     self.rules  # noqa: B018 - read anew (mode_settings)
                     self.close_unallowed(serial)
                     mode_seen = serial
+                allowed = self.allow()
+            serial = allowed.get("revoke_serial")  # `sandbox-ai net revoke` took something back
+            if serial != revoke_seen:
+                with contextlib.suppress(Exception):  # (not marked seen when it failed: tried again at the next look)
+                    self.close_revoked(serial)
+                    revoke_seen = serial
                 allowed = self.allow()
             cut = allowed.get("cut")
             if cut != seen:
@@ -20316,15 +20992,26 @@ class ProxyServer:
             if listed:  # an address on a list of the human's: refused before a question, whatever allows it
                 self.refuse(client, {**record, "event": "denied", **listed}, reset=True)
                 return
-            first = None
-            if not allowed_destination(self.allow(), address, port):
+            first, stranger = None, None
+            if self.named_only(address, port):
+                # Open as an address of the run's hosts, not as an address of its own: the server name asked for must
+                # be one of them (stranger). Another one is asked about, or refused, as an address nobody released.
+                first = self.peek(client)
+                stranger = self.stranger(first)
+                if stranger and not cut_name_allows(self.allow().get("cut"), address, port, client_hello_sni(first)[1]):
+                    stranger = None  # (the kill switch at "api" refuses it below, with its own reason)
+                # (exchange: each request's Host header is the same claim - also on a connection whose name the human
+                # allowed for this once: that name is the connection's own, another one in its Host is a third site)
+                tracked["named"] = True
+            if stranger or not allowed_destination(self.allow(), address, port):
                 answer = None
                 # What the agent wants, for the question and the record: the server name it sends, if any. Without
                 # a question (and without a name that may pass by name), only briefly: a refusal is not held up for
                 # the log.
                 by_name = self.by_name_asks()
-                first = self.peek(client) if self.asker is not None or by_name else \
-                    self.peek(client, wait=0.2, complete=1.0)
+                if first is None:
+                    first = self.peek(client) if self.asker is not None or by_name else \
+                        self.peek(client, wait=0.2, complete=1.0)
                 claimed, protocol = self.claimed_name(first)
                 listed = self.dns_listed(host=claimed, way="sni" if protocol == "tls" else "host") if claimed else None
                 if listed:  # the name the program asks for is on a list of the human's: no question is asked
@@ -20352,11 +21039,19 @@ class ProxyServer:
                         or once_allowed(answer, self.allow(), address, port)
                         or record.get("by_name") and by_name_allowed(self.allow(), address, port, claimed))):
                     self.refuse(client, {**record, **self.origin(first), "event": "denied",
-                                         "reason": "not allowed by the network options"
+                                         "reason": (self.stranger_reason(address, stranger) if stranger else
+                                                    "not allowed by the network options")
                                          if not answer else not_approved(answer)},
                                 reset=True)
                     return
+                if answer and not passed and not allowed_destination(self.allow(), address, port) and \
+                        once_allowed(answer, self.allow(), address, port):
+                    tracked["once"] = True  # allowed for this connection alone: a revoke of something else keeps it
             first = self.peek(client) if first is None else first
+            refusal = self.name_gate(first, address, port, record, tracked)
+            if refusal:  # a new name on an address the human opened itself, and not allowed (F1b)
+                self.refuse(client, {**record, **self.origin(first), "event": "denied", "reason": refusal}, reset=True)
+                return
             kind, name = client_hello_sni(first)
             listed = self.dns_listed(host=question_name(name), way="sni") if kind == "tls" and name else None
             if listed:  # (before the server is reached)
@@ -20406,6 +21101,12 @@ class ProxyServer:
                 if client in ready:
                     first = self.peek(client, wait=PEEK_TIMEOUT)
                     if not self.passthrough_allowed(first, address, port, record):
+                        return
+                    late = self.late_name(first, address, port, record, tracked)
+                    if late:  # (the name it asks for now is judged as that of a client that spoke at once)
+                        with contextlib.suppress(OSError):
+                            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                        self.log({**record, **self.origin(first), "event": "denied", "reason": late})
                         return
                 elif upstream in ready:
                     upstream.settimeout(PEEK_TIMEOUT)
@@ -20492,6 +21193,132 @@ class ProxyServer:
         """proxy.json's "url_guard": {"relays": [...], "exfil": [...], "strict": bool, "names": [...], "wildcards": [...]}."""
         found = self.config.get("url_guard")
         return found if isinstance(found, dict) else {}
+
+    hosts_file = Path("/etc/hosts")  # the sandbox's pins, written by the host alone (read-only here): HostsPins
+
+    def named_only(self, address, port):
+        """ADDRESS:PORT is open only as an address of the run's hosts - the allow-list's "https": what the released names
+        resolved to, port 443 - and not as an address the human opened itself (--allow, --allow-tcp, a connection they
+        allowed for the run, a forwarded port of the host, --egress-all-allow). Such an address is open for those
+        NAMES: one address of a content delivery network serves thousands of sites, each with a certificate that
+        verifies (the user's security check 2026-12-13, F1: `curl --resolve other.example:443:ADDRESS` reached any of
+        them through an allowed host's address)."""
+        allow = self.allow()
+        try:
+            ip = ipaddress.ip_address(address)
+            if port != 443 or ip.is_loopback or allow.get("all"):
+                return False
+            if any(ip in ipaddress.ip_network(net, strict=False) for net in allow.get("nets", [])) or \
+                    any(ip == ipaddress.ip_address(a) and port == p for a, p in allow.get("tcp", [])):
+                return False
+            return any(ip in ipaddress.ip_network(net, strict=False) for net in allow.get("https", []))
+        except (ValueError, TypeError):
+            return False
+
+    def directly_open(self, address, port):
+        """ADDRESS:PORT is an address the human opened itself (--allow-tcp, --allow-net, a connection they approved for
+        the run or always; the complement of named_only) and not everything outbound (--egress-all-allow, a network of
+        the whole internet), the host's loopback or one the human's single answer holds open: one where any server name
+        asked for is a site of the address's own choosing (the user's security check 2026-12-13, F1b)."""
+        allow = self.allow()
+        try:
+            ip = ipaddress.ip_address(address)
+            if ip.is_loopback or allow.get("all"):
+                return False
+            nets = [ipaddress.ip_network(net, strict=False) for net in allow.get("nets", [])]
+            if any(net.prefixlen == 0 for net in nets):
+                return False
+            return any(ip in net for net in nets) or \
+                any(ip == ipaddress.ip_address(a) and port == p for a, p in allow.get("tcp", []))
+        except (ValueError, TypeError):
+            return False
+
+    def name_gate(self, first, address, port, record, tracked, name=None):
+        """The reason a connection (or, with NAME, a request's Host on it) to ADDRESS:PORT is refused, else None - the
+        name a connection to an address the human opened itself asks for (the server name of TLS, the Host of plain HTTP,
+        FIRST the bytes it began with): the address is theirs, but one address serves many sites, so a name that is no
+        host of the run (released_name) and was not allowed on this connection is ASKED about once, as a question of
+        its own (kind "name": once, run or always; the run's answers are the broker's). Where nothing asks (--ask off,
+        everything outbound allowed) it passes - and RECORD names it ("address_name"), as for every connection of such an
+        address. A connection without a name (raw TCP, SSH, TLS without SNI) is no concern of this."""
+        if name is None:
+            claimed, protocol = self.claimed_name(first)
+            if protocol not in ("tls", "http"):
+                return None
+            name = claimed
+        name = str(name or "").lower().rstrip(".")
+        if not name or maybe_address(name) or not self.directly_open(address, port):
+            return None
+        record.setdefault("address_name", printable_text(name, 253))
+        if self.released_name(name) or name in tracked.setdefault("names", set()) or self.asker is None or \
+                self.config.get("ask_names") is False:
+            return None
+        question = {"destination": record.get("destination") or f"{address}:{port}", "address": address, "port": port,
+                    "name": printable_text(name, 253), "protocol": "tls" if first[:1] == b"\x16" else "http",
+                    **self.asked_by(record)}
+        answer = self.asker("name", question)
+        record["approval"] = approval_record(answer)
+        if isinstance(answer, dict) and answer.get("decision") == "allow":
+            tracked["names"].add(name)
+            return None
+        return (f"{address} is open because you opened it, and the name {printable_text(name, 253)} is new on it (one "
+                f"address serves many sites): {not_approved(answer or {'reason': 'no answer'})}")
+
+    @staticmethod
+    def stranger_reason(address, name):
+        """Why a connection to ADDRESS that asks for the server NAME (stranger) is refused."""
+        return (f"{address} is open for the hosts this run allows, and {name} is none of them (one address serves many "
+                "sites: a content delivery network's); the human allows it: sandbox-ai net allow RUN --allow-host "
+                f"{name}")
+
+    def late_name(self, first, address, port, record, tracked):
+        """The reason a connection to ADDRESS:PORT whose client said nothing at first and names its server only now
+        (FIRST: its bytes, read once the proxy had taken the server to speak first) is refused, else None - what a
+        client that speaks at once meets: on an address open for the run's hosts alone the server name is one of them
+        (stranger; nothing waits for a question here, the server is reached: the reason names the way), on an address
+        the human opened itself a new name is asked about (name_gate). The name was judged from the bytes the proxy
+        waited PEEK_TIMEOUT for: a client that sent its ClientHello a moment later was never asked for it, and reached
+        any site of the address (review 0.2.80 f)."""
+        if tracked.get("named"):
+            name = self.stranger(first)
+            if name and cut_name_allows(self.allow().get("cut"), address, port, client_hello_sni(first)[1]):
+                return self.stranger_reason(address, name)
+        return self.name_gate(first, address, port, record, tracked)
+
+    def released_name(self, name):
+        """NAME (a TLS server name, a Host header's) is a host this run may reach by its name: one the start released
+        or allowed since (url_allowed's names, the rulesets' pins), the provider's, an --llm endpoint's or a key's
+        host, or a name the host pinned during the run (/etc/hosts: `net allow --allow-host`, an answered lookup)."""
+        host = str(name or "").lower().rstrip(".")
+        if not host or maybe_address(host):
+            return False
+        try:
+            if self.url_allowed(host) or self.strict_upstream(host) or host in self.rules.pinned:
+                return True
+            cut = self.allow().get("cut")  # (the kill switch at "api" names the model API's hosts itself)
+            if isinstance(cut, dict) and isinstance(cut.get("api"), dict) and host in (cut["api"].get("names") or ()):
+                return True
+            with self.lock:
+                pins = self.__dict__.get("hosts_pins")
+                if pins is None or pins.path != Path(self.hosts_file):
+                    pins = self.__dict__["hosts_pins"] = HostsPins(self.hosts_file)
+                return host in pins()
+        except Exception:  # noqa: BLE001 - a name that cannot be judged is no released one
+            return False
+
+    def stranger(self, first):
+        """The server name the first bytes FIRST of a connection ask for (TLS) when it is no host of the run
+        (released_name), else None - after NAMED_GRACE, in which the host may still pin a name it just answered a
+        lookup for. A connection without a server name claims none."""
+        kind, name = client_hello_sni(first or b"")
+        if kind != "tls" or not name:
+            return None
+        deadline = time.monotonic() + NAMED_GRACE
+        while not self.released_name(name):
+            if time.monotonic() >= deadline:
+                return printable_text(name, 253)
+            time.sleep(0.1)
+        return None
 
     def url_allowed(self, host, port=None, scheme="https"):
         """The run may reach HOST (a name or an address, lower case) at PORT: its allow-list holds it - the addresses and
@@ -20795,6 +21622,24 @@ class ProxyServer:
         return any(isinstance(entry, list) and len(entry) == 3 and entry[0] == address and entry[1] == port
                    and name in (entry[2] or []) for entry in allow.get("by_name") or [])
 
+    def proven_origin(self, upstream, origin, record):
+        """ORIGIN as the proxy knows the server for what a host is granted by its NAME - the privacy check's own hosts
+        and pushes@HOST, a value's or a token's home in the secret guard, an "always" of a push: the name itself where
+        its certificate verified, or where the run pinned it to this address (pinned_to: an allowed host's own address -
+        the sandbox chose it for the name, as for --no-inspect); else, on a connection nobody verified (UPSTREAM is
+        unverified_upstream's: the mirror with `curl -k`, untrusted-certs=allow), the address alone, as for a
+        connection without a name. There the name is the agent's claim (its SNI) and the certificate anybody's: a
+        token at home at github.com went to any server that said "github.com", and a push to one that named one of
+        your own Git servers was never checked (review 0.2.80 a). The rules, the URL guard and the records go by the
+        name as before."""
+        if not getattr(upstream, "unverified", False) or is_address_origin(origin):
+            return origin
+        address, _, port = str(record.get("destination", "")).rpartition(":")
+        address, port = address.strip("[]"), int(port) if port.isdigit() else 0
+        if not address or self.pinned_to(origin_host(origin), address, port):
+            return origin
+        return f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+
     def serves_name(self, address, port, name):
         """True if ADDRESS:PORT is a server of NAME: the run pinned NAME to it (an allowed host's own address - a server
         whose certificate the system does not trust is the very case --no-inspect is for), or - a last resort - it proves it
@@ -20821,7 +21666,7 @@ class ProxyServer:
                 self.verified = {k: until for k, until in self.verified.items() if until > now}
                 while len(self.verified) >= PROXY_VERIFIED:
                     self.verified.pop(next(iter(self.verified)))
-            self.verified[key] = now + 600
+            self.verified[key] = now + PROXY_VERIFIED_SECONDS
         return True
 
     @staticmethod
@@ -21527,9 +22372,51 @@ class ProxyServer:
                 # Logged and asked about as where it goes: the verified name (else the address), never the Host
                 # header the agent wrote; a Host naming something else is kept beside it as a claim.
                 authority, claim = verified_authority(scheme, origin, record, header(headers, "host"))
+                if claim is not None:
+                    # An address open for the run's hosts alone (named_only): a Host header that names another site is
+                    # the claim a server name is - a front end of many sites routes by it.
+                    with self.lock:
+                        named = (self.live.get(record.get("connection")) or {}).get("named")
+                    # (the kill switch at "api" judges the Host header itself, below)
+                    # (host_routed: "Host: NAME:" or a port that is no port names NAME to a front end all the same)
+                    routed = host_routed(header(headers, "host"))
+                    given = (routed, None) if routed and named and "api" not in cut_modes(self.allow().get("cut")) \
+                        else None
+                    with self.lock:
+                        entry = self.live.get(record.get("connection")) or {}
+                    if not named and "api" not in cut_modes(self.allow().get("cut")) and header(headers, "host"):
+                        host_given = (routed, None) if routed else None
+                        if host_given and not maybe_address(host_given[0]):
+                            destination = str(record.get("destination", ""))
+                            where = destination.rpartition(":")
+                            refusal = self.name_gate(b"\x16" if scheme == "https" else b"", where[0].strip("[]"),
+                                                     int(where[2]) if where[2].isdigit() else 0, record,
+                                                     entry if entry else {}, name=host_given[0])
+                            if refusal:  # (F1b: a Host that names a new site on an address the human opened)
+                                message = f"sandbox-ai: {refusal}\n".encode()
+                                send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n"
+                                         b"Connection: close\r\n" + f"Content-Length: {len(message)}\r\n\r\n".encode()
+                                         + message)
+                                self.log({**record, "event": "denied", "method": printable_text(method, 20),
+                                          "rule": "(host)", "host_header": claim, "reason": refusal,
+                                          "request": {"headers": record_headers(headers)}})
+                                return
+                    if given and not maybe_address(given[0]) and not self.released_name(given[0]):
+                        reason = (f"this connection's address is open for the hosts this run allows, and the Host header "
+                                  f"names {printable_text(given[0], 253)}, which is none of them (a server of many sites "
+                                  "routes by it); the human allows it: sandbox-ai net allow RUN --allow-host "
+                                  f"{printable_text(given[0], 253)}")
+                        message = f"sandbox-ai: {reason}\n".encode()
+                        send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+                                 + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
+                        self.log({**record, "event": "denied", "method": printable_text(method, 20), "rule": "(host)",
+                                  "host_header": claim, "reason": reason,
+                                  "request": {"headers": record_headers(headers)}})
+                        return
                 # A proxy request (an absolute-form target - not a "://" somewhere in a query -, CONNECT) asks this
                 # server to go on to another one: a decision per host (proxy-requests@HOST), never a bare refusal.
-                inner = proxy_request_of(method, target, origin)
+                inner = proxy_request_of(method, target, origin,
+                                         int(str(record.get("destination", "")).rsplit(":", 1)[-1] or 0))
                 notes, tunnel = {}, False
                 if inner is not None and inner["kind"] == "same":
                     target, inner = inner["path"], None  # (the server's own URL: an ordinary request)
@@ -21585,7 +22472,9 @@ class ProxyServer:
                 path = normal_path(target)
                 # (with its port where it is not the scheme's own: a push to :8443 was asked about, and remembered
                 # always, as the repository on 443 - review 2026-12-02 r1-2)
-                checked = f"{scheme}://{verified_authority(scheme, origin, record, None)[0]}{path}"
+                # (what a host is granted by its name goes by the name somebody proved: proven_origin)
+                proven = self.proven_origin(upstream, origin, record)
+                checked = f"{scheme}://{verified_authority(scheme, proven, record, None)[0]}{path}"
                 entry = {**record, "event": "http", "method": method, "url": record_text(url),
                          **({"host_header": claim} if claim else {}), **notes}
                 if upgrades and not websocket:
@@ -21721,8 +22610,8 @@ class ProxyServer:
                         model_api_endpoint(self.config.get("llm"), scheme, origin, port_, path, headers,
                                            target) is not None
                     try:
-                        parts = publish_request(self, target, headers, parts, entry, record, origin, method,
-                                                authority, path, redact_text(url), provider)
+                        parts = publish_request(self, target, headers, parts, entry, record, proven, method,
+                                                authority, path, redact_text(url), provider, origin)
                     except PublishRefused as refused:
                         publish_refusal(self, client, refused, entry, headers)
                         self.linger(client)
@@ -21750,6 +22639,10 @@ class ProxyServer:
                     if listed is not None and llm_translation(listed, "messages"):
                         tool_answer = LlmModelsAnswer()
                         head = identity_head(head)
+                        if listed.get("no_v1") and path.split("?", 1)[0].endswith("/v1/models"):
+                            # the server's base has no /v1 (--no-v1): its list is at .../models
+                            head = llm_xlate_head(head, path.replace("/v1/models", "/models", 1)) \
+                                if path.split("?", 1)[0].count("/v1/models") == 1 else head
                 credit_hold, credit_reply, xlate = False, None, None
                 # The LLM traffic log (--llm-traffic): this request and its answer, recorded once it ends.
                 wanted = self.traffic.wants(llm_kind is not None, method, path) if self.traffic is not None else None
@@ -21958,8 +22851,12 @@ class ProxyServer:
                     ws_usage = WebSocketUsage(self.spend, origin, billing, llm_api(path), llm_target)
                 if self.secret_guard is not None:
                     # The secret guard: the request as the agent sent it, searched before or while it goes out.
-                    parts = secret_request(self, current, target, headers, parts, entry, record, origin, method,
+                    parts = secret_request(self, current, target, headers, parts, entry, record, proven, method,
                                            authority, path, claim)
+                ws_guarded = websocket and bool(canary_matchers(self)[0] or current.get("secret") is not None)
+                if ws_guarded:
+                    # (its frames are searched as they pass - WebSocketGuard - uncompressed: the offer is taken off)
+                    head = re.sub(rb"(?im)^sec-websocket-extensions[ \t]*:[^\r\n]*\r\n", b"", head)
                 head_changes = header_changes(headers, head)
                 send_all(upstream, head)
                 sent = len(head)
@@ -22273,15 +23170,26 @@ class ProxyServer:
                 if status == 101 or (tunnel and 200 <= status < 300):
                     # (the run allowed a proxy request: the tunnel is the other proxy's, its bytes only relayed)
                     counts = [len(stream.buffer), len(replies.buffer)]
+                    upgraded = {**record, "event": "upgraded", "url": entry["url"]}
+                    guard = None
+                    if status == 101 and ws_guarded:
+                        # What the client sends from here on is searched before it goes on (a refusal's record: this one)
+                        guard = WebSocketGuard(self, upgraded, record, origin if claim is None else None,
+                                               current.get("secret"))
+                        current["entry"] = upgraded
                     if stream.buffer:
+                        if guard is not None:
+                            guard(stream.buffer)
                         send_all(upstream, stream.buffer)
                     used_up = False
                     if replies.buffer:
                         send_all(client, replies.buffer)
                         used_up = ws_usage is not None and ws_usage.feed(replies.buffer)
                     if not used_up:
-                        relay(client, upstream, counts, watch=ws_usage.feed if ws_usage is not None else None)
-                    self.log({**record, "event": "upgraded", "url": entry["url"], "bytes_out": counts[0],
+                        relay(client, upstream, counts, watch=ws_usage.feed if ws_usage is not None else None,
+                              outbound=guard)
+                    current.pop("entry", None)
+                    self.log({**upgraded, "bytes_out": counts[0],
                               "bytes_in": counts[1],
                               **({"model_requests": ws_usage.count} if ws_usage is not None and ws_usage.count
                                  else {})})
@@ -24837,6 +25745,59 @@ def runtime_rules(state):
     return "\n".join(lines) + "\n"
 
 
+# The SYN gate (review 2026-12-10, user: "es soll auch kein established machen dürfen wenn es nicht freigegeben ist").
+# The firewall redirects every TCP connection of the agent to the connection proxy, so the kernel completed the
+# handshake with the proxy for ANY destination, allowed or not: a port scan saw every port open, an HTTP proxy
+# said "200 Connection Established" for 1.1.1.1:443, and only then (silence, or a reset) the refusal came. Now the
+# first packet of a redirected connection (its SYN: the one the output chain's pass for the proxy sees, an open
+# connection having been accepted by state before) is judged by where the connection was MEANT to go (ct original),
+# in the chain "proxied": a destination the proxy would let through goes on; one the human denied gets a reset (a
+# closed port); one nobody decided yet is dropped - the client's stack sends the SYN again - and asked about
+# (SynWatch), so that the handshake completes once the human allowed it. The chain "gate" holds what is allowed now
+# (gate_rules), "refused" what was denied (refused_rules); the launcher writes the start's own into "proxied".
+GATE_CHAINS = ("gate", "refused")
+GATE_RESET = "reject with tcp reset"
+
+
+def gate_matches(allow, relays=()):
+    """The matches (of ct original: the destination the agent meant) of the connections the proxy's allow-list ALLOW
+    ({"all", "nets", "https", "tcp", "loopback"}, as allowed_destination reads it) lets through, RELAYS (host ports
+    relayed during the run) too; [""] (a match of everything) when it allows every destination."""
+    if allow.get("all"):
+        return [""]
+    matches = []
+
+    def family(net):
+        return "ip" if ipaddress.ip_network(net, strict=False).version == 4 else "ip6"
+    for net in allow.get("nets", []):
+        matches.append(f"ct original {family(net)} daddr {ipaddress.ip_network(net, strict=False)}")
+    for net in allow.get("https", []):
+        matches.append(f"ct original {family(net)} daddr {ipaddress.ip_network(net, strict=False)} "
+                       "meta l4proto tcp ct original proto-dst 443")
+    for address, port in allow.get("tcp", []):
+        matches.append(f"ct original {family(address)} daddr {ipaddress.ip_address(address)} "
+                       f"meta l4proto tcp ct original proto-dst {int(port)}")
+    ports = sorted({int(port) for port in [*allow.get("loopback", []), *relays]})
+    if ports:  # the host's ports (pasta's forwards, the supervisor's relays): at the host's loopback addresses only
+        matches += [f"ct original ip daddr 127.0.0.1 meta l4proto tcp ct original proto-dst {nft_set(ports)}",
+                    f"ct original ip6 daddr ::1 meta l4proto tcp ct original proto-dst {nft_set(ports)}"]
+    return matches
+
+
+def gate_rules(allow, relays=(), refused=()):
+    """nft commands that replace the chains "gate" (what ALLOW and RELAYS allow now, gate_matches) and "refused"
+    (REFUSED: [(address, port)] the human denied: a reset) of a firewall with the SYN gate."""
+    lines = ["flush chain inet agent_sandbox gate"]
+    lines += [f"add rule inet agent_sandbox gate {match + ' ' if match else ''}accept"
+              for match in gate_matches(allow, relays)]
+    lines.append("flush chain inet agent_sandbox refused")
+    for address, port in sorted(refused):
+        family = "ip" if ipaddress.ip_address(address).version == 4 else "ip6"
+        lines.append(f"add rule inet agent_sandbox refused ct original {family} daddr {ipaddress.ip_address(address)} "
+                     f"meta l4proto tcp ct original proto-dst {int(port)} {GATE_RESET}")
+    return "\n".join(lines) + "\n"
+
+
 RELAY_PORTS = 16          # host ports relayed at a time
 RELAY_CONNECTIONS = 64    # open connections per relayed port
 
@@ -25154,7 +26115,18 @@ def mode_rules(base, state, start):
     lines = [f"flush chain {chain}"]
     if base is None or base["all"]:
         return "\n".join(lines) + "\n"
-    lines += [f"add rule {chain} {rule} return" for rule in start["passes"]]
+    # What the mode leaves reachable through the proxy, by the destination the agent meant (the SYN gate): the passes for
+    # the proxy's redirect below return only for those; every other redirected connection meets the final drop.
+    reach = {"nets": [*base["nets"], *sorted(state["nets"])], "https": [*base["https"], *sorted(state["https"])],
+             "tcp": [*base["tcp"], *[[a, 53] for a in base["dns"]], *[[a, p] for a, p in sorted(state["tcp"])]],
+             "loopback": base["loopback"]}
+    for rule in start["passes"]:
+        if rule.startswith("ct status dnat ip"):
+            version = "ip6" if rule.startswith("ct status dnat ip6") else "ip"
+            lines += [f"add rule {chain} {rule} {match} return" for match in gate_matches(reach)
+                      if match.startswith(f"ct original {version} ")]
+        else:
+            lines.append(f"add rule {chain} {rule} return")
     lines += [line.replace("inet agent_sandbox runtime", chain)[:-len("accept")] + "return"
               for line in runtime_rules(state).splitlines()[1:]]
     for net in base["nets"]:
@@ -25303,6 +26275,7 @@ class RuntimeNetwork:
     enough to connect (an established connection outlives its rule); the proxy lets only the connections through
     that waited for that answer (once_allowed: its allow-list names such a target under "once", never under "tcp")."""
     ONCE_SECONDS = 30
+    ONCE_GATED_SECONDS = 70  # with the SYN gate: a client's SYN comes again after 1, 3, 7 ... 63 s - one at least lands
 
     def __init__(self, base_allow, allow_file=None, apply=None, within=None):
         def nft(script):
@@ -25352,6 +26325,27 @@ class RuntimeNetwork:
         # MODE_BASE what a stricter mode leaves of it now (None: all of it), MODE_SERIAL counts the narrowings (the
         # proxy ends the connections one no longer allows).
         self.start_base, self.start_allow, self.mode_base, self.mode_serial = None, dict(base_allow), None, 0
+        # `sandbox-ai net revoke` (change): counts the revokes, so that the proxy looks at its open connections (as it
+        # does after a change of the security mode) and ends those the allow-list no longer holds.
+        self.revoke_serial = 0
+        # The SYN gate (GATE_CHAINS): the firewall has the chains "gate" and "refused" (config.json "gate"; the
+        # supervisor sets it), kept with every change of what is allowed; REFUSED: [(address, port)] the human denied.
+        self.gated, self.refused = False, frozenset()
+
+    def set_refused(self, refused):
+        """The destinations the human denied ([(address, port)]) get a reset at the gate from now on (not a silent
+        drop); True if that changed the firewall."""
+        refused = frozenset((str(ipaddress.ip_address(a)), int(p)) for a, p in refused)
+        with self.lock:
+            if refused == self.refused or not self.gated:
+                return False
+            before, self.refused = self.refused, refused
+            try:
+                self._commit(self.state, set(self.once))
+            except BaseException:
+                self.refused = before
+                raise
+        return True
 
     def set_base(self, base, reset=False):
         """The start's own allowances as the run's security mode holds them now: BASE ({"all", "nets", "https", "tcp",
@@ -25417,6 +26411,8 @@ class RuntimeNetwork:
         effective = dict(state, tcp=state["tcp"] | once | set(self.by_name))
         cuts = dict(cuts or {}) if cutting else dict(self.cuts)
         script = runtime_rules(effective) + (relay_rules(self.relays) if self.proxied else "")
+        if self.gated:
+            script += gate_rules(merged_allow(self.base, effective), list(self.relays), self.refused)
         if self.cut_settings is not None:  # the cut chain anew: the host ports it tells apart may have changed
             script += cut_rules(self.cut_view(cuts, current=False), self.vpn_mark, self.lend_mark)
         if self.start_base is not None:  # the mode chain anew: it passes what STATE allows
@@ -25442,6 +26438,8 @@ class RuntimeNetwork:
             allow["mode_serial"] = self.mode_serial
         if self.tls["no_inspect"] or self.tls["upstream_ca"]:  # what the proxy reads anew (no_inspect_hosts, upstream_cas)
             allow["tls"] = {"no_inspect": list(self.tls["no_inspect"]), "upstream_ca": dict(self.tls["upstream_ca"])}
+        if self.revoke_serial:  # a revoke: the same, except what was allowed once
+            allow["revoke_serial"] = self.revoke_serial
         if callable(self.released_names):
             with contextlib.suppress(Exception):  # (none said: the proxy asks about no name)
                 allow["names"] = self.released_names({k: v for k, v in allow.items() if k != "cut"})
@@ -25578,18 +26576,25 @@ class RuntimeNetwork:
                 else:
                     self.no_ssh |= requested - self.state["tcp"]  # newly approved; explicit ones keep SSH
             self.no_ssh &= state["tcp"]
+            serial = self.revoke_serial
+            if request.get("op") == "revoke":
+                self.revoke_serial += 1  # (written with the allow-list: the proxy ends what it no longer holds)
             try:
                 self._commit(state, set(self.once))
             except BaseException:
                 self.tls = tls_before
+                self.revoke_serial = serial
                 if ports and request.get("op") == "allow":
                     for port in set(self.relays) - set(previous):
                         self.relays.pop(port).close()
                 raise
             for watcher in self.tls_watchers:  # (their own copies of the unopened hosts)
                 watcher.no_inspect = [*self.tls_start, *self.tls["no_inspect"]]
-        if request.get("op") == "revoke":
-            self.prune_by_name()  # (what passed by a name taken back: closed with it)
+        if request.get("op") == "revoke" and self.prune_by_name():  # (what passed by a name taken back: closed with it)
+            with self.lock:  # and the proxy looks once more: the names are gone from its list now
+                self.revoke_serial += 1
+                with contextlib.suppress(OSError, subprocess.CalledProcessError):
+                    self._commit(self.state, set(self.once))
         with self.lock:
             return self.shown()
 
@@ -25654,7 +26659,7 @@ class RuntimeNetwork:
                 if self.once_count[target] <= 0:
                     del self.once_count[target]
                     self._commit(self.state, self.once - {target})
-        closing = timer(self.ONCE_SECONDS, expire)
+        closing = timer(self.ONCE_GATED_SECONDS if self.gated else self.ONCE_SECONDS, expire)
         closing.daemon = True
         closing.start()
 
@@ -25741,6 +26746,17 @@ class RuntimeNetwork:
         with self.lock:
             view = self.cut_view()
             return [server for server in sorted(self.state.get("dns", ())) if cut_allows(view, server, 53, "udp")]
+
+    def narrowed(self):
+        """What a stricter security mode leaves of the start's own allowances now ({"all", "nets", "https", "tcp"}:
+        set_base), or None while they are as the run started. For what goes by the session's reach beside the agent's
+        proxy: its MCP servers' gates (mcp_session_egress.session_reader) - the names stay in the hosts file."""
+        with self.lock:
+            base = self.mode_base
+            if base is None:
+                return None
+            return {"all": base["all"] is True, "nets": list(base["nets"]), "https": list(base["https"]),
+                    "tcp": [[address, port] for address, port in base["tcp"]]}
 
     def shown(self):
         return {"nets": sorted(self.state["nets"]), "https": sorted(self.state["https"]),
@@ -27030,6 +28046,16 @@ def oauth_listener_refusal(listeners, pinned=None):
     return None
 
 
+def oauth_listeners_changed(before, now, pinned=None):
+    """Why the listening sockets NOW (oauth_listeners, looked at again once connected) are not those BEFORE the connection
+    was made, or None: another socket, or another set of them, is not what the callback was meant for. PINNED: as
+    oauth_listener_refusal takes it."""
+    if {entry["inode"] for entry in before} != {entry["inode"] for entry in now}:
+        return ("the sockets listening on the callback's port changed while the supervisor connected (another process "
+                "took the port): the login's answer is not handed over. Start the login again")
+    return oauth_listener_refusal(now, pinned)
+
+
 def oauth_request(request):
     """The validated fields of an "oauth-callback" REQUEST: (address, port, method, target, host, headers, body)."""
     port = request.get("port")
@@ -27088,7 +28114,8 @@ def oauth_callback(request, connection_class=None, listeners=None):
     import http.client
     address, port, method, target, host, headers, body = oauth_request(request)
     connection_class = connection_class or http.client.HTTPConnection
-    listeners = (listeners or oauth_listeners)(port)
+    look = listeners or oauth_listeners
+    listeners = look(port)
     refusal = oauth_listener_refusal(listeners, request.get("listener"))
     if refusal:
         raise ValueError(refusal)
@@ -27100,6 +28127,12 @@ def oauth_callback(request, connection_class=None, listeners=None):
                 connection = connection_class(candidate, port, timeout=OAUTH_SECONDS)
                 try:
                     connection.connect()
+                    # Looked at again, now that it is connected and before anything is sent: a process that took the
+                    # port between the first look and the connection is not the socket that was looked at (R5, the
+                    # user's security check 2026-12-13) - and one that takes it after is not the one connected to.
+                    changed = oauth_listeners_changed(listeners, look(port), request.get("listener"))
+                    if changed:
+                        raise ValueError(changed)
                     break
                 except OSError as exc:  # nothing there (or no such loopback): the next address, if any
                     connection.close()
@@ -27408,6 +28441,9 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
                     if request.get("op") == "revoke" and broker is not None:
                         broker.revoked()  # what the revoke closed is asked again, no longer remembered as allowed
                     answer = {"ok": True, **changed,
+                              # (what a stricter mode leaves of the start's own: the session's MCP servers go by it)
+                              **({"mode_base": network.narrowed()} if request.get("op") == "show"
+                                 and network.narrowed() is not None else {}),
                               **({"taint": taint.shown()} if taint is not None and request.get("op") == "show" else {}),
                               **({"privacy_pause": privacy_pause_state(proxy_run)}
                                  if request.get("op") == "show" and privacy_pause_state(proxy_run) else {}),
@@ -27456,7 +28492,7 @@ NOT_ANSWERED = "not answered yet - the human may still allow it; retry later"
 ASK_TIMEOUT_RANGE = (5, 3600)  # seconds a question may wait (--ask-timeout; the launcher checks it)
 QUESTION_ID = LazyRegex(r"[0-9]{1,12}-[0-9]{1,10}-[0-9]{1,10}")  # as ApprovalBroker.ask names its questions
 DECIDE_ACTIONS = ("list", "allow", "deny", "forget")
-DECIDED_KINDS = ("connect", "dns", "push", "http", "mcp", "tool")  # the questions the broker asks itself
+DECIDED_KINDS = ("connect", "name", "dns", "push", "http", "mcp", "tool")  # the questions the broker asks itself
 SHOWN_DETAILS = ("destination", "name", "url", "method", "host", "path", "server", "tool", "agent", "rule", "ruleset")
 
 
@@ -27603,6 +28639,8 @@ class ApprovalBroker:
             return kind, json.dumps([str(details.get(k, "")) for k in ("ruleset", "rule", "agent", "tool")])
         if kind == "mcp-tools":  # a server's tool list: an answer covers this very list (its digest), not a later one
             return kind, json.dumps([str(details.get(k, "")) for k in ("server", "list_digest")])
+        if kind == "name":  # a new name on an address the human opened: "run" covers this name at this address
+            return kind, json.dumps([str(details.get("destination") or ""), str(details.get("name") or "").lower()])
         return kind, str(details.get("destination") or details.get("name") or details.get("url") or "")
 
     @staticmethod
@@ -28740,7 +29778,7 @@ def serve_asks(channel, broker, who=None, taint=None, names=None):
         elif kind == "who":
             result = {"process": {"unknown": "no attribution here"}} if who is None else \
                 who.lookup("tcp", *peer[:2]) if len(peer) >= 2 else {"process": {"unknown": "no peer given"}}
-        elif kind in ("connect", "push", "http") and broker is not None:
+        elif kind in ("connect", "name", "push", "http") and broker is not None:
             result = broker.ask(kind, details)
         elif kind == "canary":  # found by the proxy: for the launcher (canary.py)
             result = {"ok": canary_event(details)}
@@ -29268,19 +30306,44 @@ def canary_request(server, head, parts, headers, entry, record, origin=None):
         found, where = forms.find(head) or names.name(header(headers, "host")), "header"
     if found is not None:
         canary_found(server, found, where, entry, record, origin)
+    if forms and packed_encoding(headers)[1]:
+        return canary_unread(server, parts, headers, entry, origin)
     return forms.scan(parts, headers, lambda hit: canary_found(server, hit, "body", entry, record, origin)) \
         if forms else parts
 
 
+def canary_unread(server, parts, headers, entry, origin=None):
+    """PARTS of a request whose body is in a Content-Encoding the proxy cannot undo (packed_encoding: br, zstd, a stack
+    of encodings), passed on unchanged - but while the run blocks canary tokens it is not sent at all (CanaryRefused):
+    the server unpacks it, and nobody searched it (the user's security check 2026-12-13, P5: a token in a body sent as
+    `Content-Encoding: br` passed the block). Never held on its way to the model provider (ORIGIN, as canary_found:
+    the conversation is not blocked) and with --canary-block off: the record says it went unsearched
+    ("canary_unread")."""
+    _, _, block, models = canary_matchers(server)
+    shown = printable_text(header(headers, "content-encoding") or "", 60)
+    for raw, payload in parts:
+        if payload and "canary_unread" not in entry:
+            entry["canary_unread"] = shown
+            if block and str(origin or "").lower() not in models:
+                raise CanaryRefused({"canary": None, "encoding": shown, "where": "body", "unread": True})
+        yield raw, payload
+
+
 def canary_refusal(server, client, refused, entry):
     """Answer a request CanaryRefused stopped and log it."""
-    message = b"sandbox-ai: refused: this request carries a credential that must not leave the sandbox\n"
+    unread = refused.hit.get("unread") is True
+    reason = (f"its body is in a Content-Encoding the proxy cannot undo ({refused.hit.get('encoding')}), so it cannot be "
+              "searched for the run's canary tokens, and this run blocks them: send it plain, as gzip or as deflate "
+              "(the human: --canary-block off records such a body instead)") if unread else \
+        f"a canary token ({refused.hit.get('canary')}, {refused.hit.get('encoding')}) in the request's " \
+        f"{refused.hit.get('where')}"
+    message = f"sandbox-ai: refused: {reason}\n".encode() if unread else \
+        b"sandbox-ai: refused: this request carries a credential that must not leave the sandbox\n"
     with contextlib.suppress(OSError):
         send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n"
                  + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
-    server.log({**entry, "event": "denied", "reason": f"a canary token ({refused.hit.get('canary')}, "
-                f"{refused.hit.get('encoding')}) in the request's {refused.hit.get('where')}",
-                "canary": refused.hit})
+    server.log({**entry, "event": "denied", "reason": ("canary block: " + reason) if unread else reason,
+                **({} if unread else {"canary": refused.hit})})
 
 
 def canary_sni(server, client, name, record):
@@ -29771,8 +30834,10 @@ def push_details(repository, verdict, rememberable=True):
 
 
 def publish_request(server, target, headers, parts, entry, record, origin, method, authority, path, url,
-                    provider=False):
+                    provider=False, named=None):
     """PARTS of the write ENTRY records on its way to ORIGIN, under the publish check: unchanged, or PublishRefused.
+    NAMED: the connection's own name where ORIGIN is not it (ProxyServer.proven_origin: a name nobody proved is judged by
+    its address) - what the Host header is compared with.
     The body is read (up to PUBLISH_LIMIT, a package upload's up to PACKAGE_UPLOAD_LIMIT) before anything goes on.
     privacy_writes (proxy.json): every (the default) asks about warnings on every write; publish only on publishing
     endpoints (and leaves a DELETE unread), as 0.2.21. While the run's writes are paused (PrivacyThrottle) each one
@@ -29857,7 +30922,7 @@ def publish_request(server, target, headers, parts, entry, record, origin, metho
         raise PublishRefused(reason, publish_record(host, kind, "deny", findings,
                                                     **({"paused_until": utc_stamp(until)} if until else {})))
     reason = publish_reason(kind, host, findings, False)
-    key, setting = server.decision_scope("pushes", host, host_claimed(headers, origin)) if strict or every \
+    key, setting = server.decision_scope("pushes", host, host_claimed(headers, named or origin)) if strict or every \
         else ("pushes", "ask")
     if setting != "ask":
         # The run decides every warning on a write it asks about (--decide pushes, pushes@HOST for its host): no
@@ -30116,8 +31181,24 @@ PRECHECK_SOCKET = AGENT_HELPERS.PRECHECK_SOCKET
 PRECHECK_LIMIT = AGENT_HELPERS.PRECHECK_LIMIT      # bytes of one text
 PRECHECK_UNAVAILABLE = AGENT_HELPERS.PRECHECK_UNAVAILABLE
 PRECHECK_RATE = (30, 60)       # calls, seconds
+# Per caller (the peer process of the socket, SO_PEERCRED) and in text: one process cannot use up the run's calls, and
+# what may be asked is bounded in size too - the answer names a rule per line, so a text of many guesses is a way to learn
+# what a rule holds (the user's security check 2026-12-13, LP-8). The totals are the run's, as the calls are.
+PRECHECK_CALLERS = 256                 # processes kept in the table
+PRECHECK_CALLER_RATE = (20, 60)       # calls of one process, seconds
+PRECHECK_BYTES_RATE = (256 << 10, 60)  # bytes of text in all, seconds
 PRECHECK_SECONDS = 10          # how long the proxy waits for a caller's text
 PRECHECK_AT_ONCE = 4           # calls answered at once; more are refused at once
+
+
+def peer_process(connection):
+    """The process id of the peer of the Unix socket CONNECTION (SO_PEERCRED), or None where the kernel does not say (0:
+    a process of another PID namespace)."""
+    try:
+        pid = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))[0]
+    except (OSError, struct.error, AttributeError):
+        return None
+    return pid or None
 
 
 class Precheck:
@@ -30125,19 +31206,42 @@ class Precheck:
 
     def __init__(self, server, clock=time.monotonic):
         self.server, self.clock, self.calls, self.times = server, clock, 0, collections.deque()
+        self.callers, self.sizes = {}, collections.deque()  # {process: its call times}, (time, bytes) of the answered
         self.lock, self.slots = threading.Lock(), threading.BoundedSemaphore(PRECHECK_AT_ONCE)
 
-    def answer(self, data, cut=False):
+    def limit(self, now, size, caller):
+        """The reason a call of SIZE bytes by CALLER (a process id, or None: not known) at NOW is over a limit, else None;
+        a call within them is counted. Under the lock."""
+        while self.times and now - self.times[0] >= PRECHECK_RATE[1]:
+            self.times.popleft()
+        while self.sizes and now - self.sizes[0][0] >= PRECHECK_BYTES_RATE[1]:
+            self.sizes.popleft()
+        times = self.callers.get(caller) if caller is not None else None
+        while times and now - times[0] >= PRECHECK_CALLER_RATE[1]:
+            times.popleft()
+        if len(self.times) >= PRECHECK_RATE[0]:
+            return f"more than {PRECHECK_RATE[0]} checks in {PRECHECK_RATE[1]} s"
+        if times is not None and len(times) >= PRECHECK_CALLER_RATE[0]:
+            return (f"more than {PRECHECK_CALLER_RATE[0]} checks in {PRECHECK_CALLER_RATE[1]} s from one process (the "
+                    "run's other processes may still ask)")
+        if sum(n for _, n in self.sizes) + size > PRECHECK_BYTES_RATE[0]:
+            return f"more than {PRECHECK_BYTES_RATE[0] >> 10} KiB of text in {PRECHECK_BYTES_RATE[1]} s"
+        self.times.append(now)
+        self.sizes.append((now, size))
+        if caller is not None:
+            if caller not in self.callers and len(self.callers) >= PRECHECK_CALLERS:
+                self.callers.pop(next(iter(self.callers)))  # (the oldest: the table stays small)
+            self.callers.setdefault(caller, collections.deque()).append(now)
+        return None
+
+    def answer(self, data, cut=False, caller=None):
         """{"ok", "findings": [{"line", "id", "severity", "reason"}], "refused"?} for the text DATA (CUT: it was longer
-        than PRECHECK_LIMIT); every call logged."""
+        than PRECHECK_LIMIT; CALLER: the process asking, if known); every call logged."""
         with self.lock:
             now = self.clock()
-            while self.times and now - self.times[0] >= PRECHECK_RATE[1]:
-                self.times.popleft()
             self.calls += 1
-            calls, limited = self.calls, len(self.times) >= PRECHECK_RATE[0]
-            if not limited:
-                self.times.append(now)
+            calls = self.calls
+            limited = self.limit(now, len(data), caller)
         record = {"event": "privacy-precheck", "calls": calls, "bytes": len(data)}
         refused, findings = None, []
         paused = privacy_throttle(self.server).paused()
@@ -30148,8 +31252,7 @@ class Precheck:
         elif cut:
             refused = f"the text is larger than {PRECHECK_LIMIT >> 10} KiB; check it in parts of at most that"
         elif limited:
-            refused = (f"more than {PRECHECK_RATE[0]} checks in {PRECHECK_RATE[1]} s; wait, then check again (every "
-                       "check is logged)")
+            refused = f"{limited}; wait, then check again (every check is logged)"
         else:
             text = publish_text_of(data)
             if text is None:
@@ -30178,7 +31281,7 @@ class Precheck:
                     break
                 data += chunk
             cut = len(data) > PRECHECK_LIMIT
-            answer = self.answer(data[:PRECHECK_LIMIT], cut)
+            answer = self.answer(data[:PRECHECK_LIMIT], cut, peer_process(connection))
             connection.sendall((json.dumps(answer) + "\n").encode())
         except OSError:
             pass
@@ -31070,7 +32173,9 @@ def git_credential(operation, stream=None, out=None, path=None):
 # - an environment without the run's secrets (the launcher's secret_names and every name that looks like a key,
 #   token or password; --env NAME keeps one) and without TMUX.
 # The network is the sandbox's own (the firewall, the proxy): unchanged. Landlock missing (a kernel before 5.13, or
-# switched off): the command is not run - never unconfined. What the kernel cannot do is said in one line.
+# switched off): the command is not run - never unconfined. Nor where, once restricted, it could still read the
+# environment of the parent or of the sandbox's first process (untrusted_process_isolation: the ptrace scope is asked of
+# the kernel, not assumed). What the kernel cannot do is said in one line.
 #
 # This is the executor; that every command of an agent goes through it is not enforced here (the agent decides what
 # it starts). docs/reviews/security-review-fixes-A.md says what is missing for that.
@@ -31344,6 +32449,23 @@ def untrusted_cut_note(cut):
             f"{'; '.join(said)}{' ...' if len(cut) > 5 else ''}")
 
 
+def untrusted_process_isolation(pids=None, opener=os.open, closer=os.close):
+    """The PIDS (default: the parent's and the sandbox's first) of the processes outside this one whose environment it
+    can still read - empty where the confinement holds. Run right after the restriction: that no command reads the
+    agent's environment, memory or descriptors is Landlock's ptrace scope (security check 2026-12-13, X1), whose
+    guarantee a kernel may not give; asked of the kernel, not assumed from its version. A process that is not there
+    is no finding."""
+    found = []
+    for pid in (os.getppid(), 1) if pids is None else pids:
+        try:
+            fd = opener(f"/proc/{pid}/environ", os.O_RDONLY | os.O_CLOEXEC)
+        except OSError:
+            continue
+        closer(fd)
+        found.append(pid)
+    return found
+
+
 def untrusted_note(support):
     """What this kernel's Landlock cannot keep an untrusted command from, in one line; None when it has everything."""
     missing = []
@@ -31409,6 +32531,12 @@ def untrusted(arguments, environ=None, execute=None, out=None, config=None):
     except OSError as exc:
         print(f"sandbox-ai untrusted: not run - the command cannot be confined: {exc}", file=out)
         return 126
+    readable = untrusted_process_isolation()  # (this process is confined already: it is never run on if this fails)
+    if readable:
+        print("sandbox-ai untrusted: not run - the command cannot be confined: this kernel's Landlock (ABI "
+              f"{support['abi']}) does not keep it from reading the environment of the processes outside it "
+              f"(pid {', '.join(map(str, readable))}), the agent's logins and keys among it", file=out)
+        return 126
     for note in (untrusted_note(support), untrusted_cut_note(cut), untrusted_secret_note(searched)):
         if note:
             print(note, file=out)
@@ -31436,6 +32564,19 @@ def untrusted(arguments, environ=None, execute=None, out=None, config=None):
 # relays). The agent's `tmux` then finds no server of the sandbox: TMUX and TMUX_PANE are dropped and TMUX_TMPDIR names
 # a folder of its own (its own tmux servers work, in /tmp), as the untrusted commands have it. The script around the
 # agent (its end note, the exit file, a restart) and the relays' shells are not confined: they use the server.
+# What holds, and what does not (review 0.2.80 B, security check 2026-12-13 F3/F4):
+# - the tmux socket, the relays' sockets and /proc/PID/{fd,environ,mem} of the processes outside the agent's domain
+#   (Landlock: tested on Linux 7.3 - a confined process gets EACCES on all of them; an unconfined one, one on a kernel
+#   without the right, opens them). The relays are not dumpable as well (not_dumpable: no /proc/PID/fd of theirs for a
+#   process of the same user, confined or not), so the pipes they hold to the supervisor are not written into.
+# - the ptys: NOT covered by Landlock. Every pty of the sandbox is in one devpts instance with one user, so the agent can
+#   open /dev/pts/N of the human's shells, read what is typed there and paint into it. TIOCEXCL (exclusive_tty) closes
+#   a second open for a process without CAP_SYS_ADMIN - but the kernel applies it to the command's own open of
+#   /dev/tty too (tested), so git's login prompt, sudo and a pinentry would fail in an exclusive shell. It is set on the
+#   attach client's pty (tmux's client alone: every key passes through it) always, and on the shell window's and
+#   `sandbox-ai shell`'s when SANDBOX_AI_EXCLUSIVE_SHELL=1 (--env of the start). Not built: a devpts instance of its own
+#   for the agent's tree (a mount namespace made by a privileged helper before Firejail drops the capabilities, the
+#   tmux server's windows for the human in the other instance) - it needs a live Podman or Bubblewrap to be tried.
 # A kernel without the right (the macOS machine's, an older Linux) cannot do it: the agent starts as before and
 # says so in its window. tmux in this terminal (no session; its socket in /tmp, where the agent makes sockets of its
 # own after this) is left out for the same reason, and said.
@@ -31583,6 +32724,12 @@ if __name__ == "__main__":
             result = untrusted(sys.argv[2:])
         elif len(sys.argv) >= 2 and sys.argv[1] == AGENT_CONFINE:  # the agent's program, in its tmux window
             result = agent_window_confine(sys.argv[2:])
+        elif len(sys.argv) in (4, 5) and sys.argv[1] == AGENT_EXIT_ARG:  # the agent's window: how the agent ended
+            result = write_agent_exit(*sys.argv[2:])
+        elif len(sys.argv) in (3, 5) and sys.argv[1] == RECORD_END:  # the guard's account of the agent's end
+            result = record_end(*sys.argv[2:])
+        elif len(sys.argv) >= 2 and sys.argv[1] == EXCLUSIVE_TTY:  # the human's shell window
+            result = exclusive_window(sys.argv[2:])
         else:
             print("sandbox-ai runtime: internal entry point; use sandbox-ai", file=sys.stderr)
             result = 2

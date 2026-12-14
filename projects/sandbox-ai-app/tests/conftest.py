@@ -206,8 +206,10 @@ def no_secret_question():
         yield
         return
     backend.SandboxAI.secret_asker = None
+    backend.SandboxAI.UNLOCKED_AT.clear()  # (an unlock of an earlier test is no reason not to ask in this one)
     yield
     backend.SandboxAI.secret_asker = None
+    backend.SandboxAI.UNLOCKED_AT.clear()
     if "sandbox_ai_app.secret_ask" in sys.modules:
         sys.modules["sandbox_ai_app.secret_ask"]._installed.clear()
 

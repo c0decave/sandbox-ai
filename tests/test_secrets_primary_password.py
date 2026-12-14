@@ -505,6 +505,83 @@ def test_unlock_keeps_the_key_in_an_agent_until_lock(tmp_path, capsys, monkeypat
     assert "wrong primary password" in capsys.readouterr().err and ss.protection()["locked"] is True
 
 
+
+def test_lock_ends_an_agent_that_an_unlock_of_another_environment_started(tmp_path, monkeypatch, capsys):
+    """Review 0.2.81 d: unlocked where XDG_RUNTIME_DIR is set (a desktop terminal, a login over SSH), locked where it
+    is not (a service, `su`, a cron job - or the other way round): the agent's socket is in the other folder, `secrets
+    lock` said "locked (it was already)" and the agent went on holding the key for its eight hours."""
+    run = short_runtime_dir(monkeypatch)
+    short = short_runtime_dir(monkeypatch) / "t"  # (a TMPDIR short enough for a socket, whatever --basetemp)
+    short.mkdir()
+    monkeypatch.setenv("TMPDIR", str(short))
+    monkeypatch.setattr(ss, "login_runtime_dir", lambda: run)  # (/run/user/UID: where a login has it, said or not)
+    plain_store()
+    ss.set_password(PASSWORD)
+    for first, second in ((run, None), (None, run)):
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        if first:
+            monkeypatch.setenv("XDG_RUNTIME_DIR", str(first))
+        unlocked(tmp_path)
+        pid = agent_pid(tmp_path)
+        assert pid and alive(pid)
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+        if second:
+            monkeypatch.setenv("XDG_RUNTIME_DIR", str(second))
+        assert agent_pid(tmp_path) is None, "this environment looks in its own folder"
+        out = []
+        assert ss.main(["lock"], out=out.append) == 0
+        deadline = time.time() + 5
+        while alive(pid) and time.time() < deadline:
+            time.sleep(0.05)
+        assert not alive(pid), "the key is forgotten wherever its agent listens"
+        assert out == ["locked"], out
+        assert ss.main(["lock"], out=out.append) == 0 and out[-1] == "locked (it was already)"
+
+
+def test_a_new_unlock_ends_the_agent_of_another_environment_too(tmp_path, monkeypatch):
+    run = short_runtime_dir(monkeypatch)
+    short = short_runtime_dir(monkeypatch) / "t"
+    short.mkdir()
+    monkeypatch.setenv("TMPDIR", str(short))
+    monkeypatch.setattr(ss, "login_runtime_dir", lambda: run)
+    plain_store()
+    ss.set_password(PASSWORD)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
+    unlocked(tmp_path, "--for", "1h")
+    first = agent_pid(tmp_path)
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    unlocked(tmp_path, "--for", "10m")
+    second = agent_pid(tmp_path)
+    deadline = time.time() + 5
+    while alive(first) and time.time() < deadline:
+        time.sleep(0.05)
+    assert second not in (None, first) and not alive(first), "one agent per store: the hour's ended with the new unlock"
+    assert ss.main(["lock"], out=lambda *a: None) == 0
+
+
+def test_the_places_an_agent_is_looked_for_are_private_folders_of_this_user_only(tmp_path, monkeypatch):
+    ident = "cd" * 16
+    run = short_runtime_dir(monkeypatch)
+    short = short_runtime_dir(monkeypatch) / "t"
+    short.mkdir()
+    monkeypatch.setenv("TMPDIR", str(short))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
+    ours = lambda: [path for path in ss.agent_sockets(ident) if str(path).startswith(str(run.parent / "sai-run-"))]  # noqa: E731
+    assert ours() == [] and not (run / "sandbox-ai").exists(), "nothing is made by a question"
+    here = ss.agent_socket(ident, make=True)
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    there = ss.agent_socket(ident, make=True)
+    assert ours() == [there], "a login's folder that nothing names is /run/user/UID, not this one"
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(run))
+    found = ss.agent_sockets(ident)
+    assert found[0] == here and ours() == [here, there] and len(found) == len(set(found))
+    there.parent.chmod(0o755)  # a folder others could have put a socket into: never asked
+    assert there not in ss.agent_sockets(ident) and here in ss.agent_sockets(ident)
+    there.parent.chmod(0o700)
+    monkeypatch.setattr(ss, "peer_uid", lambda conn: os.getuid() + 1)
+    assert ss.lock_agents(ident) is False
+
+
 def test_the_agent_ends_after_its_time_and_after_being_idle(tmp_path):
     plain_store()
     ss.set_password(PASSWORD)

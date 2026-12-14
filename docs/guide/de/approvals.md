@@ -175,6 +175,12 @@ Die Fragen liegen im Control-Verzeichnis des Laufs (unter `$XDG_RUNTIME_DIR`), d
 - Namen, die die Richtlinie des Administrators nicht in `allow_hosts` listet, werden als Adresse gemerkt.
 - `sandbox-ai approvals remembered` zeigt je Eintrag, ob er ein Name oder eine Adresse ist, wie ein Name verifiziert wurde, wann er hinzukam und aus welcher Frage.
 
+**Eine Verbindung zu einer Adresse, über die niemand entschieden hat (das SYN-Tor).** Die Verbindung wartet im Aufbau und kommt nie zustande, während Sie gefragt werden; Ablehnen antwortet mit einem Reset (ein geschlossener Port).
+
+- Die Frage nennt Adresse und Port und, wenn das eigene DNS dieses Laufs für die Adresse kürzlich geantwortet hat, den nachgeschlagenen Namen als Hinweis: `104.18.32.7:443; from this run's DNS: api.example.com (a hint, not a proof)` (bis zu 3 Namen, dann `and N more`; maskiert, der Agent hat sie gewählt).
+- Erlauben öffnet Adresse und Port, nie den Namen. Den Namen, den die Verbindung wirklich verlangt (ihr TLS-Servername), prüft der Proxy, wenn sie ankommt: ein neuer Name auf der Adresse wird erneut gefragt. Kein Hinweis: feste Adresse, echtes DNS (`--dns`, `--nameserver`), DoH.
+- Mit einem Wildcard und echtem DNS ist das Tor für den Lauf aus (einmal beim Start gesagt): Beim Handschlag wird nichts gefragt oder abgelehnt; der Proxy entscheidet.
+
 **Den Namen erlauben.** Wo der Name einer Verbindung bewiesen werden kann (durch ihr Zertifikat auf dieser Verbindung oder, bei ungeöffnetem TLS und einfachem HTTP, durch den Resolver dieses Hosts, wenn Sie antworten), bietet die Frage auch den Namen an: *Den Namen erlauben* einmal, bis diese Sandbox stoppt (eine gestoppte Sitzung fragt beim Fortsetzen erneut) oder immer (`sandbox-ai approvals allow ID --name [--scope once|run|always]`; die Seite Freigaben der App, ihr Fragen-Fenster und die Benachrichtigung, die Seite Freigaben der Weboberfläche, die Knöpfe der Desktop-Benachrichtigung bis es stoppt und immer).
 
 - Bis die Sandbox stoppt, wird er freigegeben, wie `--allow-host NAME` es tut (hier aufgelöst, festgeschrieben), und jede andere Adresse, die sich als er erweist, passiert ohne Frage (siehe [Adressen eines freigegebenen Namens](network.md#netzwerkregeln)). Immer behält den Namen auch für das Projekt. Eine Antwort beendet die Fragen zu diesem Namen.

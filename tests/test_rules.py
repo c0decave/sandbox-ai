@@ -1099,7 +1099,7 @@ def test_the_dry_run_shows_every_ruleset(host, capsys):
          "http": ["allow-http-1"], "mcp": [], "devices": [], "tool": []},
         # --telemetry off (the default): Claude Code's event log is refused by the proxy too (test_telemetry.py).
         {"name": "telemetry", "defaults": {"http": "allow", "mcp": "allow", "devices": "allow", "tool": "allow"},
-         "http": ["telemetry-claude-1"], "mcp": [], "devices": [], "tool": []}]
+         "http": [f"telemetry-claude-{n}" for n in range(1, 5)], "mcp": [], "devices": [], "tool": []}]
 
 
 def test_a_broken_or_reachable_rules_file_stops_the_start(host):
@@ -1335,3 +1335,52 @@ def test_a_request_at_the_llm_endpoint_naming_another_host_is_no_model_api_reque
     assert rt.model_api_endpoint([http], "http", "192.0.2.20:1234", 1234, path, [("Host", "evil.example")]) is None
     for host in ("localhost:11434", "127.0.0.1:11434"):
         assert rt.model_api_endpoint([local], "http", "127.0.0.1:11434", 11434, "/api/chat", [("Host", host)]) is local
+
+
+AXROSS_ASKED = ["install_app", "list_sms", "send_at_command", "send_sms", "start_app", "stop_app", "uninstall_app",
+                "write_sms"]
+
+
+def test_a_catalog_servers_risky_tools_are_asked_without_a_rule(tmp_path, monkeypatch):
+    """The tools a catalog server's record names as asked first (its tools.json "ask_tools", in the snapshot
+    mcp_catalog_tools.json) are asked before each call - for whatever name the server was added under - without a
+    rule of the user's; its other tools stay allowed, and a server of another source gets no such rule."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    a = s.parse_args(["codex"])
+    definition = {"image": "ghcr.io/c0decave/sandbox-ai-mcp-axross@sha256:" + "a" * 64, "source": "mcp:axross"}
+    config = s.mcp_gateway(a, "phone", "/sandbox/mcp-approvals", definition=definition)
+    assert config["server"] == "phone" and config["approvals"] == "/sandbox/mcp-approvals"
+    [source] = [source for source in config["rules"] if source["name"].startswith("catalog")]
+    assert source["name"] == "catalog (mcp:axross)" and source["defaults"]["mcp"] == "allow"
+    assert sorted(tool for rule in source["mcp"] for tool in rule["tool"]) == AXROSS_ASKED
+    assert all(rule["decision"] == "ask" and rule["server"] == ["phone"] and rule["reason"] for rule in source["mcp"])
+    assert s.mcp_gateway(a, "phone", "/x", definition={"image": "x", "source": "mcp:time"}) is None
+    assert s.mcp_gateway(a, "phone", "/x") is None
+    relay = Relay({"server": "phone", "rules": config["rules"]})  # no approvals directory: nobody to ask
+    try:
+        replies = relay.session(call("install_app", {"path": "app.apk"}, 1), call("get_device_info", {}, 2),
+                                call("list_sms", {}, 3))
+        by_id = {reply["id"]: reply for reply in replies}
+        assert "cannot ask" in by_id[1]["result"]["content"][0]["text"]
+        assert by_id[2]["result"]["content"][0]["text"] == "ran get_device_info"
+        assert "cannot ask" in by_id[3]["result"]["content"][0]["text"]
+        assert relay.ran() == ["get_device_info"]
+        calls = {r["id"]: r for r in relay.records("call")}
+        assert calls[1]["decision"] == "ask" and calls[1]["ruleset"] == "catalog (mcp:axross)"
+        assert calls[1]["rule"] == "catalog-install_app"
+    finally:
+        relay.close()
+
+
+def test_the_catalog_asks_are_part_of_what_a_server_runs_with(tmp_path, monkeypatch):
+    """start_definition's digest (an instance of its own when it differs) takes the catalog's asks in."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    a = s.parse_args(["codex"])
+    image = {"image": "ghcr.io/c0decave/sandbox-ai-mcp-axross@sha256:" + "a" * 64, "network": "none"}
+    servers = {"phone": {**image, "source": "mcp:axross"}}
+    _, _, asked = m.start_definition("phone", a, servers)
+    assert m.start_definition("phone", a, servers)[2] == asked
+    monkeypatch.setattr(m.launcher().load_mcp_budget_module(), "catalog_asks", lambda path=None: {})  # none asked
+    _, _, plain = m.start_definition("phone", a, servers)
+    assert asked != plain

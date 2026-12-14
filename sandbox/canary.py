@@ -1377,6 +1377,10 @@ TOOL_BEFORE = 30.0           # seconds before an event a tool call may have star
 TOOL_AFTER = 5.0             # seconds after (the clocks of the transcript and of the supervisor differ a little)
 REQUEST_WINDOW = 120.0       # seconds around an event in which model requests are linked
 REQUESTS_AROUND = 2          # model requests linked before and after an event
+# Seconds before the first and after the last event of a run whose activity records its log reads (wider than every
+# window above: what a correlation can look at). A folder's activity.jsonl holds every run that logged there and
+# grows to hundreds of MiB; reading all of it for a few events took half a minute (user 2026-12-13).
+ACTIVITY_SPAN = 900.0
 CONNECTIONS_READ = 256 << 20  # bytes of connection logs read per run
 DEFAULT_MODEL_HOSTS = ("api.anthropic.com", "console.anthropic.com", "claude.ai", "api.openai.com", "chatgpt.com",
                        "opencode.ai")  # for runs recorded before the record named its providers
@@ -1466,21 +1470,95 @@ def activity_records(log_dir, run):
     return activity_by_run(log_dir, [run]).get(run, [])
 
 
-def activity_by_run(log_dir, runs):
+def span_of(events):
+    """(the first, the last) of the times of EVENTS in epoch seconds, or None when none of them has one: the stretch
+    of a run's timeline a log looks at (activity_by_run)."""
+    activity = module("activity")
+    times = [at for at in (activity.epoch(event.get("time")) for event in events if isinstance(event, dict))
+             if at is not None]
+    return (min(times), max(times)) if times else None
+
+
+STAMP_KEY = b'"time": "'
+# A record's time as the timeline writes it (2026-12-13T08:00:00.000Z, or without the fraction): its seconds, which
+# sort as the times do. A time in another form (another timezone, none) is not read here - such a line is kept.
+STAMP_FORM = re.compile(rb"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?Z")
+PROMPT_LINE = b'"kind": "prompt"'
+
+
+def line_stamp(line):
+    """The second of the raw record LINE's time (b"2026-12-13T08:00:00"), or None when it holds none in that form:
+    what a look at a line can compare before it is parsed."""
+    start = line.find(STAMP_KEY)
+    if start < 0:
+        return None
+    found = STAMP_FORM.match(line, start + len(STAMP_KEY))
+    return found.group(1) if found else None
+
+
+def stamp_bytes(seconds):
+    """SECONDS as line_stamp writes a time: to the second, comparable with it."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds)).encode()
+
+
+def activity_by_run(log_dir, runs, spans=None):
     """{run: its activity records (the last version of each id), in time order} for RUNS: activity.jsonl (it holds
-    every run, up to activity.ACTIVITY_LIMIT) read once for all of them, each record's time parsed once."""
+    every run of its folder, up to activity.ACTIVITY_LIMIT) read once for all of them, each record's time parsed once.
+    SPANS {run: (first, last) epoch seconds, span_of its events}: of that run only the records from ACTIVITY_SPAN
+    seconds before the first to ACTIVITY_SPAN after the last are kept - what a correlation looks at - and the newest
+    prompt before them, the turn an event belongs to however long before it began. A run SPANS does not name keeps
+    every record of its timeline, as before. A line outside every span is left unparsed (line_stamp: the stamp read
+    from the raw bytes), which is what makes a long log cheap to read."""
     activity = module("activity")
     if not log_dir:
         return {}
     wanted = {run for run in runs if isinstance(run, str)}
     found = {run: {} for run in wanted}
+    earlier = {}  # run: the newest prompt before its span
+    quoted = [(run, f'"{run}"'.encode("utf-8", "replace")) for run in sorted(wanted)]
+    bounds = {run: (stamp_bytes(span[0] - ACTIVITY_SPAN), stamp_bytes(span[1] + ACTIVITY_SPAN))
+              for run, span in (spans or {}).items() if run in wanted}
+
+    def line_keep(line):
+        """The raw line before it is parsed: a record of a wanted run names it (in quotes, as JSON writes it), and its
+        stamp lies in the span of every run it could be of - else it is a prompt before it (the turn's), or no stamp
+        this can read, and the parsed record decides (keep)."""
+        low = high = None
+        for run, name in quoted:
+            if name not in line:
+                continue
+            if run not in bounds:
+                return True  # (its whole timeline is wanted)
+            first, last = bounds[run]
+            low = first if low is None or first < low else low
+            high = last if high is None or last > high else high
+        if low is None:
+            return False
+        stamp = line_stamp(line)
+        if stamp is None:
+            return True
+        return PROMPT_LINE in line if stamp < low else stamp <= high
 
     def keep(record):
         run = record.get("run")
-        return isinstance(run, str) and run in wanted
-    for record in activity.read_records(Path(log_dir) / activity.ACTIVITY_FILE, keep=keep):
+        if not (isinstance(run, str) and run in wanted):
+            return False
+        span = (spans or {}).get(run)
+        if span is None:
+            return True
+        at = activity.epoch(record.get("time"))
+        if at is None or span[0] - ACTIVITY_SPAN <= at <= span[1] + ACTIVITY_SPAN:
+            return True
+        if at < span[0] - ACTIVITY_SPAN and record.get("kind") == "prompt" and \
+                (activity.epoch((earlier.get(run) or {}).get("time")) or 0) <= at:
+            earlier[run] = record
+        return False
+    for record in activity.read_records(Path(log_dir) / activity.ACTIVITY_FILE, keep=keep, line_keep=line_keep):
         if isinstance(record.get("id"), str):
             found[record["run"]][record["id"]] = record
+    for run, record in earlier.items():
+        if isinstance(record.get("id"), str):
+            found[run].setdefault(record["id"], record)
     result = {}
     for run, records in found.items():
         timed = sorted(((activity.epoch(r.get("time")), r) for r in records.values()), key=lambda item: item[0] or 0)
@@ -1657,13 +1735,15 @@ def log_entries(run, events=None, timelines=None):
     # (the run's setting redact_activity: off, the records are shown as they were written - the tokens too)
     redact = activity.Redactor(tokens, patterns=record.get("redact_activity") is True)
     log_dir = record.get("log_dir")
+    found = read_events(run) if events is None else events
     if timelines is None:
-        timelines = activity_by_run(log_dir, [run])
+        span = span_of(found)
+        timelines = activity_by_run(log_dir, [run], {run: span} if span else None)
     records = timelines.get(run) or Timeline()
     hosts = record.get("model_hosts") or DEFAULT_MODEL_HOSTS
     requests = Requests(model_requests(log_dir, run, hosts))
     entries = []
-    for event in (read_events(run) if events is None else events):
+    for event in found:
         entry = {key: event.get(key) for key in ("time", "canary", "category", "path", "host_path", "event", "source",
                                                  "where", "url", "host", "encoding", "action", "summary", "error")
                  if event.get(key) is not None}
@@ -1702,11 +1782,16 @@ def show_log(run=None, out=print, as_json=False):
                 record = read_json(path) or {}
                 log_dir = record.get("log_dir")
                 found.append((path.stem, events, log_dir if isinstance(log_dir, str) else None))
-        # activity.jsonl holds every run of its log directory: read once for all of them, not once per run
-        directories = {}
-        for name, _events, log_dir in found:
+        # activity.jsonl holds every run of its log directory: read once for all of them, not once per run - and of
+        # each run only the stretch its own events lie in (spans: a folder of many sessions holds months of records).
+        directories, spans = {}, {}
+        for name, events, log_dir in found:
             directories.setdefault(log_dir, []).append(name)
-        timelines = {log_dir: activity_by_run(log_dir, runs) for log_dir, runs in directories.items()}
+            span = span_of(events)
+            if span:
+                spans[name] = span
+        timelines = {log_dir: activity_by_run(log_dir, runs, {name: spans[name] for name in runs if name in spans})
+                     for log_dir, runs in directories.items()}
         for name, events, log_dir in found:
             with contextlib.suppress(ValueError):
                 logs.append(log_entries(name, events, timelines[log_dir]))

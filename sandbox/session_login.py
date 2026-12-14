@@ -44,6 +44,7 @@ import base64
 import contextlib
 import errno
 import hashlib
+import hmac
 import importlib.util
 import json
 import os
@@ -244,6 +245,320 @@ def jwt_claims(token):
         return {}
     return claims if isinstance(claims, dict) else {}
 
+
+# --- the signature of a refreshed Codex login (review 0.2.80 B) -------------------------------------------------------
+# What the agent writes into its auth.json is its own: with the stored account_id it could put another account's
+# tokens into the login store, and every later sandbox would use them. A refreshed Codex login is taken back only when
+# its id_token (and its access token, when that is a JWT too) carries OpenAI's signature - checked here, on the host,
+# against the keys the issuer publishes (JWKS, fetched with TLS verification, never from the sandbox, kept for a
+# bounded time) - and names the stored login's account and user. RS256 only, the issuer pinned, stdlib only.
+
+CODEX_ISSUER = "https://auth.openai.com"
+ISSUER_ENV = "SANDBOX_AI_CODEX_ISSUER"      # tests: a loopback http://127.0.0.1:PORT issuer with a fake JWKS (never the agent's)
+JWKS_PATH = "/.well-known/jwks.json"
+JWKS_FRESH = 6 * 3600                       # seconds a fetched key set is used without asking again
+JWKS_STALE = 7 * 86400                      # and the longest an older one stands in when the issuer cannot be reached
+JWKS_LIMIT = 1 << 18                        # bytes of the key set read
+JWKS_TIMEOUT = 8
+RSA_MIN_BITS = 2048
+SHA256_INFO = bytes.fromhex("3031300d060960864801650304020105000420")   # DigestInfo of SHA-256 (RFC 8017, 9.2)
+AUTH_CLAIM = "https://api.openai.com/auth"
+
+
+def codex_issuer():
+    """The issuer whose signatures count: OpenAI's, or the loopback one a test names."""
+    return os.environ.get(ISSUER_ENV) or CODEX_ISSUER
+
+
+def jwks_url():
+    return codex_issuer() + JWKS_PATH
+
+
+def jwks_file():
+    """Where the fetched key set is kept: the host's cache folder, never a folder a sandbox sees."""
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "sandbox-ai" / "codex-jwks.json"
+
+
+def b64url(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def rsa_sha256_ok(modulus, exponent, message, signature):
+    """Whether SIGNATURE (bytes) is an RSASSA-PKCS1-v1_5 signature of MESSAGE with SHA-256 under the public key
+    (MODULUS, EXPONENT) - the whole encoded message compared, so a padding forged around the digest does not pass."""
+    size = (modulus.bit_length() + 7) // 8
+    if modulus.bit_length() < RSA_MIN_BITS or exponent < 3 or exponent % 2 == 0 or exponent >= modulus \
+            or len(signature) != size:
+        return False
+    value = int.from_bytes(signature, "big")
+    if value >= modulus:
+        return False
+    info = SHA256_INFO + hashlib.sha256(message).digest()
+    expected = b"\x00\x01" + b"\xff" * (size - len(info) - 3) + b"\x00" + info
+    return hmac.compare_digest(pow(value, exponent, modulus).to_bytes(size, "big"), expected)
+
+
+def parse_keys(document):
+    """{kid: (modulus, exponent)} of the RSA signing keys in the JWKS DOCUMENT; what is not one is left out."""
+    keys = {}
+    for entry in document.get("keys") if isinstance(document, dict) and isinstance(document.get("keys"), list) else []:
+        try:
+            if entry["kty"] == "RSA" and isinstance(entry["kid"], str) and entry.get("use", "sig") == "sig" \
+                    and entry.get("alg", "RS256") == "RS256":
+                keys[entry["kid"]] = (int.from_bytes(b64url(entry["n"]), "big"), int.from_bytes(b64url(entry["e"]), "big"))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return keys
+
+
+def fetch_jwks(url):
+    """The key set the issuer publishes at URL, as parse_keys gives it. OSError when it cannot be had: TLS is verified,
+    a redirect is not followed, https only (a loopback http one for a test), a size limit."""
+    import http.client
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1")):
+        raise OSError("the issuer's key set is fetched over https only")
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "sandbox-ai"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=JWKS_TIMEOUT) as response:
+            body = response.read(JWKS_LIMIT + 1)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise OSError(f"the issuer answered the key set with HTTP {exc.code}") from None
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise OSError(f"the issuer's key set could not be fetched ({type(exc).__name__})") from None
+    try:
+        keys = parse_keys(json.loads(body)) if len(body) <= JWKS_LIMIT else {}
+    except (ValueError, RecursionError):
+        keys = {}
+    if not keys:
+        raise OSError("the issuer's key set holds no usable RSA key")
+    return keys
+
+
+def cached_jwks(url):
+    """(fetched at, {kid: (modulus, exponent)}) kept for URL, or None."""
+    try:
+        data = json.loads(jwks_file().read_text())
+        if data["url"] != url or not isinstance(data["fetched"], (int, float)):
+            return None
+        return data["fetched"], {kid: (int(n, 16), int(e, 16)) for kid, (n, e) in data["keys"].items()}
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def keep_jwks(url, keys, now):
+    """The key set KEYS kept for a while (private, whole or not at all); a cache that cannot be kept costs a fetch later."""
+    target = jwks_file()
+    try:
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temporary = target.with_name(f".{target.name}.{os.getpid()}")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump({"url": url, "fetched": now, "keys": {kid: [format(n, "x"), format(e, "x")]
+                                                              for kid, (n, e) in keys.items()}}, stream)
+        os.replace(temporary, target)
+    except OSError:
+        pass
+
+
+def signing_key(kid, now=None):
+    """(modulus, exponent) of the issuer's key KID, or None when it publishes none of that name. A key set fetched
+    less than JWKS_FRESH ago that has KID is used as it is; else the set is fetched again (an issuer that rotated its
+    keys), and when that fails one kept for up to JWKS_STALE stands in. OSError when no key set can be had."""
+    now = time.time() if now is None else now
+    url = jwks_url()
+    cached = cached_jwks(url)
+    if cached and 0 <= now - cached[0] <= JWKS_FRESH and kid in cached[1]:
+        return cached[1][kid]
+    try:
+        keys = fetch_jwks(url)
+    except OSError:
+        if cached and 0 <= now - cached[0] <= JWKS_STALE and kid in cached[1]:
+            return cached[1][kid]
+        raise
+    keep_jwks(url, keys, now)
+    return keys.get(kid)
+
+
+def verified_claims(token):
+    """(the claims of the JWT TOKEN, None) when OpenAI's key signed it (RS256, the pinned issuer), else (None, why).
+    OSError when the issuer's keys could not be had at all (nothing is known then)."""
+    if not isinstance(token, str) or len(token) > TOKEN_LIMIT or token.count(".") != 2:
+        return None, "is no JWT"
+    head, payload, signature = token.split(".")
+    try:
+        header, claims = json.loads(b64url(head)), json.loads(b64url(payload))
+        signature = b64url(signature)
+    except (ValueError, RecursionError, TypeError):
+        return None, "is no JWT"
+    if not isinstance(header, dict) or not isinstance(claims, dict):
+        return None, "is no JWT"
+    if header.get("alg") != "RS256" or not isinstance(header.get("kid"), str):
+        return None, "is not signed with RS256 under a named key"
+    if claims.get("iss") != codex_issuer():
+        return None, "was not issued by OpenAI"
+    key = signing_key(header["kid"])
+    if key is None:
+        return None, "is signed with a key OpenAI does not publish"
+    if not rsa_sha256_ok(key[0], key[1], f"{head}.{payload}".encode(), signature):
+        return None, "does not carry OpenAI's signature"
+    return claims, None
+
+
+# --- redeeming a changed refresh token on the host (review 0.2.80 F, user 2026-12-13: "redeem it on the host") --------
+# The agent can refresh for real (a new, genuine signed id_token) and then swap in ANOTHER account's refresh token.
+# So a refresh token that differs from the stored one is redeemed ONCE by the host, at the issuer's token endpoint
+# (the one Codex uses: <issuer>/oauth/token, JSON, Codex's own client id; openai/codex login/src/auth/manager.rs),
+# and the login is taken back only from the answer: its id_token verifies (signature, issuer, audience, expiry) and
+# names the stored account and user. The answer's tokens - not the agent's - go into the store (and back into the
+# sandbox, since redeeming used up the one the agent held).
+
+CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+TOKEN_PATH = "/oauth/token"
+TOKEN_TIMEOUT = 15
+TOKEN_ANSWER_LIMIT = 1 << 16                # bytes of the issuer's answer read
+REDEEM_SCOPE = "openid profile email"
+_redeemed = {}                              # sha256 of issuer and refresh token -> its outcome: one redeem per token per process
+
+
+def redeem_refresh_token(refresh_token):
+    """The issuer's answer (a dict of strings) to redeeming REFRESH_TOKEN once at its token endpoint. OSError (no token
+    in it) when the answer is not a success: TLS verified, https only (a loopback http one for a test), no redirect
+    followed, bounded time and size. The token travels in the request body, never in a command line."""
+    import http.client
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    url = codex_issuer() + TOKEN_PATH
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost", "::1")):
+        raise OSError("the issuer's token endpoint is used over https only")
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    body = json.dumps({"client_id": CODEX_CLIENT_ID, "grant_type": "refresh_token", "refresh_token": refresh_token,
+                       "scope": REDEEM_SCOPE}).encode()
+    request = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "sandbox-ai"})
+    try:
+        with urllib.request.build_opener(NoRedirect).open(request, timeout=TOKEN_TIMEOUT) as response:
+            answer = response.read(TOKEN_ANSWER_LIMIT + 1)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise OSError(f"the issuer refused it (HTTP {exc.code})") from None
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise OSError(f"the issuer's token endpoint could not be reached ({type(exc).__name__})") from None
+    try:
+        document = json.loads(answer) if len(answer) <= TOKEN_ANSWER_LIMIT else None
+    except (ValueError, RecursionError):
+        document = None
+    if not isinstance(document, dict):
+        raise OSError("the issuer's answer is no token document")
+    return {key: document[key] for key in ("id_token", "access_token", "refresh_token")
+            if isinstance(document.get(key), str) and document[key]}
+
+
+def redeemed_tokens(stored, new):
+    """(tokens, None) when the host redeemed NEW's refresh token (the sandbox's "tokens", a refresh token that is not
+    the STORED login's) and the issuer's answer is of the stored account and user: {id_token, access_token,
+    refresh_token, account_id} - the fresh ones. Else (None, one line why). At most one redeem per refresh token."""
+    refresh = new.get("refresh_token")
+    if not isinstance(refresh, str) or not refresh or len(refresh) > TOKEN_LIMIT:
+        return None, "the sandbox's refresh token is none; kept the stored login"
+    key = hashlib.sha256((codex_issuer() + " " + refresh).encode()).hexdigest()
+    if key in _redeemed:
+        outcome = _redeemed[key]
+        return (dict(outcome[0]), None) if outcome[0] else (None, outcome[1])
+    tokens, why = None, None
+    try:
+        answer = redeem_refresh_token(refresh)
+    except OSError as exc:
+        why = f"the refresh token could not be redeemed on the host ({one_line(exc)}); kept the stored login"
+    else:
+        why = redeemed_problem(stored, answer, refresh)
+        if why is None:
+            tokens = {"id_token": answer["id_token"], "access_token": answer.get("access_token") or stored.get("access_token"),
+                      "refresh_token": answer.get("refresh_token") or refresh, "account_id": stored.get("account_id")}
+    _redeemed[key] = (tokens, why)
+    return (dict(tokens), None) if tokens else (None, why)
+
+
+def redeemed_problem(stored, answer, refresh):
+    """None when the issuer's ANSWER to redeeming REFRESH may replace the STORED login (its id_token verifies: signature,
+    issuer, audience, not expired; it and a JWT access token name the stored account and user), else one line why."""
+    if not answer.get("id_token"):
+        return "the issuer's answer to the refresh token has no id_token; kept the stored login"
+    try:
+        claims, why = verified_claims(answer["id_token"])
+    except OSError as exc:
+        return f"the issuer's answer could not be checked ({one_line(exc)}); kept the stored login"
+    if claims is None:
+        return f"the id_token of the issuer's answer {why}; kept the stored login"
+    audience = claims.get("aud")
+    if not (audience == CODEX_CLIENT_ID or isinstance(audience, list) and CODEX_CLIENT_ID in audience):
+        return "the id_token of the issuer's answer is not for Codex; kept the stored login"
+    expires = claims.get("exp")
+    if not isinstance(expires, (int, float)) or isinstance(expires, bool) or expires <= time.time():
+        return "the id_token of the issuer's answer is expired; kept the stored login"
+    problem = codex_refresh_problem(stored, {"id_token": answer["id_token"],
+                                             "access_token": answer.get("access_token") or stored.get("access_token"),
+                                             "refresh_token": answer.get("refresh_token") or refresh})
+    if problem:
+        return problem.replace("the refreshed", "the redeemed", 1)
+    return None
+
+
+def codex_refresh_problem(stored, new):
+    """None when the refreshed Codex tokens NEW (the sandbox's "tokens") may replace the stored login's STORED: the id_token
+    (and an access token that is a JWT) carries OpenAI's signature and names the stored account and user, none is older
+    than the stored one, and a changed refresh token comes with a newer signed token (the agent cannot sign one: it
+    could only pair its own refresh token with tokens it already had). Else one line saying why not - the stored
+    login stays; the run does not fail."""
+    stored_claims = jwt_claims(stored.get("id_token"))
+    stored_auth = stored_claims.get(AUTH_CLAIM) if isinstance(stored_claims.get(AUTH_CLAIM), dict) else {}
+    newer = False
+    for name in ("id_token", "access_token"):
+        token = new.get(name)
+        if name == "access_token" and not (isinstance(token, str) and token.count(".") == 2):
+            newer = newer or token != stored.get(name)
+            continue  # an opaque access token has nothing to check
+        try:
+            claims, why = verified_claims(token)
+        except OSError as exc:
+            return f"the refreshed {name} could not be checked ({exc}); kept the stored login"
+        if claims is None:
+            return f"the refreshed {name} {why}; kept the stored login"
+        auth = claims.get(AUTH_CLAIM) if isinstance(claims.get(AUTH_CLAIM), dict) else {}
+        if auth.get("chatgpt_account_id") != stored.get("account_id"):
+            return f"the refreshed {name} names another account than the stored login's; kept the stored login"
+        for key in ("chatgpt_user_id", "user_id"):
+            if stored_auth.get(key) is not None and auth.get(key) != stored_auth[key]:
+                return f"the refreshed {name} names another user than the stored login's; kept the stored login"
+        if name == "id_token" and stored_claims.get("sub") is not None and claims.get("sub") != stored_claims["sub"]:
+            return f"the refreshed {name} names another user than the stored login's; kept the stored login"
+        if token != stored.get(name):
+            before = jwt_claims(stored.get(name)).get("exp")
+            now = claims.get("exp")
+            if isinstance(before, (int, float)) and isinstance(now, (int, float)):
+                if now < before:
+                    return f"the refreshed {name} is older than the stored login's; kept the stored login"
+                newer = newer or now > before
+            else:
+                newer = True
+    if new.get("refresh_token") != stored.get("refresh_token") and not newer:
+        return "the refresh token changed without a newer signed token; kept the stored login"
+    return None
 
 def describe(agent, files):
     """What the login FILES ({relative path: bytes}, stored_form) say about themselves, never a token:
@@ -677,13 +992,14 @@ def write_back(a, home):
             located = inspect().locate(located["id"])
             if located["state"] in RUNNING or located["home"] is None:
                 return f"the refreshed {agent} login was not written back to {where}: it was started meanwhile"
-            return merge_back(agent, Path(located["home"]), data, state, where)
+            return merge_back(agent, Path(located["home"]), data, state, where, run_home=Path(home))
     except ValueError as exc:
         return f"the refreshed {agent} login was not written back to {where}: {one_line(exc)}"
 
 
-def merge_back(agent, source_home, data, state, where):
-    """write_back's merge, under the session's lock: DATA (the run's login file) into SOURCE_HOME's."""
+def merge_back(agent, source_home, data, state, where, run_home=None):
+    """write_back's merge, under the session's lock: DATA (the run's login file) into SOURCE_HOME's. When the host
+    redeemed the run's refresh token (merge_refreshed), RUN_HOME (the run's own HOME) gets the fresh tokens too."""
     l = launcher()
     target = l.AUTH_TARGETS[agent]
     try:
@@ -692,6 +1008,7 @@ def merge_back(agent, source_home, data, state, where):
         return f"the refreshed {agent} login was not written back to {where}: {one_line(exc)}"
     if hashlib.sha256(current).hexdigest() != state["source"]:
         return f"the {agent} login in {where} changed since it was copied: kept its own"
+    given = None
     if agent == "claude":
         new, old = l.claude_oauth_from(data), l.claude_oauth_from(current)
         if new is None or old is None or not (old["expiresAt"] < new["expiresAt"]
@@ -709,11 +1026,20 @@ def merge_back(agent, source_home, data, state, where):
             stored, sandbox = json.loads(current), json.loads(data)
         except (ValueError, RecursionError):
             return None
-        merged = l.merge_refreshed(agent, stored, sandbox) if isinstance(stored, dict) else None
+        problems = []
+        merged = l.merge_refreshed(agent, stored, sandbox, problems.append) if isinstance(stored, dict) else None
         if merged is None:
-            return None
+            return f"the refreshed {agent} login was not written back to {where}: {problems[0]}" if problems else None
         content = json.dumps(merged, indent=2).encode()
+        given = l.sandbox_with_tokens(agent, merged, sandbox) if run_home is not None else None
     l.replace_home_file(str(source_home), target, content)
+    if given is not None:
+        try:
+            l.replace_home_file(str(run_home), target, given)
+        except (OSError, ValueError) as exc:
+            return (f"refreshed {agent} login written back to {where} (redeemed on the host; the fresh tokens could "
+                    f"not be put into this run's HOME: {one_line(exc)})")
+        return f"refreshed {agent} login written back to {where} (redeemed on the host; this run's HOME has the fresh tokens)"
     return f"refreshed {agent} login written back to {where}"
 
 

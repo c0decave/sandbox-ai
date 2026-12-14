@@ -131,6 +131,18 @@ def test_no_help_paragraph_is_left_in_english(language):
 
 
 @pytest.mark.parametrize("language", i18n.ADDED)
+@pytest.mark.parametrize("area", [area for area in i18n.AREAS if area != "help"])
+def test_no_text_of_an_area_is_left_in_english(language, area):
+    """Nine (?) texts (the prompt library, the project tabs' pages, the MCP network default and the TLS name check)
+    were English in Polish and Finnish, the tips at 97.7 %: scripts/i18n_coverage.py --check leaves the tips out
+    where there is no PySide6 (the core's Python) and said nothing was missing. Here, with the app's Python, every
+    area is complete."""
+    table = i18n.table(language, area)
+    missing = [key[:70] for key in C.entries(area) if key not in table]
+    assert missing == [], f"{len(missing)} {area} texts not translated into {language}: {missing}"
+
+
+@pytest.mark.parametrize("language", i18n.ADDED)
 def test_every_language_file_passes_the_guards(language):
     assert C.problems(language) == []
 

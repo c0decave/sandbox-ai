@@ -307,7 +307,9 @@ def test_every_host_chooser_follows_hosts_added_and_removed(qapp, isolated, monk
                     "connections": page.connections.hosts, "llm": page.llm.host_box, "launch": page.launch.host_choice,
                     "board": page.board.host_choice, "mcp": page.mcp.host_choice, "terminals": page.terminals.host}
         for name, chooser in choosers.items():
-            assert choices(chooser) == ["local", "ct1", "ct2"], (name, choices(chooser))
+            # (the Terminals' Sessions panel has "All hosts" after this host: user 2026-12-13)
+            assert [c for c in choices(chooser) if c != terminal.ALL_HOSTS] == ["local", "ct1", "ct2"], \
+                (name, choices(chooser))
         page.activity.hosts.set_host("ct2")
         page.credentials.hosts.set_host("ct2")
         page.llm.host_box.setCurrentIndex(page.llm.host_box.findData("ct2"))
@@ -323,7 +325,9 @@ def test_every_host_chooser_follows_hosts_added_and_removed(qapp, isolated, monk
         window.hosts.remove()
         qapp.processEvents()
         for name, chooser in choosers.items():
-            assert choices(chooser) == ["local", "ct1", "ct3"], (name, choices(chooser))
+            # (the Terminals' Sessions panel has "All hosts" after this host: user 2026-12-13)
+            assert [c for c in choices(chooser) if c != terminal.ALL_HOSTS] == ["local", "ct1", "ct3"], \
+                (name, choices(chooser))
         for name in ("activity", "credentials", "llm", "launch", "terminals"):
             assert chosen_host(choosers[name]) == "local", (name, "its host left: this machine's")
         assert heard and heard[-1] == "local", "the page heard that its host is gone (its rows go)"

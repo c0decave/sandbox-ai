@@ -135,7 +135,8 @@ def test_a_session_that_ended_meanwhile_is_left_out_and_said(terminal, stub_web,
     assert wait(lambda: done and page.tabs.count() == 1, 20)
     assert done == [(["web"], ["gone", "claude: old"])]
     assert attached(page) == [("web", ("here", "web"))]
-    assert "Not reopened (ended meanwhile): gone, claude: old" in page.hint.text() and page.hint.isVisibleTo(page)
+    assert page.last_note == "Not reopened (ended meanwhile): gone, claude: old"  # (said in the log only)
+    assert "Not reopened" not in page.hint.text()
     page.store = None
     page.close_all()
     page.deleteLater()
@@ -199,36 +200,19 @@ def test_the_window_keeps_the_list_at_its_end_and_lets_go_of_it(window, monkeypa
 from test_ui import env, window  # noqa: E402,F401 - the isolated home and window of the UI tests
 
 
-def test_a_note_about_tabs_not_reopened_goes_after_a_while_and_stays_in_the_history(terminal, stub_web, sai, tmp_path,
-                                                                                   wait, monkeypatch):
-    """User 2026-12-09 ("warum steht eine Statusmeldung irgendwo stunden lang? Gehoert eher ins Logfile"): the line
-    above the tabs that says what was not reopened is shown for NOTE_SECONDS, then it goes and the space is the
-    terminals'. It is in the log at once and in the page's history (Earlier notes), which keeps the last ones."""
+def test_a_note_about_tabs_not_reopened_goes_to_the_log_only(terminal, stub_web, sai, monkeypatch):
+    """User 2026-12-13 ("sowas kann ins log", "aber doch nicht als button mit box im arbeitsbereich"): what was not
+    reopened is news for the log - no line above the tabs, no "Earlier notes" button or window in the work area."""
     from sandbox_ai_app import applog
     page = terminal.TerminalsPage(stub_web, sai=sai)
     logged = []
     monkeypatch.setattr(applog, "log", lambda level, where, text, *a, **k: logged.append(text))
-    monkeypatch.setattr(terminal, "NOTE_SECONDS", 0.2)
     page.say_for_a_while("Not reopened (ended meanwhile): old")
-    assert page.hint.isVisibleTo(page) and "old" in page.hint.text()
     assert any("Not reopened (ended meanwhile): old" in text for text in logged), "in the log"
-    assert not page.earlier_button.isVisibleTo(page), "nothing earlier while it is the note shown"
-    assert wait(lambda: not page.hint.isVisibleTo(page) and page.hint.text() == "", 5), "gone by itself"
-    assert page.earlier_button.isVisibleTo(page)
-    assert [text for _when, text in page.earlier_notes] == ["Not reopened (ended meanwhile): old"]
-    page.deleteLater()
-
-
-def test_a_newer_note_is_not_cleared_by_the_timer_of_an_older_one(terminal, stub_web, sai, monkeypatch, wait):
-    page = terminal.TerminalsPage(stub_web, sai=sai)
-    monkeypatch.setattr(terminal, "NOTE_SECONDS", 0.3)
-    page.say_for_a_while("first")
-    wait(lambda: False, 0.2)
-    page.say_for_a_while("second")
-    wait(lambda: False, 0.2)
-    assert page.hint.text() == "second", "the first's timer ended meanwhile: it must not clear the second"
-    assert wait(lambda: page.hint.text() == "", 5)
-    assert [text for _when, text in page.earlier_notes] == ["first", "second"]
+    assert not page.hint.isVisibleTo(page) and page.hint.text() == "", "nothing above the tabs"
+    assert not hasattr(page, "earlier_button"), "no button for earlier notes"
+    page.say_for_a_while("Not reopened (ended meanwhile): old")
+    assert sum("old" in text for text in logged) == 1, "the same news is logged once"
     page.deleteLater()
 
 
@@ -240,13 +224,50 @@ def test_a_problem_that_stays_is_no_transient_note(terminal, stub_web, sai, monk
     page.deleteLater()
 
 
-def test_the_end_of_a_note_brings_back_the_state_it_covered_not_an_empty_line(terminal, stub_web, sai, monkeypatch, wait):
-    """A state (no xterm.js: Download failed) said while a note is up must not be wiped by the note's timer."""
+def test_a_note_leaves_the_state_above_the_tabs_as_it_is(terminal, stub_web, sai, monkeypatch):
+    """A state (no xterm.js: Download failed) stays above the tabs; a note (to the log) never wipes it."""
     monkeypatch.setattr(terminal, "available", lambda web=None: (False, "no xterm.js"))
-    monkeypatch.setattr(terminal, "NOTE_SECONDS", 0.2)
     page = terminal.TerminalsPage(stub_web, sai=sai)
     page.say_for_a_while("Not reopened (ended meanwhile): old")
-    page.show_state("Download failed: offline")  # (the state changes while the note is shown)
-    wait(lambda: False, 0.6)  # (the note's time is over)
+    page.show_state("Download failed: offline")
     assert "no xterm.js" in page.hint.text() and "offline" in page.hint.text() and page.hint.isVisibleTo(page)
+    assert "old" not in page.hint.text()
     page.deleteLater()
+
+
+def test_all_hosts_lists_every_hosts_starts_and_each_row_opens_on_its_own_host(terminal, stub_web, sai, monkeypatch,
+                                                                                wait):
+    """User 2026-12-13: Sessions below the terminals offers "All hosts" beside the single hosts: every host's starts in
+    one list with a Host column; a host that does not answer is said, the others shown; a row's terminal opens on its
+    own host."""
+    monkeypatch.setattr(sai, "hosts_supported", lambda: True, raising=False)
+    monkeypatch.setattr(sai, "host_entries", lambda: [{"name": "local", "kind": "local"}, {"name": "lab", "kind": "ssh"},
+                                                     {"name": "down", "kind": "ssh"}], raising=False)
+    answers = {"local": [running("here")], "lab": [running("far", workspace="/srv/w")]}
+
+    def host_json(host, *args, timeout=0):
+        if host == "down":
+            raise ValueError("ssh: connect to host down: No route to host")
+        return answers[host]
+    monkeypatch.setattr(sai, "host_json", host_json, raising=False)
+    page = terminal.TerminalsPage(stub_web, sai=sai)
+    try:
+        page.load_hosts()
+        index = page.host.findData(terminal.ALL_HOSTS)
+        assert index == 1, "All hosts right after this machine"
+        page.host.setCurrentIndex(index)
+        assert wait(lambda: page.list.rowCount() == 2, 10)
+        names = {page.list.item(r, 0).text(): page.list.item(r, 5).text() for r in range(2)}
+        assert names == {"here": "local", "far": "lab"} and not page.list.isColumnHidden(5)
+        assert "all hosts" in page.summary.text() and "down" in page.summary.text()
+        opened = []
+        monkeypatch.setattr(page, "attach_argv", lambda host, name, agent=None: opened.append((host, name)) or
+                            ["true"])
+        monkeypatch.setattr(page, "open", lambda argv, title: None)
+        page.in_terminal = None
+        page.attach_row(next(r for r in range(2) if page.list.item(r, 0).text() == "far"))
+        assert opened == [("lab", "far")]
+        page.host.setCurrentIndex(page.host.findData("lab"))
+        assert wait(lambda: page.list.rowCount() == 1, 10) and page.list.isColumnHidden(5)
+    finally:
+        page.deleteLater()

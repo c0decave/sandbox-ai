@@ -574,16 +574,28 @@ def test_an_mcp_servers_folders_say_whether_the_agent_sees_them_and_where(home, 
         "radare2": {"image": f"ghcr.io/c0decave/sandbox-ai-mcp-radare2@{digest}", "network": "none",
                     "mounts": [{"target": "/work", "host": "@workspace", "mode": "ro"}]},
         "binwalk": {"image": f"ghcr.io/c0decave/sandbox-ai-mcp-binwalk@{digest}", "network": "none",
-                    "mounts": [{"target": "/work", "host": str(samples), "mode": "ro"}]}}))
-    a = start("claude", "--workspace", str(work), "--mcp", "radare2", "--mcp", "binwalk", "--mcp", "fetch")
+                    "mounts": [{"target": "/work", "host": str(samples), "mode": "ro"}]},
+        "axross": {"image": f"ghcr.io/c0decave/sandbox-ai-mcp-axross@{digest}", "network": "none",
+                   "mounts": [{"target": "/work", "host": "@exchange", "mode": "rw"}]},
+        "empty": {"image": f"ghcr.io/c0decave/sandbox-ai-mcp-empty@{digest}", "network": "none",
+                  "mounts": [{"target": "/work", "host": "@empty", "mode": "rw"}]}}))
+    (config.parent / "mcp-exchange-settled").write_text("settled")  # (what radare2 has is chosen: @workspace)
+    a = start("claude", "--workspace", str(work), "--mcp", "radare2", "--mcp", "binwalk", "--mcp", "fetch",
+              "--mcp", "axross", "--mcp", "empty")
+    a.run_id = "claude-1"
     state = I.resources(a, s.launcher_namespace())
     assert state["mcp"] == [{"name": "radare2", "folders": [{"target": "/work", "yours": "/work"}]},
                             {"name": "binwalk", "folders": [{"target": "/work", "yours": None}]},
-                            {"name": "fetch"}]
+                            {"name": "fetch"},
+                            {"name": "axross", "folders": [{"target": "/work", "yours": "/mcp/axross",
+                                                            "kind": "exchange"}]},
+                            {"name": "empty", "folders": [{"target": "/work", "yours": None, "kind": "empty"}]}]
     text = I.text(state)
     assert "- radare2 - its `/work` is your `/work`" in text, text
     assert "- binwalk - its `/work` is a folder of the host that you do not see (not your `/work`): " in text, text
     assert "\n- fetch\n" in text
+    assert "- axross - its `/work` is your exchange folder `/mcp/axross`: copy there what it shall work on" in text, text
+    assert "- empty - its `/work` is an empty folder only the server sees" in text, text
     assert "a path you pass to a server's tool is read in the server's own container" in text
     assert str(tmp_path) not in json.dumps(state) + text and "private-samples" not in text
 

@@ -93,11 +93,11 @@ def test_the_defaults_key_is_checked(m, tmp_path):
 
 
 def test_the_decision_reaches_the_proxy_and_says_what_an_allow_opens(m):
-    run = m.run("--decide", "untrusted-certs@grid-test.oti.run=allow", "--decide", "untrusted-certs=ask")
-    assert run.proxy["decide"] == {"untrusted-certs@grid-test.oti.run": "allow", "untrusted-certs": "ask"}
-    plan = m.plan("--decide", "untrusted-certs@grid-test.oti.run=allow")["decide"]
-    assert plan["settings"] == {"untrusted-certs@grid-test.oti.run": "allow"}
-    assert any("certificate of the session CA" in note and "untrusted-certs@grid-test.oti.run=allow" in note
+    run = m.run("--decide", "untrusted-certs@lab.example.test=allow", "--decide", "untrusted-certs=ask")
+    assert run.proxy["decide"] == {"untrusted-certs@lab.example.test": "allow", "untrusted-certs": "ask"}
+    plan = m.plan("--decide", "untrusted-certs@lab.example.test=allow")["decide"]
+    assert plan["settings"] == {"untrusted-certs@lab.example.test": "allow"}
+    assert any("certificate of the session CA" in note and "untrusted-certs@lab.example.test=allow" in note
                for note in plan["notes"])
 
 

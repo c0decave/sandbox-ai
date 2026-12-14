@@ -199,9 +199,15 @@ class HostChooser(QWidget):
 
 # -- the pages follow the Sessions page's host --
 
-def follow_note():
-    """The line beside a page's host chooser that says whose host the page shows (HostFollow fills it)."""
-    note = plain_label(role="secondary", word_wrap=False)
+def follow_note(elided=False):
+    """The line beside a page's host chooser that says whose host the page shows (HostFollow fills it). ELIDED: for a
+    page that does not scroll (the Terminals page) - it gives way to what stands beside it, cut with "…" and whole in
+    its tooltip, instead of squeezing them."""
+    if elided:
+        from .widgets import ElidedLabel
+        note = ElidedLabel(about=120, role="secondary")
+    else:
+        note = plain_label(role="secondary", word_wrap=False)
     note.hide()
     return note
 

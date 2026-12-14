@@ -54,7 +54,11 @@ LLM_PRESETS = {"local-api": "api", "ollama": "ollama", "lm-studio": "lmstudio", 
 CATALOG_FOLDERS = {"engram": ["/data"], "memory": ["/data"], "binwalk": ["/work"], "capa": ["/work"], "jadx": ["/work"], "cfr": ["/work"],
                    "radare2": ["/work"], "floss": ["/work"], "yara": ["/work"], "smali": ["/work", "/out"],
                    "frida": ["/work", "/out"], "axross": ["/work", "/axross", "/ssh"], "ghidra": ["/work"],
-                   "sleuthkit": ["/work"], "exiftool": ["/work"], "tshark": ["/work"], "mcpcap": ["/work"]}
+                   "sleuthkit": ["/work"], "exiftool": ["/work"], "tshark": ["/work"], "mcpcap": ["/work"],
+                   # the servers that work on the project and are given it explicitly (--mcp-mount NAME:/work=workspace:ro;
+                   # the default of /work is the exchange folder: tests/test_mcp_exchange.py)
+                   "gitleaks": ["/work"], "bandit": ["/work"], "semgrep": ["/work"], "lsp": ["/work"],
+                   "lsp-go": ["/work"], "lsp-python": ["/work"]}
 # The entries of the two MCP catalogs (sandbox-ai-mcp: "mcp", axross-mcp-hub: "hub") a preset may name; checked against
 # the catalogs themselves where a checkout has them (test_the_mcp_servers_the_presets_name_are_in_the_catalogs).
 CATALOG_ENTRIES = {
@@ -400,15 +404,14 @@ def test_every_preset_with_every_agent(host, capsys, name, agent, full):
 def test_the_llm_presets_with_every_kind_of_server(host, capsys, name, server, agent):
     """Each LLM preset with each kind of server, NAME and NAME:MODEL: OpenCode and Codex with any, Claude Code with
     any (through API translation where the server has no Anthropic Messages API of its own; --llm-translate never
-    refuses it)."""
+    says so and the start goes on)."""
     _, _, work = host
     preset = PRESETS[name]
     for value in (server, f"{server}:org/Qwen2.5-Coder-7B:q4" if name == "local-api" else f"{server}:qwen2.5-coder:7b"):
         if agent == "claude" and server not in ANTHROPIC:
             # (a server without the Anthropic Messages API is reached through the relay's API translation since 0.2.78:
-            # `presets check` finds nothing missing; only --llm-translate never keeps the refusal)
-            with pytest.raises(ValueError, match="Anthropic Messages API"):
-                dry_run(capsys, work, agent, name, {"llm": value}, "--llm-translate", "never")
+            # `presets check` finds nothing missing; --llm-translate never says so in a WARNING and the start goes on)
+            dry_run(capsys, work, agent, name, {"llm": value}, "--llm-translate", "never")  # (said, and it runs)
         assert P.missing(preset, {"llm": value}, agent) == []
         plan = dry_run(capsys, work, agent, name, {"llm": value})
         assert plan["llm"]["name"] == server
@@ -750,6 +753,14 @@ def test_the_mcp_servers_the_presets_name_are_in_the_catalogs():
                 assert spec.get("optional") and "default" not in spec and entry, (name, key)
                 assert target.split("=", 1)[0] in CATALOG_FOLDERS[entry.group(1)], (name, value)
                 assert (entry.group(1), [key]) in P.option_values(preset, {key: entry.group(1)}, "--mcp"), (name, key)
+                continue
+            if server == "*":  # (every server of the start that has the folder: one of them at least)
+                folder = target.split("=", 1)[0]
+                assert any(folder in CATALOG_FOLDERS.get(entry.partition(":")[2], []) for entry in preset.get("mcp", [])) \
+                    or any(folder in CATALOG_FOLDERS.get(v, []) for v, _ in P.option_values(preset, defaults, "--mcp")) \
+                    or any(folder in CATALOG_FOLDERS.get(hint.group(1), []) for hint in (
+                        re.search(r"mcp add mcp:([a-z0-9-]+)", str(spec.get("hint", "")))
+                        for spec in preset.get("values", {}).values()) if hint), (name, value)
                 continue
             assert server in CATALOG_FOLDERS and target.split("=", 1)[0] in CATALOG_FOLDERS[server], (name, value)
             assert any(entry.endswith(":" + server) for entry in preset.get("mcp", [])), (name, server)
@@ -1156,7 +1167,8 @@ def test_the_axross_mcp_server_preset():
     assert preset["rules"] == "axross-mcp-server.rules.json"
     by_id = {rule["id"]: rule for rule in rules["mcp"]}
     asked = {tool for rule in rules["mcp"] if rule["decision"] == "ask" for tool in rule["tool"]}
-    assert asked == {"write_file", "copy", "bulk_copy", "remove", "rename", "chmod", "symlink", "hardlink"}
+    # (remote_open: a saved connection is opened with the credentials axross keeps - the security check 2026-12-13, M3)
+    assert asked == {"write_file", "copy", "bulk_copy", "remove", "rename", "chmod", "symlink", "hardlink", "remote_open"}
     assert all(rule["reason"] for rule in rules["mcp"] if rule["decision"] == "ask")
     assert "read_file" in by_id["axross-reads"]["tool"] and by_id["axross-reads"]["decision"] == "allow"
     assert not asked & set(by_id["axross-reads"]["tool"])
@@ -1215,10 +1227,15 @@ def test_every_plan_keeps_what_the_preset_promises(host, capsys, name, agent):
         elif flag == "--mcp-mount":  # the server's folders of this start, in an instance of its own
             server, _, rest = value.partition(":")
             target, _, host_folder = rest.partition("=")
-            entry = next(e for e in plan["mcp"] if e["name"] == server)
-            assert entry["instance"].startswith(server + ".")
+            entries = [e for e in plan["mcp"] if any(m.get("target") == target for m in e.get("own_mounts") or [])] \
+                if server == "*" else [next(e for e in plan["mcp"] if e["name"] == server)]
+            assert entries, (value, plan["mcp"])  # (*: every server of the start that has that folder)
+            entry = entries[0]
+            assert entry["instance"].startswith(entry["name"] + ".")
             # A server may get more than one folder (android-debugging: the APKs at /work, the output at /out).
-            assert {"target": target, "host": host_folder.rsplit(":", 1)[0],
+            host = host_folder.rsplit(":", 1)[0]
+            host = "@" + host if host in ("workspace", "exchange", "empty") else host  # (the marker a definition keeps)
+            assert {"target": target, "host": host,
                     "mode": host_folder.rsplit(":", 1)[1]} in entry["own_mounts"], entry["own_mounts"]
         elif flag == "--dangerously-skip-permissions":
             assert plan["dangerously_skip_permissions"] is True

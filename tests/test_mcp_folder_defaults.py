@@ -91,12 +91,12 @@ def test_add_without_mount_gives_every_folder_its_default(tmp_path, capsys):
     status, said = add(tmp_path, capsys, "binwalk")
     assert status == 0, said
     folders = mounts_of("binwalk")
-    assert folders["/work"] == {"target": "/work", "host": "@workspace", "mode": "ro"}
+    assert folders["/work"] == {"target": "/work", "host": "@exchange", "mode": "rw"}
     out = own(tmp_path, "binwalk", "out")
     assert folders["/out"] == {"target": "/out", "host": str(out), "mode": "rw"}
     assert out.is_dir() and out.stat().st_mode & 0o777 == 0o700
     assert out.parent.stat().st_mode & 0o777 == 0o700
-    assert "/work: the start's workspace (read-only)" in said
+    assert "/work: an exchange folder of the session (/mcp/binwalk in the agent's sandbox) (writable)" in " ".join(said.split())
     assert f"/out: its own folder {out} (writable)" in said
     assert "sandbox-ai's own folder" not in said, "its own folder is no risk you chose: no warning"
 
@@ -107,8 +107,9 @@ def test_the_mode_of_a_default_is_what_the_entry_declares(tmp_path, capsys):
     for name in ("exec", "axross", "telegram-user"):
         status, said = add(tmp_path, capsys, name)
         assert status == 0, said
-    assert mounts_of("exec")["/work"] == {"target": "/work", "host": "@workspace", "mode": "rw"}
-    assert mounts_of("axross")["/work"]["mode"] == "ro" and mounts_of("axross")["/ssh"]["mode"] == "ro"
+    assert mounts_of("exec")["/work"] == {"target": "/work", "host": "@exchange", "mode": "rw"}
+    assert mounts_of("axross")["/work"] == {"target": "/work", "host": "@exchange", "mode": "rw"}, "the exchange is writable"
+    assert mounts_of("axross")["/ssh"]["mode"] == "ro"
     assert mounts_of("axross")["/ssh"]["host"] == str(own(tmp_path, "axross", "ssh"))
     assert own(tmp_path, "axross", "ssh").is_dir(), "a read-only folder of its own is made too (empty)"
     assert mounts_of("telegram-user")["/out"]["mode"] == "rw"
@@ -123,25 +124,25 @@ def test_an_explicit_mount_wins_and_default_names_the_default(tmp_path, capsys):
     assert status == 0, said
     assert mounts_of("binwalk")["/work"] == {"target": "/work", "host": str(firmware), "mode": "ro"}
     assert mounts_of("binwalk")["/out"]["host"] == str(own(tmp_path, "binwalk", "out"))
-    status, said = add(tmp_path, capsys, "binwalk", "--as", "fw2", "--mount", "/work=default:rw")
+    status, said = add(tmp_path, capsys, "binwalk", "--as", "fw2", "--mount", "/work=workspace:rw")
     assert status == 0, said
     assert mounts_of("fw2")["/work"] == {"target": "/work", "host": "@workspace", "mode": "rw"}
     assert mounts_of("fw2")["/out"]["host"] == str(own(tmp_path, "fw2", "out"))
 
 
 def test_set_goes_back_to_the_default(tmp_path, capsys):
-    """`mcp set NAME --mount /work=default`: the start's workspace again; a folder left out of set's --mount gets its
+    """`mcp set NAME --mount /work=default`: the exchange folder again; a folder left out of set's --mount gets its
     default (not dropped)."""
     firmware = tmp_path / "firmware"
     firmware.mkdir()
     status, said = add(tmp_path, capsys, "binwalk", "--mount", f"/work={firmware}")
     assert status == 0, said
     assert m.cli(["set", "binwalk", "--mount", "/work=default"]) == 0, "through the CLI: its catalog is the file"
-    assert mounts_of("binwalk")["/work"] == {"target": "/work", "host": "@workspace", "mode": "ro"}
+    assert mounts_of("binwalk")["/work"] == {"target": "/work", "host": "@exchange", "mode": "rw"}
     assert mounts_of("binwalk")["/out"]["host"] == str(own(tmp_path, "binwalk", "out"))
     out = tmp_path / "kept"
     assert m.cli(["set", "binwalk", "--mount", f"/out={out}:rw"]) == 0
-    assert mounts_of("binwalk")["/work"]["host"] == "@workspace", "left out of --mount: its default"
+    assert mounts_of("binwalk")["/work"]["host"] == "@exchange", "left out of --mount: its default"
     assert mounts_of("binwalk")["/out"]["host"] == str(out)
     capsys.readouterr()
 
@@ -164,7 +165,7 @@ def test_catalog_json_says_each_folders_default(tmp_path):
     """`mcp catalog --json` (the app's and the web's add forms, another host's too): each folder's default and mode."""
     entry = {**BINWALK, "_signature": {"state": "unsigned"}}
     mounts = {mount["target"]: mount for mount in m.catalog_json("hub", entry)["mounts"]}
-    assert (mounts["/work"]["default"], mounts["/work"]["mode"]) == ("workspace", "ro")
+    assert (mounts["/work"]["default"], mounts["/work"]["mode"]) == ("exchange", "rw")
     assert (mounts["/out"]["default"], mounts["/out"]["mode"]) == ("own", "rw")
 
 
@@ -173,11 +174,11 @@ def test_show_names_the_start_s_workspace_and_its_own_folder(tmp_path, capsys):
     assert status == 0, said
     assert m.cli(["show", "binwalk"]) == 0
     shown = " ".join(capsys.readouterr().out.split())
-    assert "/work: the start's workspace (read-only)" in shown
+    assert "/work: an exchange folder of the session (/mcp/binwalk in the agent's sandbox) (writable)" in shown
     assert f"/out: its own folder {own(tmp_path, 'binwalk', 'out')} (writable)" in shown
     assert m.cli(["show", "binwalk", "--json"]) == 0
     folders = {f["target"]: f for f in json.loads(capsys.readouterr().out)["folders"]}
-    assert folders["/work"]["default"] == "workspace" and folders["/out"]["default"] == "own"
+    assert folders["/work"]["default"] == "exchange" and folders["/out"]["default"] == "own"
     with pytest.raises(ValueError, match="no MCP server nothere"):
         m.cli(["show", "nothere"])
 
@@ -190,6 +191,7 @@ def workspace_server(mode="ro"):
     definition = {"image": f"ghcr.io/a/radare2@{DIGEST}", "network": "none",
                   "mounts": [{"target": "/work", "host": "@workspace", "mode": mode}]}
     config.write_text(json.dumps({"r2": definition}))
+    m.exchange_marker().write_text("settled")  # (a definition written here is chosen, not the old default: m.settle_exchange)
     return definition
 
 
@@ -257,6 +259,7 @@ def test_a_workspace_bound_server_s_own_folders_are_per_workspace_too(tmp_path, 
         workspace = tmp_path / folder
         workspace.mkdir()
         a = s.parse_args(["codex", "--mcp", "binwalk", "--workspace", str(workspace)])
+        a.run_id = "codex-" + folder  # (a start has its run's id before its checks)
         a.workspaces = [str(workspace.resolve())]
         assert m.ensure_running("binwalk", a) == "started"
         volumes = [word.split("=", 1)[1] for word in started[-1] if word.startswith("--volume=")]
@@ -320,10 +323,10 @@ def test_mcp_add_through_sandbox_ai_needs_no_mount(tmp_path):
     assert added.returncode == 0, added.stderr
     text = " ".join((added.stdout + added.stderr).split())
     folder = host.home / ".local/share/sandbox-ai/mcp-folders/binwalk/out"
-    assert "/work: the start's workspace (read-only)" in text and str(folder) in text
+    assert "/work: an exchange folder of the session" in text and str(folder) in text
     assert folder.is_dir()
     shown = host.run("mcp", "show", "binwalk")
-    assert shown.returncode == 0 and "the start's workspace" in shown.stdout, shown.stderr
+    assert shown.returncode == 0 and "an exchange folder of the session" in shown.stdout, shown.stderr
 
 
 def test_the_marker_is_no_folder_of_this_machine_for_the_launchers_checks(tmp_path, monkeypatch):
@@ -342,7 +345,8 @@ def test_two_projects_dry_runs_through_sandbox_ai_reach_two_instances(tmp_path):
     sys.path.insert(0, str(ROOT / "tests"))
     from live_fakes import Host
     host = Host(tmp_path / "h")
-    added = host.run("mcp", "add", "binwalk", "--catalog", catalog(tmp_path, [BINWALK]), "--no-pull", "--unsigned")
+    added = host.run("mcp", "add", "binwalk", "--catalog", catalog(tmp_path, [BINWALK]), "--no-pull", "--unsigned",
+                     "--mount", "/work=workspace")
     assert added.returncode == 0, added.stderr
     host.add_image(f"ghcr.io/c0decave/axross-mcp-binwalk@{DIGEST}", "localhost/codex-sandbox:latest")
     found = []

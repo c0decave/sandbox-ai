@@ -167,9 +167,23 @@ ausgelegten Köder (Canaries) gehen nie mit (die Sandbox dort bekommt eigene).
 zweite Sitzung dieses Rechners aus dem Zustand von NAME, über denselben Export
 und Import: ihr eigenes HOME (eine Kopie, mit den Sitzungsdateien des Agenten:
 Sie setzt dasselbe Gespräch fort) und ihr eigener Name, ihr Gedächtnis und ihre
-Checkpoints; beide können laufen. Der Workspace wird geteilt oder mit
-`--with-workspace` kopiert (daneben als `WORKSPACE-NEU`, außer `--map
-WORKSPACE=ORDNER` sagt, wohin). Nicht gestartet: `sandbox-ai resume NEU`.
+Checkpoints; beide können laufen. Was die eine ändert, sieht die andere nicht:
+das HOME, das Gespräch, die gespeicherten Optionen (`resume`, `session options`),
+die Checkpoints und das Gedächtnis des Agenten gehören jeder für sich (ein
+Duplikat im Ordner des Originals behält ein eigenes Gedächtnis, kopiert aus dem
+des Projekts; das des Originals und des Projekts bleiben, wie sie sind). Der
+Arbeitsordner ist Ihre Wahl (Dialoge und Web bieten die drei an): derselbe Ordner,
+gemeinsam (Standard; eine Zeile auf der Fehlerausgabe sagt, dass beide Agenten
+dieselben Dateien ändern); `--with-workspace` kopiert ihn (daneben als
+`WORKSPACE-NEU` oder `--folder ORDNER`); `--folder ORDNER` allein nutzt einen
+anderen Ordner, nichts wird kopiert. Ein fehlender Ordner wird zuerst angelegt,
+bevor etwas pausiert wird, und bei einem Fehler wieder entfernt; was den alten
+Ordner nannte (`--workspace`, `--mount`, `--mcp-mount`, `--preset-value`) folgt.
+Geteilt ist, solange beide in einem Ordner arbeiten, was zum *Ordner* gehört: seine
+Dateien, seine Projektdatei `.sandbox-ai.json` (was das Übernehmen des Boards
+schreibt) und die Immer-Freigaben und Erlaubnislisten des Projekts; der Start sagt
+es. Das Board zeigt von zwei Sitzungen eines Ordners jeder ein eigenes Board, gemacht
+aus den Optionen, mit denen sie startet. Nicht gestartet: `sandbox-ai resume NEU`.
 Logins und Freigaben wie oben (`--include-secrets`, `--grant-approvals`,
 gefragt).
 
@@ -184,8 +198,10 @@ sandbox-ai session copy web ct1 --with-workspace --check     # ihre Dateien auch
 sandbox-ai session copy web ct1 --config-only                # nur ihre Konfiguration, ein neues Gespräch dort
 sandbox-ai session export web ~/web.tar.gz --with-workspace
 sandbox-ai session import ~/web.tar.gz --as web --map /home/ich/src=/srv/src --check
+sandbox-ai session import ~/web.tar.gz --as web --yes --checked SHA256   # genau das Archiv, das die Prüfung las (ihr manifest_sha256)
 sandbox-ai session import ~/web.tar.gz --as web --map /home/ich/src=/srv/src --grant-approvals
 sandbox-ai session duplicate web web-versuch --with-workspace  # eine zweite daneben
+sandbox-ai session duplicate web web-versuch --folder ~/arbeit/web-versuch  # arbeitet dort (angelegt), ohne Kopie
 ```
 
 <a id="eine-neue-sandbox-aus-einer-sitzung"></a>

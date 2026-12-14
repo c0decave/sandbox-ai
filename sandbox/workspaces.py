@@ -453,7 +453,7 @@ def detach(c, name, force=False, kind="dir", hidden=()):
             for relative in sorted(hidden or (), reverse=True):
                 if isinstance(relative, str) and relative and not relative.startswith("/") and ".." not in \
                         PurePosixPath(relative).parts:
-                    c.umount2(f"{WORKSPACES_DIR}/{name}/{relative}".encode(), UMOUNT_NOFOLLOW)
+                    unmount_blank(c, base, name, relative)
             path = f"{WORKSPACES_DIR}/{name}".encode()
             if c.umount2(path, UMOUNT_NOFOLLOW) < 0:
                 code = ctypes.get_errno()
@@ -470,6 +470,40 @@ def detach(c, name, force=False, kind="dir", hidden=()):
         if target is not None:
             os.close(target)
         os.close(base)
+
+
+def unmount_blank(c, base, name, relative):
+    """Unmount --hide's blank at RELATIVE below /workspaces/NAME (BASE: the descriptor of /workspaces) of the current
+    mount namespace, best effort. Never by its path: the agent can rename a folder above a blank and put a link in
+    its place, and an unmount of /workspaces/NAME/sub/.env would then take away what lies where the link leads -
+    the blank the start's --hide holds over /work/.env. The folder that holds the blank is reached one real folder at
+    a time (no link followed) and the blank is unmounted by its name from there, itself never through a link; a
+    folder that is no longer there, or is a link now, leaves it (the strict unmount of the workspace then refuses,
+    --force detaches the whole tree)."""
+    parts = PurePosixPath(relative).parts
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        back = os.open(".", flags)
+    except OSError:
+        return
+    try:
+        fd = os.open(name, flags, dir_fd=base)
+        try:
+            for part in parts[:-1]:
+                inner = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = inner
+            os.fchdir(fd)
+        finally:
+            os.close(fd)
+        try:
+            c.umount2(os.fsencode(parts[-1]), UMOUNT_NOFOLLOW)
+        finally:
+            os.fchdir(back)  # (a working directory below the workspace would keep its own unmount from being strict)
+    except OSError:
+        pass
+    finally:
+        os.close(back)
 
 
 def own_namespaces(found, proc=PROC):
@@ -1208,6 +1242,11 @@ def add(record, value, read_only=False, out=print, runner=run_helper, finder=fin
     if globs and kind == "dir":  # --hide: what the run's globs match here, hidden before the sandbox sees it
         found_hidden, hide_notes = module("hide").find(real, globs)
         hidden = [{"path": relative, "kind": what} for relative, what in found_hidden]
+        hide_module = module("hide")  # remembered host side by inode, so that a later start finds it again if moved
+        hide_module.remember(hide_module.memory_root(), [real], [
+            {"workspace": str(real), "path": item["path"], "kind": item["kind"],
+             "id": hide_module.identify(real, item["path"]), "glob": hide_module.first_glob(globs, item["path"])}
+            for item in hidden], add=True)
         hide_notes += [f"{relative} is hidden but Git tracks it: the agent can still read it from the repository "
                        f"(git show HEAD:{relative})"
                        for relative in module("hide").tracked(real, [item["path"] for item in hidden])]

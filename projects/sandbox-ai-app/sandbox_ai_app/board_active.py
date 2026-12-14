@@ -194,6 +194,29 @@ class BoardActive:
                    what="session parts (the active board)", done=done)
         return True
 
+    def show_own(self, instance, part=None):
+        """The board of the stopped session INSTANCE (of this machine): the options it starts with, kept in the session
+        itself (session_start) - a board of its own, shown beside the project's saved one, which stays as it was left
+        (its draft, its Undo). Two sessions of one folder - a duplicate and its original - each have theirs: a change
+        on the one is never a change of the other. True when it is shown."""
+        from .board_follow import folder_of
+        ident = str(getattr(instance, "ident", None) or instance.name)
+        start = self.sai.session_start(ident) if hasattr(self.sai, "session_start") else None
+        if start is None or not backend.valid_run(ident):
+            return False
+        target = {"host": LOCAL, "start": f"session:{ident}", "name": str(instance.name), "folder": folder_of(instance),
+                  "kind": "session", "ident": ident, "own": True}
+        active = self.active
+        if active is not None and (active["host"], active["start"]) == (LOCAL, target["start"]):
+            return True  # (shown already)
+        self.active_token += 1
+        data = {"own": True, "agent": start[0], "options": [str(word) for word in start[1]],
+                "agent_args": [str(word) for word in (start[2] if len(start) > 2 else ()) or ()], "parts": [],
+                "notes": []}
+        applog.log("INFO", "board", f"the board of the stopped session {printable(target['name'])} (its own saved "
+                                    "options) is shown")
+        return self.take_active(target, data, part)
+
     REMOTE_WAIT = 20.0  # seconds the board of another host's folder may take to be read before the active one is shown
 
     def take_when_read(self, target, data, part, token, since=None):
@@ -218,7 +241,11 @@ class BoardActive:
             and hasattr(self.sai, "session_start") else None
         saved = start[1] if start else ()
         arguments = start[2] if start and start[0] == agent else ()
-        words, left = active_options(data, saved)
+        if data.get("own"):  # (a stopped session: the options it starts with are its board, nothing was recorded)
+            words, left = [str(word) for word in data.get("options") or ()], []
+            arguments = [str(word) for word in data.get("agent_args") or ()]
+        else:
+            words, left = active_options(data, saved)
         try:
             board = B.from_argv(self.sai, agent, words, list(arguments),
                                 workspaces=[target["folder"]] if target["folder"] else [])
@@ -242,6 +269,7 @@ class BoardActive:
         key = (target["host"], target["start"])
         kept = self.active_kept.pop(key, None)
         if kept is not None and kept["stack"].isClean():
+            self.drop_active_stack(kept["stack"])
             kept = None  # (unchanged: made again from what it runs with now)
         board, left = (kept["board"], []) if kept is not None else self.active_board_of(target, data)
         if board is None:
@@ -303,7 +331,10 @@ class BoardActive:
             self.show_banner("", "", False, False)
             return
         data, name = active["data"], printable(active["name"])
-        if active["ended"]:
+        if active.get("own"):
+            title = tr("Board of {name}: the options this session starts with (kept in the session itself - the "
+                       "project's board is another one).", name=name)
+        elif active["ended"]:
             title = tr("{name} ended: this board shows what it ran with.", name=name)
         elif active["kind"] == "session":
             title = tr("Active board of {name}: what this session runs with now (started {time}, {count} changes "
@@ -312,6 +343,9 @@ class BoardActive:
             title = tr("Active board of {name}: what this sandbox runs with now (started {time}, {count} changes "
                        "since)", name=name, time=started_text(data.get("started")), count=changes(data))
         lines = []
+        if active.get("own"):
+            lines.append(tr("A change here is the board's own until Apply writes it into the project file; the "
+                            "session keeps the options it has saved."))
         if any(OLDER in str(note) for note in data.get("notes") or []):
             lines.append(tr("Its run recorded no start options (an older sandbox-ai): its session's saved options "
                             "stand for them."))
@@ -327,7 +361,7 @@ class BoardActive:
     def active_seen(self, instances):
         """The Sessions page's look ({key: Instance} of this machine): an active board whose session ended says so."""
         active = self.active
-        if active is None or active["ended"] or active["host"] != LOCAL:
+        if active is None or active["ended"] or active["host"] != LOCAL or active.get("own"):
             return
         values = instances.values() if isinstance(instances, dict) else instances
         running = any(getattr(i, "state", None) in ("running", "paused", "starting") and
@@ -341,7 +375,7 @@ class BoardActive:
     def active_changed(self):
         """What it runs with changed (Add now, Remove now): read again for the banner's count; the board stays."""
         active = self.active
-        if active is None or active["ended"]:
+        if active is None or active["ended"] or active.get("own"):
             return
         token, target = self.active_token, dict(active)
 
@@ -359,10 +393,24 @@ class BoardActive:
         """The active board shown now kept by its start (stash): its saved board stays the project's kept one."""
         active = self.active
         center = self.view.mapToScene(self.view.viewport().rect().center())
+        before = self.active_kept.get((active["host"], active["start"]))
         self.active_kept[(active["host"], active["start"])] = {
             "board": self.board, "stack": self.undo, "transform": self.view.transform(), "center": center,
-            "target": {k: active[k] for k in ("host", "start", "name", "folder", "kind", "ident")},
+            "target": {k: active[k] for k in ("host", "start", "name", "folder", "kind", "ident", "own") if k in active},
             "data": active["data"]}
+        if before is not None:
+            self.drop_active_stack(before["stack"])  # (the one kept before under this start: replaced)
+
+    def drop_active_stack(self, stack):
+        """The Undo of an active board that is no longer kept goes with it (as drop_kept's of a project's board),
+        unless the board shown or a kept one uses that very stack: every switch between the boards of two sessions
+        of one folder - a click on a tab - left one more behind, in the page and in its Undo group."""
+        from .board_view import alive
+        if stack is self.undo or not alive(stack) or \
+                any(kept["stack"] is stack for kept in (*self.sessions.values(), *self.active_kept.values())):
+            return
+        self.undo_group.removeStack(stack)
+        stack.deleteLater()
 
     def active_left(self):
         """Another board is shown (another project, a preset, the folder read again): no active board any more."""
@@ -377,7 +425,7 @@ class BoardActive:
         if active is None:
             return False
         self.active_token += 1
-        target = {k: active[k] for k in ("host", "start", "name", "folder", "kind", "ident")}
+        target = {k: active[k] for k in ("host", "start", "name", "folder", "kind", "ident", "own") if k in active}
         saved_key = "" if active["host"] != LOCAL else self.key_of(active["folder"])
         self.stash()  # (the active board kept by its start)
         self.active = None
@@ -400,7 +448,9 @@ class BoardActive:
             self.open_project(active["folder"], quiet=True)
         self.active_saved = target
         self.live_parts = None
-        self.show_banner(tr("The saved board of {folder}: {name} runs with its active board.",
+        self.show_banner(tr("The saved board of {folder}: {name} has a board of its own.", folder=printable(
+            active["folder"]), name=printable(active["name"])) if active.get("own") else
+                         tr("The saved board of {folder}: {name} runs with its active board.",
                             folder=printable(active["folder"]), name=printable(active["name"])), "", False, True)
         applog.log("INFO", "board", f"the saved board of {printable(active['folder'])} is shown")
         return True
@@ -416,6 +466,8 @@ class BoardActive:
         instance = type("Start", (), {"host": target["host"], "run": target["start"], "name": target["name"],
                                       "kind": target["kind"], "ident": target["ident"], "project": target["folder"],
                                       "record": {}})()
+        if target.get("own"):
+            return self.show_own(instance)
         return self.show_active(instance)
 
     def save_lead(self):
@@ -423,6 +475,10 @@ class BoardActive:
         active = self.active
         if active is None:
             return ""
+        if active.get("own"):
+            return tr("This is the board of {name}: Save writes it into the project file of {folder} - the saved "
+                      "board is replaced; every session keeps the options it has saved.", name=printable(
+                          active["name"]), folder=printable(active["folder"]))
         return tr("This is the active board of {name}: Save writes what it runs with into the project file of "
                   "{folder} - the saved board is replaced.", name=printable(active["name"]),
                   folder=printable(active["folder"]))

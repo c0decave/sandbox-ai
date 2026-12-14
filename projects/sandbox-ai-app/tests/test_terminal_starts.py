@@ -135,8 +135,9 @@ def test_the_starts_of_another_host(qapp, sai):
     assert page.host.count() == 1 and page.host.isHidden(), "no other host: no choice"
     sai.host_add("ct1", "admin@192.0.2.10", 2222, "", "Proxmox 101")  # meanwhile, on the Hosts page
     page.show()
-    assert [page.host.itemData(i) for i in range(page.host.count())] == ["local", "ct1"] and not page.host.isHidden()
-    page.host.setCurrentIndex(1)
+    assert [page.host.itemData(i) for i in range(page.host.count())] == ["local", terminal.ALL_HOSTS, "ct1"] \
+        and not page.host.isHidden()
+    page.host.setCurrentIndex(page.host.findData("ct1"))
     assert sai.asked[-1] == ("ct1", ("list", "--json"))
     button(page, row_of(page, "web")).click()
     argv, title = opened[-1]

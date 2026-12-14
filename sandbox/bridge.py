@@ -1302,8 +1302,11 @@ def older_start(side):
 
 
 def capture_argv(lines=0):
-    """What the peer's relay runs: tmux's text of the agent window, with LINES of scrollback above it."""
-    return ["tmux", "capture-pane", "-p", "-t", "sandbox:agent", *(["-S", f"-{int(lines)}"] if lines else [])]
+    """What the peer's relay runs: tmux's text of the agent window, with LINES of scrollback above it. -J: a line the
+    terminal wrapped is one line again - a secret value printed there (env, echo $TOKEN) that ran past the window's
+    edge came with a line break in it, which no exact value and no token shape matches: the observer got it in clear
+    (review 0.2.80 f)."""
+    return ["tmux", "capture-pane", "-p", "-J", "-t", "sandbox:agent", *(["-S", f"-{int(lines)}"] if lines else [])]
 
 
 def terminal_snapshot(path, argv, limit=None, seconds=None):
@@ -2512,7 +2515,8 @@ class Broker:
         activity = module("activity")
         records = activity.read_records(Path(peer["log_dir"]) / activity.ACTIVITY_FILE,
                                         keep=lambda r: r.get("run") == peer["run"], tail=limit)
-        redact = activity.Redactor(patterns=True)   # (what an agent is told is masked whatever the peer's redact_activity says)
+        # (what an agent is told is masked whatever the peer's redact_activity says: its patterns and its secret values)
+        redact = activity.observer_redactor(peer.get("directory"))
         lines, total = [], 0
         for record in records:
             line = f"{record.get('time')} {record.get('kind')}: {redact(str(record.get('summary')))}"
@@ -2537,7 +2541,7 @@ class Broker:
             return self.framed(side, "the peer has no LLM traffic log (sandbox-ai logs it with --llm-traffic or "
                                      "--llm)"), 0
         lines, total = [], 0
-        redact = module("activity").Redactor(patterns=True)   # (as watch_activity: the peer's setting does not reach an agent)
+        redact = module("activity").observer_redactor(peer.get("directory"))   # (as watch_activity)
         for record in traffic.tail_records(found["paths"], limit):
             info = traffic.summary(record)
             shown = {key: info.get(key) for key in ("n", "time", "model", "status", "tokens_in", "tokens_out",
@@ -2619,6 +2623,8 @@ class Broker:
                           (f"tmux capture-pane: status {status}" if status is not None else
                            "its terminal relay sent no snapshot in time") + ")")
         text = terminal_text(output, cut=cut)
+        # (the watched session's secret values and token shapes, as watch_activity: never the observer's)
+        text = module("activity").observer_redactor(peer.get("directory"))(text, limit=len(text) + 1)
         self.count(len(text.encode("utf-8", "replace")))
         return self.framed(side, text), len(text)
 

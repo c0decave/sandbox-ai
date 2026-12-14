@@ -73,7 +73,10 @@ class Dirty(QtWidgets.QDialog):
 
     def __init__(self, parent, keep):
         super().__init__(parent)
-        self.dirty, self.keep, self.asked = True, keep, 0
+        self.dirty, self.keep, self.asked, self.docked = True, keep, 0, False
+
+    def bring_forward(self):  # (EditorWindow: its tab chosen or its window raised before it asks)
+        self.raise_()
 
     def may_close(self):
         self.asked += 1

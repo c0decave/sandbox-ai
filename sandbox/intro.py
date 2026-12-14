@@ -52,7 +52,13 @@ def server_folders_text(item):
         if not isinstance(folder, dict):
             continue
         target = plain(folder.get("target"))
-        if folder.get("yours"):
+        if folder.get("kind") == "exchange":
+            said.append(f"its `{target}` is your exchange folder `{plain(folder.get('yours'))}`: copy there what it "
+                        "shall work on, what it writes appears there (it sees nothing else of the project or the disk)")
+        elif folder.get("kind") == "empty":
+            said.append(f"its `{target}` is an empty folder only the server sees (nothing of it in your sandbox, "
+                        "nothing of yours in it)")
+        elif folder.get("yours"):
             said.append(f"its `{target}` is your `{plain(folder['yours'])}`")
         else:
             said.append(f"its `{target}` is a folder of the host that you do not see (not your `{target}`): put "
@@ -100,14 +106,12 @@ def server_folders(a, name, launcher, mcp=None):
     if not isinstance(definition, dict) or not definition.get("mounts"):
         return []
     given = {}
-    for value in getattr(a, "mcp_mount", None) or []:
-        with contextlib.suppress(ValueError):
-            server, target, host, mode = mcp.parse_start_mount(value)
-            if server == name and host is None:  # (TARGET=default: the definition's folder again)
-                given.pop(target, None)
-            elif server == name:
-                given[target] = {"host": host, "mode": mode}
-    chosen = mcp.start_folders(a, name, definition, given or None) or {}
+    with contextlib.suppress(ValueError, OSError):
+        given = dict(mcp.start_mounts(a).get(name) or {})  # (--mcp-mount, `*` expanded: TARGET=default taken back)
+    try:
+        chosen = mcp.start_folders(a, name, definition, given or None) or {}
+    except ValueError:  # (a start with no id or workspace of its own to bind a folder of the session to: said where it starts)
+        chosen = {}
     seen = {os.path.realpath(os.path.expanduser(host)): dest for host, dest in launcher.workspace_targets(a)}
     for value in getattr(a, "mount", None) or []:
         with contextlib.suppress(ValueError):
@@ -118,9 +122,13 @@ def server_folders(a, name, launcher, mcp=None):
         if not isinstance(mount, dict) or not isinstance(mount.get("target"), str):
             continue
         host = (chosen.get(mount["target"]) or {}).get("host") or mount.get("host")
+        kind = (chosen.get(mount["target"]) or {}).get("folder")
+        if kind == "exchange":  # (the session's exchange folder: /mcp/NAME in the agent's sandbox)
+            found.append({"target": mount["target"], "yours": f"/mcp/{mcp.server_of(name)}", "kind": kind})
+            continue
         yours = seen.get(os.path.realpath(os.path.expanduser(host))) if isinstance(host, str) and \
             os.path.isabs(os.path.expanduser(host)) else None
-        found.append({"target": mount["target"], "yours": yours})
+        found.append({"target": mount["target"], "yours": yours, **({"kind": kind} if kind else {})})
     return found
 
 
@@ -289,9 +297,10 @@ def text(state):
         lines.append("")
     lines += ["## Network", "",
               "No network at all (offline)." if state.get("offline") else
-              "Only what sandbox-ai allows is reachable; anything else is asked about or refused. A refused "
-              "connection is the sandbox's rule, not an error of yours: say what you need instead of working around "
-              "it. A lookup of a name that is not allowed fails at once, as if the name did not exist, and the human "
+              "Only what sandbox-ai allows is reachable; anything else is asked about or refused. A connection to "
+              "something not allowed stays \"connecting\" - it is never established - while the human is asked; "
+              "\"connection refused\" or a timeout is the sandbox's rule, not an error of yours: say what you need "
+              "instead of working around it. A lookup of a name that is not allowed fails at once, as if the name did not exist, and the human "
               "is asked in the background: once they allow it, the same lookup works - retry it every few seconds "
               "for a minute or two before you report that it failed. Allowing a name opens HTTPS (port 443) only; "
               "another port is asked about on its own. More: the sandbox-ai skill.", ""]

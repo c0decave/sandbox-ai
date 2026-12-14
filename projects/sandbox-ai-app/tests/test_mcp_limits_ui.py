@@ -231,7 +231,7 @@ def test_properties_change_the_limits_and_keep_the_dialog_open_until_they_are_va
         seen.append(dialog)
         ok = dialog.buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok)
         assert dialog.limits.fields["memory"].text() == "1g" and dialog.network.currentData() == "full"
-        assert dialog.network.currentText() == "egress-all (the internet, not your LAN)", "shown for people"
+        assert dialog.network.currentText() == "egress-all (what its session may reach, asks for the rest)", "shown for people"
         dialog.limits.fields["memory"].setText("1024")
         assert not ok.isEnabled() and "512m or 2g" in dialog.limits.reasons["memory"].text()
         dialog.try_accept()
@@ -450,7 +450,9 @@ def test_the_add_dialog_names_the_networks_and_warns_of_the_lan(page, homes):
     entry that declares its hosts is added with only them; lan shows its warning while chosen."""
     dialog = page.ui.AddServerDialog(page, dict(DDG), "local")
     shown = [dialog.network.itemText(i) for i in range(dialog.network.count())]
-    assert shown == ["egress-all (the internet, not your LAN)", "allowlist (only its hosts)",
+    assert shown == ["egress-all (what its session may reach, asks for the rest)",
+                     "session (what its session may reach, whatever your default says)",
+                     "internet (the whole internet, not your LAN)", "allowlist (only its hosts)",
                      "lan (the internet and your LAN; a warning)", "targets (only what you release)", "offline"]
     assert dialog.network.currentData() == "allowlist" and dialog.values("mcp:duckduckgo")["network"] == "allowlist"
     warning = [label for label in dialog.findChildren(QtWidgets.QLabel) if label.text().startswith("lan:")]
@@ -469,7 +471,7 @@ def test_properties_show_where_a_server_reaches_and_what_to_change(page, homes, 
     info = {"name": "ddg", "kind": "image", "own": True, "status": "stopped", "egress_note": note,
             "definition": {"image": f"ghcr.io/a/b@sha256:{'a' * 64}", "network": "full"}}
     dialog = MF.ServerPropertiesDialog(page, page.sai, info, DDG)
-    assert dialog.network.currentText() == "egress-all (the internet, not your LAN)"
+    assert dialog.network.currentText() == "egress-all (what its session may reach, asks for the rest)"
     assert any(label.text() == note for label in dialog.findChildren(QtWidgets.QLabel))
     dialog.network.setCurrentIndex(dialog.network.findData("allowlist"))
     assert dialog.changes()["network"] == "allowlist"

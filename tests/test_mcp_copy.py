@@ -100,6 +100,7 @@ def write_config(document):
     path = m.config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document))
+    m.exchange_marker().write_text("settled")  # (what is written here is chosen: @workspace is no old default)
 
 
 # --- in-process: what each side decides --------------------------------------------------------------------------
@@ -198,7 +199,7 @@ def test_secret_values_never_leave_their_host(two):
         secrets_set("PLAIN", "x")
         plan = mc.plan_import(exported)
         assert plan["ok"] and SECRET_VALUE not in json.dumps(plan)
-        assert plan["copied"][-1] == "network: egress-all (the internet, not your LAN)"  # its network grant copied as defined, and shown
+        assert plan["copied"][-1] == "network: egress-all (what its session may reach, asks for the rest)"  # its network grant copied as defined, and shown
 
 
 def test_source_folders_are_never_mounted_on_the_target_unasked(two, tmp_path):
@@ -901,9 +902,9 @@ def test_a_catalog_server_from_before_0_1_78_is_re_added_too(two):
 
 
 def test_folder_defaults_travel_as_defaults(two, monkeypatch):
-    """(0.1.212, folder defaults) A server added without --mount - /work the start's workspace, /out a folder of its
-    own - is copied with the same defaults there: the workspace of the start that uses it there, a new folder of its
-    own made there (the source's own folder and its files stay where they are), without --path."""
+    """(0.1.212, folder defaults) A server added without --mount - /work the session's exchange folder, /out a folder
+    of its own - is copied with the same defaults there: the exchange folder of the session that uses it there, a new
+    folder of its own made there (the source's own folder and its files stay where they are), without --path."""
     with two.on("laptop") as laptop:
         m.add("binwalk", env=["BINWALK_TOKEN"], catalogs=two.sources, pull=False, out=lambda line: None)
         source_out = m.own_folder("binwalk", "/out")
@@ -913,7 +914,7 @@ def test_folder_defaults_travel_as_defaults(two, monkeypatch):
         plan = mc.plan_import(exported, catalogs=two.sources, secrets_later=True)
         assert plan["ok"], plan["problems"]
         folders = {mount["target"]: mount for mount in plan["definition"]["mounts"]}
-        assert folders["/work"]["host"] == "@workspace"
+        assert folders["/work"] == {"target": "/work", "host": "@exchange", "mode": "rw"}
         assert folders["/out"]["host"] == str(m.own_folder("binwalk", "/out")) and str(host1) in folders["/out"]["host"]
         assert any("a folder of its own here, new and empty" in note for note in plan["notes"])
         monkeypatch.setattr(m, "pull_image", lambda image, local, out=None: None)
@@ -938,18 +939,18 @@ def test_a_dropped_folder_gets_the_servers_default_folder_there(two, capsys):
                               secrets_later=True)
         assert plan["ok"], plan["problems"]
         folders = {mount["target"]: mount for mount in plan["definition"]["mounts"]}
-        assert folders["/work"]["host"] == "@workspace"
+        assert folders["/work"]["host"] == "@exchange"
         assert folders["/out"]["host"] == str(m.own_folder("binwalk", "/out"))
         assert str(results) not in json.dumps(plan["definition"]) and str(firmware) not in json.dumps(
             plan["definition"])
         paths = {path["target"]: path for path in plan["paths"]}
-        assert paths["/work"]["dropped"] and paths["/work"]["to"] == "@workspace"
+        assert paths["/work"]["dropped"] and paths["/work"]["to"] == "@exchange"
         assert paths["/out"]["dropped"] and paths["/out"]["to"] == "default"
         text = mc.plan_text(plan, "host1")
         assert f"folder /out in the container <- {results} (rw): the default folder on host1 (a folder of its " \
                "own there, new and empty, made by sandbox-ai there)" in text, text
-        assert f"folder /work in the container <- {firmware} (ro): the default folder on host1 (the workspace of " \
-               "the start that uses it there)" in text, text
+        assert f"folder /work in the container <- {firmware} (ro): the default folder on host1 (an exchange folder of " \
+               "the session that uses it there)" in text, text
         assert "left out" not in text
     # An image server of your own: the same - its own folder there.
     data = two.tmp / "data"
@@ -1044,7 +1045,7 @@ def test_an_own_image_export_never_has_the_workspace_bound_unasked(two):
         dropped = mc.plan_import(exported, drop_paths=["@workspace"])  # (its default: a folder of its own there)
         assert dropped["ok"] and dropped["definition"]["mounts"] == [
             {"target": "/data", "host": str(m.own_folder("own", "/data")), "mode": "rw"}]
-    # At /work dropped: its default is the workspace of the start - read-only, the source's "rw" is not taken.
+    # At /work dropped: its default is the exchange folder of the session (writable).
     with two.on("laptop"):
         write_config({"own": {"image": OWN_IMAGE, "mounts": [{"target": "/work", "host": "@workspace", "mode": "rw"}]}})
         exported = mc.export("own")
@@ -1052,8 +1053,8 @@ def test_an_own_image_export_never_has_the_workspace_bound_unasked(two):
         assert not mc.plan_import(exported)["ok"]
         dropped = mc.plan_import(exported, drop_paths=["@workspace"])
         assert dropped["ok"] and dropped["definition"]["mounts"] == [
-            {"target": "/work", "host": "@workspace", "mode": "ro"}]
-        assert any("/work: read-only" in text for text in dropped["capped"])
+            {"target": "/work", "host": "@exchange", "mode": "rw"}]
+        assert not dropped["capped"]
 
 
 def test_path_takes_the_workspace_by_its_name():
@@ -1108,7 +1109,7 @@ def test_e2e_a_server_with_its_default_folders_is_copied_in_words(fleet, tmp_pat
     said = done.stdout
     assert "@workspace" not in said and "-> default" not in said and "changed: mounts" not in said, said
     lines = [" ".join(line.split()) for line in said.splitlines()]
-    assert "folder /work in the container <- the start's workspace (ro): the workspace of the start that uses it " \
-           "on host1" in lines, said
+    assert "folder /work in the container <- an exchange folder of the session (rw): an exchange folder of the " \
+           "session that uses it on host1" in lines, said
     assert any(line.startswith("folder /out in the container <- its own folder ") and line.endswith(
         "): a folder of its own on host1, new and empty") for line in lines), said

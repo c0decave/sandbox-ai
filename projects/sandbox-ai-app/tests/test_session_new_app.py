@@ -126,6 +126,7 @@ def test_without_workspaces_a_folder_is_chosen_first(ui, sai, monkeypatch):
     assert "--workspace" not in dialog.line.toPlainText()
     dialog.folder.set_value("/srv/other")
     assert dialog.start_button.isEnabled()
+    assert "made first" in dialog.folder_status.text(), "a folder that is not there is made, not refused"
     assert dialog.line.toPlainText().startswith("sandbox-ai codex --session web-2 --no-config --workspace /srv/other "
                                                 "--mount")
     answer(sai, {**FREE, "started": True, "workspaces": ["/srv/other"]})
@@ -251,3 +252,10 @@ def test_a_terminal_tab_has_the_submenu_when_the_window_builds_it(ui, sai, termi
     finally:
         page.close_all()
         page.deleteLater()
+
+
+def test_with_workspaces_the_note_says_the_folders_and_the_project_file_are_shared(ui, sai, monkeypatch):
+    from sandbox_ai_app import session_new_dialogs as SND
+    answer(sai, PLAN)
+    dialog = SND.NewFromDialog(None, sai, session(), True)
+    assert "same folders" in dialog.folder_note.text() and ".sandbox-ai.json" in dialog.folder_note.text()

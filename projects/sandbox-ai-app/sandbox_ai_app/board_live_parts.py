@@ -278,8 +278,9 @@ class BoardLiveParts:
             return page.toolchain_for(host, run, value)
         if option == "--device":
             return page.device_for(host, run, value)
-        if option == "--mcp":
-            return page.mcp_for(host, start, "server", value)
+        if option == "--mcp":  # (the part's /work for this board: --mcp-mount NAME:/work=..., given with it)
+            node = next((n for n in self.board.of_kind("mcp") if n.props.get("name") == value), None)
+            return page.mcp_for(host, start, "server", value, str(node.props.get("folder") or "") if node else "")
         if option == "--service":
             return page.add_service(instance, value)
         if option == "--browser":

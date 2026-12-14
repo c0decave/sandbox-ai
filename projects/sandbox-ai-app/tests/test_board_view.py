@@ -135,18 +135,22 @@ def test_errors_stop_apply_and_start(page, tmp_path):
     assert "Offline contradicts" in widgets.SHOWN[-1][1] and page.started == []
 
 
-def test_a_project_file_nobody_trusted_is_shown_never_started_until_applied(page, tmp_path, wait):
+def test_a_project_file_nobody_trusted_is_shown_never_started_until_applied(page, tmp_path, wait, monkeypatch):
     """The agent can write the project's .sandbox-ai.json (it lies in the workspace) and Start passes --no-config:
-    a board loaded from an untrusted file starts only after Apply wrote and trusted what the human saw."""
+    a board loaded from an untrusted file starts only after Apply wrote and trusted what the human saw. Start asks
+    Apply's question itself (user 2026-12-13); a no starts nothing."""
     project = tmp_path / "project"
     project.mkdir()
     (project / ".sandbox-ai.json").write_text(json.dumps({"version": 1, "agent": "claude",
                                                           "options": ["--egress-all-allow"]}))
     assert page.open_project(str(project))
     started = len(page.started)
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)
     assert page.start(embedded=True) is False and len(page.started) == started
     title, text, _ = widgets.SHOWN[-1]
-    assert title == "Not started" and "is not trusted" in text
+    assert title == "Write and trust" and "is not trusted yet" in text
+    assert not page.sai.review_project(project).trusted
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
     assert page.apply()
     assert wait(lambda: not widgets.busy(page), 60)
     assert page.sai.review_project(project).trusted

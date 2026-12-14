@@ -294,7 +294,7 @@ def defined_servers(a, l):
 def mcp_has_network(definition, l):
     """A server definition (mcp.py) whose sandbox or container reaches the network."""
     if "image" in definition or "rootfs" in definition:
-        return definition.get("network", "none") == "full"
+        return definition.get("network", "none") in ("full", "internet")
     options = l.canonical_options(list(definition.get("options", [])))
     return not ("--offline" in options or "--profile=offline" in options
                 or any(a == "--profile" and b == "offline" for a, b in zip(options, options[1:])))
@@ -410,10 +410,12 @@ RULES = [
     (STRICT, lambda a, l: _given([m for m in a.mount if m.rsplit(":", 1)[-1] == "rw"], "--mount"),
      "the agent could write a host folder"),
     # A start's own folder for an MCP server (a memory per project): what the agent has it keep there outlives the run.
-    # TARGET=default is the definition's folder again: it adds no host folder, so it is no widening.
+    # TARGET=default is the definition's folder again: it adds no host folder, so it is no widening. Neither are
+    # exchange and empty (a folder of the session, removed with it) or workspace (the project the agent has anyway).
     (("paranoid",), lambda a, l: _given([m for m in getattr(a, "mcp_mount", None) or []
                                              if not m.endswith(":ro")
-                                             and m.partition(":")[2].partition("=")[2] != "default"],
+                                             and m.partition(":")[2].partition("=")[2].partition(":")[0].lstrip("@")
+                                             not in ("default", "exchange", "empty", "workspace")],
                                         "--mcp-mount"),
      "an MCP server would keep what the agent gives it in a host folder, beyond the run"),
     (("paranoid",), lambda a, l: "--dangerously-skip-permissions" if a.dangerously_skip_permissions else None,

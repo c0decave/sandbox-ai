@@ -2581,6 +2581,8 @@ CONFIRM_CASES = {
                                                                      "duckduckgo"]),
     "mcp-lan": ("POST", "/api/hosts/ct1/mcp", {"entry": "web-fetch", "network": "lan"},
                 ["mcp", "add", "--network=lan", "web-fetch"]),
+    "mcp-internet": ("POST", "/api/hosts/ct1/mcp", {"entry": "web-fetch", "network": "internet"},
+                     ["mcp", "add", "--network=internet", "web-fetch"]),
     "git-login-add": ("POST", "/api/hosts/ct1/git-logins", {"url": "https://git.example.org", "secret": "GITEA_TOKEN"},
                       ["git-logins", "add", "--secret=GITEA_TOKEN", "https://git.example.org"]),
     "login-remove": ("DELETE", "/api/hosts/ct1/identities/work", {}, ["identities", "remove", "work"]),
@@ -8591,7 +8593,8 @@ SESSION_STATE_DRIVER = FAKE_DOM + r"""
   answer = (method, path, body) => {
     if (path.endsWith("/session-duplicate")) return made;
     if (path.endsWith("/session-import")) return Object.assign({}, made, JSON.parse(body).check
-      ? { imported: false, asked: ["--api-key evil.example=OPENAI_API_KEY: gives the sandbox a secret or login of this machine"] } : {});
+      ? { imported: false, manifest_sha256: "ab".repeat(32),
+          asked: ["--api-key evil.example=OPENAI_API_KEY: gives the sandbox a secret or login of this machine"] } : {});
     return {};
   };
   const s = { name: "web", host: "ct1", keep: true, state: "stopped" };
@@ -8621,11 +8624,58 @@ SESSION_STATE_DRIVER = FAKE_DOM + r"""
   result.checkText = card.textContent.includes("Asked first: --api-key");
   button(card, "Import").fire("click"); await settle();
   result.importAsk = card.all().filter(n => n.className === "confirm").map(n => n.textContent).join("");
+  // (another archive written into the field after the check: what was checked is what is imported)
+  document.getElementById("session-import-path").value = "/srv/in/another.tar.gz";
   button(card, "Yes, import it").fire("click"); await settle();
   result.imported = calls.map(c => JSON.parse(c.body));
   console.log(JSON.stringify(result));
 })().catch(e => { console.error(e.stack); process.exit(1); });
 """
+
+
+FOLDER_DRIVER = FAKE_DOM + r"""
+(async () => {
+  const result = {};
+  vm.runInContext('state.me = { user: "admin", csrf: "c" }; state.page = "starts"; state.host = "ct1";', context);
+  answer = (method, path, body) => ({ name: "web-2", imported: true, options: [], asked: [], warnings: [] });
+  const s = { name: "web", host: "ct1", keep: true, state: "stopped", workspace: "/srv/Projekt ä" };
+  vm.runInContext("var __s = " + JSON.stringify(s), context);
+  const sent = () => calls.filter(c => c.path.endsWith("/session-duplicate")).map(c => JSON.parse(c.body));
+  vm.runInContext("duplicateCard(__main, __s)", context); await settle();
+  let card = document.getElementById("duplicate-card");
+  result.note = document.getElementById("duplicate-folder-note").textContent;
+  result.copyDefault = document.getElementById("duplicate-copy-path").value;
+  button(card, "Duplicate").fire("click"); await settle();            // the default: shared
+  document.getElementById("duplicate-folder-shared").checked = false;
+  document.getElementById("duplicate-workspace").checked = true;      // a copy, in a folder that is not there
+  document.getElementById("duplicate-copy-path").value = "/srv/Kopie ü";
+  button(card, "Duplicate").fire("click"); await settle();
+  document.getElementById("duplicate-workspace").checked = false;
+  document.getElementById("duplicate-folder-other").checked = true;   // another folder, nothing copied
+  document.getElementById("duplicate-other-path").value = "/srv/anders";
+  button(card, "Duplicate").fire("click"); await settle();
+  document.getElementById("duplicate-other-path").value = "relative";
+  button(card, "Duplicate").fire("click"); await settle();            // refused in place, nothing sent
+  result.sent = sent();
+  console.log(JSON.stringify(result));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_duplicate_in_the_web_offers_the_working_folder_as_a_choice(tmp_path):
+    """The same folder shared (the default, with its note), a copy in a folder of your choice, another folder with
+    nothing copied: the folder goes with the request (made first if it is not there); a path that is no absolute one
+    is not sent."""
+    result = run_driver(tmp_path, FOLDER_DRIVER, "duplicate-folder")
+    assert "same files" in result["note"] and ".sandbox-ai.json" in result["note"]
+    assert result["copyDefault"] == "/srv/Projekt ä-web-2"
+    assert result["sent"] == [
+        {"new": "web-2", "with_workspace": False, "include_secrets": False, "grant_approvals": False},
+        {"new": "web-2", "with_workspace": True, "include_secrets": False, "grant_approvals": False,
+         "folder": "/srv/Kopie ü"},
+        {"new": "web-2", "with_workspace": False, "include_secrets": False, "grant_approvals": False,
+         "folder": "/srv/anders"}]
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
@@ -8643,6 +8693,9 @@ def test_duplicate_and_import_of_a_session_in_the_web(tmp_path):
                                   "replace": False, "no_workspace": False, "grant_approvals": False}]
     assert result["checkText"] and "--api-key evil.example" in result["importAsk"]
     assert result["imported"][-1]["confirm"] is True and result["imported"][-1]["check"] is False
+    # review 0.2.81 c: the import names the archive its check looked at, and is the check's own request (the fields
+    # read again at the answer were another archive's, or other folders', than the question was about)
+    assert result["imported"][-1] == {**result["checked"][0], "check": False, "confirm": True, "checked": "ab" * 32}
 
 
 HELP_DRIVER = FAKE_DOM + r"""
@@ -8821,3 +8874,38 @@ def test_the_ssh_routes_check_their_names_and_run_the_commands_of_ssh_keys(tmp_p
         api.ssh_sessions({"host": "local", "run": "a/b"}, {})
     with pytest.raises(w.Refused):
         api.ssh_recording({"host": "local", "run": "r", "session": "../x"}, {})
+
+
+def test_the_mcp_work_folder_is_chosen_by_a_word_when_a_server_is_added_and_attached(logged_in):
+    """Security report M1 (2026-12-13): the exchange folder (default), empty, workspace or a folder of yours - words,
+    sent as mcp add --mount and mcp attach --live --mount take them; a session's folder is for /work only and never
+    has a mode."""
+    cases = ((["exchange"], "--mount=/work=exchange"), (["empty"], "--mount=/work=empty"),
+             (["default"], "--mount=/work=default"), (["workspace"], "--mount=/work=workspace:ro"))
+    for (host,), word in cases:
+        status, _ = logged_in("POST", "/api/hosts/ct1/mcp", {"entry": "hub:binwalk", "mounts": [
+            {"target": "/work", "host": host}]})
+        assert status == 200 and logged_in.runner.calls[-1] == ("ct1", ["mcp", "add", word, "hub:binwalk"]), host
+    status, _ = logged_in("POST", "/api/hosts/ct1/mcp", {"entry": "hub:binwalk", "mounts": [
+        {"target": "/work", "host": "workspace", "mode": "rw"}]})
+    assert status == 200 and logged_in.runner.calls[-1][1][2] == "--mount=/work=workspace:rw"
+    count = len(logged_in.runner.calls)
+    status, out = logged_in("POST", "/api/hosts/ct1/mcp", {"entry": "hub:binwalk", "mounts": [
+        {"target": "/out", "host": "exchange"}]})
+    assert status == 400 and "for /work only" in out["error"] and len(logged_in.runner.calls) == count
+    for folder, words in (("exchange", ["--mount", "/work=exchange"]), ("empty", ["--mount", "/work=empty"]),
+                          ("workspace", ["--mount", "/work=workspace:ro"]), ("/srv/x:rw", ["--mount", "/work=/srv/x:rw"]),
+                          ("", [])):
+        status, _ = logged_in("POST", "/api/hosts/ct1/starts/web/mcp-live", {"server": "files", "folder": folder,
+                                                                              "confirm": True})
+        assert status == 200 and logged_in.runner.calls[-1] == (
+            "ct1", ["mcp", "attach", "files", "web", "--live", *words, "--json"]), folder
+    count = len(logged_in.runner.calls)
+    for folder in ("empty:rw", "relative/dir", "/srv/x=y", 5):
+        status, _ = logged_in("POST", "/api/hosts/ct1/starts/web/mcp-live", {"server": "files", "folder": folder,
+                                                                              "confirm": True})
+        assert status == 400, folder
+    status, _ = logged_in("POST", "/api/hosts/ct1/starts/web/mcp-live", {"helper": "codex", "folder": "empty",
+                                                                         "confirm": True})
+    assert status == 200 and "--mount" not in logged_in.runner.calls[-1][1], "a helper has no /work"
+    assert len(logged_in.runner.calls) == count + 1

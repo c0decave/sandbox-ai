@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 
 from . import l10n
 from . import agents_live_view, applog, backend, button_icons, i18n, notifications, stop_keep, terminal, theme, widgets
-from . import why_view
+from . import unlock_offer, why_view
 from . import limits_text
 from . import ask_choice as AC  # (each row of the Sandboxes tree: not imported again per row)
 from .decide_field import DecideField as DecideFieldType  # (--decide's drop-downs: OptionsForm.values)
@@ -2284,7 +2284,8 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
             warn(self, tr("{host} does not answer", host=printable(error.host)), lead + printable_text(message))
             return
         if plan is None:
-            warn(self, tr("The launcher refused these options") + suffix, lead + printable_text(message))
+            warn(self, tr("The launcher refused these options") + suffix, lead + printable_text(message),
+                 unlock=self.dry_run)
             return
         show_text(self, tr("Plan (dry run)") + suffix,
                   lead + (printable_text(message) + "\n\n" if message else "") + json.dumps(plan, indent=2))
@@ -2926,6 +2927,15 @@ class LiveMcpDialog(QDialog):
         self.choice.setToolTip(tr("A server of sandbox-ai mcp list there, or another agent as a helper (an MCP "
                                   "server in a sandbox of its own on the same main workspace)"))
         form.addRow(tr("MCP server"), self.choice)
+        # What the server has as /work for this start (--mcp-mount NAME:/work=...): the server's own (the exchange
+        # folder), the exchange folder, an empty one only it sees, the project, or a folder of yours - for a server only
+        self.folder = MF.WorkFolderRow("")
+        self.folder.setToolTip(safe_tooltip(tr("What the server has as /work in this start: its own (by default the "
+                                               "exchange folder: empty, you have it as /mcp/NAME in the sandbox), an "
+                                               "empty folder only it sees, the project, or a folder of yours")))
+        form.addRow(tr("Its /work"), self.folder)
+        self.choice.currentIndexChanged.connect(self.show_folder)
+        self.show_folder()
         if problem:
             form.addRow(plain_label(tr("The servers there could not be read: {error}", error=printable_text(problem)[:300]),
                                     role="notice-warn"))
@@ -2944,6 +2954,20 @@ class LiveMcpDialog(QDialog):
         """("server", NAME), ("helper", AGENT) or ("copy", ""): a server of another host."""
         kind, _, value = str(self.choice.currentData() or "").partition(":")
         return kind, value
+
+    def show_folder(self, _index=0):
+        """The /work row is for a server of the list (a helper is an agent, a copy is chosen on its own)."""
+        shown = self.value()[0] == "server"
+        self.folder.setVisible(shown)
+        form = self.layout()
+        label = form.labelForField(self.folder) if hasattr(form, "labelForField") else None
+        if label is not None:
+            label.setVisible(shown)
+
+    def folder_value(self):
+        """The server's /work as chosen (WorkFolderRow.value: "" its own, exchange, empty, workspace:ro, /folder:rw); ""
+        for what is no server."""
+        return self.folder.value() if self.value()[0] == "server" else ""
 
 
 def workspace_label(entry):
@@ -3617,7 +3641,13 @@ class SandboxesPage(SessionComponents, QWidget):
         self.sessions_tab, self.schedules_tab = QWidget(), QWidget()
         layout = QVBoxLayout(self.sessions_tab)
         top = QHBoxLayout()
-        self.summary = plain_label(role="secondary")
+        # What runs, in one line beside the search above the list (the counts, and each host that does not answer with
+        # its reason): as wide as its text, at most half the row, cut with "…" there, whole in its tooltip and on a
+        # double click. It stood in this row and wrapped: beside the check boxes and buttons it had a word's width in
+        # a 1100 px window - "0 / laufen / in / diesem / Konto", one word per line - and the row asked for more than
+        # the page has (a scroll bar sideways in German, Polish and Finnish, Refresh and Stop cut at its edge).
+        self.summary = widgets.ElidedLabel(about=STATUS_ABOUT, role="secondary")
+        self.summary.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         self.only_project = QCheckBox(tr("Only the current project"))
         self.only_project.toggled.connect(lambda _=False: self.show_instances())
         # Which machine's starts are listed: all, this machine's, or one host's (shown once there are hosts).
@@ -3639,7 +3669,7 @@ class SandboxesPage(SessionComponents, QWidget):
         refresh.setToolTip(tr("Read again now (it is read every few seconds anyway)"))
         refresh.clicked.connect(lambda _=False: (self.refresh_soon(again=True), self.refresh_remote()))
         self.refresh_button = refresh  # (also on the list's right-click menu)
-        top.addWidget(self.summary, 1)
+        top.addStretch(1)
         top.addWidget(self.host_filter)
         top.addWidget(self.only_project)
         top.addWidget(self.show_ended)
@@ -3689,6 +3719,7 @@ class SandboxesPage(SessionComponents, QWidget):
         self.search_count = plain_label(role="secondary", word_wrap=False)
         self.search_count.hide()
         search_row.addWidget(self.search_count)
+        search_row.addWidget(self.summary, 1)
         layout.addLayout(search_row)
         self.search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self.sessions_tab,
                                          context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
@@ -3698,8 +3729,9 @@ class SandboxesPage(SessionComponents, QWidget):
         self.table.hidden_chosen.connect(self.search.clear)  # (Show in Sessions: the row is shown)
         layout.addWidget(self.table, 1)
         below = QHBoxLayout()
-        self.detail = plain_label(role="secondary")
-        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # (one line too, as the line above the list: beside the row's buttons it was a column of five lines; its text
+        # is copied with its right click or Ctrl+C after a click)
+        self.detail = widgets.ElidedLabel(about=STATUS_ABOUT, role="secondary")
         self.stop_button = QPushButton(tr("Stop…"))
         self.stop_button.setAccessibleName(tr("Stop"))
         self.stop_button.setProperty("role", "danger")
@@ -6030,7 +6062,7 @@ class SandboxesPage(SessionComponents, QWidget):
         from . import vnc_view
         why = vnc_view.why_not(instance)
         if why is None:
-            problem = vnc_view.socket_problem(vnc_view.browser_record(instance)["vnc"])
+            problem = vnc_view.display_problem(instance)
             if problem and problem != tr("it is not there (yet)"):
                 return tr("Its browser's display cannot be opened: {path} is refused ({why}).",
                           path=vnc_view.browser_record(instance)["vnc"], why=problem)
@@ -7214,9 +7246,9 @@ class SandboxesPage(SessionComponents, QWidget):
         if kind == "copy":
             self.copy_mcp(host, start)
             return
-        self.mcp_for(host, start, kind, value)
+        self.mcp_for(host, start, kind, value, dialog.folder_value())
 
-    def mcp_for(self, host, start, kind, value):
+    def mcp_for(self, host, start, kind, value, folder=""):
         """The MCP server (KIND "server") or helper agent (KIND "helper") VALUE for the running START on HOST, chosen
         (in Add MCP server…'s dialog, or the Board's Add now): asked first (mcp-attach), then `mcp attach … --live`."""
         server, helper = (value, None) if kind == "server" else (None, value)
@@ -7226,7 +7258,7 @@ class SandboxesPage(SessionComponents, QWidget):
             tr("{agent} as a helper", agent=HELPER_TITLES.get(value, printable(value)))
         title = tr("Add MCP server on {host}", host=printable(host)) if host != LOCAL else tr("Add MCP server")
         try:
-            backend.mcp_live_args(start, server, helper)
+            backend.mcp_live_args(start, server, helper, mount=folder)
         except ValueError as exc:
             warn(self, title, printable_text(exc))
             return
@@ -7235,7 +7267,7 @@ class SandboxesPage(SessionComponents, QWidget):
                 "Give {start} the tools of {what} now, while it runs, and at its later starts?", start=printable(start),
                 what=what), tr("Attach")):
             return
-        background(lambda: self.sai.host_mcp_attach_live(host, start, server, helper), owner=self, work=True,
+        background(lambda: self.sai.host_mcp_attach_live(host, start, server, helper, folder), owner=self, work=True,
                    source=self.run_buttons,
                    timeout=630, done=lambda result, error_: self.live_mcp_done(host, start, title, result, error_))
 
@@ -8022,7 +8054,8 @@ class SandboxesPage(SessionComponents, QWidget):
             widgets.inform(self, tr("Sessions"), tr("Select a session of this machine first."))
             return
         self.log_asked("duplicate" if key == "duplicate" else "export with state", instance)
-        dialog = (SSD.DuplicateDialog(self, self.sai, instance.session, owner=self, succeeded=made)
+        dialog = (SSD.DuplicateDialog(self, self.sai, instance.session, owner=self, succeeded=made,
+                                       workspace=str(instance.project or ""))
                   if key == "duplicate" else SSD.StateExportDialog(self, self.sai, instance.session, owner=self))
         dialog.exec()
         dialog.deleteLater()
@@ -8851,14 +8884,14 @@ class AddServerDialog(QDialog):
         self.declared = MF.folder_defaults(self.mcp, entry, host) if not entry.get("_listed") else {}
         if entry.get("mounts") and not entry.get("_listed"):
             form.addRow(explanation((tr("Each row: the server's container sees the folder of this machine in the field "
-                                        "at the path its label names (read-only unless writable). Empty: /work is the "
-                                        "workspace of the start that uses the server, any other path a folder of the "
-                                        "server's own, made by sandbox-ai.")
+                                        "at the path its label names (read-only unless writable). Empty: /work is an "
+                                        "exchange folder of the session (you have it as /mcp/NAME; copies take disk "
+                                        "space), any other path a folder of its own.")
                                      if host == LOCAL else
                                      tr("Each row: the server's container sees the folder of {host} in the field "
                                         "(… chooses one there) at the path its label names (read-only unless "
-                                        "writable). Empty: /work is the workspace of the start that uses the server, "
-                                        "any other path a folder of the server's own, made there.",
+                                        "writable). Empty: /work is an exchange folder of the session (/mcp/NAME for "
+                                        "the agent), any other path a folder of its own.",
                                         host=printable(host)))
                                     if self.declared else
                                     tr("Each folder: on the left the path inside the server's container, in the field "
@@ -8876,6 +8909,10 @@ class AddServerDialog(QDialog):
             writable = QCheckBox(tr("writable"))
             writable.setChecked((self.declared.get(target) or {}).get("mode") == "rw")
             row = QHBoxLayout()
+            if target == "/work" and (self.declared.get(target) or {}).get("default") == "exchange":
+                # (the server's /work: the exchange folder, empty, the project or a folder of yours - chosen here)
+                self.work = MF.work_chooser(field.edit, writable, controls=[field])
+                row.addWidget(self.work)
             row.addWidget(field)
             row.addWidget(writable)
             holder = QWidget()
@@ -8917,6 +8954,9 @@ class AddServerDialog(QDialog):
         form.addRow(tr("Network") + (" " + tr("(needs {hosts})", hosts=", ".join(hosts)) if hosts else ""),
                     self.network)
         form.addRow("", MF.lan_warning(self.network))
+        form.addRow("", MF.internet_warning(self.network))
+        self.tls = MF.tls_check_choice("default", self.network)
+        form.addRow(tr("TLS name check"), self.tls)
         # The target named by a variable typed above (GITEA_HOST=...): "Release HOST:PORT, the address you gave it".
         self.given = MF.GivenTargets(self.mcp, str(entry.get("id") or entry.get("name") or ""), entry)
         form.addRow("", self.given)
@@ -8995,6 +9035,8 @@ class AddServerDialog(QDialog):
             reason = (tr("{target} needs a folder of this machine.", target=target) if self.host == LOCAL else
                       tr("{target} needs a folder of {host} (… chooses one there).", target=target,
                          host=printable(self.host))) if required else None
+        elif value in backend.MCP_WORK_WORDS:
+            reason = None  # (the exchange folder, the empty one, the project: no folder of a machine)
         elif self.host != LOCAL and not (value.startswith("/") or value == "~" or value.startswith("~/")):
             reason = tr("A folder of {host} is an absolute path (/… or ~/…).", host=printable(self.host))
         else:
@@ -9064,7 +9106,8 @@ class AddServerDialog(QDialog):
                 "tmp": limits.get("tmp"),
                 "catalogs": [self.catalog] if self.catalog else [], "no_pull": self.no_pull.isChecked(),
                 "engine": self.engine.currentData() or None, "unsigned": self.unsigned.isChecked(),
-                "vpn": self.vpn.text().strip() or None, **({"allow_given": True} if self.given_wanted(env) else {})}
+                "vpn": self.vpn.text().strip() or None, **({"allow_given": True} if self.given_wanted(env) else {}),
+                "tls_check": self.tls.currentData()}
 
     def given_wanted(self, env):
         """Whether OK releases the target its variables name (the box shown and checked)."""
@@ -9453,6 +9496,10 @@ class McpPage(QWidget):
                                                 f"{backend.short_digest(pair[1])}"
                                                 for key, pair in newer.items() if key in ("image", "rootfs")),
                                name=printable(row[0])))
+            warnings = note.get("warnings") if note else None
+            if warnings:
+                status += " · " + tr("a risky folder")
+                tips += [printable_text(text) for text in warnings]
             older = note.get("older") if note else None
             if older:
                 status += " · " + tr("runs an older image")
@@ -9466,8 +9513,8 @@ class McpPage(QWidget):
             if tip:
                 tips.append(tip)
             rows.append((row[0], status, *row[2:5], cell))
-            colors.append("bad" if note and note.get("problem") else "warn" if note and (note.get("below") or newer
-                                                                                          or older)
+            colors.append("bad" if note and (note.get("problem") or note.get("warnings")) else
+                          "warn" if note and (note.get("below") or newer or older)
                           else "ok" if row[1] == "running" else None)
             tooltips.append("\n".join(tips) or None)
         fill(self.servers, rows, colors, tooltips=tooltips)
@@ -10264,6 +10311,10 @@ class McpPage(QWidget):
                 "Let the MCP server {name} reach your local network and this host, not only the internet (internet + "
                 "LAN)?", name=printable(key)), tr("Allow the LAN")):
             return
+        if values.get("network") == "internet" and not ask_first(self, "mcp-internet", title, where + tr(
+                "Let the MCP server {name} reach the whole internet, whatever the allow-list of the session that uses "
+                "it says (internet)?", name=printable(key)), tr("Allow the internet")):
+            return
         if writable and not ask_first(self, "mcp-writable-mount", title, where + tr(
                 "Let the MCP server {name} change these folders of its host: {list}?", name=printable(key),
                 list=printable(", ".join(writable))), tr("Add")):
@@ -10735,11 +10786,12 @@ class SystemPage(QWidget):
         form.addRow(tr("Theme"), self.theme)
         form.addRow(tr("Language"), self.language)
         form.addRow(tr("Commands such as builds and logins run"), self.terminal_mode)
-        self.tray_box = QCheckBox(tr("Keep answering in the tray when the window is closed"))
+        from .settings import WrapCheckBox  # (wraps at the room it has: a long translation is never cut)
+        self.tray_box = WrapCheckBox(tr("Keep answering in the tray when the window is closed"))
         self.tray_box.setChecked(bool(current.get("tray", True)))
         self.tray_box.toggled.connect(lambda on: self.sai.save_setting("tray", bool(on)))
         form.addRow(tr("Window"), self.tray_box)
-        self.autostart_box = QCheckBox(tr("Start at login, in the tray"))
+        self.autostart_box = WrapCheckBox(tr("Start at login, in the tray"))
         self.autostart_box.setToolTip(  # macOS: a LaunchAgent (backend.autostart_file)
             tr("Writes ~/Library/LaunchAgents/org.sandbox-ai.app.plist (a login item); unticked, it is removed")
             if sys.platform == "darwin" else
@@ -10982,6 +11034,7 @@ HISTORY_KEPT = 50  # the steps Back can go (MainWindow.page_history)
 SHOW_ME_SECONDS = 6  # how long the Help's "Show me" outlines a control
 NOTIFY_AT_ONCE = 5  # new questions announced one by one at once; more are counted in one notification
 NAV_WIDTH, COMPACT_NAV_WIDTH = 224, 52  # the navigation with titles, and as a strip of icons
+STATUS_ABOUT = 200  # characters the Sessions page's two status lines ask for at most (cut where their row ends)
 NAV_MAX_WIDTH = 300  # the navigation with titles at most, however long a title is in the language chosen
 OWN_START_WINDOW = 120  # seconds in which a run that shows up is the one the app just started in its terminal
 START_MESSAGE_MS = 15000  # the status line's "sandbox-ai VERSION from PATH" at the start (the version stays bottom right)
@@ -11351,7 +11404,12 @@ PROJECT_PAGES = ("launch", "files", "approvals", "sandboxes", "kits", "statistic
 # The pages the current project (the tab chosen) changes - MainWindow.apply_project: the Start page's workspace, the
 # Board, Sandboxes and Approvals (its rows and questions marked), Connections and Statistics (its logs), Files (its
 # folder), Kits (what it uses), Teams (the workspace a new team is offered). On the others the tabs are hidden.
-PROJECT_TAB_PAGES = ("launch", "board", "sandboxes", "approvals", "connections", "statistics", "files", "kits", "team")
+# Of these the strip with the tabs is shown on PROJECT_TAB_DEFAULT only (user 2026-12-13: the tabs on Sessions,
+# Approvals, File manager, Teams and Connections "nehmen nur weiter Platz weg"); the setting project_tab_pages (Settings >
+# Window, View > Show the project tabs on this page) brings any of them back, at once. The current project applies on
+# all of them either way (apply_project).
+PROJECT_TAB_PAGES = backend.PROJECT_TAB_PAGES
+PROJECT_TAB_DEFAULT = backend.PROJECT_TAB_DEFAULT
 SCROLL_MIN_HEIGHT = 220  # the height a scrolled page may shrink to before the window does
 # The width a scrolled page may shrink to before the window does: a wider page scrolls sideways there instead of
 # making the window wider than the screen (and Qt never shrinks a window back by itself).
@@ -11836,7 +11894,7 @@ class MainWindow(QMainWindow):
         self.project_bar = ProjectBar(sai)
         content_layout.addWidget(self.project_bar)
         # Open projects, sessions and sandboxes as tabs; "+" opens another.
-        strip = QWidget()
+        strip = self.tab_strip = QWidget()
         strip.setObjectName("tabStrip")
         strip.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         strip_layout = QHBoxLayout(strip)
@@ -11865,8 +11923,9 @@ class MainWindow(QMainWindow):
             policy.setRetainSizeWhenHidden(True)
             widget.setSizePolicy(policy)
         strip_layout.addWidget(self.view_switch, 0, Qt.AlignmentFlag.AlignVCenter)
+        # (the (?) of the page is in the header row, beside Emergency stop and the film: a page without project tabs has
+        # no strip at all - show_project_tabs - and so no row of its own for a single button)
         self.page_help = help_view.HelpButton("page.launch")  # explains the page shown (page_changed)
-        strip_layout.addWidget(self.page_help, 0, Qt.AlignmentFlag.AlignVCenter)
         content_layout.addWidget(strip)
         # The pages, with panels (the Board's parts and inspector, the open questions) that can be floated,
         # docked elsewhere, closed and brought back from View > Panels.
@@ -11888,6 +11947,7 @@ class MainWindow(QMainWindow):
         self.nav.setFocus(Qt.FocusReason.OtherFocusReason)
         self.make_docks()
         widgets.LOG_WINDOW_OPENER = self.open_log_window  # Ctrl+Shift+L inside the dialogs too
+        unlock_offer.default_sai = sai  # (a warning that says the secrets are locked offers Unlock… with it)
         # Terminal tabs: an OpenGL window from the start - else the first tab made Qt make the window again.
         settings_now = sai.settings() if hasattr(sai, "settings") else {}
         self.gl_surface = terminal.prepare_window(self, wanted=settings_now.get("terminal", "app") == "app")
@@ -12472,7 +12532,7 @@ class MainWindow(QMainWindow):
         self.page_video.setIcon(theme.glyph("video", theme.colors()["accent"], 18))
         self.page_video.setCursor(Qt.CursorShape.PointingHandCursor)
         self.page_video.clicked.connect(lambda _=False: self.watch_video(self.current_page()))
-        self.project_bar.add_controls([self.browser_button, self.page_video, self.emergency_button],
+        self.project_bar.add_controls([self.browser_button, self.page_help, self.page_video, self.emergency_button],
                                       self.window_buttons.values())
         self.show_page_video(self.current_page() or "launch")
 
@@ -12526,6 +12586,8 @@ class MainWindow(QMainWindow):
         action(view, "fullscreen", tr("Full screen"), self.toggle_full_screen, ["F11"], checkable=True)
         action(view, "tray", tr("Hide to the system tray"), self.to_tray)
         view.addSeparator()
+        action(view, "project-tabs", tr("Show the project tabs on this page"), lambda: self.toggle_project_tabs(),
+               checkable=True)
         themes = view.addMenu(tr("Theme"))
         self.theme_group = QActionGroup(self)
         self.theme_group.setExclusive(True)
@@ -13114,12 +13176,56 @@ class MainWindow(QMainWindow):
         if on_start and self.start_link is not None:
             self.start_link.flush()
 
+    def project_tab_pages(self):
+        """The pages that show the strip of project tabs now: those of the setting project_tab_pages that can (a key the
+        app does not know is ignored), in PROJECT_TAB_PAGES' order."""
+        chosen = backend.setting("project_tab_pages")
+        return [page for page in PROJECT_TAB_PAGES if page in chosen]
+
     def show_project_tabs(self, key):
-        """The project tabs only where the current project changes what the page shows or does (PROJECT_TAB_PAGES)."""
+        """The strip with the project tabs and its + only on the pages of the setting project_tab_pages (by default
+        PROJECT_TAB_DEFAULT); on the others the whole row is gone and the page has its height - except on the Start page,
+        whose strip also holds the switch between its views (show_view_switch)."""
         if hasattr(self, "tabs"):
-            shown = key in PROJECT_TAB_PAGES
+            shown = key in self.project_tab_pages()
             self.tabs.setVisible(shown)
             self.add_tab_button.setVisible(shown)
+            self.tab_strip.setVisible(shown or key in START_VIEWS)
+        self.update_project_tabs_action(key)
+
+    def update_project_tabs_action(self, key=None):
+        """View > Show the project tabs on this page: checked while this page has them, greyed out where a page cannot
+        (the pages the project does not change)."""
+        item = getattr(self, "actions", {}).get("project-tabs")
+        if item is None:
+            return
+        key = key or self.current_page() or ""
+        item.setEnabled(key in PROJECT_TAB_PAGES)
+        item.setChecked(key in self.project_tab_pages())
+
+    def toggle_project_tabs(self, key=None):
+        """The page KEY (default: the one shown) gets the strip of project tabs, or loses it: the setting changes and it
+        applies at once."""
+        key = key or self.current_page()
+        if key not in PROJECT_TAB_PAGES:
+            return
+        pages = [page for page in PROJECT_TAB_PAGES if page in self.project_tab_pages() and page != key]
+        if key not in self.project_tab_pages():
+            pages.append(key)
+        try:
+            self.sai.save_setting("project_tab_pages", [page for page in PROJECT_TAB_PAGES if page in pages])
+        except (OSError, ValueError) as exc:
+            widgets.warn(self, tr("Not saved"), printable_text(exc), modal=False)
+            self.update_project_tabs_action()
+            return
+        self.apply_setting("project_tab_pages")
+
+    def strip_actions(self):
+        """[(key, text, enabled, function)] of the right click on the tab strip, beside what a tab's menu has: the page's
+        strip goes (View > Show the project tabs on this page brings it back)."""
+        key = self.current_page()
+        return [("project-tabs", tr("Hide the project tabs on this page"), key in PROJECT_TAB_PAGES,
+                 lambda: self.toggle_project_tabs(key))]
 
     def window_icon(self, name):
         return theme.glyph(name, theme.colors()["title"], 18)
@@ -13816,6 +13922,9 @@ class MainWindow(QMainWindow):
         if key == "short_notices":
             short_notices.set_enabled(backend.setting("short_notices"))
             return
+        if key == "project_tab_pages":  # the strip on the page shown now, at once
+            self.show_project_tabs(self.current_page())
+            return
         if key == "button_texts":  # the icon buttons' texts beside their icons, at once
             button_icons.set_texts_shown(backend.setting("button_texts"))
             return
@@ -13933,11 +14042,26 @@ class MainWindow(QMainWindow):
         folder = backend.is_folder(path) if path else False
         if folder:
             self.show_tab_project(path)
+            self.show_tab_board(entry)
         elif folder is None:  # the disk does not answer at once (a network file system): looked at in a thread
             key = entry["key"]
             background(os.path.isdir, path, timeout=STATE_WAIT,
                        done=lambda found, error: found and error is None and self.tab_folder_found(key, path))
         self.save_tabs()
+
+    def show_tab_board(self, entry):
+        """The tab of a session of a folder that other sessions work in shows that session's own board (a duplicate and its
+        original each have one: board_active.show_own); any other tab of the folder the project's board, where a
+        session's own one was shown (the project's tab, a session that runs: its active board)."""
+        board = self.board
+        active = getattr(board, "active", None)
+        page = self.built("sandboxes")
+        instance = page.instances.get(entry.get("key")) if page is not None and entry.get("kind") == "session" else None
+        if instance is not None and board_follow.shares_folder(self, instance):
+            board.show_own(instance)
+        elif active is not None and active.get("own") and active.get("start") != f"session:{entry.get('id')}" \
+                and same_folder(entry.get("path"), board.directory):
+            board.show_saved_board()
 
     def show_host_project(self, host, folder):
         """The tab of HOST's project FOLDER was chosen: the Board shows it (the host chosen there, the folder opened)
@@ -14183,10 +14307,14 @@ class MainWindow(QMainWindow):
     def tab_menu(self, position):
         index = self.tabs.tabAt(position)
         actions = self.tab_actions(index)
-        if not actions:
+        extra = self.strip_actions()
+        if not actions and not extra:
             return
         menu = QMenu(self)
-        for key, text, enabled, function in actions:
+        for key, text, enabled, function in [*actions, *([("separator", "", False, None)] if actions else []), *extra]:
+            if key == "separator":
+                menu.addSeparator()
+                continue
             if key in ("show", "close"):
                 menu.addSeparator()
             action = menu.addAction(text)
@@ -15884,6 +16012,8 @@ class MainWindow(QMainWindow):
         self.shut_down = True
         if widgets.LOG_WINDOW_OPENER == self.open_log_window:
             widgets.LOG_WINDOW_OPENER = None
+        if unlock_offer.default_sai is self.sai:
+            unlock_offer.default_sai = None
         if widgets.EMERGENCY_ACTION is self.actions.get("emergency-cut"):
             widgets.EMERGENCY_ACTION = None
         if getattr(self, "log_window", None) is not None:

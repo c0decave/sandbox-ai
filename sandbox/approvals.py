@@ -599,6 +599,9 @@ def choices(question, record=None, widest=None):
             reason, why = "remembers", f"remembers {text}"
         elif enabled and decision == "allow" and scope == "always" and kind == "dns":
             reason, why = "remembers", f"remembers the name {shown(question.get('name'), 253)}"
+        elif enabled and decision == "allow" and scope == "always" and kind == "name":
+            reason, why = "remembers", f"remembers the name {shown(question.get('name'), 253)} for the project (the " \
+                                       "address stays as you opened it): later starts do not ask about it"
         elif enabled and decision == "allow" and scope == "always" and kind == "mcp" and question.get("server_request"):
             reason, why = "remembers", f"remembers {shown(question.get('remember'), 400)} for the project: the " \
                                        "server's same request is not asked about at its later starts"
@@ -734,6 +737,33 @@ def again_of(question):
             0 < count < 10 ** 6 else 1,
             **({"released": shown(again["released"], 260)} if isinstance(again.get("released"), str) else {}),
             **({"allowed": True} if again.get("allowed") is True else {})}
+
+
+DNS_HINT_NAMES = 3  # names of the run's DNS a question names (the supervisor's SYN_HINT_NAMES)
+
+
+def dns_hint_of(question):
+    """{"names": [NAME, ...], "more": N} of a connection QUESTION for an address the run's own DNS answered lately (the
+    supervisor's "dns_hint": the SYN gate's question), the names escaped (the agent chose them), else None."""
+    hint = question.get("dns_hint") if isinstance(question, dict) and question.get("kind") == "connect" else None
+    names = hint.get("names") if isinstance(hint, dict) else None
+    more = hint.get("more", 0) if isinstance(hint, dict) else 0
+    if not isinstance(names, list) or not 0 < len(names) <= DNS_HINT_NAMES or \
+            not all(isinstance(name, str) and name for name in names) or not isinstance(more, int) or \
+            isinstance(more, bool) or not 0 <= more < 10 ** 6:
+        return None
+    return {"names": [shown(name, 253) for name in names], "more": more}
+
+
+def dns_hint_note(question):
+    """"; from this run's DNS: A, B and N more (a hint, not a proof)" for a connection question whose address the run's
+    own DNS answered for lately (dns_hint_of), else "". The names are the agent's own choice of what to look up: the
+    answer opens the address and port, and the name the connection asks for is judged when it arrives."""
+    hint = dns_hint_of(question)
+    if hint is None:
+        return ""
+    more = f" and {hint['more']} more" if hint["more"] else ""
+    return f"; from this run's DNS: {', '.join(hint['names'])}{more} (a hint, not a proof)"
 
 
 def again_note(question):
@@ -884,6 +914,34 @@ def requests_for(workspace, server=None):
     return [v for v in values if request_entry(v) and (server is None or v.split(":", 2)[1] == server)]
 
 
+EGRESS_ENTRY = LazyRegex(r"egress:([A-Za-z0-9][A-Za-z0-9_.-]{0,63}):((?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+"
+                         r"[a-z0-9-]{1,63}|\[[0-9a-f:.]{2,45}\]|[0-9.]{7,15}):([0-9]{1,5})")
+
+
+def egress_entry(server, subject, port):
+    """The entry "Allow always" keeps for an MCP server's destination (egress:SERVER:NAME-or-ADDRESS:PORT; an IPv6
+    address in brackets)."""
+    return f"egress:{server}:{f'[{subject}]' if ':' in str(subject) else subject}:{port}"
+
+
+def egress_entry_valid(value):
+    found = EGRESS_ENTRY.fullmatch(value) if isinstance(value, str) else None
+    return found is not None and 1 <= int(found.group(3)) <= 65535
+
+
+def egress_for(workspace, server=None):
+    """The destinations of MCP servers allowed always for the project WORKSPACE ("egress:SERVER:NAME:PORT"; SERVER's
+    only when given): a server of the session whose start has this project reaches them without a question (the
+    server's network is its session's: mcp_session_egress.py)."""
+    try:
+        data = json.loads(approved_file().read_text())
+    except (OSError, ValueError, RecursionError):
+        return []
+    entry = data.get(str(Path(workspace).resolve())) if isinstance(data, dict) else None
+    values = entry.get("mcp_egress") if isinstance(entry, dict) and isinstance(entry.get("mcp_egress"), list) else []
+    return [v for v in values if egress_entry_valid(v) and (server is None or v.split(":", 2)[1] == server)]
+
+
 def valid_tcp(value):
     if not TCP.fullmatch(value):
         return False
@@ -942,9 +1000,10 @@ def approved_store():
         os.replace(temporary, path)
 
 
-def remember(workspace, host=None, tcp=None, blocked=False, details=None, mcp_request=None, privacy=None, push=None):
+def remember(workspace, host=None, tcp=None, blocked=False, details=None, mcp_request=None, privacy=None, push=None,
+             mcp_egress=None):
     with approved_store() as data:
-        remember_in(data, workspace, host, tcp, blocked, details, mcp_request, privacy, push)
+        remember_in(data, workspace, host, tcp, blocked, details, mcp_request, privacy, push, mcp_egress)
 
 
 def detail_key(field, value):
@@ -970,12 +1029,26 @@ def kept_list(entry, field):
 
 
 def remember_in(data, workspace, host=None, tcp=None, blocked=False, details=None, mcp_request=None, privacy=None,
-                push=None):
+                push=None, mcp_egress=None):
     """Remember HOST or TCP as allowed (or, BLOCKED, as blocked) always for WORKSPACE; one excludes the other.
     MCP_REQUEST: a server's request allowed always ("mcp:SERVER:METHOD[@HOST]", never blocked). PRIVACY: privacy
     warnings allowed always (a list of privacy:RULE@HOST, never blocked). PUSH: a push's warnings allowed always (a list
     of push:RULE@REPOSITORY, never blocked: one repository's, one rule each). DETAILS ({"added", "question", "kind",
-    "verified", "destination", "why"}) say where it came from."""
+    "verified", "destination", "why"}) say where it came from. MCP_EGRESS: a destination of an MCP server allowed
+    always (egress_entry; never blocked)."""
+    if mcp_egress is not None:
+        if not egress_entry_valid(mcp_egress) or blocked:
+            raise ValueError(f"not an MCP server's destination to remember: {shown(mcp_egress)}")
+        entry = project_entry(data, workspace)
+        values = kept_list(entry, "mcp_egress")
+        if mcp_egress not in values:
+            values.append(mcp_egress)
+        notes = entry.get("details")
+        if not isinstance(notes, dict):
+            notes = entry["details"] = {}
+        notes[detail_key("mcp_egress", mcp_egress)] = {
+            "added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **(details or {})}
+        return
     if push is not None:
         values = list(push) if isinstance(push, (list, tuple)) else [push]
         if blocked or not values or not all(push_entry_valid(v) for v in values):
@@ -1051,18 +1124,20 @@ def remembered():
     for project in sorted(data) if isinstance(data, dict) else []:
         entry, blocked, asked = approved_for(project), blocked_for(project), requests_for(project)
         warnings, domains, pushes = privacy_for(project), kept_domains_for(project), push_for(project)
+        egress = egress_for(project)
         if entry["hosts"] or entry["tcp"] or blocked["hosts"] or blocked["tcp"] or asked or warnings or domains \
-                or pushes:
+                or pushes or egress:
             known = data[project].get("details") if isinstance(data[project], dict) else None
             listed = {detail_key(field, value) for field, values in (
                 ("hosts", entry["hosts"]), ("tcp", entry["tcp"]), ("blocked_hosts", blocked["hosts"]),
                 ("blocked_tcp", blocked["tcp"]), ("mcp_requests", asked), ("privacy_warnings", warnings),
-                ("push_warnings", pushes), ("kept_domains", domains))
+                ("push_warnings", pushes), ("kept_domains", domains), ("mcp_egress", egress))
                 for value in values}
             details = {key: value for key, value in (known.items() if isinstance(known, dict) else [])
                        if key in listed and isinstance(value, dict)}
             result[project] = {**entry, "blocked_hosts": blocked["hosts"], "blocked_tcp": blocked["tcp"],
                                "mcp_requests": asked, "privacy_warnings": warnings, "push_warnings": pushes,
+                               **({"mcp_egress": egress} if egress else {}),
                                **({"kept_domains": domains} if domains else {}), "details": details}
     return result
 
@@ -1139,7 +1214,7 @@ def forget(project, value):
             return dropped
         found = dropped
         fields = ("hosts", "tcp", "blocked_hosts", "blocked_tcp", "mcp_requests", "privacy_warnings", "push_warnings",
-                  "kept_domains")
+                  "kept_domains", "mcp_egress")
         for field in fields:
             values = entry.get(field) if isinstance(entry.get(field), list) else []
             if value in values:
@@ -1316,9 +1391,10 @@ def answered_at(path):
 def questions(runs=None, answered=False, late=False):
     """[(run, record, question)] of the running sandboxes, MCP servers and bridges: the open ones (a try waits for
     the answer); LATE: also those nobody answered in time, still answerable ("state": "timeout"); ANSWERED: every
-    question, the answered ones with their "result". Each question carries its "state" (STATES)."""
+    question, the answered ones with their "result". Each question carries its "state" (STATES). RUNS: {name: record},
+    or [(name, record)] as asking_runs gives them (two folders that ask under one name)."""
     found = []
-    for name, record in (runs.items() if runs is not None else asking_runs()):
+    for name, record in (asking_runs() if runs is None else runs.items() if isinstance(runs, dict) else runs):
         directory = Path(record["directory"]) / "approvals"
         try:
             files = sorted(directory.glob("*.json"))
@@ -1569,7 +1645,17 @@ def what(question):
         if protocol and protocol != "tcp":
             text += f" ({shown(protocol, 10)})"
         return text + (f", named {shown(host)} by the agent (not verified)" if host else "") + again_note(question) + \
-            https_only(question) + always(question) + name_note(question)
+            dns_hint_note(question) + https_only(question) + always(question) + name_note(question)
+    if kind == "mcp-egress":  # an MCP server of a session wants a destination its session may not reach
+        who = f" of session {shown(question.get('session'), 80)}" if question.get("session") else " (started on its own)"
+        return (f"MCP server {shown(question.get('server'), 64)}{who} wants {shown(question.get('destination'), 300)}"
+                + (f" ({shown(question.get('at_address'), 80)})" if question.get("name") and question.get("at_address")
+                   else "")
+                + " - its network is what its session may reach; an answer opens it for this server only, not for "
+                  "the agent")
+    if kind == "name":  # F1b: a name the agent chose on an address you opened (one address serves many sites)
+        return f"use the name {shown(question.get('name'))} at {shown(question.get('destination'))} (an address you " \
+               "opened; the name is the agent's choice, not verified: the address may serve other sites too)"
     if kind == "dns":
         return f"look up {shown(question.get('name'))} ({DNS_RELEASE})"
     if kind == "push":
@@ -1659,13 +1745,42 @@ def what(question):
     if kind == "browser":
         url = question.get("url")
         host = url_host(url)
-        return f"open {shown(url, 1000)} in your browser" + (f" (host {shown(host, 253)})" if host else "") + \
+        return f"open {shown(url, 1000)} in your browser" + (f" (host {target_text(url, host)})" if host else "") + \
             oauth_relay().question_note(url)
     return shown(kind, 40)
 
 
+IPV4_PART = LazyRegex(r"0[xX][0-9a-fA-F]*|[0-9]+")
+
+
+def ipv4_of(host):
+    """The address a browser's URL parser (WHATWG) reads HOST as when it is written as numbers - 2130706433, 0x7f.1,
+    0177.0.0.1, 127.1: its dotted form - else None (a name, or already a plain dotted address)."""
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4 or not all(IPV4_PART.fullmatch(part) for part in parts):
+        return None
+    numbers = []
+    for part in parts:
+        if part[:2].lower() == "0x":
+            numbers.append(int(part[2:] or "0", 16))
+        elif len(part) > 1 and part[0] == "0":
+            if any(c in "89" for c in part):
+                return None
+            numbers.append(int(part, 8))
+        elif len(part) > 10:  # (more than 32 bits hold: no address - and int() refuses 4300 digits with a ValueError)
+            return None
+        else:
+            numbers.append(int(part))
+    if any(n > 255 for n in numbers[:-1]) or numbers[-1] >= 256 ** (5 - len(numbers)):
+        return None
+    value = numbers[-1] + sum(n << (8 * (3 - index)) for index, n in enumerate(numbers[:-1]))
+    dotted = ".".join(str(value >> shift & 255) for shift in (24, 16, 8, 0))
+    return dotted if dotted != host else None
+
+
 def url_host(url):
-    """The host a browser opens for URL (http or https), or None. The authority ends at the first /, ?, # or
+    """The host a browser opens for URL (http or https), or None, as the browser reads it: a trailing dot dropped
+    (github.com. is github.com), an address written in numbers (2130706433, 0x7f.1) as its dotted form. The authority ends at the first /, ?, # or
     backslash (a browser reads a backslash as a slash in these URLs: https://a.example\\.b.example/ opens
     a.example), after a user part, without a port; an IPv6 address in its brackets."""
     if not isinstance(url, str):
@@ -1683,8 +1798,47 @@ def url_host(url):
     # As a browser reads it: percent-encoding decoded (https://github.com%2eevil.example/ opens
     # github.com.evil.example) and the ideographic and fullwidth full stops taken as dots.
     host = urllib.parse.unquote(host, errors="replace")
-    host = re.sub("[\u3002\uff0e\uff61]", ".", host)
-    return host.lower() or None
+    host = re.sub("[\u3002\uff0e\uff61]", ".", host).lower()
+    if host and not host.startswith("["):
+        host = host.rstrip(".")
+        host = ipv4_of(host) or host
+    return host or None
+
+
+def idn_reading(host):
+    """HOST's internationalised labels (xn--, punycode) as they read in letters - escaped (shown: a look-alike letter
+    is never printed as itself) - or None where it has none: the human sees that a name is written in other letters than
+    the ones it seems to be made of."""
+    if not isinstance(host, str) or "xn--" not in host:
+        return None
+    labels = []
+    for label in host.split("."):
+        if label.startswith("xn--"):
+            try:
+                label = label.encode("ascii").decode("idna")
+            except (UnicodeError, ValueError):
+                pass
+        labels.append(label)
+    reading = ".".join(labels)
+    return shown(reading, 253) if reading != host else None
+
+
+def target_text(url, host):
+    """HOST (url_host's) as the human reads it where they decide: with how the URL writes an address, and what the
+    letters of a punycode name read as - the real target, not the look of the URL."""
+    notes = [f"written as {written_address(url, host)}" if written_address(url, host) else None,
+             f"internationalised, it reads {idn_reading(host)}" if idn_reading(host) else None]
+    notes = "; ".join(note for note in notes if note)
+    return shown(host, 253) + (f" ({notes})" if notes else "")
+
+
+def written_address(url, host):
+    """The way URL writes the address HOST is (2130706433, 0x7f.1), when it is not the plain dotted form; else None."""
+    scheme, sep, rest = str(url).partition("://")
+    authority = re.split(r"[/?#\\]", rest.lstrip("/\\"), maxsplit=1)[0].rpartition("@")[2]
+    written = authority.rsplit(":", 1)[0] if authority.count(":") == 1 else authority
+    written = urllib.parse.unquote(written, errors="replace").lower().rstrip(".")
+    return shown(written, 80) if host and written != host and ipv4_of(written) == host else None
 
 
 def question_times(question, now=None):
@@ -1855,6 +2009,8 @@ def listed(state="open", runs=None, ended=None):
             **({"destination": shown(q.get("destination"), 60), "port": q["port"]} if q.get("kind") == "connect"
                and isinstance(q.get("port"), int) and not isinstance(q.get("port"), bool) else {}),
             **({"again": again_of(q)} if again_of(q) else {}),
+            # The names the run's own DNS answered for the address of a SYN gate question (a hint, not a proof).
+            **({"dns_hint": dns_hint_of(q)} if dns_hint_of(q) else {}),
             # The kind this question is of (young-packages, new-packages, pushes) and the buttons that answer the
             # whole kind for the run (allow|deny ID --all-of-kind): none for a known malicious package.
             **({"category": question_category(q), **({"kind_choices": kind_choices(q, record, widest)} if open_ else {})}
@@ -2487,6 +2643,27 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
             {"privacy": remembered_privacy} if remembered_privacy else \
             {"push": remembered_push} if remembered_push else None  # remembered for the project once the
         # sandbox has applied the answer
+        if decision == "allow" and kind == "mcp-egress" and scope == "always":
+            # What is kept is the server's destination for the project (its later starts reach it without a question).
+            subject = question.get("name") or question.get("address")
+            entry = egress_entry(question.get("server"), subject, question.get("port"))
+            if egress_entry_valid(entry) and record.get("workspace") and (
+                    not question.get("name") or (policy_allows_host(question["name"])
+                                                 and not canary_in_name(record, question["name"]))):
+                later = {"mcp_egress": entry}
+            else:
+                scope, notes = "run", ["this destination cannot be remembered (outside the administrator's policy, "
+                                       "or no project file): allowed for the run"]
+        if decision == "allow" and kind == "name" and scope == "always":
+            # The NAME is what is remembered (a host of the project: the address stays as it was opened); this run
+            # holds the answer for the run.
+            host = question.get("name")
+            if isinstance(host, str) and HOST.fullmatch(host) and record.get("workspace") and policy_allows_host(host) \
+                    and not canary_in_name(record, host):
+                later = {"host": host}
+            else:
+                scope, notes = "run", ["this name cannot be remembered (outside the administrator's policy, or no project "
+                                       "file): allowed for the run"]
         if decision == "deny" and scope == "always":
             # Blocked for this project: refused at once at every later start; in this run it counts for the run.
             scope = "run"
@@ -2614,6 +2791,8 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
                           if later.get("mcp_request") else {})}
             if kind == "dns":
                 details["verified"] = "lookup"
+            if kind == "name":
+                details["verified"] = "name"  # (the human allowed it from a question about a name on an open address)
             if offer is not None:
                 details["verified"] = "name"  # the human allowed the name itself (the question's name offer)
             elif kind == "connect" and not later.get("blocked"):
@@ -2625,6 +2804,8 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
                     # No confirmation before an "always" (a click acts): its line says what outlives the run.
                     notes.append("refused at every later start of this project without a question" if
                                  later.get("blocked") else
+                                 f"remembered for this project ({later['mcp_egress']}): the server reaches it at the "
+                                 "project's later starts without a question" if later.get("mcp_egress") else
                                  f"remembered for this project ({later['mcp_request']}): the server's same request "
                                  "is not asked about again at its later starts" if later.get("mcp_request") else
                                  f"remembered for this project ({', '.join(later['privacy'])}): this warning to this "
@@ -3402,7 +3583,8 @@ def phone(event, what, detail=None, run=None):
 
 
 # What a question asks for, in general words for a phone message (never a destination: that is its detail).
-PHONE_WORDS = {"connect": "wants a network connection", "dns": "wants a name looked up",
+PHONE_WORDS = {"connect": "wants a network connection", "name": "wants to use a new name on an open address",
+               "dns": "wants a name looked up",
                "push": "wants to push despite privacy warnings", "http": "sent a request a rule holds",
                "mcp": "wants to call an MCP tool", "device": "wants a device", "tool": "wants to use a tool",
                "bridge": "wants a call across a bridge", "browser": "wants to open a URL in your browser",
@@ -3420,7 +3602,7 @@ def phone_words(question):
         detail = question.get("destination")
         if question.get("host"):
             detail = f"{question['host']} ({detail})"
-    elif kind == "dns":
+    elif kind in ("dns", "name"):
         detail = question.get("name")
     elif kind in ("push", "http", "browser"):
         detail = url_host(question.get("url")) or (urllib.parse.urlsplit(str(question.get("url") or "")).hostname
@@ -3590,7 +3772,8 @@ def browser_fields(url):
                 **({"url_host": shown(url_host(url), 253)} if url_host(url) else {})}
     host = url_host(url)
     return {"url": shown(url, REQUEST_LIMIT), **({"url_truncated": True} if len(url) > REQUEST_LIMIT else {}),
-            "url_host": shown(host, 253) if host else None, **oauth_relay().fields(url)}
+            # (the real target, as a browser reads it: the way an address is written, the letters of a punycode name)
+            "url_host": target_text(url, host) if host else None, **oauth_relay().fields(url)}
 
 
 def cut_refusal(record):
@@ -3665,7 +3848,7 @@ REASON_KINDS = (("proxy request ", "proxy-request"), ("embedded URL ", "embedded
 GUARD_ALLOWS = {"proxy-request": ("proxy-requests", "allow-inner"), "embedded-url": ("embedded-urls", "allow"),
                 "relay": ("relays", "allow"), "exfil": ("exfil", "allow"), "certificate": ("untrusted-certs", "allow"),
                 "test-action": (None, "allow")}
-REDECIDED = ("http", "mcp", "tool", "push", "connect")  # questions the supervisor's control op decide takes
+REDECIDED = ("http", "mcp", "tool", "push", "connect", "name")  # questions the supervisor's control op decide takes
 CUT_MARK = "cut by the kill switch"
 
 
@@ -4705,10 +4888,13 @@ def answer_all(decision, run=None, scope=None, out=print, as_json=False, only=No
     widest = policy_scope()
     if decision == "allow" and SCOPES.index(scope) > SCOPES.index(widest):
         raise ValueError(f"the administrator's policy allows answers up to --scope {widest}")
-    runs = dict(asking_runs())
+    # The pairs, never one dict of them: an MCP server's run and its state directory ask under one name (asking_runs),
+    # and a dict kept the second alone - Allow all and Deny all left the questions of its proxy open, unsaid.
+    runs = asking_runs()
     if run is not None:
-        chosen = net().choose(runs, run, command=f"approvals {decision} --all")
-        runs = {key: record for key, record in runs.items() if record is chosen}
+        chosen = net().choose(dict(runs), run, command=f"approvals {decision} --all")
+        wanted = next(key for key, record in runs if record is chosen)
+        runs = [(key, record) for key, record in runs if key == wanted]
     answered, skipped, failed = [], [], []
     for name, record, question in questions(runs):
         ident = question.get("id")

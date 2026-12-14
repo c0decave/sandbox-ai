@@ -16,7 +16,7 @@
           FAKE_PODMAN_DNS={NAME: [ADDRESSES] | "AGAIN" | "NONAME"}: the host lookup runs the launcher's real script
           (name_lookup.py) with that resolver (every other name: the entry "*", else 192.0.2.1).
           FAKE_PODMAN_KEEP=DIR (with FAKE_PODMAN_RUN): the sandbox's session directory is copied to DIR/session (the
-          proxy's private directory, /sandbox/proxy, to DIR/proxy).
+          proxy's private directory, /sandbox/proxy, to DIR/proxy; the run's folder, /sandbox/control, to DIR/control).
           FAKE_PODMAN_WIPE_WORK=1 (with FAKE_PODMAN_RUN): the sandbox deletes everything in /work (its bind source),
           as an agent's rm -rf would. FAKE_PODMAN_WRITE_WORK={"RELATIVE": "TEXT"} (with FAKE_PODMAN_RUN): it writes
           those files in /work, as an agent would.
@@ -82,7 +82,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 PODMAN = r'''#!PYTHON
-import json, os, sys, time
+import json, os, stat, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 home = Path(os.environ.get("HOME", "/nonexistent"))
@@ -419,10 +419,14 @@ if os.environ.get("FAKE_PODMAN_RUN") is not None and (args[:2] == ["pod", "creat
         import shutil
         for arg in args:
             # (and the connection proxy's private directory, /sandbox/proxy: its proxy.json, to DIR/proxy)
-            for folder in ("session", "proxy"):
+            for folder in ("session", "proxy", "control"):
                 if arg.startswith("type=bind,") and f",dst=/sandbox/{folder}," in arg:
-                    shutil.copytree(arg.split("src=", 1)[1].split(",dst=", 1)[0], Path(keep) / folder,
-                                    dirs_exist_ok=True)
+                    source = arg.split("src=", 1)[1].split(",dst=", 1)[0]
+                    # (no socket of it: the control directory holds the supervisor's, a file a copy cannot read)
+                    shutil.copytree(source, Path(keep) / folder, dirs_exist_ok=True,
+                                    ignore=lambda directory, names: [n for n in names if os.path.exists(
+                                        os.path.join(directory, n)) and stat.S_ISSOCK(os.lstat(
+                                            os.path.join(directory, n)).st_mode)])
     if os.environ.get("FAKE_PODMAN_WIPE_WORK"):  # an agent that deletes everything in /work (its bind source)
         import shutil
         for arg in args:

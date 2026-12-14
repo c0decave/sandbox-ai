@@ -271,6 +271,8 @@ def check(text, remote=False):
         problems.add(0, 0, f"the file is longer than {launcher_.CONFIG_LIMIT} bytes: a start does not read it")
     try:
         document = json.loads(text)
+        # (the walk too: from Python 3.12 on json.loads reads thousands of levels, which this module's own walk does not)
+        root = tree_of(text)
     except json.JSONDecodeError as exc:
         end = min(len(text), exc.pos + 1)
         problems.add(exc.pos, end, f"not valid JSON: {SYNTAX_WORDS.get(exc.msg, exc.msg)}")
@@ -278,7 +280,6 @@ def check(text, remote=False):
     except RecursionError:
         problems.add(0, 0, "not valid JSON: nested too deep")
         return result(problems)
-    root = tree_of(text)
     if not isinstance(document, dict):
         problems.node(root, "a project file is one JSON object: { \"version\": 1, \"agent\": ... }")
         return result(problems)

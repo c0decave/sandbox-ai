@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "The tools each server of the MCP catalogs lists (its servers/NAME/tools.json), by catalog entry id; made by scripts/catalog_tools.py. The launcher counts a start's MCP tools from a server's pin first, from this for a catalog server never started in the project.",
+  "about": "The tools each server of the MCP catalogs lists (its servers/NAME/tools.json), by catalog entry id; made by scripts/catalog_tools.py. The launcher counts a start's MCP tools from a server's pin first, from this for a catalog server never started in the project. \"asks\": the tools a server's record names as asked before each call (tools.json \"ask_tools\"), with the reason; the launcher's MCP gateway asks about them without a rule of the user's.",
   "sources": {
     "mcp": "sandbox-ai-mcp bb6a55fa0edd",
     "hub": "axross-mcp-hub b6f417ddb15e"
@@ -165,10 +165,15 @@
       "checksum",
       "chmod",
       "copy",
+      "get_device_info",
       "grep",
       "hardlink",
+      "install_app",
+      "list_apps",
       "list_backends",
+      "list_device_properties",
       "list_dir",
+      "list_sms",
       "list_versions",
       "mkdir",
       "open_version_read",
@@ -180,10 +185,16 @@
       "remove",
       "rename",
       "search",
+      "send_at_command",
+      "send_sms",
+      "start_app",
       "stat",
+      "stop_app",
       "symlink",
+      "uninstall_app",
       "walk",
-      "write_file"
+      "write_file",
+      "write_sms"
     ],
     "mcp:binwalk": [
       "binwalk_entropy",
@@ -784,5 +795,17 @@
       "list_subtitles",
       "search_videos"
     ]
+  },
+  "asks": {
+    "mcp:axross": {
+      "install_app": "installs an app on the Android device",
+      "list_sms": "reads the device's SMS messages (private texts, one-time codes)",
+      "send_at_command": "sends an AT command to the device's modem",
+      "send_sms": "prepares an SMS on the device for sending",
+      "start_app": "starts an app on the Android device",
+      "stop_app": "force-stops an app on the Android device",
+      "uninstall_app": "uninstalls an app (and its data) from the Android device",
+      "write_sms": "writes a message into the device's SMS store"
+    }
   }
 }

@@ -28,11 +28,13 @@ A server can also be a container image from an MCP catalog (sandbox-ai-mcp, axro
             "source": "...", "vpn": "PROFILE",
             "env_optional": ["VARIABLE"], "env_values": {"FLAG": "1"}, "env_secrets": {"VARIABLE": "SECRET"}}}
 
-Its folders need no --mount (folder defaults, below mount_host): "/work" is by default "@workspace", the first
-workspace of the start that uses the server, bound at each start in an instance of that workspace's own (never shared
-with another project's start); every other folder a folder of the server's own under sandbox-ai's data directory
-(mcp-folders/NAME/TARGET, made 0700 at add; for a server bound to the start's workspace one of each workspace's own
-below it, .workspaces/KEY/TARGET); --mount TARGET=HOST wins, TARGET=default is the default again.
+Its folders need no --mount (folder defaults, below mount_host): "/work" is by default "@exchange" - an empty folder
+made for the session that uses the server (the server's /work, the agent's /mcp/NAME; mcp_exchange.py), bound at each
+start in an instance of that session's own (never shared with another session); "@empty" is the same but only the
+server sees it, "@workspace" the first workspace of the start (only where chosen); every other folder a folder of the
+server's own under sandbox-ai's data directory (mcp-folders/NAME/TARGET, made 0700 at add; for a server bound to a
+marker one of each workspace's own below it, .workspaces/KEY/TARGET); --mount TARGET=HOST wins (never mounted
+recursively), TARGET=default is the default again.
 
 Its variables (see "variables" below): "env" required (your environment's, else the secret of that name),
 "env_optional" passed where there is one, "env_values" fixed values that are no secret, "env_secrets" from the
@@ -80,10 +82,12 @@ each agent makes of it). `mcp detach NAME START [--live]` takes it out again (wi
 """
 import argparse
 import base64
+import collections
 import contextlib
 import errno
 import fcntl
 import hashlib
+import heapq
 import importlib.util
 import io
 import ipaddress
@@ -152,7 +156,14 @@ KEYS = {"command", "options", "agent", "workspace", "description", "tool_timeout
 IMAGE_KEYS = {"image", "network", "mounts", "env", "memory", "cpus", "pids", "tmp", "description", "source", "vpn",
               "signed_by", "rootfs", "catalog", "env_optional", "env_values", "env_secrets", "tool_timeout", "pid1",
               "hosts", "allow_private", "allow_tcp", "allow_hosts", "built", "tmp_exec", "endpoint", "burp",
-              "endpoint_token", "endpoint_entry", "own_rules", "service_link", "ssh_key"}
+              "endpoint_token", "endpoint_entry", "own_rules", "service_link", "ssh_key", "session", "scope", "tls_check"}
+# "scope": "session" - an egress-all server kept to what its session may reach whatever your default
+# mcp_egress_default says (mcp add|set --network session; absent: it follows your default). "tls_check": true or false -
+# the TLS name check of its connections for this server (mcp add|set --tls-check on|off; absent: your default
+# mcp_tls_check). Both only for the network "full" (mcp_egress.resolved decides at each connection).
+# "session": the start whose agent a network "full" server serves ({"key", "kind": "start"|"run"}),
+# set by the start alone (with_start_session), never in a definition's file: the server's network is what that session
+# may reach (mcp_session_egress.py).
 # "service_link": a start's link of the server to one port of one service of that start (--mcp-service; mcp_link.py)
 # - {"service", "port", "variable", "run"}, set by the start alone (linked), never in a definition's file.
 # "endpoint": an MCP server over Streamable HTTP on this host's loopback (http://127.0.0.1:PORT/PATH) that the relay
@@ -168,8 +179,13 @@ IMAGE_KEYS = {"image", "network", "mounts", "env", "memory", "cpus", "pids", "tm
 BUILT_KEYS = ("commit", "repository", "path", "archive_sha256", "at")
 # An image server's network (mcp_egress.py: what each one reaches, enforced in its network namespace):
 #   none       nothing
-#   full       the internet, never your local network nor this host (private, carrier-grade NAT, loopback,
-#              link-local with the clouds' metadata service, IPv6 unique-local and link-local, multicast)
+#   full       what the session of the agent that uses it may reach (its allow-list, what is released or answered
+#              while it runs), and a question for anything else - the same questions as the agent's own connections
+#              (mcp_session_egress.py); started on its own: nothing but what you answer. Never your local network nor
+#              this host. Shown and given as egress-all.
+#   internet   the whole public internet, whatever the session's allow-list says (your explicit choice, said with a
+#              warning): never your local network nor this host (private, carrier-grade NAT, loopback, link-local
+#              with the clouds' metadata service, IPv6 unique-local and link-local, multicast)
 #   allowlist  only "hosts" (NAME:PORT, its catalog entry's), pinned when each connection begins; no DNS of its own
 #   lan        the internet and your local network (a choice of yours, said with a warning); never the metadata service
 #   targets    only what you released for it: "allow_tcp", "allow_private" and "allow_hosts" (NAME:PORT, pinned when
@@ -177,14 +193,21 @@ BUILT_KEYS = ("commit", "repository", "path", "archive_sha256", "at")
 #              target is your own (a device, your Gitea, your cluster): docs/design/mcp-targets.md
 # "allow_private" (networks) and "allow_tcp" (ADDRESS:PORT) open a part of your network to a server of any kind.
 # (A sandbox-ai older than 0.2.25 refuses a definition with "targets": the server does not run there, never wider.)
-NETWORKS = ("none", "full", "allowlist", "lan", "targets")  # as definitions store them (catalogs: TARGETS_KEY)
+NETWORKS = ("none", "full", "internet", "allowlist", "lan", "targets")  # as definitions store them (catalogs: TARGETS_KEY)
 # In the agents' words (2026-11-24: --offline, --egress-all-allow), shown and offered everywhere; the stored words
 # none and full stay accepted (network_value), from the command line, a catalog and a definition alike.
-NETWORK_WORDS = {"none": "offline", "full": "egress-all", "allowlist": "allowlist", "lan": "lan", "targets": "targets"}
+NETWORK_WORDS = {"none": "offline", "full": "egress-all", "internet": "internet", "allowlist": "allowlist",
+                 "lan": "lan", "targets": "targets"}
 NETWORK_ALIASES = {word: stored for stored, word in NETWORK_WORDS.items() if word != stored}
-NETWORK_LABELS = {"none": "offline", "full": "egress-all (the internet, not your LAN)", "allowlist": "allowlist",
+NETWORK_LABELS = {"none": "offline", "full": "egress-all (what its session may reach, asks for the rest)",
+                  "session": "session (what its session may reach, asks for the rest, whatever your default says)",
+                  "internet": "internet (the whole internet, not your LAN)", "allowlist": "allowlist",
                   "lan": "lan (the internet and your LAN)", "targets": "targets (only what you released)"}
-NETWORK_CHOICES_TEXT = "offline, egress-all, allowlist, lan or targets"
+NETWORK_CHOICES_TEXT = "offline, egress-all, session, internet, allowlist, lan or targets"
+# "session" is egress-all kept to the session whatever your default says: stored as network "full" + scope "session"
+# (an older sandbox-ai reads the network it knows; it ignores no key it validates, so it refuses the file's new keys).
+SESSION_WORD = "session"
+TLS_CHECK_WORDS = {"on": True, "off": False, "default": None}
 # A catalog entry of a server whose target is your own (a device, your Gitea, your cluster) says so with this key of
 # sandbox-ai's own beside its "network" (which stays "full" for axross and for a sandbox-ai older than 0.2.25, which
 # ignore keys they do not know and add it as before): {"note": how you release its target, "from": [where the target
@@ -224,7 +247,7 @@ class NetworkChoices(tuple):
     """--network's choices: the new words are offered (--help, completion, an error), the stored ones taken too."""
 
     def __contains__(self, value):
-        return network_value(value) in NETWORKS
+        return value == SESSION_WORD or network_value(value) in NETWORKS
 EGRESS_LIST_LIMIT = 32  # networks or addresses a server's allow_private or allow_tcp names
 HOSTS_LIMIT = 64
 # "pid1": "server" - the server's own process is PID 1 of its container (Podman without --init) or Bubblewrap sandbox
@@ -317,6 +340,8 @@ def validated(servers, source):
         if isinstance(definition, dict) and ("image" in definition or "rootfs" in definition):
             if "service_link" in definition:  # (a start's own, for its run: never a definition's)
                 raise ValueError(f"{source}: {name}: service_link is set by a start (--mcp-service), not a definition")
+            if "session" in definition:  # (a start's own: with_start_session)
+                raise ValueError(f"{source}: {name}: session is set by a start, not a definition")
             result[name] = validated_image(definition, f"{source}: {name}")
             continue
         if not isinstance(definition, dict) or set(definition) - KEYS:
@@ -375,9 +400,11 @@ def validated_image(definition, where):
         if not isinstance(target, str) or not MOUNT_TARGET.fullmatch(target) or ".." in target.split("/") \
                 or target in targets:
             raise ValueError(f"{where}: mount target {target!r} is not a distinct absolute path")
-        if not isinstance(host, str) or (host != WORKSPACE_HOST and not os.path.isabs(os.path.expanduser(host))) or \
+        if not isinstance(host, str) or (host not in FOLDER_MARKERS and not os.path.isabs(os.path.expanduser(host))) or \
                 any(c in host for c in (",", "\n", "\r", "\0", ":")):
             raise ValueError(f"{where}: mount host {host!r} must be an absolute path without , or :")
+        if host in SESSION_MARKERS and (target != WORKSPACE_TARGET or mode != "rw"):
+            raise ValueError(f"{where}: {host} (a folder of the session) is for /work, and writable")
         if mode not in ("ro", "rw"):
             raise ValueError(f"{where}: mount mode must be ro or rw")
         targets.add(target)
@@ -402,6 +429,11 @@ def validated_image(definition, where):
         checked_built(definition, where)
     if "pid1" in definition:
         checked_pid1(definition["pid1"], where)
+    if "scope" in definition and (definition["scope"] != "session" or definition.get("network") != "full"):
+        raise ValueError(f"{where}: scope is session, for a server of the network egress-all (--network session)")
+    if "tls_check" in definition and (not isinstance(definition["tls_check"], bool) or
+                                      definition.get("network") != "full"):
+        raise ValueError(f"{where}: tls_check is true or false, for a server of the network egress-all (--tls-check)")
     if "tmp_exec" in definition and definition["tmp_exec"] is not True:
         raise ValueError(f"{where}: tmp_exec must be true (its /tmp may run programs) or left out")
     if "vpn" in definition:
@@ -431,6 +463,11 @@ def validated_image(definition, where):
         checked_own_rules(definition["own_rules"], where)
     if "service_link" in definition:
         checked_service_link(definition["service_link"], where)
+    if "session" in definition:
+        held = definition["session"]
+        if not isinstance(held, dict) or set(held) - {"key", "kind"} or \
+                held.get("kind") not in ("start", "run") or not isinstance(held.get("key"), str):
+            raise ValueError(f"{where}: session is {{key, kind}} of the start that uses the server")
     if "ssh_key" in definition:
         held = definition["ssh_key"]
         if not isinstance(held, dict) or set(held) - {"name", "mode"} or not isinstance(held.get("name"), str) or \
@@ -594,6 +631,8 @@ def network_label(definition):
         return endpoint_network_text(definition)
     network = network_value(definition.get("network", "none"))
     label = NETWORK_LABELS.get(network, str(network))
+    if network == "full":
+        label = egress_label(definition)
     if network == "allowlist":
         label += f" (only {', '.join(definition.get('hosts') or [])})"
     opened = [*definition.get("allow_hosts", []), *definition.get("allow_private", []),
@@ -601,6 +640,44 @@ def network_label(definition):
     if network == "targets":
         return "targets (" + (", ".join(opened) if opened else "nothing released yet") + ")"
     return label + (f" + {', '.join(opened)}" if opened and network != "none" else "")
+
+
+def egress_settings():
+    """Your defaults' mcp_egress_default and mcp_tls_check as mcp_egress.settings reads them now."""
+    try:
+        return egress_module().settings()
+    except Exception:  # noqa: BLE001 - not read: sandbox-ai's own defaults
+        return {"egress": "session", "tls_check": False}
+
+
+def egress_goes_to_internet(definition):
+    """Whether the egress-all server DEFINITION reaches the whole internet now: it follows your default (mcp_egress_default
+    internet) and did not choose its session (--network session)."""
+    return network_value(definition.get("network", "none")) == "full" and definition.get("scope") != "session" and \
+        egress_settings()["egress"] == "internet"
+
+
+def tls_check_on(definition):
+    """Whether the TLS name check applies to the egress-all server DEFINITION now: its own --tls-check, else your default
+    mcp_tls_check - for a server that is the session's, and not behind a VPN (no relay runs there:
+    mcp_egress.egress_config)."""
+    if network_value(definition.get("network", "none")) != "full" or egress_goes_to_internet(definition) or \
+            definition.get("vpn"):
+        return False
+    wanted = definition.get("tls_check")
+    return bool(egress_settings()["tls_check"] if wanted is None else wanted)
+
+
+def egress_label(definition):
+    """The label of an egress-all server's network: what it reaches now - its session's (asking for the rest), or, where
+    your default says internet and it did not choose its session, the whole internet - and the TLS name check."""
+    if definition.get("scope") == "session":
+        label = NETWORK_LABELS["session"]
+    elif egress_goes_to_internet(definition):
+        label = "egress-all (the whole internet, not your LAN: your default mcp_egress_default)"
+    else:
+        label = NETWORK_LABELS["full"]
+    return label + (" + TLS name check" if tls_check_on(definition) else "")
 
 
 def egress_note(name, definition, entry=None):
@@ -618,6 +695,13 @@ def egress_note(name, definition, entry=None):
     if network == "lan":
         return (f"MCP server {name} reaches your local network and this host (--network lan); only the clouds' metadata "
                 f"service is refused. Back to the internet alone: sandbox-ai mcp set {name} --network egress-all")
+    if network == "internet":
+        return (f"MCP server {name} reaches the whole public internet (--network internet), whatever its session's "
+                f"allow-list says; back to the session's own: sandbox-ai mcp set {name} --network session")
+    if egress_goes_to_internet(definition):
+        return (f"MCP server {name} reaches the whole public internet (egress-all follows your default "
+                "mcp_egress_default internet), whatever its session's allow-list says; keep it to its session: "
+                f"sandbox-ai mcp set {name} --network session")
     if network != "none" and opened:
         return (f"MCP server {name} reaches {', '.join(opened)} of your network (--allow-private/--allow-tcp); the "
                 "rest of it stays closed")
@@ -1177,17 +1261,22 @@ def instance_for(name, definition, limits, mounts=None, env=None):
 
 # --- folders: the definition's for every start, a start's own (--mcp-mount) in an instance of its own --------------
 
+START_MOUNT_ALL = "*"  # --mcp-mount *:TARGET=...: every MCP server of the start whose definition has TARGET
+
+
 def parse_start_mount(value):
     """(NAME, TARGET, HOST, MODE) of one --mcp-mount NAME:TARGET=HOST[:ro|rw] (HOST absolute or ~/..., expanded;
     MODE None where it is not given: the definition's). HOST default (DEFAULT_HOST, as `mcp add`/`mcp set` take it):
-    (NAME, TARGET, None, None), the definition's folder again (start_mounts). ValueError says what is wrong."""
+    (NAME, TARGET, None, None), the definition's folder again (start_mounts). NAME `*`: every MCP server of the start
+    that has TARGET (start_mounts expands it). ValueError says what is wrong."""
     text = str(value)
-    usage = (f"--mcp-mount NAME:TARGET=HOST[:ro|rw] (NAME: an MCP server, TARGET: one of the folders its definition "
-             f"mounts, HOST: a folder of this machine), not {shown_value(value)}")
+    usage = (f"--mcp-mount NAME:TARGET=HOST[:ro|rw] (NAME: an MCP server, or * for every one that has TARGET; TARGET: "
+             f"one of the folders its definition mounts, HOST: a folder of this machine, or for /work: exchange, "
+             f"empty or workspace), not {shown_value(value)}")
     name, colon, rest = text.partition(":")
     target, equals, host = rest.partition("=")
-    if not colon or not equals or not re.fullmatch(MCP_NAME_PATTERN, name) or not MOUNT_TARGET.fullmatch(target) \
-            or ".." in target.split("/"):
+    if not colon or not equals or not (name == START_MOUNT_ALL or re.fullmatch(MCP_NAME_PATTERN, name)) \
+            or not MOUNT_TARGET.fullmatch(target) or ".." in target.split("/"):
         raise ValueError(usage)
     mode = None
     if host.endswith((":ro", ":rw")):
@@ -1197,6 +1286,9 @@ def parse_start_mount(value):
             raise ValueError(f"--mcp-mount {name}:{target}=default takes no :ro or :rw: the folder is the "
                              "definition's, with its mode")
         return name, target, None, None
+    if folder_word(host):  # exchange, empty, workspace (a folder of the session, or the project)
+        return name, target, chosen_folder(text, target, host, mode, None, "--mcp-mount")["host"], \
+            mode if folder_word(host) == "workspace" else None
     expanded = os.path.expanduser(host)
     if not host or not os.path.isabs(expanded) or any(c in host for c in (",", ":")) \
             or any(ord(c) < 32 for c in host):
@@ -1205,19 +1297,90 @@ def parse_start_mount(value):
     return name, target, os.path.normpath(expanded), mode
 
 
-def start_mounts(a):
+def start_mounts(a, servers=None):
     """{server: {target: {"host", "mode"}}} a start asks for (its --mcp-mount, a later one for a target over an
-    earlier one; TARGET=default takes the target's back: the definition's folder)."""
-    found = {}
+    earlier one; TARGET=default takes the target's back: the definition's folder). `*:TARGET=...` is expanded here,
+    for every consumer: to each server of the start (its --mcp list, which a live attach and a change add to) whose
+    definition has TARGET (SERVERS: the definitions, default start_servers(a)); a server with a --mcp-mount of its own
+    for that target (a folder or default) keeps that, whatever the order; one without the target is left out."""
+    found, said, wild = {}, {}, {}
     for value in getattr(a, "mcp_mount", None) or []:
         name, target, host, mode = parse_start_mount(value)
+        if name == START_MOUNT_ALL:
+            if host is None:
+                wild.pop(target, None)
+            else:
+                wild[target] = {"host": host, "mode": mode}
+            continue
+        said.setdefault(name, set()).add(target)
         if host is None:
             found.get(name, {}).pop(target, None)
             if name in found and not found[name]:
                 del found[name]
             continue
         found.setdefault(name, {})[target] = {"host": host, "mode": mode}
+    if wild and getattr(a, "mcp", None):
+        for name, mounts in wildcard_mounts(a, wild, servers)[0].items():
+            given = {target: chosen for target, chosen in mounts.items() if target not in said.get(name, ())}
+            if given:
+                found.setdefault(name, {}).update(given)
     return found
+
+
+def wildcard_choices(a):
+    """{target: {host, mode}} the `*` --mcp-mount values of the start A choose (a later one over an earlier one;
+    TARGET=default takes it back)."""
+    wild = {}
+    for value in getattr(a, "mcp_mount", None) or []:
+        name, target, host, mode = parse_start_mount(value)
+        if name != START_MOUNT_ALL:
+            continue
+        if host is None:
+            wild.pop(target, None)
+        else:
+            wild[target] = {"host": host, "mode": mode}
+    return wild
+
+
+def wildcard_mounts(a, wild, servers=None):
+    """({server: {target: {host, mode}}}, {target: [servers that have it]}) of the `*` choices WILD ({target: {host,
+    mode}}) for the --mcp servers of the start A (SERVERS: the definitions): a server that is not defined (the start
+    says so), a helper's, a team's, one defined with a command or one whose definition lacks the target is left out
+    without a word, and so is one whose definition mounts the target read-only where the choice says :rw (a blanket
+    never makes a read-only folder writable; one server's own --mcp-mount says it is meant)."""
+    servers = start_servers(a) if servers is None else servers
+    chosen, having = {}, {target: [] for target in wild}
+    for name in dict.fromkeys(str(n) for n in getattr(a, "mcp", None) or []):
+        definition = servers.get(name)
+        if not isinstance(definition, dict) or not separable(name, definition) or \
+                ("image" not in definition and "rootfs" not in definition):
+            continue
+        own = {m["target"]: m for m in definition.get("mounts", []) if isinstance(m, dict) and "target" in m}
+        for target, given in wild.items():
+            if target not in own:
+                LOG.debug("mcp", f"--mcp-mount *:{target}: MCP server {name} has no {target}: left out")
+                continue
+            having[target].append(name)
+            if given.get("mode") == "rw" and own[target].get("mode", "ro") != "rw" and \
+                    given["host"] not in SESSION_MARKERS:
+                LOG.debug("mcp", f"--mcp-mount *:{target}=...:rw: MCP server {name} mounts it read-only: left out")
+                continue
+            chosen.setdefault(name, {})[target] = dict(given)
+    return chosen, having
+
+
+def wildcard_notes(a, servers=None):
+    """["--mcp-mount *:TARGET: no MCP server of this start has TARGET"] for each TARGET a `*` choice of the start A
+    names that none of its --mcp servers has (a note, never a refusal: a preset's blanket choice for a start with
+    other servers). [] for a start without --mcp, and where a server is not defined (the start refuses that itself)."""
+    wild = wildcard_choices(a)
+    if not wild or not getattr(a, "mcp", None):
+        return []
+    servers = start_servers(a) if servers is None else servers
+    if any(str(name) not in servers for name in a.mcp):
+        return []
+    return [f"--mcp-mount *:{target}: no MCP server of this start has {target}"
+            for target, names in wildcard_mounts(a, wild, servers)[1].items() if not names]
 
 
 def with_mounts(name, definition, mounts):
@@ -1239,11 +1402,14 @@ def with_mounts(name, definition, mounts):
             raise ValueError(f"--mcp-mount {name}:{target}: the server mounts "
                              + (", ".join(sorted(own)) if own else "no folder") + f", not {target} (a start only "
                              "changes the host folder of a target its definition has)")
-        if given.get("mode") == "rw" and own[target].get("mode", "ro") != "rw":
+        if given.get("mode") == "rw" and own[target].get("mode", "ro") != "rw" and not given.get("folder") \
+                and given.get("host") not in SESSION_MARKERS:
             raise ValueError(f"--mcp-mount {name}:{target}: its definition mounts it read-only; a start does not make "
                              f"it writable (sandbox-ai mcp set {name} --mount {target}=HOST:rw, if you mean it)")
     changed = [{**mount, **({"host": mounts[mount["target"]]["host"],
-                            "mode": mounts[mount["target"]].get("mode") or mount.get("mode", "ro")}
+                            "mode": "rw" if mounts[mount["target"]]["host"] in SESSION_MARKERS or
+                            mounts[mount["target"]].get("folder") else
+                            mounts[mount["target"]].get("mode") or mount.get("mode", "ro")}
                            if mount["target"] in mounts else {})}
                for mount in definition.get("mounts", [])]
     return validated_image({**definition, "mounts": changed}, f"--mcp-mount {name}")
@@ -1260,6 +1426,8 @@ def start_mount_hosts(a):
     hosts = []
     for mounts in start_mounts(a).values():
         for given in mounts.values():
+            if given["host"] in FOLDER_MARKERS:
+                continue  # (the project's, or a folder of the session's: made by sandbox-ai)
             with contextlib.suppress(OSError, RuntimeError):
                 hosts.append(Path(given["host"]).resolve())
     return hosts
@@ -1274,7 +1442,8 @@ def check_start_mounts(a, servers, create=False, out=None):
             continue
         mounted = with_mounts(name, servers[name], mounts)
         for mount in mounted.get("mounts", []):
-            if mount["target"] in mounts:
+            if mount["target"] in mounts and mount["host"] not in FOLDER_MARKERS and \
+                    not mounts[mount["target"]].get("folder"):
                 mount_host(f"{name}:{mount['target']}={mount['host']}:{mount.get('mode', 'ro')}", mount["host"],
                            mount.get("mode", "ro"), create, out, option="--mcp-mount")
 
@@ -1783,7 +1952,7 @@ def linked_network(definition, mode=None):
     if mode == "high":
         return {**{key: value for key, value in definition.items()
                    if key not in ("hosts", *OPENED_KEYS, "vpn")}, "network": "none"}
-    if network in ("full", "allowlist", "lan"):
+    if network in ("full", "internet", "allowlist", "lan"):
         return {**{key: value for key, value in definition.items() if key != "hosts"}, "network": "targets"}
     return definition
 
@@ -1798,7 +1967,7 @@ def link_network_text(name, own, mode=None):
         return (f"no network of its own for this start (the security mode high: the link alone; its own "
                 f"{network_word(network)} stays for its other starts)")
     shown = network_label(linked_network(own, mode))
-    if network in ("full", "allowlist", "lan"):
+    if network in ("full", "internet", "allowlist", "lan"):
         return (f"beside it only what you released, {shown} - for this start (its own {network_word(network)} stays "
                 "for its other starts)")
     return f"beside it {shown}"
@@ -2041,8 +2210,10 @@ def check_image_mounts(name, definition, remember=True, warn=None):
     writable = []
     vpn = l.load_vpn_module()
     for mount in definition.get("mounts", []):
-        if mount["host"] == WORKSPACE_HOST:
-            continue  # (the start's workspace: checked as its start resolves it, start_folders)
+        if mount["host"] in FOLDER_MARKERS:
+            continue  # (the start's workspace, the session's folders: checked as its start resolves them, start_folders)
+        if is_session_folder(mount["host"]):
+            continue  # (made by sandbox-ai for this session's server alone, exchange_base)
         host = os.path.expanduser(mount["host"])
         option = f"MCP server {name}: mount {mount['target']}"
         vpn.check_paths([host], option, warn=warn)
@@ -2071,22 +2242,67 @@ def check_image_mounts(name, definition, remember=True, warn=None):
         l.remember_exposed(None, writable)
 
 
+def folder_warnings(name, definition):
+    """[text] of what the launcher says of the host folders an image server's DEFINITION mounts that are yours (check_image_mounts: `/`,
+    your HOME or a folder that holds it, sandbox-ai's own folders, sockets, `/tmp`, a tree the agent can write): the red
+    line of the server's row in the app and the web interface, `mcp show`, where the human sees it - not only the
+    launcher's log. A folder that is the session's, the server's own, or one of the markers says nothing; [] for
+    a definition without such a folder or where the check cannot run."""
+    mounts = [mount for mount in (definition.get("mounts") or []) if isinstance(mount, dict)
+              and isinstance(mount.get("host"), str) and mount["host"] not in FOLDER_MARKERS
+              and not is_session_folder(mount["host"]) and managed_folder(name, mount.get("target"), mount["host"]) is None]
+    if not mounts:
+        return []
+    found = []
+    try:
+        check_image_mounts(name, {**definition, "mounts": mounts}, remember=False, warn=found.append)
+    except (ValueError, OSError, RuntimeError, AttributeError) as exc:
+        found.append(str(exc))
+    return [shown_text(text)[:600] for text in dict.fromkeys(found)]
+
+
 def unbound_host(mount):
     """The host folder of MOUNT as given (~ expanded); ValueError for the start's workspace that no start bound
     (start_folders binds it): never run with the marker, never with a folder it would resolve to."""
     host = os.path.expanduser(str(mount.get("host")))
-    if mount.get("host") == WORKSPACE_HOST or not os.path.isabs(host):
-        raise ValueError(f"the folder {mount.get('target')} is the start's workspace, bound only for a start: this "
-                         "server runs for a start that uses it (--mcp NAME, mcp start NAME --for START)")
+    if mount.get("host") in FOLDER_MARKERS or not os.path.isabs(host):
+        raise ValueError(f"the folder {mount.get('target')} is the start's workspace or a folder of its session, "
+                         "bound only for a start: this server runs for a start that uses it (--mcp NAME, mcp start "
+                         "NAME --for START)")
     return host
 
 
+def mounted_host(mount):
+    """The host folder of MOUNT as the server's container is given it: resolved (a folder of yours may be a link of
+    yours) - but a folder of the session (is_session_folder) never through a link in its last place. That place is in
+    the folder the agent has as /mcp: a link to a folder of the host put there between the folder's making and the
+    server's start was resolved, recorded (mount_records) and mounted as the server's /work (review 0.2.80 f).
+    ValueError where it is a link or no folder."""
+    host = unbound_host(mount)
+    if not is_session_folder(host):
+        return Path(host).resolve()
+    path = Path(host).parent.resolve() / Path(host).name
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise ValueError(f"the folder {mount.get('target')} ({path}, a folder of the session) is not there: "
+                         f"{exc.strerror or exc}") from None
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"the folder {mount.get('target')} ({path}, a folder of the session) is a link or no folder - "
+                         "something put it there after sandbox-ai made the folder; remove it (sandbox-ai never follows "
+                         "it)")
+    return path
+
+
 def mount_records(definition):
-    """[{"path", "dev", "ino"}] of an image server's host folders, as image_command mounts them."""
+    """[{"path", "dev", "ino"}] of an image server's host folders, as image_command mounts them (mounted_host; the
+    folder itself, never what a link in its place names)."""
     records = []
     for mount in definition.get("mounts", []):
-        path = Path(unbound_host(mount)).resolve()
-        info = os.stat(path)
+        path = mounted_host(mount)
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"the folder {mount.get('target')} ({path}) has become a link")
         records.append({"path": str(path), "dev": info.st_dev, "ino": info.st_ino})
     return records
 
@@ -2269,12 +2485,17 @@ def image_command(plan, engine="podman"):
     if definition.get("mounts"):
         command.append("--user=0:0")  # the mounted files belong to you, who are root in rootless podman
         for mount in definition["mounts"]:
-            host = Path(unbound_host(mount)).resolve()
-            command.append(f"--volume={host}:{mount['target']}:{mount.get('mode', 'ro')}")
+            host = mounted_host(mount)
+            # `bind`, not Podman's default rbind: what is mounted below the folder (/proc, /sys, /dev, another disk) never
+            # comes along (security report M1, 2026-12-13: a server given the host's / had all of it recursively)
+            command.append(f"--volume={host}:{mount['target']}:{mount.get('mode', 'ro')},bind")
     egress = plan.get("egress") or {}
     if egress.get("kind") in egress_module().PINNED:
         # Its names: only its pinned hosts (the guard, or its VPN container, writes them before each connection).
         command.append(f"--volume={egress['hosts_file']}:/etc/hosts:ro")
+    if egress.get("kind") == "session":
+        # Its only resolver: the stub the guard's watch runs in its namespace (mcp_session_egress.py).
+        command.append(f"--dns={egress_module().SESSION_DNS}")
     return [*command, definition["image"]]
 
 
@@ -3153,10 +3374,13 @@ def find_entry(entries, name):
 
 MOUNT_HELP = ("--mount TARGET=HOST[:ro|rw]: TARGET is the folder inside the server's container, HOST the folder on "
               "this machine (read-only unless :rw; a writable one that is not there yet is created; HOST default: the "
-              "folder's default - /work the workspace of the start that uses the server, any other a folder of the "
-              "server's own)")
+              "folder's default - /work an exchange folder of the session that uses the server, any other a folder "
+              "of the server's own; for /work also exchange, empty - a folder only the server sees - or workspace, "
+              "the start's project)")
 START_MOUNT_HELP = ("--mcp-mount NAME:TARGET=HOST[:ro|rw]: TARGET is the folder inside the server NAME's container, HOST "
-                    "the folder on this machine (read-only unless :rw; a writable one that is not there yet is created)")
+                    "the folder on this machine (read-only unless :rw; a writable one that is not there yet is created); for "
+                    "/work also exchange (the default: a folder of the session, the agent's /mcp/NAME), empty (only "
+                    "the server sees it) or workspace (the start's project)")
 
 
 def this_machine():
@@ -3263,6 +3487,42 @@ def container_side_hint(value, host):
 WORKSPACE_HOST = "@workspace"
 DEFAULT_HOST = "default"
 WORKSPACE_TARGET = "/work"
+# /work is one of four (user 2026-12-13, after the security report M1: "we use a and b and this has to be choosen by
+# start of mcp server, default is b with the warning of diskspace usage"; mcp_exchange.py): EXCHANGE_HOST, the
+# default - an empty folder of the session that the server has as /work and the agent as /mcp/SERVER; EMPTY_HOST - the
+# same, only the server sees it; WORKSPACE_HOST - the start's project, only where chosen; a folder of yours (never
+# mounted recursively). The first two are markers like the third: resolved at each start (start_folders).
+EXCHANGE_HOST = "@exchange"
+EMPTY_HOST = "@empty"
+FOLDER_MARKERS = (WORKSPACE_HOST, EXCHANGE_HOST, EMPTY_HOST)
+SESSION_MARKERS = (EXCHANGE_HOST, EMPTY_HOST)  # (a folder of the session: made for it, removed with it)
+
+
+def folder_word(host):
+    """"workspace", "exchange" or "empty" for a marker HOST (or its word), else None (a folder, default, anything)."""
+    word = exchange_module().word_of(host) if isinstance(host, str) else None
+    return word
+
+
+def marker_of(word):
+    """The marker (FOLDER_MARKERS) of a folder WORD, as a definition keeps it."""
+    return "@" + word
+
+
+_exchange = None
+
+
+def exchange_module():
+    """mcp_exchange.py (the words, sizes and free space of the exchange folder), loaded once."""
+    global _exchange
+    if _exchange is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_mcp_exchange_for_mcp", HERE / "mcp_exchange.py")
+        with LOADING:
+            if _exchange is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _exchange = loaded
+    return _exchange
 
 
 def own_folders_root():
@@ -3297,14 +3557,14 @@ def workspace_folder(name, target, workspace):
 
 def is_own_folder(name, target, host):
     """Whether HOST is server NAME's own folder for TARGET (own_folder)."""
-    return isinstance(host, str) and host != WORKSPACE_HOST and \
+    return isinstance(host, str) and host not in FOLDER_MARKERS and \
         os.path.normpath(os.path.expanduser(host)) == os.path.normpath(own_folder(name, target))
 
 
 def is_workspace_folder(name, target, host):
     """Whether HOST is server NAME's own folder for TARGET as an instance bound to a workspace has it
     (workspace_folder, of whichever workspace)."""
-    if not isinstance(host, str) or host == WORKSPACE_HOST:
+    if not isinstance(host, str) or host in FOLDER_MARKERS:
         return False
     path = Path(os.path.normpath(os.path.expanduser(host)))
     key = path.parent.name
@@ -3320,7 +3580,7 @@ def managed_folder(name, target, host):
     or another target's folder. What check_image_mounts says nothing of as "sandbox-ai's own folder": a folder
     sandbox-ai made for that server alone, 0700, never through a link (make_own_folder), which holds nothing
     sandbox-ai reads - its approvals, rules, trust store, logins and records are elsewhere and are not below it."""
-    if not isinstance(host, str) or host == WORKSPACE_HOST or not isinstance(target, str):
+    if not isinstance(host, str) or host in FOLDER_MARKERS or not isinstance(target, str):
         return None
     given = Path(os.path.normpath(os.path.expanduser(host)))
     named = own_folders_root().parent
@@ -3440,14 +3700,15 @@ def declared_mode(entry, mount):
 def default_mount(entry, name, mount):
     """{target, host, mode}: the default of catalog ENTRY's folder MOUNT for the server NAME (see above)."""
     target = mount["target"]
-    host = WORKSPACE_HOST if target == WORKSPACE_TARGET else str(own_folder(name, target))
-    return {"target": target, "host": host, "mode": declared_mode(entry, mount)}
+    if target == WORKSPACE_TARGET:  # (the exchange folder of the session: it is writable, whatever the entry says)
+        return {"target": target, "host": EXCHANGE_HOST, "mode": "rw"}
+    return {"target": target, "host": str(own_folder(name, target)), "mode": declared_mode(entry, mount)}
 
 
 def folder_default(name, mount):
-    """"workspace", "own" or None: what the folder MOUNT of server NAME is."""
-    if mount.get("host") == WORKSPACE_HOST:
-        return "workspace"
+    """"exchange", "empty", "workspace", "own" or None: what the folder MOUNT of server NAME is."""
+    if mount.get("host") in FOLDER_MARKERS:
+        return mount["host"][1:]
     return "own" if is_own_folder(name, mount.get("target"), mount.get("host")) else None
 
 
@@ -3460,6 +3721,9 @@ def folders_of(name, definition):
             continue
         mode, default = mount.get("mode", "ro"), folder_default(name, mount)
         where = ("the start's workspace" if default == "workspace" else
+                 "an exchange folder of the session (/mcp/" + server_of(name) + " in the agent's sandbox)"
+                 if default == "exchange" else "an empty folder of the session (only the server sees it)"
+                 if default == "empty" else
                  f"its own folder {mount.get('host')}" if default == "own" else str(mount.get("host")))
         found.append({"target": mount.get("target"), "host": mount.get("host"), "mode": mode, "default": default,
                       "shown": f"{where} ({'writable' if mode == 'rw' else 'read-only'})"})
@@ -3491,51 +3755,344 @@ def start_workspace(a):
         return None
 
 
+def exchange_key(a):
+    """(kind, key) of the start A as its session folders (exchange_base) are named: ("start", the kept start's id -
+    a session's, a kept task's) where it is kept, else ("run", the run's id); (None, None) where A is neither (a server
+    started on its own: `mcp start NAME`)."""
+    given = getattr(a, "started_for", None) if isinstance(getattr(a, "started_for", None), dict) else {}
+    plain = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+    for kind, key in (("start", given.get("start") or getattr(a, "start_key", None) or getattr(a, "start_id", None)),
+                      ("run", given.get("run") or getattr(a, "run_id", None))):
+        if isinstance(key, str) and plain.fullmatch(key):
+            return kind, key
+    return None, None
+
+
+def exchange_base(a):
+    """The host folder that holds the session folders of the start A (exchange/SERVER, empty/SERVER below it), None for
+    a start that has no id (exchange_key): a kept start's own - exchange/ in the session's directory, so that it is
+    kept while the session is kept and removed with it - else one of the run (the state directory's exchange/RUN,
+    removed at the end of the run, remove_exchange)."""
+    kind, key = exchange_key(a)
+    if kind == "start":
+        with contextlib.suppress(ValueError, OSError):
+            return launcher().load_sessions_module().session_dir(key) / "mcp-folders"
+    if key is None:
+        return None
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / "exchange" / key
+
+
+def session_folder(a, name, kind):
+    """The host folder of server NAME's /work for the start A, KIND "exchange" (the agent's /mcp/NAME too) or "empty"
+    (only the server's): exchange_base()/KIND/NAME. ValueError for a start that has none."""
+    base = exchange_base(a)
+    if base is None:
+        raise ValueError(f"MCP server {name} works on a folder of the session that uses it ({kind}), so it starts "
+                         f"with such a start: a start with --mcp {name}, or sandbox-ai mcp start {name} --for START; "
+                         f"for a folder of its own: sandbox-ai mcp set {name} --mount /work=FOLDER")
+    return base / kind / server_of(name)
+
+
 def start_folders(a, name, definition, mounts=None):
     """{target: {host, mode}}: the folders the start A gives server NAME (DEFINITION) - MOUNTS (its --mcp-mount for
-    NAME; None: none) and each folder the definition binds to the start's workspace (WORKSPACE_HOST) that MOUNTS does
-    not name: A's first workspace (start_workspace), in the definition's mode. A server bound so runs one instance per
-    workspace, and its own folders (own_folder) are that workspace's too (workspace_folder): what it writes for one
-    project never reaches another project's start through them. MOUNTS where nothing is bound. ValueError where a
-    folder is bound and A is no start with a workspace."""
-    bound = [mount["target"] for mount in definition.get("mounts", []) if isinstance(mount, dict)
-             and mount.get("host") == WORKSPACE_HOST and mount.get("target") not in (mounts or {})]
-    if not bound:
+    NAME; None: none) and each folder the definition binds to a marker (FOLDER_MARKERS) that MOUNTS does not name, the
+    markers MOUNTS names resolved too: the exchange folder (the default: session_folder, writable, the agent's
+    /mcp/NAME as well), the empty one (only the server's), or the first workspace of A (start_workspace), in the
+    definition's mode. A server bound so runs one instance per workspace or session, and its own folders (own_folder)
+    are that workspace's too (workspace_folder): what it writes for one project never reaches another project's start
+    through them. MOUNTS where nothing is bound. ValueError where a folder is bound and A is no start with a
+    workspace, or a session."""
+    given = mounts or {}
+    marked = {mount["target"]: mount["host"] for mount in definition.get("mounts", []) if isinstance(mount, dict)
+              and mount.get("host") in FOLDER_MARKERS and mount.get("target") not in given}
+    marked.update({target: chosen["host"] for target, chosen in given.items() if chosen.get("host") in FOLDER_MARKERS})
+    if not marked:
         return mounts
+    kept = {target: chosen for target, chosen in given.items() if target not in marked}
     workspace = start_workspace(a)
-    if workspace is None:
-        raise ValueError(f"MCP server {name} works on the workspace of the start that uses it ({', '.join(bound)}: "
+    needs_workspace = [target for target, marker in marked.items() if marker == WORKSPACE_HOST]
+    if needs_workspace and workspace is None:
+        raise ValueError(f"MCP server {name} works on the workspace of the start that uses it ({', '.join(needs_workspace)}: "
                          "the start's workspace), so it starts with such a start: a start with --mcp "
                          f"{name}, or sandbox-ai mcp start {name} --for START; for a folder of its own: sandbox-ai mcp "
-                         f"set {name} --mount {bound[0]}=FOLDER")
-    own = {mount["target"]: {"host": str(workspace_folder(name, mount["target"], workspace)), "mode": None}
-           for mount in definition.get("mounts", []) if isinstance(mount, dict)
-           and mount.get("target") not in (mounts or {}) and is_own_folder(name, mount.get("target"), mount.get("host"))}
-    work = {target: {"host": workspace, "mode": None} for target in bound}
-    shared = shared_folder(workspace)
-    if shared:
-        # (2026-11-29: "MCP server cfr: mount /work /tmp is or holds /tmp/sandbox-ai-1000, sandbox-ai's SSH
-        # connections" - cfr's default /work, bound to a start whose workspace was the temporary directory.) A
-        # default never hands a server what your other programs share: its /work is a folder of its own for that
-        # workspace then (made before it starts, empty), said with where it is and how to give it another one. A
-        # folder you give it (--mcp-mount, mcp set --mount) is yours to choose, as before.
-        work = {target: {"host": str(workspace_folder(name, target, workspace)), "mode": None} for target in bound}
-        for target, given in work.items():
+                         f"set {name} --mount {needs_workspace[0]}=FOLDER")
+    own = {}
+    if workspace is not None:
+        own = {mount["target"]: {"host": str(workspace_folder(name, mount["target"], workspace)), "mode": None}
+               for mount in definition.get("mounts", []) if isinstance(mount, dict)
+               and mount.get("target") not in given and is_own_folder(name, mount.get("target"), mount.get("host"))}
+    resolved = {}
+    for target, marker in marked.items():
+        if marker in SESSION_MARKERS:
+            kind = marker[1:]
+            resolved[target] = {"host": str(session_folder(a, name, kind)), "mode": "rw", "folder": kind}
+            continue
+        mode = (given.get(target) or {}).get("mode")
+        shared = shared_folder(workspace)
+        if shared:
+            # (2026-11-29: "MCP server cfr: mount /work /tmp is or holds /tmp/sandbox-ai-1000, sandbox-ai's SSH
+            # connections" - cfr's default /work, bound to a start whose workspace was the temporary directory.) A
+            # default never hands a server what your other programs share: its /work is a folder of its own for that
+            # workspace then (made before it starts, empty), said with where it is and how to give it another one. A
+            # folder you give it (--mcp-mount, mcp set --mount) is yours to choose, as before.
+            resolved[target] = {"host": str(workspace_folder(name, target, workspace)), "mode": mode}
             launcher().warner()(
                 f"MCP server {name}: its {target} is the start's workspace by default, and this start's "
                 f"({workspace}) is {shared}, which your other programs share: it gets a folder of its own instead "
-                f"({given['host']}: put there what it shall work on), or give it one: --mcp-mount "
+                f"({resolved[target]['host']}: put there what it shall work on), or give it one: --mcp-mount "
                 f"{name}:{target}=FOLDER")
-    return {**(mounts or {}), **own, **work}
+        else:
+            resolved[target] = {"host": workspace, "mode": mode}
+    return {**kept, **own, **resolved}
 
 
-def make_workspace_folders(name, a, mounts):
-    """The own folders of the workspace of start A among MOUNTS (start_folders' for server NAME), made 0700, never
-    through a link (make_own_folder) - before its instance starts."""
+def start_exchange_folders(a):
+    """{server: host folder} of the exchange folders the start A gives its MCP servers (--mcp; each one's definition,
+    or its --mcp-mount NAME:/work=exchange): what the agent's sandbox mounts one by one at /mcp/SERVER, on its /mcp
+    (the launcher's exchange_mounts). The agent writes in /mcp, and a server's container is started for each connection
+    with the folder's path. The bridge looks at the folder before each (runtime.mounts_changed: a link, another
+    folder - refused), but Podman resolves the path again some hundred milliseconds later, and the agent, who opens the
+    connection, chooses the moment: a name it could rename it would replace by a link to a folder of yours right after
+    the look, and that connection's /work would be that folder (review 0.2.80 e). A mount point is renamed and removed
+    by nobody inside the sandbox. {} for a start with none, and for a server whose folders cannot be told (its start
+    says why)."""
+    found = {}
+    try:
+        servers = start_servers(a)
+    except (ValueError, OSError):
+        return found
+    for name in dict.fromkeys(str(n) for n in getattr(a, "mcp", None) or []):
+        definition = servers.get(name)
+        if not isinstance(definition, dict) or not isinstance(definition.get("mounts"), list):
+            continue
+        try:
+            given = start_change(a, name)[1] or {}
+            for mount in definition["mounts"]:  # (as start_folders resolves them: the start's word, else the definition's)
+                if isinstance(mount, dict) and ((given.get(mount.get("target")) or {}).get("host")
+                                                or mount.get("host")) == EXCHANGE_HOST:
+                    found[server_of(name)] = session_folder(a, name, "exchange")
+        except (ValueError, OSError):
+            continue
+    return found
+
+
+def is_session_folder(host):
+    """Whether HOST is a folder sandbox-ai makes for a session's server (exchange_base: SESSIONS/KEY/mcp-folders/KIND/NAME
+    of a kept start, or exchange/RUN/KIND/NAME of the state directory), exactly - named by the state directory as this
+    environment names it or as it resolves. What check_image_mounts says nothing of: it is no risk you chose, and made
+    for that server alone."""
+    if not isinstance(host, str) or host in FOLDER_MARKERS or not os.path.isabs(host):
+        return False
+    path = Path(os.path.normpath(host))
+    if len(path.parents) < 5 or path.parent.name not in ("exchange", "empty"):
+        return False
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai"
+    roots = [state / "exchange"]
+    with contextlib.suppress(Exception):
+        roots.append(launcher().load_sessions_module().root())
+    for root in roots:
+        for named in dict.fromkeys([Path(os.path.normpath(root)), Path(os.path.normpath(root)).resolve()]):
+            if root == roots[0] and path.parents[2] == named or root != roots[0] and path.parents[3] == named \
+                    and path.parents[1].name == "mcp-folders":
+                return True
+    return False
+
+
+def make_session_folder(name, given):
+    """The folder GIVEN ({host, folder}: session_folder) of server NAME made 0700 (its parents too), empty, where it is
+    not there yet; ValueError where it is a link or no folder - the agent writes in the exchange folder's parent
+    (its /mcp) and could have put a link there that the server's mount would follow. The path."""
+    path = Path(given["host"])
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise ValueError(f"MCP server {name}: {path} (its exchange folder of this session) is a link or no folder - "
+                         "something put it there; remove it (sandbox-ai never follows it)")
+    try:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ValueError(f"MCP server {name}: its exchange folder {path} cannot be made: {exc.strerror or exc}") from None
+    return path
+
+
+def exchange_note(name, path, free=None):
+    """(text, loud) the start says of server NAME's exchange folder PATH (mcp_exchange.disk_note): where it is, how the
+    agent reaches it, and the space free on its disk."""
+    x = exchange_module()
+    return x.disk_note(server_of(name), path, x.free_bytes(path) if free is None else free)
+
+
+def make_workspace_folders(name, a, mounts, say=None):
+    """The folders of the start A among MOUNTS (start_folders' for server NAME) that sandbox-ai makes before its instance
+    starts: the session's (exchange, empty: 0700, empty, said with the free space of its disk - SAY(text, loud),
+    default: stderr, a warning where it is low) and the own folders of the workspace of A (0700, never through a
+    link: make_own_folder)."""
     workspace = start_workspace(a)
-    for target, given in (mounts or {}).items() if workspace else ():
-        if given.get("host") == str(workspace_folder(name, target, workspace)):
+    for target, given in (mounts or {}).items():
+        if given.get("folder") in ("exchange", "empty"):
+            path = make_session_folder(name, given)
+            if given["folder"] == "exchange":
+                text, loud = exchange_note(name, path)
+                if say is not None:
+                    say(text, loud)
+                elif loud:
+                    launcher().warner()(text)
+                else:
+                    print(f"agent-sandbox: {text}", file=sys.stderr)
+            continue
+        if workspace and given.get("host") == str(workspace_folder(name, target, workspace)):
             make_own_folder(name, target, out=lambda line: None, workspace=workspace)
+
+
+def mount_exchange_live(record, a, name, out=print):
+    """SERVER's exchange folder of the start A (exchange_base) mounted at /mcp/SERVER in the running sandbox RECORD - for
+    a server attached while it runs (attach_live, mcp_change.change): the folder is made by the server's own start
+    (make_workspace_folders), the agent's /mcp is a read-only folder of mount points and cannot be given it any other
+    way (mcp_exchange.attach_live). Nothing where the server works on another folder; a folder the start mounted
+    already stays as it is. Never raises: what cannot be mounted is said in one line (the server works all the same;
+    the agent has the folder after a restart of the start). "mounted" or None."""
+    server = server_of(name)
+    try:
+        base = exchange_base(a)
+        if base is None or not (base / "exchange" / server).is_dir():
+            return None
+        if launcher().machine_record(record) or record.get("podman_url"):
+            raise ValueError("it runs in podman machine's VM or on another Podman service: a folder cannot be mounted "
+                             "into it while it runs")
+        return exchange_module().attach_live(record, base, server)
+    except (OSError, ValueError, RuntimeError) as exc:
+        out(f"  the agent's /mcp/{server} is not mounted while it runs ({shown_text(str(exc))}): the exchange folder "
+            "is there for the server; the agent has it after a restart of the start (sandbox-ai resume NAME --restart)")
+        return None
+
+
+def remove_exchange(a):
+    """The session folders of the start A that has no session of its own (exchange_base: the state directory's
+    exchange/RUN), removed - at the end of its run. A kept start's are in its session's directory, which goes with it.
+    The folder removed, or None."""
+    kind, key = exchange_key(a)
+    base = exchange_base(a)
+    if kind != "run" or base is None or not base.is_dir() or base.is_symlink():
+        return None
+    exchange_module().remove_tree(base)
+    return base
+
+
+EXCHANGE_SHOWN = 200  # folders of one start and kind that `mcp exchange` lists (exchange_rows)
+
+
+def exchange_rows(start=None, server=None):
+    """[{"start", "server", "kind", "path", "agent", "bytes", "complete", "free"}] of the session folders (exchange: the
+    agent's /mcp/SERVER, empty: only the server's) that exist: each kept start's (its directory's mcp-folders/) and each
+    run's (the state directory's exchange/RUN); START: only that start's (a name or an id of `sandbox-ai list`), SERVER:
+    only that server's. "bytes" what the files take (complete False: counted only up to a limit), "free" the bytes free
+    on its disk. ValueError for a start that is not there."""
+    x = exchange_module()
+    sessions = launcher().load_sessions_module()
+    places = []  # (start name, base)
+    if start is not None:
+        try:
+            key = sessions.resolve(start)
+            places.append((str(start), sessions.session_dir(key) / "mcp-folders"))
+        except ValueError:
+            run = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / "exchange" / \
+                str(start)
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", str(start)) or not run.is_dir():
+                raise ValueError(f"No start called {shown_text(str(start))} (sandbox-ai list)") from None
+            places.append((str(start), run))
+    else:
+        try:
+            for directory in sorted(sessions.root().iterdir()):
+                if directory.is_dir() and not directory.is_symlink() and (directory / "mcp-folders").is_dir():
+                    try:
+                        label = sessions.display(directory.name, sessions.load(directory.name))
+                    except (OSError, ValueError, TypeError):
+                        label = directory.name  # (a damaged record: its folders are there all the same)
+                    places.append((label, directory / "mcp-folders"))
+        except OSError:
+            pass
+        runs = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / "exchange"
+        try:
+            places += [(entry.name, entry) for entry in sorted(runs.iterdir()) if entry.is_dir() and not entry.is_symlink()]
+        except OSError:
+            pass
+    found = []
+    for name, base in places:
+        for kind in ("exchange", "empty"):
+            try:
+                if server is not None:  # (the one asked for, whatever else is there)
+                    folders = [base / kind / server] if re.fullmatch(MCP_NAME_PATTERN, str(server)) else []
+                else:
+                    # (the agent makes folders in its /mcp as it likes: the first EXCHANGE_SHOWN names, never all of
+                    # a hundred thousand with their sizes)
+                    with os.scandir(base / kind) as entries:
+                        folders = [base / kind / entry for entry in heapq.nsmallest(
+                            EXCHANGE_SHOWN, (entry.name for entry in entries))]
+                folders = [path for path in folders if path.is_dir() and not path.is_symlink()]
+            except OSError:
+                continue
+            for path in folders:
+                size, complete = x.folder_size(path)
+                found.append({"start": name, "server": path.name, "kind": kind, "path": str(path),
+                              "agent": x.agent_path(path.name) if kind == "exchange" else None, "bytes": size,
+                              "complete": complete, "free": x.free_bytes(path)})
+    return found
+
+
+def exchange_cli(a):
+    """`sandbox-ai mcp exchange [START [NAME]] [--empty] [--json]`: the session folders of the MCP servers (exchange_rows)
+    with their sizes; with --empty (START and NAME given) the folder of that server emptied - the folder itself stays."""
+    x = exchange_module()
+    rows = exchange_rows(a.start, a.server)
+    if a.empty:
+        if not a.start or not a.server:
+            raise ValueError("--empty takes the start and the server: sandbox-ai mcp exchange START NAME --empty")
+        if not rows:
+            raise ValueError(f"{shown_text(a.start)} has no folder of {shown_text(a.server)} (sandbox-ai mcp exchange "
+                             f"{shown_text(a.start)})")
+        removed = sum(x.empty_folder(row["path"]) for row in rows)
+        if a.json:
+            print(json.dumps({"emptied": [row["path"] for row in rows], "removed": removed}, indent=2))
+        else:
+            print(f"sandbox-ai mcp: {shown_text(a.server)}'s folder of {shown_text(a.start)} is empty now ({removed} "
+                  "entries removed)")
+        return 0
+    if a.json:
+        print(json.dumps({"folders": rows}, indent=2))
+        return 0
+    for row in rows:
+        left = f", {x.size_text(row['free'])} free on its disk" if row["free"] is not None else ""
+        where = f"the agent's {row['agent']}" if row["agent"] else "only the server sees it"
+        print(f"{shown_text(row['start'])}: {shown_text(row['server'])} {row['kind']} {row['path']} - "
+              f"{'' if row['complete'] else 'at least '}{x.size_text(row['bytes'])} ({where}{left})")
+    counts = collections.Counter((row["start"], row["kind"]) for row in rows)
+    for (name, kind), count in sorted(counts.items()):
+        if count >= EXCHANGE_SHOWN and not a.server:
+            print(f"sandbox-ai mcp: {shown_text(name)}: only the first {EXCHANGE_SHOWN} {kind} folders are listed "
+                  f"(sandbox-ai mcp exchange {shown_text(name)} NAME shows one)")
+    if not rows:
+        print("sandbox-ai mcp: no exchange or empty folders (a server's /work is one of them by default; "
+              "sandbox-ai mcp set NAME --mount /work=exchange|empty|workspace|FOLDER)")
+    return 0
+
+
+def sweep_exchange(live=(), older=3600, now=None):
+    """The run's exchange folders of the state directory that no run of LIVE (run ids) uses any more and that nobody made
+    within OLDER seconds (a start in the middle of starting has not registered its run yet), removed: a start that was
+    killed, or whose sandbox outlived its launcher, left its folder. The names removed."""
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / "exchange"
+    removed, now = [], time.time() if now is None else now
+    try:
+        entries = sorted(root.iterdir())
+    except OSError:
+        return removed
+    for entry in entries:
+        if entry.name in live or entry.is_symlink() or not entry.is_dir():
+            continue
+        with contextlib.suppress(OSError):
+            if now - entry.stat().st_mtime < older:
+                continue
+            exchange_module().remove_tree(entry)
+            removed.append(entry.name)
+    return removed
 
 
 def creatable(path):
@@ -3598,6 +4155,23 @@ def mount_host(value, host, mode, create=False, out=None, option="--mount"):
     return path
 
 
+def chosen_folder(value, target, word, mode, declared, option):
+    """{target, host: the marker, mode} of the folder WORD (exchange, empty, workspace; or @word) chosen for TARGET by
+    VALUE (OPTION: how it was given); MODE None where the value names none, DECLARED: what the entry declares. The
+    exchange and the empty folder are /work's and writable (the server and the agent put files there); only the
+    project's takes a mode. ValueError says what is wrong."""
+    marker = marker_of(folder_word(word))
+    if marker in SESSION_MARKERS:
+        if target != WORKSPACE_TARGET:
+            raise ValueError(f"{option} {shown_value(value)}: {folder_word(word)} is a folder of the session for "
+                             f"/work only (the server's other folders are its own, or a folder of yours)")
+        if mode:
+            raise ValueError(f"{option} {shown_value(value)}: {folder_word(word)} takes no :ro or :rw - the server "
+                             "and the agent write there")
+        return {"target": target, "host": marker, "mode": "rw"}
+    return {"target": target, "host": marker, "mode": mode or declared}
+
+
 def entry_mounts(entry, mounts, create=False, out=None, local=None, defaults=True):
     """[{target, host, mode}] of the --mount TARGET=HOST[:ro|rw] values MOUNTS for catalog ENTRY (as the server LOCAL,
     default: the entry's name): only the targets it takes, each once; the host folders checked (mount_host: a writable
@@ -3616,10 +4190,16 @@ def entry_mounts(entry, mounts, create=False, out=None, local=None, defaults=Tru
                              + (", ".join(t for t in known if t) or "no folders") + f", not {shown_value(value)}")
         if target in given:
             raise ValueError(f"--mount {target}: given twice")
-        if host in (DEFAULT_HOST, WORKSPACE_HOST):
-            folder = default_mount(entry, local, known[target]) if host == DEFAULT_HOST else \
-                {"target": target, "host": WORKSPACE_HOST, "mode": declared_mode(entry, known[target])}
-            given[target] = {**folder, "mode": mode if explicit else folder["mode"]}
+        if host == DEFAULT_HOST or folder_word(host):
+            if host == DEFAULT_HOST:
+                folder = default_mount(entry, local, known[target])
+                # (the default of /work is the exchange folder, always writable: a :ro or :rw that older forms add to
+                # `default` means nothing for it and is not an error)
+                given[target] = {**folder, "mode": mode if explicit and folder["host"] not in SESSION_MARKERS
+                                 else folder["mode"]}
+            else:
+                given[target] = chosen_folder(value, target, host, mode if explicit else None,
+                                              declared_mode(entry, known[target]), "--mount")
             continue
         path = mount_host(value, host, mode or "ro", create, out)
         given[target] = {"target": target, "host": str(path), "mode": mode or "ro"}
@@ -3651,13 +4231,14 @@ def cpus_number(text):
 
 def definition_from_entry(entry, mounts=(), env=(), network=None, memory=None, pids=None, vpn=None, cpus=None,
                           create=False, out=None, tmp=None, allow_private=(), allow_tcp=(), local=None,
-                          allow_hosts=()):
+                          allow_hosts=(), tls_check=None):
     """A definition for ENTRY with the folders, variables and network given on the command line; the limits given, else
     those the entry recommends (recommended_limits), else none (the defaults). CREATE: a writable folder that is not
     there yet is created (mount_host). NETWORK: the entry's own unless given (an allowlist entry: only its hosts; one
     whose target is your own, own_target_entry: targets); ALLOW_PRIVATE, ALLOW_TCP: parts of your network opened to
     it (--allow-private, --allow-tcp); ALLOW_HOSTS: names a targets server reaches (--allow-host). LOCAL: the server's
-    name (its own folders' names; default: the entry's)."""
+    name (its own folders' names; default: the entry's). NETWORK "session": egress-all kept to the session (scope);
+    TLS_CHECK: the check of the names its connections say for this server (None: your default decides)."""
     digest, image = entry.get("digest"), entry.get("image")
     if entry.get("kind") != "oci" or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError(f"{entry.get('name')}: the catalog has no digest for it yet (not published): sandbox-ai mcp "
@@ -3667,8 +4248,14 @@ def definition_from_entry(entry, mounts=(), env=(), network=None, memory=None, p
     if wanted == "full" and own_target_entry(entry):
         wanted = "targets"  # (its target is yours: only what you release, never the whole internet)
     network = wanted if network is None else network_value(network)
+    scope = None
+    if network == SESSION_WORD:
+        network, scope = "full", "session"
     if network not in NETWORKS:
         raise ValueError(f"--network must be {NETWORK_CHOICES_TEXT}")
+    if tls_check is not None and network != "full":
+        raise ValueError(f"{entry.get('name')}: --tls-check is for a server of the network egress-all or session "
+                         "(its connections are the session's)")
     if network == "allowlist" and (wanted != "allowlist" or not entry.get("hosts")):
         raise ValueError(f"{entry.get('name')}: its catalog entry has no hosts to keep it to (network "
                          f"{network_word(wanted)}): give --network egress-all (the internet, not your network) or "
@@ -3719,6 +4306,10 @@ def definition_from_entry(entry, mounts=(), env=(), network=None, memory=None, p
         definition["pid1"] = entry["pid1"]
     if "tmp_exec" in entry:  # checked with the rest: only true is taken
         definition["tmp_exec"] = entry["tmp_exec"]
+    if scope:
+        definition["scope"] = scope
+    if tls_check is not None:
+        definition["tls_check"] = tls_check
     return validated_image(definition, entry["name"])
 
 
@@ -3792,8 +4383,7 @@ def check_pull_room(local, entry):
     archive in the catalog, else PULL_UNKNOWN) and PULL_RESERVE more - said with the file system, its free bytes and
     inodes and the size needed. A pull that fills the disk fails half-way (Podman: no space left on device) and takes
     the room every running start writes its logs into with it (user report 2026-11-20)."""
-    rootfs = entry.get("rootfs") if isinstance(entry.get("rootfs"), dict) else {}
-    size = rootfs.get("size") if isinstance(rootfs.get("size"), int) and rootfs["size"] > 0 else None
+    size = rootfs_size(entry)
     need = size * PULL_FACTOR if size else PULL_UNKNOWN
     S = statedirs_module()
     paths = [path for path in (podman_storage(), os.environ.get("XDG_RUNTIME_DIR")) if path]
@@ -3812,7 +4402,7 @@ def check_pull_room(local, entry):
 def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=None, catalogs=None,
         pull=True, fetch=None, out=print, vpn=None, unsigned=False, backend=None, cpus=None, tmp=None,
         allow_private=(), allow_tcp=(), built=None, burp=None, probe_url=None, endpoint=None, allow_hosts=(),
-        allow_given=None, accept_terms=False, confirm_terms=None):
+        allow_given=None, accept_terms=False, confirm_terms=None, tls_check=None):
     """sandbox-ai mcp add: write the definition of catalog entry NAME into mcp.json, once its catalog's signature
     verified (or UNSIGNED): for Podman its image pulled by digest, for Bubblewrap its rootfs fetched, checked and
     unpacked (BACKEND podman, bwrap or both; default: Podman when it is there or the entry has no rootfs). The limits
@@ -3860,7 +4450,7 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
                                           "--network, --allow-private, --allow-tcp, --allow-host and --allow-given"))
     definition = {**definition_from_entry(entry, mounts, env, network, memory, pids, vpn, cpus=cpus, tmp=tmp,
                                           allow_private=allow_private, allow_tcp=allow_tcp, local=local,
-                                          allow_hosts=allow_hosts, out=out),
+                                          allow_hosts=allow_hosts, out=out, tls_check=tls_check),
                   **signed,
                   **({"catalog": entry["_catalog"]} if isinstance(entry.get("_catalog"), str) else {}),
                   **({"built": dict(built["record"])} if built is not None else {})}
@@ -3923,7 +4513,10 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
     LOG.info("mcp", f"{local} added ({form}; catalog {definition.get('catalog') or 'none'})")
     if definition.get("mounts"):
         out(f"sandbox-ai mcp: {local}'s folders (in its container: on this machine): {folders_text(local, definition)}"
-            + (" - the start's workspace is bound at each start, in an instance of that workspace's own"
+            + (" - the exchange folder is made for each session (the agent has it as /mcp/" + local + "; copy there "
+               "what the server shall work on; copies take space on the host's disk), the project's: --mount "
+               "/work=workspace" if any(m["host"] == EXCHANGE_HOST for m in definition["mounts"]) else
+               " - the start's workspace is bound at each start, in an instance of that workspace's own"
                if any(m["host"] == WORKSPACE_HOST for m in definition["mounts"]) else "")
             + f" (sandbox-ai mcp set {local} --mount TARGET=FOLDER chooses another; TARGET=default the default)")
     out(f"sandbox-ai mcp: {local} added ({form}); use it with --mcp {local}")
@@ -3938,9 +4531,22 @@ def network_said(local, definition, entry=None, given=None):
     if network == "allowlist":
         lines.append(f"sandbox-ai mcp: {local} reaches only {', '.join(definition.get('hosts', []))} (its catalog "
                      "entry's hosts, nothing else - not your local network, no DNS of its own)")
+    elif network == "full" and egress_goes_to_internet(definition):
+        lines.append(f"sandbox-ai mcp: WARNING: {local} reaches the whole public internet (egress-all follows your "
+                     "default mcp_egress_default internet), whatever its session's allow-list says: an agent that may "
+                     f"reach one host can make it send anything anywhere. Keep it to its session: sandbox-ai mcp set "
+                     f"{local} --network session")
     elif network == "full":
-        why = "--network egress-all" if network_value(given) == "full" else "its catalog entry asks for it"
-        lines.append(f"sandbox-ai mcp: {local} reaches the internet, not your local network ({why})")
+        why = "--network session" if definition.get("scope") == "session" else \
+            "--network egress-all" if network_value(given) == "full" else "its catalog entry asks for it"
+        lines.append(f"sandbox-ai mcp: {local} reaches what the session of the agent that uses it may reach, and asks "
+                     f"you about anything else (sandbox-ai approvals; {why}); never your local network"
+                     + ("; the names of its TLS connections must be ones its session allows (the TLS name check)"
+                        if tls_check_on(definition) else ""))
+    elif network == "internet":
+        lines.append(f"sandbox-ai mcp: WARNING: {local} reaches the whole public internet (--network internet), "
+                     "whatever its session's allow-list says: an agent that may reach one host can make it send "
+                     f"anything anywhere. Back to the session's own: sandbox-ai mcp set {local} --network session")
     elif network == "targets":
         why = "--network targets" if network_value(given) == "targets" else "its target is your own"
         opened = [*definition.get("allow_hosts", []), *definition.get("allow_private", []),
@@ -3963,7 +4569,7 @@ def create_mounts(definition, out=print, name=None, create=True):
     NAME's own (own_folder) made 0700 whatever their mode, never through a link (make_own_folder; without CREATE only
     checked); the start's workspace is none of them (bound at each start)."""
     for mount in definition.get("mounts", []):
-        if mount["host"] == WORKSPACE_HOST:
+        if mount["host"] in FOLDER_MARKERS:
             continue
         if name and is_own_folder(name, mount["target"], mount["host"]):
             make_own_folder(name, mount["target"], out, create=create)
@@ -4003,6 +4609,7 @@ def config_lock():
 def write_definition(name, definition):
     """DEFINITION as server NAME in the user's mcp.json, replaced in one step (under config_lock: the other servers'
     definitions as they are now)."""
+    settle_exchange()  # (the old defaults first: what is written now is chosen)
     with config_lock():
         path, document = read_config()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -4019,7 +4626,7 @@ def write_definition(name, definition):
 
 
 SET_KEYS = ("memory", "cpus", "pids", "tmp", "network", "mounts", "env", "vpn", "recommended", "tool_timeout",
-            "allow_private", "allow_tcp", "allow_hosts")
+            "allow_private", "allow_tcp", "allow_hosts", "tls_check")
 
 
 def set_definition(name, changes, entry=None, fetch=None, catalogs=None):
@@ -4083,9 +4690,14 @@ def set_definition(name, changes, entry=None, fetch=None, catalogs=None):
                 new[key] = cpus_number(limits[key]) if key == "cpus" else limits[key]
     if "network" in changes:
         changes = {**changes, "network": network_value(changes["network"])}
+        new.pop("scope", None)  # (egress-all follows your default again unless the new choice is session)
+        if changes["network"] == SESSION_WORD:
+            changes["network"], new["scope"] = "full", "session"
         if changes["network"] not in NETWORKS:
             raise ValueError(f"--network must be {NETWORK_CHOICES_TEXT}")
         new["network"] = changes["network"]
+        if changes["network"] != "full":
+            new.pop("tls_check", None)  # (the check is for the session's servers)
         new.pop("hosts", None)
         if changes["network"] == "allowlist":
             # Its catalog entry's hosts, as add takes them.
@@ -4105,6 +4717,13 @@ def set_definition(name, changes, entry=None, fetch=None, catalogs=None):
             new.pop(key, None)
             if changes[key]:
                 new[key] = list(changes[key])
+    if "tls_check" in changes:  # True, False; None: back to your default
+        new.pop("tls_check", None)
+        if changes["tls_check"] is not None:
+            if new.get("network") != "full":
+                raise ValueError(f"MCP server {name}: --tls-check is for a server of the network egress-all or "
+                                 "session (its connections are the session's)")
+            new["tls_check"] = changes["tls_check"]
     if "vpn" in changes:
         new.pop("vpn", None)
         if changes["vpn"]:
@@ -4131,6 +4750,8 @@ def set_changes(a):
             changes[key] = None if str(value).strip().lower() == "default" else value
     if a.network:
         changes["network"] = a.network
+    if getattr(a, "tls_check", None) is not None:
+        changes["tls_check"] = TLS_CHECK_WORDS[a.tls_check]
     allowed = {"allow_private": getattr(a, "allow_private", None), "allow_tcp": getattr(a, "allow_tcp", None),
                "allow_hosts": getattr(a, "allow_host", None)}
     if getattr(a, "no_allow", False):
@@ -4156,8 +4777,8 @@ def set_changes(a):
         changes["tool_timeout"] = parse_tool_timeout(a.tool_timeout)
     if not changes:
         raise ValueError("give what to change: --memory, --cpus, --pids, --tmp, --recommended, --network, "
-                         "--allow-private, --allow-tcp, --allow-host, --no-allow, --mount, --env, --vpn or "
-                         "--tool-timeout")
+                         "--tls-check, --allow-private, --allow-tcp, --allow-host, --no-allow, --mount, --env, --vpn "
+                         "or --tool-timeout")
     return changes
 
 
@@ -4304,10 +4925,104 @@ def definitions(project=None):
             document = json.loads(path.read_text())
         except (ValueError, RecursionError) as exc:
             raise ValueError(f"{path}: invalid JSON: {exc}") from None
+        if isinstance(document, dict) and not exchange_settled():
+            document = legacy_exchange(document)[0]  # (until a start or a change settles it on disk: settle_exchange)
         result.update(validated(document, path))
     if project:
         result.update(validated(project.get("mcp_servers", {}), "project configuration"))
     return result
+
+
+# --- the old default of /work (the start's workspace) is the exchange folder now ---------------------------------------
+# (user 2026-12-13: "default is b"): a definition of this machine with /work = @workspace was made by the old default (an
+# explicit --mount /work=@workspace could not be told from it, and was no usual thing): it becomes the exchange folder at
+# the first start after the update (settle_exchange: the file is rewritten once, the marker file says it is done), said
+# once per server ("MCP server X now works on an exchange folder; --mcp-mount X:/work=workspace gives it the project
+# again"). Everything chosen after that - `mcp set X --mount /work=workspace` - stays as chosen. A project file's
+# definitions are the file author's and are not touched.
+
+def exchange_marker():
+    """The file whose existence says the old defaults were settled (settle_exchange)."""
+    return config_file().parent / "mcp-exchange-settled"
+
+
+def exchange_notes_file():
+    """The servers whose /work settle_exchange changed and that no start has said so for yet."""
+    return config_file().parent / "mcp-exchange-notes.json"
+
+
+def exchange_settled():
+    return exchange_marker().exists()
+
+
+def legacy_exchange(document):
+    """(DOCUMENT with every server's /work that is the start's workspace as the exchange folder, [the names changed])."""
+    changed, found = {}, []
+    for name, definition in document.items():
+        mounts = definition.get("mounts") if isinstance(definition, dict) else None
+        if isinstance(mounts, list) and any(isinstance(m, dict) and m.get("target") == WORKSPACE_TARGET
+                                            and m.get("host") == WORKSPACE_HOST for m in mounts):
+            definition = {**definition, "mounts": [
+                {**m, "host": EXCHANGE_HOST, "mode": "rw"} if isinstance(m, dict) and m.get("target") == WORKSPACE_TARGET
+                and m.get("host") == WORKSPACE_HOST else m for m in mounts]}
+            found.append(name)
+        changed[name] = definition
+    return changed, found
+
+
+def write_document(path, document):
+    """DOCUMENT as the file PATH, replaced in one step (as write_definition)."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".mcp-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(document, stream, indent=2)
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+def settle_exchange():
+    """Rewrite the user's mcp.json once (under config_lock) with the old default of /work as the exchange folder, write
+    the marker and remember the servers it changed (exchange_notes_file), unless that was done before. The names
+    changed ([] after the first time)."""
+    if exchange_settled():
+        return []
+    with config_lock():
+        if exchange_settled():
+            return []
+        path, document = read_config()
+        document, found = legacy_exchange(document)
+        if found:
+            write_document(path, document)
+            with contextlib.suppress(OSError):
+                exchange_notes_file().write_text(json.dumps(found))
+        with contextlib.suppress(OSError):
+            exchange_marker().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            exchange_marker().write_text("the old default of /work (the start's workspace) is the exchange folder now\n")
+        return found
+
+
+def exchange_migration_notes(names):
+    """[text] for each of NAMES whose /work settle_exchange changed, said once (the name is dropped from the file)."""
+    try:
+        pending = json.loads(exchange_notes_file().read_text())
+    except (OSError, ValueError, RecursionError):
+        return []
+    if not isinstance(pending, list):
+        return []
+    said = [name for name in dict.fromkeys(names) if name in pending]
+    if said:
+        rest = [name for name in pending if name not in said]
+        with contextlib.suppress(OSError):
+            if rest:
+                exchange_notes_file().write_text(json.dumps(rest))
+            else:
+                exchange_notes_file().unlink()
+    return [f"MCP server {name} now works on an exchange folder (/mcp/{name} in your sandbox); --mcp-mount "
+            f"{name}:/work=workspace gives it the project again" for name in said]
 
 
 def pod_name(name):
@@ -4755,7 +5470,8 @@ def egress_of(name, definition, network=None):
     """The egress of the image server NAME (DEFINITION) for its plan (mcp_egress.egress_config), or None without
     network; NETWORK: its connections' podman network option (without a VPN)."""
     return egress_module().egress_config(definition, state_dir(name) / "egress-hosts", network, server=name,
-                                         state=state_dir(name))
+                                         state=state_dir(name), session=definition.get("session"),
+                                         vpn=network is None)
 
 
 def checked_plan(plan, kind):
@@ -5107,6 +5823,19 @@ def dns_lists_image_note(name, a):
             "A server defined with a command is checked.")
 
 
+def with_start_session(a, definition):
+    """The image server DEFINITION with network "full" as the start A runs it: its "session" (the start whose agent it
+    serves), so that its network is what that session may reach and a question for the rest (mcp_session_egress.py).
+    Another session is another definition - an instance of its own (start_instance) - whose decisions are its own.
+    A server started on its own (no start), and every other network, is left as it is."""
+    if network_value(definition.get("network")) != "full" or "image" not in definition and "rootfs" not in definition:
+        return definition
+    kind, key = exchange_key(a)
+    if kind is None:
+        return definition
+    return {**definition, "session": {"key": key, "kind": kind}}
+
+
 def start_definition(name, a, servers=None):
     """(instance, definition, digest) of server NAME as the start A runs it: instance_for its --mcp-limits,
     --mcp-mount and --mcp-env (NAME, or NAME.HASH), the definition with them, and the digest of what decides what it
@@ -5121,7 +5850,8 @@ def start_definition(name, a, servers=None):
     instance, definition = instance_for(name, servers[name], limits, mounts, start_env(a).get(name))
     definition = with_start_dns(a, definition)  # (the start's DNS blocklists: another setting, another definition)
     definition, link, _note = linked(name, a, definition)
-    gateway = launcher().mcp_gateway(a, name, None)  # (only its rules count for the digest, not where it asks)
+    definition = with_start_session(a, definition)
+    gateway = launcher().mcp_gateway(a, name, None, definition=definition)  # (only its rules count for the digest)
     digest = definition_digest({**definition, "gateway": gateway["rules"]} if gateway else definition,
                                a.backend, a.podman_url)
     if link is not None:  # (the run's own: its service is that run's)
@@ -5351,11 +6081,16 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
     start's VPN in front: vpn_for_servers), macOS (no image server yet), and an instance of the same name running with
     another definition (start_instance: an instance of the start's own, said in a note; a helper's or a team's board
     is a problem). The instances: those that are not NAME. Names not in SERVERS are left to the caller (unknown)."""
+    with contextlib.suppress(OSError, ValueError):
+        settle_exchange()  # (the first start after the update: /work of the old default is the exchange folder)
     servers = start_servers(a) if servers is None else servers
     present = present or image_present
     problems, found, notes = [], {}, []
+    notes += exchange_migration_notes(names)
+    with contextlib.suppress(ValueError):
+        notes += wildcard_notes(a, servers)
     wanted = {}
-    for key, parse in (("limits", start_limits), ("mounts", start_mounts), ("env", start_env)):
+    for key, parse in (("limits", start_limits), ("mounts", lambda a: start_mounts(a, servers)), ("env", start_env)):
         try:
             wanted[key] = parse(a)
         except ValueError as exc:
@@ -5388,16 +6123,20 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
                                     "not supported yet: start without it (a server defined with a command works)")
             for mount in definition.get("mounts", []):
                 with contextlib.suppress(KeyError):
-                    if is_workspace_folder(name, mount["target"], mount["host"]):
-                        continue  # (a folder of that workspace's own: made before its instance starts)
+                    if is_workspace_folder(name, mount["target"], mount["host"]) or is_session_folder(mount["host"]):
+                        continue  # (a folder of that workspace's own, or the session's: made before its instance starts)
                     try:
                         mount_host(f"{mount['target']}={mount['host']}:{mount.get('mode', 'ro')}", mount["host"],
                                    mount.get("mode", "ro"))
                     except ValueError as exc:
                         own_problems.append(f"MCP server {name}: {exc} (sandbox-ai mcp set {name} --mount ...)")
+                        if fixes is not None:  # (user 2026-12-14: offered made, empty, as a start's --mcp-mount's is
+                            fixes.extend(getattr(exc, "fixes", None) or [])  # - not only said)
             if not own_problems:  # (the folders there: the host-path policy its start holds them to, read-only too;
-                try:                # a risk you chose is said here, before anything is made)
-                    check_image_mounts(name, definition, remember=False)
+                try:                # a risk you chose is said here, before anything is made - as a note too, which the
+                    # start's log, the app and the web show (a warning of the launcher's log alone was seen by nobody)
+                    check_image_mounts(name, definition, remember=False,
+                                       warn=lambda text: notes.append(f"warning: {text}"))
                 except ValueError as exc:
                     own_problems.append(str(exc))
             try:
@@ -5640,10 +6379,13 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
     base, definition = instance_for(name, servers[name], limits, mounts, start_env(a).get(name))
     definition = with_start_dns(a, definition)  # (the start's DNS blocklists: start_definition)
     definition, link, _note = linked(name, a, definition)  # (--mcp-service: the run's own instance, below)
+    # What is started is what start_definition names - the session of an egress-all server too (review 0.2.81 e:
+    # left out here, the server ran with no session and with another digest than the start's own check reckons).
+    definition = with_start_session(a, definition)
     instance = instance if isinstance(instance, str) and server_of(instance) == name and \
         re.fullmatch(INSTANCE_PATTERN, instance) else base
     if link is not None:
-        gateway = launcher().mcp_gateway(a, name, None)
+        gateway = launcher().mcp_gateway(a, name, None, definition=definition)
         instance = linked_instance(name, definition_digest(
             {**definition, "gateway": gateway["rules"]} if gateway else definition, a.backend, a.podman_url),
             link["run"])
@@ -5655,7 +6397,7 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
         if m["target"] in (mounts or {})) + ")"
     # The relay is the gateway: its rules come from this run's rulesets and are part of what the server is.
     gateway = launcher().mcp_gateway(a, name, directory / "approvals" if "image" in definition or "rootfs" in definition
-                                     else launcher().MCP_APPROVALS_DIR)
+                                     else launcher().MCP_APPROVALS_DIR, definition=servers[name])
     digest = definition_digest({**definition, "gateway": gateway["rules"]} if gateway else definition,
                                a.backend, a.podman_url)
     # Its network, decided in the one place for it (with VPN: behind that VPN, whatever the definition says).
@@ -5836,6 +6578,9 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
             environment[egress_module().EGRESS_ENV] = json.dumps(plan["egress"], sort_keys=True)
         # What was released while an earlier run of it ran (sandbox-ai mcp allow) lasted until that one ended.
         (directory / egress_module().RELEASED_FILE).unlink(missing_ok=True)
+        # (and what a server started on its own was answered "for the run"; a session's are its run's)
+        egress_module().session_module().forget_decisions(directory)
+        egress_module().sweep_instance(instance, directory)  # (questions of a guard that was killed: closed)
         log = directory / "supervisor.log"
         process = start_logged(cmd, directory, cwd=str(directory), env=environment)
         LOG.info("mcp", f"{label}: its bridge starts ({engine}, {'behind the VPN ' + plan['vpn'] if plan['vpn'] else 'no VPN'}"
@@ -6184,6 +6929,8 @@ def stop_locked(name, timeout=30, quiet=False):
                 print(f"agent-sandbox: {exc}", file=sys.stderr)
     (launcher().mcp_socket_dir(name) / "server.sock").unlink(missing_ok=True)
     (state_dir(name) / egress_module().RELEASED_FILE).unlink(missing_ok=True)  # (released until it stops)
+    egress_module().session_module().forget_decisions(state_dir(name))  # (answered for its run, started on its own)
+    egress_module().sweep_instance(name, state_dir(name))  # (questions of a guard that was killed: closed)
     (state_dir(name) / IN_USE_FILE).unlink(missing_ok=True)  # (the note of who reused it goes with it)
     print(f"sandbox-ai mcp: MCP server {name} stopped", file=sys.stderr)
     return 0
@@ -7113,14 +7860,15 @@ def live_arguments(data, record, name=None, helper=None, extra=(), ssh_key=None)
     """(a, server name): the start's arguments with --mcp NAME (or --helper AGENT, with EXTRA: in a run with --llm
     its --llm-for and --yes; or --ssh-key KEY: the server of that SSH key), checked as its start checks them
     (start_arguments: the administrator's policy, the security mode, the project file), and against the security mode
-    the run has (run.json) if that is another one now."""
+    the run has (run.json) if that is another one now. EXTRA for a server: its --mcp-mount NAME:TARGET=HOST words
+    (`mcp attach --live --mount`)."""
     l = launcher()
     if ssh_key:
         a = start_arguments(data, ["--ssh-key", ssh_key], run=record)
         l.add_helpers(a)
         name = a.ssh_key_servers.get(ssh_key) or ssh_keys_module().server_name(ssh_key)
         return a, name
-    a = start_arguments(data, ["--helper", helper, *extra] if helper else ["--mcp", name], run=record)
+    a = start_arguments(data, ["--helper", helper, *extra] if helper else ["--mcp", name, *extra], run=record)
     if helper and record.get("vpn_profile") and not getattr(a, "vpn", None):
         a.vpn = record["vpn_profile"]  # (what the helper's question says: the run's VPN, its --llm server's too)
     if helper:
@@ -7458,6 +8206,7 @@ def attach_live(name, start, helper=None, out=print, extra=(), ssh_key=None):
     # Its own checks, as at a start; behind the run's VPN where it reaches the network (with Tor: Tor only). A server
     # that runs already without it is refused (ensure_running).
     result["server_started"] = ensure_running(name, a, server_vpn(a, name)) == "started"
+    mount_exchange_live(record, a, name, out)  # its exchange folder (made by its start) on /mcp/NAME of the running sandbox
     try:
         with run_lock(record):
             # Read under the run's lock: another attach or detach may have changed it since the look above.
@@ -7673,6 +8422,7 @@ def server_list(served=None):
                       "definition": {key: value for key, value in d.items() if key != "rootfs"},
                       # Its folders as people read them ("the start's workspace", "its own folder PATH"): folders_of.
                       "folders": folders_of(name, d) if "image" in d or "rootfs" in d else [],
+                      "folder_warnings": folder_warnings(name, d) if "image" in d or "rootfs" in d else [],
                       # Its variables, each with where its value comes from (variables_of; a secret's value never).
                       "variables": variables_of(d) if "image" in d or "rootfs" in d else [],
                       "builtin_defaults": default_limits({"image": ""} if "image" in d or "rootfs" in d
@@ -7724,6 +8474,7 @@ def show(name, as_json=False, out=print):
                          "start in an instance of that workspace's own)")
     elif found["kind"] in ("image", "rootfs"):
         lines.append("  folders: none")
+    lines += [f"  warning: {text}" for text in found.get("folder_warnings") or []]
     if found.get("variables"):
         lines.append("  variables: " + ", ".join(str(v.get("name")) for v in found["variables"] if isinstance(v, dict)))
     if found.get("newer"):
@@ -8066,7 +8817,19 @@ def fix_text(fixes):
 def check_server(name, servers, backend="podman", vpn=None, timeout=CHECK_SECONDS, shake=None, out=None,
                  calls=()):
     """The check of server NAME (check_servers): {"server", "kind", "result": "ok" | "failed" | "skipped", "tools",
-    "tool_names", "seconds", "instance", "started", "reason", "fix", "log"}."""
+    "tool_names", "seconds", "instance", "started", "reason", "fix", "log"}. A server whose /work is the exchange or
+    the empty folder gets those of a run of the check's own (check-XXXX), removed again."""
+    run = "check-" + os.urandom(4).hex()
+    try:
+        return check_server_run(name, servers, backend, vpn, timeout, shake, out, calls, run)
+    finally:
+        folder = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / "exchange" / run
+        if folder.is_dir() and not folder.is_symlink():
+            exchange_module().remove_tree(folder)
+
+
+def check_server_run(name, servers, backend, vpn, timeout, shake, out, calls, run):
+    """check_server for the run id RUN (the folders of the session: exchange_base)."""
     shake = shake or handshake
     definition = servers[name]
     kind = "image" if "image" in definition else "rootfs" if "rootfs" in definition else \
@@ -8084,6 +8847,7 @@ def check_server(name, servers, backend="podman", vpn=None, timeout=CHECK_SECOND
     begun = time.monotonic()
     a = launcher().parse_args(["codex", "--backend", backend])
     a.mcp_workspace = str(check_workspace())  # (a server bound to the start's workspace gets the check's own)
+    a.run_id = run  # (and its own folders of the session: exchange_base)
     try:
         fixes = []
         problems = [problem for problem in start_problems(a, [name], servers, fixes=fixes)[0]
@@ -8256,12 +9020,13 @@ def catalog_json(prefix, entry):
                  and ENV_NAME.fullmatch(item["name"])]
     # The folders it takes ([{target, required, description}]): one it requires is asked for before `mcp add` (the
     # app's Board), not left for add to refuse with "needs --mount TARGET=HOST".
-    # Each with its default (the add forms show it filled in): "workspace" (/work: the start's workspace) or "own" (a
-    # folder of the server's own, made by sandbox-ai where it is added), and the mode its entry declares.
+    # Each with its default (the add forms show it filled in): "exchange" (/work: the exchange folder of the session; the
+    # others are "workspace", "empty" or a folder) or "own" (a folder of the server's own, made by sandbox-ai where it is
+    # added), and the mode its entry declares.
     mounts = [{"target": item["target"], "required": bool(item.get("required")),
                "description": shown(item.get("description") or "", 300),
-               "default": "workspace" if item["target"] == WORKSPACE_TARGET else "own",
-               "mode": declared_mode(entry, item)}
+               "default": "exchange" if item["target"] == WORKSPACE_TARGET else "own",
+               "mode": "rw" if item["target"] == WORKSPACE_TARGET else declared_mode(entry, item)}
               for item in entry.get("mounts", []) if isinstance(item, dict) and isinstance(item.get("target"), str)
               and item["target"].startswith("/") and item["target"].isprintable() and len(item["target"]) <= 200]
     return {"entry": f"{shown(prefix)}:{shown(entry.get('name'))}", "prefix": shown(prefix),
@@ -8270,6 +9035,9 @@ def catalog_json(prefix, entry):
             "published": bool(entry.get("digest")), "signature": {"good": "good", "bad": "bad"}.get(signature, "none"),
             # (0.1.232) what it pins (mcp update compares a definition with it) and whether it has a Bubblewrap form
             "digest": catalog_pin(entry)["image"], "bubblewrap": bool(catalog_pin(entry)["rootfs"]),
+            # (0.2.80) the size of its rootfs archive in bytes, where the catalog names one: its image takes about
+            # three times that (sandbox-ai install --plan)
+            "rootfs_size": rootfs_size(entry),
             "catalog": shown(catalog_label(entry["_catalog"])) if isinstance(entry.get("_catalog"), str) else None,
             "env": variables, "mounts": mounts, "tool_timeout": entry_tool_timeout(entry),
             # (0.1.98) what Add… on another host shows as this machine's does: its description and the limits it
@@ -8284,6 +9052,13 @@ def catalog_json(prefix, entry):
             # (0.2.54) the license terms you accept before it is added (CodeQL's): the words, where the full text is,
             # whether you accepted them (once per user; mcp_terms.py), and where that is kept
             "terms": terms_json(entry)}
+
+
+def rootfs_size(entry):
+    """The size in bytes of ENTRY's rootfs archive as its catalog names it, else None."""
+    rootfs = entry.get("rootfs") if isinstance(entry.get("rootfs"), dict) else {}
+    size = rootfs.get("size")
+    return size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else None
 
 
 def terms_json(entry):
@@ -8562,6 +9337,11 @@ def parser():
                                 "MCP configuration updated (Claude Code: /mcp; Codex: after sandbox-ai kits "
                                 "restart-agent START, inside its sandbox; OpenCode and the others: their next start, "
                                 "or resume START --restart)")
+    attaching.add_argument("-m", "--mount", action="append", default=[], metavar="TARGET=HOST[:ro|rw]",
+                           help="with --live: a folder of the server's definition from another folder for this "
+                                "start, as --mcp-mount NAME:TARGET=HOST takes it - for /work also exchange (a folder "
+                                "of the session, the agent's /mcp/NAME; the default), empty (only the server sees "
+                                "it) or workspace (the start's project); repeatable")
     attaching.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     starts_module().module("sessions").add_again_options(attaching)  # (with --restart: as resume --restart has them)
     detaching = commands.add_parser("detach", help="take a server from an agent start",
@@ -8642,6 +9422,15 @@ def parser():
     logging.add_argument("-f", "--follow", action="store_true",
                          help="then go on printing what its supervisor.log gets (Ctrl+C ends it)")
     logging.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
+    exchanging = commands.add_parser(
+        "exchange", help="A session's MCP folders (exchange, empty): where, how big; --empty empties one",
+        description="The folders sandbox-ai makes for a session's MCP servers: the exchange folder (the server's /work, "
+                    "the agent's /mcp/NAME) and the empty one (only the server's). Their size, and the free space of "
+                    "their disk; with --empty one is emptied (the folder stays). They go with the session.")
+    exchanging.add_argument("start", nargs="?", metavar="START", help="only this start's (sandbox-ai list)")
+    exchanging.add_argument("server", nargs="?", metavar="NAME", help="only this server's")
+    exchanging.add_argument("-e", "--empty", action="store_true", help="empty the folder of START's server NAME now")
+    exchanging.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     showing = commands.add_parser("show", help="One server: what it is, its folders, network, limits, variables")
     showing.add_argument("name")
     showing.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
@@ -8659,11 +9448,18 @@ def parser():
                          help="Size of its /tmp, e.g. 1g (memory: at most the memory limit); default: back to 64m")
     setting.add_argument("-R", "--recommended", action="store_true",
                          help="The limits its catalog entry recommends (those given here win)")
-    setting.add_argument("-n", "--network", choices=NetworkChoices(NETWORK_WORDS.values()),
-                         help="the network of the server: egress-all (the internet, not your local network), allowlist "
-                              "(only the hosts its catalog entry declares), lan (the internet and your local network: "
-                              "a warning), targets (only what you release: --allow-tcp, --allow-private, --allow-host) "
-                              "or offline; none and full, their older names, are taken too")
+    setting.add_argument("-n", "--network", choices=NetworkChoices((*NETWORK_WORDS.values(), SESSION_WORD)),
+                         help="the network of the server: egress-all (your default mcp_egress_default: what its "
+                              "session's agent may reach, a question for the rest, or the whole internet), session "
+                              "(that, whatever your default says), internet (the whole internet, whatever the session "
+                              "allows: a warning), "
+                              "allowlist (only the hosts its catalog entry declares), lan (the internet and your local "
+                              "network: a warning), targets (only what you release: --allow-tcp, --allow-private, "
+                              "--allow-host) or offline; none and full, their older names, are taken too")
+    setting.add_argument("--tls-check", choices=tuple(TLS_CHECK_WORDS), metavar="on|off|default",
+                         help="the TLS name check of this server's connections (egress-all or session): on - they must name "
+                              "(SNI, or a plain request's Host) a host its session allows, else refused and asked; off; default: "
+                              "your default mcp_tls_check (off)")
     setting.add_argument("-ap", "--allow-private", action=ListAppend, metavar="CIDR",
                          help="A network of yours the server may reach too (192.168.1.0/24; a warning), all of them; "
                               "one or more, separated by commas or spaces; repeatable")
@@ -8754,12 +9550,18 @@ def parser():
                             "(required where the entry requires it, else only where there is one); NAME=VALUE keeps a "
                             "value that is no secret in the definition (ALLOW_PRIVATE_TARGETS=1; never a secret's); "
                             "NAME@SECRET takes the secret SECRET of sandbox-ai secrets; repeatable")
-    added.add_argument("-n", "--network", choices=NetworkChoices(NETWORK_WORDS.values()),
-                       help="Override the entry's network: egress-all (the internet, not your local network), "
+    added.add_argument("-n", "--network", choices=NetworkChoices((*NETWORK_WORDS.values(), SESSION_WORD)),
+                       help="Override the entry's network: egress-all (your default mcp_egress_default: what its "
+                            "session's agent may reach, a question for the rest, or the whole internet), session "
+                            "(that, whatever your default says), internet (the whole internet: a warning), "
                             "allowlist (only the hosts its entry declares: the default of such an entry), lan (the "
                             "internet and your local network: a warning), targets (only what you release: the "
                             "default of a server whose target is yours - frida, gitea, grafana, kubernetes, imap, "
                             "burp) or offline; none and full, their older names, are taken too")
+    added.add_argument("--tls-check", choices=tuple(TLS_CHECK_WORDS), metavar="on|off|default",
+                       help="the TLS name check of this server's connections (egress-all or session): on - they must name "
+                            "(SNI, or a plain request's Host) a host its session allows, else refused and asked; off; default: "
+                            "your default mcp_tls_check (off)")
     added.add_argument("-ap", "--allow-private", action=ListAppend, default=[], metavar="CIDR",
                        help="A network of yours it may reach too, e.g. 192.168.1.0/24 (a warning); one or more, "
                             "separated by commas or spaces; repeatable")
@@ -9004,7 +9806,8 @@ def cli(argv):
                 unsigned=a.unsigned, backend=a.backend, cpus=a.cpus, tmp=a.tmp, allow_private=a.allow_private,
                 allow_tcp=a.allow_tcp, burp={k: v for k, v in given.items() if v} if any(given.values()) else None,
                 endpoint=endpoint or None, allow_hosts=a.allow_host, allow_given=a.allow_given,
-                accept_terms=a.accept_terms, confirm_terms=terms_module().terminal_question)
+                accept_terms=a.accept_terms, confirm_terms=terms_module().terminal_question,
+                tls_check=TLS_CHECK_WORDS[a.tls_check] if a.tls_check else None)
         except subprocess.CalledProcessError as exc:
             # Its image could not be pulled (its last lines are said above): nothing is added - a message, never a
             # traceback (the app's Preparing tab shows this).
@@ -9097,6 +9900,8 @@ def cli(argv):
             for note in notes:
                 print(note)
         return 0
+    if a.command == "exchange":
+        return exchange_cli(a)
     if a.command == "show":
         return show(a.name, a.json)
     if a.command == "logs":
@@ -9157,8 +9962,10 @@ def cli(argv):
         if a.command == "detach" or a.live:
             if a.command == "attach" and a.restart:
                 raise ValueError("--live attaches without a restart; --restart restarts: choose one")
+            mounts = [word for value in getattr(a, "mount", None) or [] for word in ("--mcp-mount", f"{name}:{value}")]
             result = (detach(name, target, a.helper, a.live, out=say) if a.command == "detach" else
-                      attach_offered(lambda: attach_live(name, target, a.helper, out=say), f"mcp attach {name}"))
+                      attach_offered(lambda: attach_live(name, target, a.helper, out=say, extra=mounts),
+                                     f"mcp attach {name}"))
             if a.json:
                 print(json.dumps(result, indent=2))
             return 0
@@ -9168,6 +9975,9 @@ def cli(argv):
                              f"{shown_text(target)} --live while it runs; for a start that does not run, "
                              f"give --helper {a.helper} to a new start (its kept options stay as they are)")
         a.name, a.start = name, target
+        if getattr(a, "mount", None):
+            raise ValueError("--mount goes with --live (a start that does not run keeps what it has: sandbox-ai mcp "
+                             "change NAME START --mount ... --keep, once it runs)")
     if a.command in ("start", "attach"):
         interactive = sys.stdin.isatty() and sys.stdout.isatty() and not a.json
 

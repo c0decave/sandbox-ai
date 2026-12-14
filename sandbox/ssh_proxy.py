@@ -36,6 +36,7 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -52,7 +53,7 @@ PYTHON = "/opt/sshproxy/bin/python"                   # the image's virtual envi
 CONFIG_PATH = "/sandbox-ssh/config.json"
 REC_DIR = "/rec"                      # in the container: the run's recordings (a folder of the log directory)
 CTL_DIR = "/run/ssh-ctl"              # in the container: the control socket's folder (the host's, 0700)
-APPROVALS_DIR = "/run/ssh-approvals"  # in the container: the run's approvals folder (its questions)
+APPROVALS_DIR = "/run/ssh-approvals"  # in the container: its folder of questions (QuestionRelay carries them on)
 CONFIG_FILE = "ssh-proxy-{name}.json"
 AGENT_CONFIG = "ssh-proxy-ssh_config.conf"
 AGENT_KNOWN = "ssh-proxy-known_hosts"
@@ -406,6 +407,131 @@ def write_private(path, text, mode=0o600):
     return path
 
 
+QUESTION_KINDS = ("ssh-legacy-crypto", "ssh-pin-host")   # what the proxy asks (ssh_proxy_server.py); no other kind passes
+QUESTION_ID = re.compile(r"[0-9]{1,12}-[0-9]{1,10}-[0-9]{1,10}")
+QUESTION_BYTES = 1 << 14                                  # one question, answer or result
+QUESTIONS_OPEN = 64                                       # questions of one proxy asked at once
+QUESTIONS_SEEN = 4096                                     # IDs of one proxy looked at in a run; no more are taken
+
+
+class QuestionRelay:
+    """The proxy container's questions to the human (review 0.2.80 B: the container had the run's whole approvals folder,
+    read-write, and could answer the questions of the connection proxy and the supervisor). The container has a folder of
+    its own (OWN, mounted at APPROVALS_DIR); this thread of the launcher - the run's supervisor on the host - carries
+    only its questions of the kinds QUESTION_KINDS into the run's approvals folder (SHARED) under IDs it makes itself, the
+    human's answer to such a question back into OWN and the container's result (.done) to SHARED. The container names
+    no file of SHARED: an answer, a result or a question it writes for anything else goes nowhere."""
+
+    def __init__(self, own, shared, interval=0.2, clock=time.time):
+        self.own, self.shared, self.interval, self.clock = Path(own), Path(shared), interval, clock
+        self.open = {}          # the container's ID -> [the run's ID, the answer given back]
+        self.seen = set()       # the container's IDs looked at (carried or not): once
+        self.counter = 1000000
+        self.stopping, self.thread = threading.Event(), None
+
+    @staticmethod
+    def read(path):
+        """The JSON object in PATH (a regular file of at most QUESTION_BYTES; a link is not followed), or None."""
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+        except OSError:
+            return None
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return None
+            data = os.read(descriptor, QUESTION_BYTES + 1)
+        except OSError:
+            return None
+        finally:
+            os.close(descriptor)
+        if len(data) > QUESTION_BYTES:
+            return None
+        try:
+            found = json.loads(data)
+        except (ValueError, RecursionError):
+            return None
+        return found if isinstance(found, dict) else None
+
+    @staticmethod
+    def put(path, document, new=False):
+        """DOCUMENT as the file PATH, atomically; with NEW only when PATH does not exist (False when it does)."""
+        # (a file of its own, made here: the folder may be the container's, and a link it left under a name it can
+        # tell - the old ".NAME.relay" - was written through, into a file of the host: review 0.2.80 f)
+        for _ in range(100):
+            temporary = path.with_name(f".{path.name}.{os.urandom(8).hex()}.relay")
+            try:
+                descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                                     | getattr(os, "O_CLOEXEC", 0), 0o600)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise FileExistsError(str(path))
+        with os.fdopen(descriptor, "w") as stream:
+            json.dump(document, stream)
+        try:
+            if new:
+                os.link(temporary, path)
+            else:
+                os.replace(temporary, path)
+            return True
+        except FileExistsError:
+            return False
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+
+    def step(self):
+        """One look: new questions out, answers in, results out."""
+        try:
+            names = sorted(name for name in os.listdir(self.own) if name.endswith(".json"))[:4 * QUESTIONS_OPEN]
+        except OSError:
+            names = []
+        for name in names:
+            ident = name[:-5]
+            if ident in self.seen or not QUESTION_ID.fullmatch(ident):
+                continue
+            if len(self.open) >= QUESTIONS_OPEN or len(self.seen) >= QUESTIONS_SEEN:
+                break  # (a container that makes IDs without end never grows what the launcher keeps of them)
+            self.seen.add(ident)
+            question = self.read(self.own / name)
+            if question is None or question.get("kind") not in QUESTION_KINDS:
+                continue
+            while True:  # an ID of the run's own: no question of the connection proxy or the supervisor is ever named
+                self.counter += 1
+                mine = f"{int(self.clock())}-{os.getpid()}-{self.counter}"
+                if self.put(self.shared / f"{mine}.json", {**question, "id": mine}, new=True):
+                    break
+            self.open[ident] = [mine, False]
+        for ident, state in list(self.open.items()):
+            mine = state[0]
+            if not state[1]:
+                answer = self.read(self.shared / f"{mine}.answer")
+                if answer is not None:
+                    self.put(self.own / f"{ident}.answer", answer)
+                    state[1] = True
+            result = self.read(self.own / f"{ident}.done")
+            if result is not None:
+                self.put(self.shared / f"{mine}.done", result, new=True)
+                del self.open[ident]
+
+    def start(self):
+        def loop():
+            while not self.stopping.wait(self.interval):
+                with contextlib.suppress(Exception):  # a look that fails is made again
+                    self.step()
+        self.thread = threading.Thread(target=loop, name="ssh-proxy-questions", daemon=True)
+        self.thread.start()
+        return self
+
+    def stop(self):
+        self.stopping.set()
+        if self.thread is not None:
+            self.thread.join(5)
+        with contextlib.suppress(Exception):
+            self.step()  # what the container concluded last still reaches the human's list
+
+
 def prepare_run(a, session, cleanup, log_name=None, secret=None, key_of=None):
     """At a real start (after the run's control directory exists): for each key of mode proxy its recordings and control folders,
     the proxy's configuration, the per-run host key, and the agent's two read-only files (mounted at AGENT_CONFIG_TARGET and
@@ -433,6 +559,9 @@ def prepare_run(a, session, cleanup, log_name=None, secret=None, key_of=None):
     ctl.chmod(0o700)
     approvals = Path(a.control_dir) / "approvals"
     approvals.mkdir(mode=0o700, exist_ok=True)
+    questions = folder / "questions"  # each container's own folder below it: it never sees the run's approvals
+    questions.mkdir(mode=0o700, exist_ok=True)
+    questions.chmod(0o700)
     private, public = (key_of or host_key)()
     keys, ports = {}, getattr(a, "ssh_proxy_ports")
     for record in records:
@@ -452,8 +581,15 @@ def prepare_run(a, session, cleanup, log_name=None, secret=None, key_of=None):
     write_private(Path(session) / AGENT_KNOWN, agent_known_hosts(entries, public), 0o644)
     a.kit_mounts = [*getattr(a, "kit_mounts", []), (Path(session) / AGENT_CONFIG, AGENT_CONFIG_TARGET, "ro"),
                     (Path(session) / AGENT_KNOWN, AGENT_KNOWN_TARGET, "ro")]
+    own, relays = {}, []
+    for record in records:
+        own[record["name"]] = questions / record["name"]
+        own[record["name"]].mkdir(mode=0o700, exist_ok=True)
+        relays.append(QuestionRelay(own[record["name"]], approvals).start())
+        cleanup.callback(relays[-1].stop)  # (before the folder goes: callbacks run last first)
     a.ssh_proxy = {"folder": folder, "ctl": ctl, "recordings": recordings, "approvals": approvals, "session": Path(session),
-                   "host_key": private, "public": public, "keys": keys, "entries": entries}
+                   "host_key": private, "public": public, "keys": keys, "entries": entries, "questions": own,
+                   "relays": relays}
     amend_run_record(a, l)
     return a.ssh_proxy
 
@@ -528,7 +664,8 @@ def mounts(a, session, member):
     state = a.ssh_proxy
     return [(Path(session) / "resolv.conf", "/etc/resolv.conf", "ro"), (Path(session) / "hosts", "/etc/hosts", "ro"),
             (Path(session) / CONFIG_FILE.format(name=member["key"]), CONFIG_PATH, "ro"),
-            (state["recordings"], REC_DIR, "rw"), (state["ctl"], CTL_DIR, "rw"), (state["approvals"], APPROVALS_DIR, "rw")]
+            (state["recordings"], REC_DIR, "rw"), (state["ctl"], CTL_DIR, "rw"),
+            (state["questions"][member["key"]], APPROVALS_DIR, "rw")]
 
 
 def create_command(a, pod, service, session, l=None, limits=None):
@@ -772,20 +909,20 @@ def sessions_of(folder):
     "live"}] of a recordings FOLDER (read from its events: what the proxy recorded, running or not)."""
     found = {}
     for event in read_events(folder):
-        ident = event.get("session")
-        if not ident:
+        ident, kind = event.get("session"), event.get("type")
+        if not ident or not isinstance(ident, str):
             continue
         item = found.setdefault(ident, {"id": ident, "kind": None, "target": None, "user": None, "command": None, "started": None,
                                         "ended": None, "status": None, "reason": None, "bytes_in": 0, "bytes_out": 0,
                                         "recording": None, "live": True, "peer": None})
-        if event["type"] in ("session-start", "forward"):
-            item.update({"kind": event.get("kind") if event["type"] == "session-start" else "forward",
+        if kind in ("session-start", "forward"):
+            item.update({"kind": event.get("kind") if kind == "session-start" else "forward",
                          "target": event.get("target") or item["target"], "user": event.get("user") or item["user"],
                          "command": event.get("command") or event.get("summary") or item["command"],
-                         "started": event.get("ts"), "forward_kind": event.get("kind") if event["type"] == "forward" else None})
-            if event["type"] == "session-start" and event.get("kind") in ("shell", "exec"):
+                         "started": event.get("ts"), "forward_kind": event.get("kind") if kind == "forward" else None})
+            if kind == "session-start" and event.get("kind") in ("shell", "exec"):
                 item["recording"] = f"{ident}.cast"
-        elif event["type"] == "session-end":
+        elif kind == "session-end":
             item.update({"ended": event.get("ts"), "status": event.get("status"), "reason": event.get("reason"),
                          "bytes_in": event.get("bytes_in") or 0, "bytes_out": event.get("bytes_out") or 0, "live": False})
     ordered = sorted(found.values(), key=lambda s: s["id"])
@@ -883,23 +1020,28 @@ def newest_recordings(runs=None, directories=None):
 # --- the commands (sandbox-ai ssh-keys sessions | watch | inject | kill | replay) -----------------------------------------------
 
 def when(value):
-    return time.strftime("%H:%M:%S", time.localtime(value)) if isinstance(value, (int, float)) else "-"
+    try:
+        return time.strftime("%H:%M:%S", time.localtime(value)) if isinstance(value, (int, float)) else "-"
+    except (OverflowError, OSError, ValueError):   # (a time no calendar has)
+        return "-"
 
 
 def describe(item):
+    """One line of `ssh-keys sessions` for the session ITEM. Every word of it is shown, none acts on the terminal: why a
+    forward ended names what the agent asked for and what the target answered, as its command and its user do."""
     what = one_line(item.get("command") or "", 80)
-    ended = "live" if item.get("live") else f"ended {item.get('reason') or ''}".strip()
-    return (f"{item['id']}  {item.get('kind') or '?':7} {when(item.get('started'))}  {one_line(item.get('user') or '', 24)}@"
-            f"{one_line(item.get('target') or '', 40)}  {ended}  in {item.get('bytes_in', 0)} out {item.get('bytes_out', 0)}  "
-            f"{what}").rstrip()
+    ended = "live" if item.get("live") else f"ended {one_line(item.get('reason') or '', 200)}".strip()
+    return (f"{one_line(item.get('id') or '?', 40)}  {one_line(item.get('kind') or '?', 12):7} {when(item.get('started'))}  "
+            f"{one_line(item.get('user') or '', 24)}@{one_line(item.get('target') or '', 40)}  {ended}  "
+            f"in {one_line(item.get('bytes_in', 0), 20)} out {one_line(item.get('bytes_out', 0), 20)}  {what}").rstrip()
 
 
 def live_sessions(found):
     with link_for(found) as link:
         answer = link.request({"op": "sessions"})
     if not answer.get("ok"):
-        raise ValueError(answer.get("error") or "the proxy did not answer")
-    return answer["sessions"]
+        raise ValueError(one_line(answer.get("error") or "the proxy did not answer"))
+    return [item for item in answer.get("sessions") or [] if isinstance(item, dict)]
 
 
 def sessions_command(args, out=print, runs=None, directories=None):
@@ -954,8 +1096,8 @@ def inject_command(args, out=print, runs=None, data=None):
     with link_for(found) as link:
         answer = link.request({"op": "inject", "session": args.session, "data": base64.b64encode(data).decode()})
     if not answer.get("ok"):
-        raise ValueError(answer.get("error") or "the proxy refused")
-    out(f"typed {answer.get('bytes', len(data))} bytes into {args.session} (recorded as yours)")
+        raise ValueError(one_line(answer.get("error") or "the proxy refused"))
+    out(f"typed {one_line(answer.get('bytes', len(data)), 20)} bytes into {one_line(args.session, 40)} (recorded as yours)")
     return 0
 
 
@@ -967,8 +1109,9 @@ def kill_command(args, out=print, runs=None):
     with link_for(found) as link:
         answer = link.request({"op": "kill", "session": "all" if args.all else args.session})
     if not answer.get("ok"):
-        raise ValueError(answer.get("error") or "the proxy refused")
-    out("ended: " + (", ".join(answer["killed"]) if answer.get("killed") else "nothing was live"))
+        raise ValueError(one_line(answer.get("error") or "the proxy refused"))
+    killed = answer.get("killed") if isinstance(answer.get("killed"), list) else []
+    out("ended: " + (", ".join(one_line(ident, 40) for ident in killed) if killed else "nothing was live"))
     return 0
 
 
@@ -982,7 +1125,7 @@ def watch_command(args, out=print, runs=None, write=None):
         link.send({"op": "watch", "session": args.session})
         head = link.read()
         if not head or not head.get("ok"):
-            raise ValueError((head or {}).get("error") or "the proxy did not answer")
+            raise ValueError(one_line((head or {}).get("error") or "the proxy did not answer"))
         if getattr(args, "type", False):
             restore = start_typing(found, args.session)
         screen = TerminalScreen()
@@ -996,9 +1139,11 @@ def watch_command(args, out=print, runs=None, write=None):
                     if code == "o":
                         write(text if getattr(args, "raw", False) else screen(text))
                 elif "end" in item:
-                    ended = item["end"]
-                    write(f"\r\n[session {ended['id']} ended: {ended.get('reason')}"
-                          + (f", status {ended['status']}" if ended.get("status") is not None else "") + "]\r\n")
+                    ended = item["end"] if isinstance(item["end"], dict) else {}
+                    # (the reason of a forward names what the agent asked for and what the target answered: shown, as
+                    # the session's output is, never acting on this terminal - also with --raw, which is the output's)
+                    write(f"\r\n[session {one_line(ended.get('id'), 40)} ended: {one_line(ended.get('reason'), 200)}"
+                          + (f", status {one_line(ended['status'], 20)}" if ended.get("status") is not None else "") + "]\r\n")
                     break
         except KeyboardInterrupt:
             write("\r\n[watch ended; the session goes on]\r\n")

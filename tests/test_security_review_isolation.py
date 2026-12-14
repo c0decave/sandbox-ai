@@ -54,7 +54,7 @@ def test_e2e_a_dry_run_says_the_runs_isolation(tmp_path):
     assert done.returncode == 0, done.stderr
     plan = json.loads(done.stdout)["isolation"]
     assert plan["syscall_filter"] == "on" and plan["strict"] is False and plan["lsm"] == "unconfined"
-    assert plan["host_folders"] == {"/root": ["nosuid", "nodev"], "/work": ["nosuid", "nodev"]}
+    assert plan["host_folders"] == {"/mcp": ["nosuid", "nodev"], "/root": ["nosuid", "nodev"], "/work": ["nosuid", "nodev"]}  # (/mcp: the read-only exchange folders of the MCP servers, a host folder like the others)
     assert plan["disk"]["act"] == "warn" and "/root" in plan["disk"]["paths"] and "/work" in plan["disk"]["paths"]
     assert plan["firejail"][-2:] == ["--restrict-namespaces", "--protocol=unix,inet,inet6,netlink"]
     if KNOWN:

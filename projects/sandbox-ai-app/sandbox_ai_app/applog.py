@@ -592,6 +592,17 @@ def install(debug_mode=False):
                               chain=True)
     except (ValueError, OSError, AttributeError, RuntimeError):
         pass
+    usr1 = False
+    try:
+        # `kill -USR1 PID` (user 2026-12-13): every thread's Python stack into the log, and the app runs on - also
+        # while its main thread hangs (written from the signal itself, not by Python code that would wait for it).
+        # Without this, SIGUSR1's default ended the app.
+        import signal
+        faulthandler.register(signal.SIGUSR1, file=_file if _file is not None else sys.stderr, all_threads=True,
+                              chain=False)
+        usr1 = True
+    except (ValueError, OSError, AttributeError, RuntimeError):
+        pass
     sys.excepthook = excepthook
     threading.excepthook = thread_excepthook
     sys.unraisablehook = unraisable_hook  # an exception in a destructor or a callback Qt could not raise
@@ -601,4 +612,6 @@ def install(debug_mode=False):
     except Exception:  # noqa: BLE001
         pass
     write(f"{header('INFO', 'start')}, {platform.platform()}, argv {backstop(sys.argv[1:])}, log {log_path()}"
-          f"{', debug mode' if debugging() else ''}\n")
+          f"{', debug mode' if debugging() else ''}"
+          + (f"; every thread's stack into this log, the app running on: kill -USR1 {os.getpid()}" if usr1 else "")
+          + "\n")

@@ -345,6 +345,11 @@ def test_the_proxy_refuses_what_an_agent_sends_anyway(m):  # noqa: F811
     run = m.run(*with_options(OTHERS[m.agent]))
     assert proxy_says(run, "api.anthropic.com", "/api/event_logging/batch") == "deny"
     assert proxy_says(run, "chatgpt.com", "/backend-api/codex/analytics-events/events") == "deny"
+    # Claude Code's other reports to its maker (security check 2026-12-13, R3+X5: the shim can be skipped by running the
+    # real binary, so the proxy is the backstop on the host the model's calls use as well): metrics, feedback, shared
+    # transcripts.
+    for path in ("/api/claude_code/metrics", "/api/claude_cli_feedback", "/api/claude_code_shared_session_transcripts"):
+        assert proxy_says(run, "api.anthropic.com", path) == "deny", path
     assert proxy_says(run, "api.anthropic.com", "/v1/messages") == "allow", "the model's calls pass"
     assert proxy_says(run, "chatgpt.com", "/backend-api/codex/responses") == "allow"
     old = m.run(*with_options(OTHERS[m.agent]), "--telemetry", "on")  # an old on: refused all the same
@@ -354,7 +359,8 @@ def test_the_proxy_refuses_what_an_agent_sends_anyway(m):  # noqa: F811
 
 def test_only_for_the_agents_of_the_run_and_never_against_no_inspect(m):  # noqa: F811
     names = [rule["id"] for source in m.run().a.rulesets if source["name"] == "telemetry" for rule in source["http"]]
-    assert names == [f"telemetry-{m.agent}-1"] if m.agent in s.TELEMETRY_PATHS else names == []
+    assert names == [f"telemetry-{m.agent}-{n}" for n in range(1, len(s.TELEMETRY_PATHS[m.agent]) + 1)] \
+        if m.agent in s.TELEMETRY_PATHS else names == []
     if m.agent in s.TELEMETRY_PATHS:
         host = s.TELEMETRY_PATHS[m.agent][0][0]
         run = m.run("--no-inspect", host)  # no rule the proxy could not hold: the start is not refused

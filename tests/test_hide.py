@@ -147,3 +147,203 @@ def test_the_short_option(tmp_path):
     plan = host.run("claude", "--dry-run", "-hf", ".env")
     assert plan.returncode == 0, plan.stderr
     assert [item["sandbox"] for item in json.loads(plan.stdout)["hidden"]] == ["/work/.env"]
+
+
+# --- the agent rearranges the workspace between two starts (review 0.2.80 B, user 2026-12-13: track and re-hide) ---
+
+def start(ws, globs, root, record=True, name="/work"):
+    """One start's plan (and its memory kept, as plan_hidden does)."""
+    plan = hide.plan([(ws, name)], globs, root)
+    if record:
+        hide.remember(root, [ws], plan["hidden"])
+    return plan
+
+
+def paths(plan):
+    return sorted(item["path"] for item in plan["hidden"])
+
+
+def test_a_folder_moved_into_node_modules_is_hidden_where_it_lies(tmp_path):
+    ws, root = tmp_path / "ws", tmp_path / "state"
+    (ws / "config").mkdir(parents=True)
+    (ws / "config/.env").write_text(SECRET)
+    assert paths(start(ws, [".env"], root)) == ["config/.env"]
+    (ws / "node_modules").mkdir()
+    os.rename(ws / "config", ws / "node_modules/config")
+    again = start(ws, [".env"], root)
+    assert paths(again) == ["node_modules/config/.env"]
+    assert any("/work/node_modules/config/.env" in line and "/work/config/.env" in line for line in again["rehidden"])
+    assert paths(start(ws, [".env"], root)) == ["node_modules/config/.env"]  # remembered where it lies now
+    assert not (ws / ".sandbox-ai").exists() and sorted(p.name for p in ws.iterdir()) == ["config" if False else "node_modules"]
+
+
+def test_a_folder_renamed_under_a_path_glob_is_hidden(tmp_path):
+    ws, root = tmp_path / "ws", tmp_path / "state"
+    (ws / "config").mkdir(parents=True)
+    (ws / "config/.env").write_text(SECRET)
+    assert paths(start(ws, ["config/.env"], root)) == ["config/.env"]
+    os.rename(ws / "config", ws / "cfg2")
+    assert paths(start(ws, ["config/.env"], root)) == ["cfg2/.env"]
+
+
+def test_a_remembered_file_buried_behind_decoys_is_still_hidden(tmp_path):
+    ws, root = tmp_path / "ws", tmp_path / "state"
+    (ws / "zz").mkdir(parents=True)
+    (ws / "zz/.env").write_text(SECRET)
+    assert paths(start(ws, [".env"], root)) == ["zz/.env"]
+    for number in range(hide.HIDDEN_LIMIT + 20):
+        (ws / f"a{number:04d}").mkdir()
+        (ws / f"a{number:04d}/.env").write_text("decoy")
+    again = start(ws, [".env"], root, record=False)
+    assert "zz/.env" in paths(again)  # in front of the decoys' cut-off
+
+
+def test_a_remembered_file_behind_the_entries_limit_is_still_hidden(tmp_path, monkeypatch):
+    ws, root = tmp_path / "ws", tmp_path / "state"
+    (ws / "zz").mkdir(parents=True)
+    (ws / "zz/.env").write_text(SECRET)
+    start(ws, [".env"], root)
+    monkeypatch.setattr(hide, "ENTRIES_LIMIT", 5)
+    for number in range(30):
+        (ws / f"a{number:02d}").mkdir()
+    again = start(ws, [".env"], root, record=False)
+    assert paths(again) == ["zz/.env"]
+
+
+def test_a_path_through_a_symlink_is_not_the_place(tmp_path):
+    ws, root = tmp_path / "ws", tmp_path / "state"
+    (ws / "config").mkdir(parents=True)
+    (ws / "config/.env").write_text(SECRET)
+    start(ws, [".env"], root)
+    os.rename(ws / "config", ws / "real")
+    os.symlink("real", ws / "config")  # config/.env still opens it, through a link
+    assert paths(start(ws, [".env"], root, record=False)) == ["real/.env"]
+
+
+def test_a_dropped_glob_is_not_enforced_and_a_gone_file_is_not_a_refusal(tmp_path):
+    ws, root = tmp_path / "ws", tmp_path / "state"
+    (ws / "a").mkdir(parents=True)
+    (ws / "a/.env").write_text(SECRET)
+    (ws / "a/id_rsa").write_text("k")
+    start(ws, [".env", "id_rsa"], root)
+    os.rename(ws / "a", ws / "b")
+    (ws / "b/id_rsa").unlink()
+    again = start(ws, [".env"], root, record=False)
+    assert paths(again) == ["b/.env"] and again["refuse"] == []  # id_rsa: --hide dropped (and the file gone)
+
+
+def test_a_gone_file_is_said_not_refused(tmp_path):
+    ws, root = tmp_path / "ws", tmp_path / "state"
+    ws.mkdir()
+    (ws / ".env").write_text(SECRET)
+    start(ws, [".env"], root)
+    (ws / ".env").unlink()
+    again = start(ws, [".env"], root)
+    assert again["hidden"] == [] and again["refuse"] == [] and any("no longer" in note for note in again["notes"])
+    assert hide.load_memory(ws, root) == []
+
+
+def test_a_search_that_hits_its_limit_without_the_file_refuses(tmp_path, monkeypatch):
+    ws, root = tmp_path / "ws", tmp_path / "state"
+    (ws / "zz").mkdir(parents=True)
+    (ws / "zz/.env").write_text(SECRET)
+    start(ws, [".env"], root)
+    (ws / "node_modules").mkdir()
+    os.rename(ws / "zz", ws / "node_modules/x")
+    for number in range(30):
+        (ws / f"a{number:02d}").mkdir()
+    monkeypatch.setattr(hide, "LOOKUP_LIMIT", 10)
+    again = start(ws, [".env"], root, record=False)
+    assert again["hidden"] == [] and len(again["refuse"]) == 1
+    text = again["refuse"][0]
+    assert "/work/zz/.env" in text and "--hide .env" in text and "rename it back" in text.lower() and str(ws / "zz") in text
+
+
+def test_a_file_moved_into_another_workspace_of_the_run_is_found(tmp_path):
+    one, two, root = tmp_path / "one", tmp_path / "two", tmp_path / "state"
+    one.mkdir()
+    two.mkdir()
+    (one / ".env").write_text(SECRET)
+    plan = hide.plan([(one, "/work"), (two, "/workspaces/two")], [".env"], root)
+    hide.remember(root, [one, two], plan["hidden"])
+    os.rename(one / ".env", two / "moved.txt")  # one filesystem here: a rename works
+    again = hide.plan([(one, "/work"), (two, "/workspaces/two")], [".env"], root)
+    assert [item["sandbox"] for item in again["hidden"]] == ["/workspaces/two/moved.txt"]
+
+
+def test_the_memory_is_host_side_and_private(tmp_path):
+    ws, root = tmp_path / "ws", tmp_path / "state"
+    ws.mkdir()
+    (ws / ".env").write_text(SECRET)
+    start(ws, [".env"], root)
+    files = list(root.rglob("*.json"))
+    assert len(files) == 1 and oct(files[0].stat().st_mode & 0o777) == "0o600"
+    assert list(ws.iterdir()) == [ws / ".env"] and SECRET not in files[0].read_text()
+    assert hide.load_memory(ws, root)[0]["path"] == ".env"
+
+
+def test_a_broken_memory_is_ignored(tmp_path):
+    ws, root = tmp_path / "ws", tmp_path / "state"
+    ws.mkdir()
+    (ws / ".env").write_text(SECRET)
+    start(ws, [".env"], root)
+    hide.memory_file(ws, root).write_text("{not json")
+    assert hide.load_memory(ws, root) == []
+    assert paths(start(ws, [".env"], root)) == [".env"]
+
+
+def test_plan_hidden_says_what_it_hid_again_and_keeps_it_for_the_next_start(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    ws, session = tmp_path / "ws", tmp_path / "session"
+    (ws / "config").mkdir(parents=True)
+    (ws / "config/.env").write_text(SECRET)
+    session.mkdir()
+    a = s.parse_args(["codex", "--backend", "bwrap", "--workspace", str(ws), "--hide", ".env"])
+    s.plan_hidden(a, session, lambda line: None)
+    session = tmp_path / "session2"
+    session.mkdir()
+    os.rename(ws / "config", ws / ".git-x")
+    os.makedirs(ws / ".git", exist_ok=True)
+    os.rename(ws / ".git-x", ws / ".git/config")
+    said = []
+    s.plan_hidden(a, session, said.append)
+    assert [item["sandbox"] for item in a.hide_plan["hidden"]] == ["/work/.git/config/.env"]
+    assert any(line.startswith("re-hidden (--hide): /work/.git/config/.env") for line in said)
+    cmd = s.bwrap_command(a, session, tmp_path / "home")
+    assert "/work/.git/config/.env" in cmd
+
+
+@pytest.mark.parametrize("name", ["a,b", "a\nb"])
+def test_a_folder_given_a_name_a_mount_cannot_carry_refuses_the_start(tmp_path, monkeypatch, name):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    ws, session = tmp_path / "ws", tmp_path / "session"
+    (ws / "config").mkdir(parents=True)
+    (ws / "config/.env").write_text(SECRET)
+    session.mkdir()
+    a = s.parse_args(["codex", "--backend", "podman", "--workspace", str(ws), "--hide", ".env"])
+    s.plan_hidden(a, session, lambda line: None)
+    os.rename(ws / "config", ws / name)
+    fresh = []
+    for number in range(3):
+        fresh.append(tmp_path / f"s{number}")
+        fresh[-1].mkdir()
+    with pytest.raises(ValueError) as caught:
+        s.plan_hidden(a, fresh[0], lambda line: None)
+    text = str(caught.value)
+    assert "--hide .env" in text and "rename it back" in text.lower() and "mv " in text
+    # the human's way out: renamed back, or the --hide dropped
+    os.rename(ws / name, ws / "config")
+    assert [i["sandbox"] for i in s.plan_hidden(a, fresh[1], lambda line: None)["hidden"]] == ["/work/config/.env"]
+    os.rename(ws / "config", ws / name)
+    a2 = s.parse_args(["codex", "--backend", "podman", "--workspace", str(ws)])
+    assert s.plan_hidden(a2, fresh[2], lambda line: None)["hidden"] == []
+
+
+def test_a_dry_run_keeps_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / ".env").write_text(SECRET)
+    a = s.parse_args(["codex", "--backend", "bwrap", "--workspace", str(ws), "--hide", ".env"])
+    s.plan_hidden(a, say=lambda line: None)
+    assert not (tmp_path / "xdg").exists()

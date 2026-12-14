@@ -51,6 +51,9 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  "again_at_resume",
                  # an address released because its name is (--address-by-name): verified (the default) or ask
                  "address_by_name",
+                 # the way out of egress-all MCP servers (session, the default, or internet) and the TLS name check of
+                 # their connections (true; default false): mcp_egress.settings reads them at each connection
+                 "mcp_egress_default", "mcp_tls_check",
                  # the DNS blocklists of a start without --dns-lists: false (none) or a list of ids (else the ticked ones)
                  "dns_lists",
                  # the copy of the known malicious packages (packages.py): daily (the default: built at the

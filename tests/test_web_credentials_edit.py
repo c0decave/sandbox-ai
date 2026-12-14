@@ -3,9 +3,11 @@ first (its policy key), checks every value before anything runs, and passes valu
 none is read as another option. Through the real Service and Api down to the command line (test_web_matrix: only the
 process is faked); the command lines that work are in test_web_matrix.ACTIONS."""
 import json
+import shutil
 
 import pytest
 
+from test_web import FAKE_DOM, run_driver
 from test_web_matrix import Web, home  # noqa: F401 - the isolated XDG folders of the web's tests
 
 
@@ -86,3 +88,45 @@ def test_vpn_settings_go_in_a_fixed_order_and_the_name_after_two_dashes():
                                                        "bootstrap-attempts": "default"}, "confirm": True})
     assert status == 200 and ran == [("local", ["vpn", "set", "--provider=office", "--hostname=box",
                                                 "--bootstrap-attempts=default", "--", "mv"])]
+
+
+SEND_DRIVER = FAKE_DOM + r"""
+const confirmText = (node) => { const c = node.all().find(n => n.className === "confirm"); return c ? c.textContent : null; };
+const posts = () => calls.filter(c => c.method !== "GET").map(c => [c.path, JSON.parse(c.body)]);
+const labelled = (text) => main.all().find(n => n.tagName === "button" && (n.attributes["aria-label"] || "").startsWith(text));
+(async () => {
+  const result = {};
+  vm.runInContext('state.me = { user: "admin", csrf: "c" }; state.host = "local"; state.hosts = [{ name: "local", kind: "local" }, { name: "ct1", kind: "ssh", ssh: "root@ct1", port: 22 }];', context);
+  // the service's refusal as Api.failed makes it: the code command-failed, the command's own words as the message
+  const kept = { __status: 502, __code: "command-failed", __params: { host: "local", command: "sandbox-ai secrets", status: "1" },
+    __error: "sandbox-ai secrets on local: exit status 1: sandbox-ai secrets: ct1 keeps a secret GITEA_TOKEN already: add --replace to replace its value there (everything that names it on that host gets the new one), or send it under another name (--as NAME)" };
+  answer = (method, path, sent) => {
+    if (method === "GET") return path.endsWith("/vault") ? { backend: "file" } : [{ name: "GITEA_TOKEN", store: "file" }];
+    return path.endsWith("/send") && !JSON.parse(sent).replace ? kept : { output: "GITEA_TOKEN sent to ct1" };
+  };
+  vm.runInContext('state.page = "secrets";', context);
+  await vm.runInContext("pages.secrets(__main)", context); await settle();
+  labelled("Send to another host…").fire("click"); await settle();
+  main.all().find(n => n.tagName === "input" && !["secret-name", "secret-value"].includes(n.attributes.id)).value = "ct1";
+  button(main, "Save…").fire("click"); await settle();
+  result.first = confirmText(main);
+  button(main, "Yes, send it").fire("click"); await settle();
+  result.second = confirmText(main);
+  const yes = button(main, "Yes, replace it");
+  if (yes) { yes.fire("click"); await settle(); }
+  result.posts = posts();
+  console.log(JSON.stringify(result));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_the_page_asks_about_the_replace_when_the_other_host_keeps_that_secret_already(tmp_path):
+    """Review 0.2.81 d: the page looked for the command's "already ... --replace" in its own words for the refusal's
+    code ("sandbox-ai secrets failed on local (exit status 1).") - never there - so the second question never came,
+    and the notice said to add --replace, which the page has no other way to do."""
+    result = run_driver(tmp_path, SEND_DRIVER, "send-replace")
+    assert result["first"].startswith("Send the secret GITEA_TOKEN from local to ct1?")
+    assert result["second"] and result["second"].startswith("ct1 keeps a secret GITEA_TOKEN already: replace its value there?")
+    assert result["posts"] == [["/api/hosts/local/secrets/GITEA_TOKEN/send", {"host": "ct1", "confirm": True}],
+                               ["/api/hosts/local/secrets/GITEA_TOKEN/send", {"host": "ct1", "confirm": True, "replace": True}]]

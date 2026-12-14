@@ -112,6 +112,33 @@ def test_a_trap_of_chromium_leaves_the_python_stack_in_the_log_too(tmp_path):
     assert "Current thread" in log and "<module>" in log, log
 
 
+@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGUSR1"), reason="no SIGUSR1 here")
+def test_kill_usr1_writes_every_threads_stack_into_the_log_and_the_app_goes_on(tmp_path):
+    """User 2026-12-13: "kann kill -USR1 crashlogs schreiben?" - `kill -USR1 PID` writes the Python stack of every
+    thread into app.log (also while the main thread hangs: faulthandler writes from the signal itself) and the app
+    runs on; without it SIGUSR1's default ended the app. Twice works too."""
+    import os
+    import signal
+    import subprocess
+    script = ("import sys, threading, time; sys.path.insert(0, %r)\n"
+              "from sandbox_ai_app import applog\n"
+              "applog.install()\n"
+              "def worker_waits():\n"
+              "    time.sleep(30)\n"
+              "threading.Thread(target=worker_waits, daemon=True).start()\n"
+              "import os, signal\n"
+              "time.sleep(0.2)\n"
+              "os.kill(os.getpid(), signal.SIGUSR1)\n"
+              "os.kill(os.getpid(), signal.SIGUSR1)\n"
+              "print('went on')\n") % str(__import__("pathlib").Path(applog.__file__).parents[1])
+    done = subprocess.run([sys.executable, "-c", script], env={**os.environ, "XDG_STATE_HOME": str(tmp_path)},
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and "went on" in done.stdout, (done.returncode, done.stderr[-2000:])
+    log = (tmp_path / "sandbox-ai" / "app.log").read_text()
+    assert log.count("Current thread") == 2 and "worker_waits" in log, log
+    assert "kill -USR1" in log  # (the start's line says how to get the stacks of a hanging app)
+
+
 def test_the_app_keeps_its_own_log_rotated(tmp_path, monkeypatch):
     path = tmp_path / "app.log"
     path.write_text("x" * 100)

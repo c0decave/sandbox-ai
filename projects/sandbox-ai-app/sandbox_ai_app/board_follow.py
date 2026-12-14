@@ -18,6 +18,8 @@ tab's on Terminals, the selected row's on Sessions.
 No Qt widgets of its own: it drives the window (ui.MainWindow)."""
 from __future__ import annotations
 
+import os
+
 from PySide6.QtCore import QTimer
 
 from . import applog, backend, short_notices
@@ -46,6 +48,22 @@ def why_not(instance):
     if not folder_of(instance):
         return tr("Its project folder is not known.")
     return None
+
+
+def shares_folder(window, instance):
+    """Another session of this machine works in the project folder of INSTANCE (a duplicate and its original, a new
+    session of the same project): the Board is the project's, so what is shown and changed for the one would be shown
+    and changed for the other - each of them gets a board of its own (board_active.show_own)."""
+    if (getattr(instance, "kind", None) != "session" or (getattr(instance, "host", LOCAL) or LOCAL) != LOCAL
+            or getattr(instance, "state", None) in ACTIVE_STATES):
+        return False
+    page = window.built("sandboxes") if hasattr(window, "built") else getattr(window, "sandboxes", None)
+    found = getattr(page, "instances", None) or {}
+    folder = os.path.realpath(folder_of(instance))
+    mine = getattr(instance, "ident", None) or instance.name
+    return any(getattr(other, "kind", None) == "session" and (getattr(other, "host", LOCAL) or LOCAL) == LOCAL
+               and (getattr(other, "ident", None) or other.name) != mine and folder_of(other)
+               and os.path.realpath(folder_of(other)) == folder for other in list(found.values()))
 
 
 def active(window, page):
@@ -149,8 +167,10 @@ def show(window, instance, quiet=False, part=None):
         from .ui import instance_entry
         window.open_tab(instance_entry(instance))  # its tab: the project's board is the one shown (tab_changed)
         start = window.sai.session_start(instance.ident) if instance.kind == "session" else None
-        if start is not None and getattr(board, "active", None) is None:  # (nothing of its own: its start's options)
-            board.seed_start(folder, *start)
+        own = start is not None and shares_folder(window, instance) and hasattr(board, "show_own") \
+            and board.show_own(instance, part)  # (a folder of several sessions: its board is its own)
+        if start is not None and not own and getattr(board, "active", None) is None:
+            board.seed_start(folder, *start)  # (nothing of its own: its start's options)
         selected = select_part(board)
     else:
         if board.host() != host and not board.host_choice.choose(host):
@@ -165,6 +185,8 @@ def show(window, instance, quiet=False, part=None):
                 return False
             select_when_read(board)
         selected = select_part(board)
+    if hasattr(board, "running_session_agent"):  # (its project's board may name no agent: the session's is checked)
+        board.running_session_agent(host, folder, getattr(instance, "agent", ""))
     if getattr(instance, "state", None) in ACTIVE_STATES and hasattr(board, "show_active"):
         board.show_active(instance, part)  # (read in the background; the banner says it is read)
     if not quiet:

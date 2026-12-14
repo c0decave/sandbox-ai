@@ -35,6 +35,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import threading
 import time
 
 VERSION = 1
@@ -192,10 +193,19 @@ def pin_answer(project, server, digests, definitions, question="", kind="tools",
     return save(project, server, tools, f"allowed always (question {str(question)[:60]})", kind)
 
 
+PINNING = threading.Lock()  # one pin_after_run at a time in this process: the run's watch, and the run's end
+
+
 def pin_after_run(project, control_dir):
     """After a run: each server whose first list the run's relay saw (control_dir/mcp-tools.jsonl, state "first")
     and that has no pin yet, pinned - the tools' list and each other list (a line's "kind": prompts, resources,
-    resourceTemplates), a list the server gave empty as an empty pin. Lines about what was pinned."""
+    resourceTemplates), a list the server gave empty as an empty pin. Lines about what was pinned. One at a time (the
+    run's end comes while its watch looks: both wrote one temporary file)."""
+    with PINNING:
+        return pinned_after_run(project, control_dir)
+
+
+def pinned_after_run(project, control_dir):
     notes, path = [], Path(control_dir) / RECORDS_FILE
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -236,6 +246,26 @@ def pin_after_run(project, control_dir):
             save_seen(project, server, tools, entry.get("time") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                       kind)
     return notes
+
+
+def watch(project, control_dir, stop, say=None, interval=10):
+    """While the run goes on (STOP, a threading.Event, ends it): the first lists the run's relay saw of servers without a
+    pin are pinned as they come (pin_after_run, looked at whenever the run's record file changed), not only after the run -
+    a run that never ends cleanly (killed, a crashed machine) or a session that lives for days left a server without a pin,
+    and its next start took a changed list for a first one (report V7). Each pin is said to SAY (a line); never raises."""
+    path, stamp = Path(control_dir) / RECORDS_FILE, None
+    while not stop.wait(interval):
+        try:
+            info = os.stat(path)
+            now = (info.st_size, info.st_mtime_ns)
+            if now == stamp:
+                continue
+            stamp = now
+            for note in pin_after_run(project, control_dir):
+                if say is not None:
+                    say(note)
+        except Exception:  # noqa: BLE001 - a record that cannot be read now is read again with the next change
+            continue
 
 
 def seen_path(project, server, kind="tools"):

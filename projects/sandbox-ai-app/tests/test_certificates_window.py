@@ -58,9 +58,7 @@ class FakeSai:
 
 
 @pytest.fixture
-def opened(qapp, wait, monkeypatch):
-    from sandbox_ai_app import widgets
-    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)  # (a loosening asks first: said yes to)
+def opened(qapp, wait):
     windows = []
 
     def make(sai=None, host="local", **kwargs):
@@ -90,11 +88,11 @@ def test_the_window_lists_what_the_run_decides_and_was_given(opened):
 
 def test_apply_sends_the_decision_and_keep_adds_the_flag(opened, wait):
     window, sai = opened()
-    window.cert_host.setText("Grid-Test.Oti.run")
+    window.cert_host.setText("Lab.Example.test")
     assert window.cert_value.currentData() == "allow" and window.cert_apply.isEnabled()
     window.cert_apply.click()
     assert wait(lambda: sai.commands(), 20)
-    assert sai.commands() == [["approvals", "kinds", RUN, "untrusted-certs@grid-test.oti.run=allow", "--json"]]
+    assert sai.commands() == [["approvals", "kinds", RUN, "untrusted-certs@lab.example.test=allow", "--json"]]
     assert wait(lambda: not window.working and window.cert_tree.topLevelItemCount() == 1, 20)
     assert "Done" in window.message.text()
     window.cert_keep.setChecked(True)
@@ -225,10 +223,10 @@ def test_the_blocked_list_offers_the_lifts_of_a_refused_certificate(opened, wait
 
 def test_the_decide_field_knows_the_kind_and_keeps_its_words():
     assert DF.GUARD_VALUES["untrusted-certs"] == ("deny", "ask", "allow") and DF.GUARD_LAX["untrusted-certs"] == ("ask", "allow")
-    assert DF.read("untrusted-certs@grid-test.oti.run=allow") == ("untrusted-certs@grid-test.oti.run", "allow")
+    assert DF.read("untrusted-certs@lab.example.test=allow") == ("untrusted-certs@lab.example.test", "allow")
     assert DF.read("untrusted-certs=maybe") is None
-    assert DF.hosted(["untrusted-certs@grid-test.oti.run=allow", "young-packages=deny"]) == [
-        "untrusted-certs@grid-test.oti.run=allow"]
+    assert DF.hosted(["untrusted-certs@lab.example.test=allow", "young-packages=deny"]) == [
+        "untrusted-certs@lab.example.test=allow"]
     assert DF.loosens("untrusted-certs@x.example.org", "allow") and not DF.loosens("untrusted-certs", "deny")
 
 
@@ -256,8 +254,8 @@ def test_the_decide_field_edits_the_hosts_whose_untrusted_certificate_is_allowed
     assert field.certs.toPlainText() == "a.example.org"
     assert field.value() == ["young-packages=deny", "pushes@github.com=allow", "untrusted-certs@b.example.org=deny",
                              "untrusted-certs@a.example.org=allow"]
-    field.certs.setPlainText("Grid-Test.Oti.run\nx.example.org\nhttps://bad.example.org\n\ngrid-test.oti.run")
-    assert field.value()[-2:] == ["untrusted-certs@grid-test.oti.run=allow", "untrusted-certs@x.example.org=allow"]
+    field.certs.setPlainText("Lab.Example.test\nx.example.org\nhttps://bad.example.org\n\nlab.example.test")
+    assert field.value()[-2:] == ["untrusted-certs@lab.example.test=allow", "untrusted-certs@x.example.org=allow"]
     assert not field.certs_note.isHidden() and "https://bad.example.org" in field.certs_note.text()
     changes = []
     field.changed.connect(lambda: changes.append(1))
@@ -366,17 +364,17 @@ def test_the_revocation_tab_lists_its_own_decisions_only(opened):
 
 def test_hard_fail_for_a_host_is_sent_and_kept_on_request(opened, wait):
     window, sai = opened()
-    window.rev_host.setText("Grid-Test.Oti.run")
+    window.rev_host.setText("Lab.Example.test")
     assert window.rev_value.currentData() == "hard" and window.rev_apply.isEnabled()
     window.rev_keep.setChecked(True)
     window.rev_apply.click()
     assert wait(lambda: sai.commands(), 20)
-    assert sai.commands() == [["approvals", "kinds", RUN, "revocation@grid-test.oti.run=hard", "--keep", "--json"]]
+    assert sai.commands() == [["approvals", "kinds", RUN, "revocation@lab.example.test=hard", "--keep", "--json"]]
     assert wait(lambda: not window.working and window.rev_tree.topLevelItemCount() >= 1, 20)
     window.rev_tree.setCurrentItem(window.rev_tree.topLevelItem(window.rev_tree.topLevelItemCount() - 1))
     window.rev_remove.click()
     assert wait(lambda: len(sai.commands()) == 2, 20)
-    assert sai.commands()[1][:4] == ["approvals", "kinds", RUN, "revocation@grid-test.oti.run=default"]
+    assert sai.commands()[1][:4] == ["approvals", "kinds", RUN, "revocation@lab.example.test=default"]
 
 
 def test_the_policy_holds_off_back_for_the_revocation_check(opened):
@@ -401,32 +399,19 @@ def test_the_decide_field_knows_the_revocation_kind_as_the_runtime_does():
     assert DF.hosted_key("revocation@grid.example.org") and CW.REVOCATION in rt.DECIDE_CATEGORIES
 
 
-def test_a_loosening_of_the_untrusted_certificates_or_the_revocation_check_is_asked_first(opened, wait, monkeypatch):
-    """Review 0.2.78 (d): "Apply now" with its default Allow and no host named lets every untrusted certificate of the run
-    through - one click, no question (a CA or a host passed unopened ask). The tightening ones ask nothing."""
+def test_a_loosening_applies_at_once_without_a_question(opened, wait, monkeypatch):
+    """The user (2026-12-13, no nanny): "Apply now" with Allow for untrusted certificates - every host of the run too - or
+    Off for the revocation check is sent at once; no confirmation in between (review 0.2.78 d had added one)."""
     from sandbox_ai_app import certificates_window
     asked = []
-    answer = [False]
-    monkeypatch.setattr(certificates_window, "ask_first", lambda *args, **kw: asked.append((args[1], args[3])) or answer[0])
+    monkeypatch.setattr(certificates_window, "ask_first", lambda *args, **kw: asked.append(args[1]) or True,
+                        raising=False)
     window, sai = opened()
     assert window.cert_value.currentData() == "allow" and not window.cert_host.text()
     window.cert_apply.click()
-    assert sai.commands() == [] and len(asked) == 1 and "every host of this run" in asked[0][1]
+    assert wait(lambda: any("untrusted-certs=allow" in c for cmd in sai.commands() for c in cmd), 20)
+    assert wait(lambda: not window.working, 20)
     window.rev_value.setCurrentIndex(window.rev_value.findData("off"))
     window.rev_apply.click()
-    assert sai.commands() == [] and len(asked) == 2 and asked[1][0] == "net-allow"
-    window.cert_value.setCurrentIndex(window.cert_value.findData("deny"))
-    window.rev_value.setCurrentIndex(window.rev_value.findData("hard"))
-    window.cert_apply.click()
-    assert len(asked) == 2, "a tightening asks nothing"
-    assert wait(lambda: len(sai.commands()) >= 1, 20)
-    assert wait(lambda: not window.working, 20)
-    window.rev_apply.click()
-    assert len(asked) == 2
-    assert wait(lambda: not window.working, 20)
-    answer[0] = True
-    window.cert_value.setCurrentIndex(window.cert_value.findData("allow"))
-    window.cert_host.setText("Grid.Example.org")
-    window.cert_apply.click()
-    assert len(asked) == 3 and "grid.example.org" in asked[2][1]
-    assert wait(lambda: any("untrusted-certs@grid.example.org=allow" in c for cmd in sai.commands() for c in cmd), 20)
+    assert wait(lambda: any("revocation=off" in c for cmd in sai.commands() for c in cmd), 20)
+    assert not [a for a in asked if a == "net-allow"], "no question before a loosening"

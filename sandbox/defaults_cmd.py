@@ -51,7 +51,7 @@ every start's --decide comes after it; pushes@HOST, such as "pushes@github.com":
 publishing writes to that host and the names below it and wins over pushes for them - always allowed there without a
 question, in every project; set it as JSON: sandbox-ai defaults set decide '{"pushes": "deny"}'),
 upstream_ca (the CA files of servers whose certificate the system does not trust, an object {HOST: FILE} such as
-{"grid-test.oti.run": "/home/me/ca.pem"}: every start verifies HOST (or *.DOMAIN) against that CA as well as the
+{"lab.example.test": "/home/me/ca.pem"}: every start verifies HOST (or *.DOMAIN) against that CA as well as the
 system's - --upstream-ca HOST=FILE; the files are read at each start; without one such a server is shown to programs
 with a certificate nothing trusts: curl fails like on the server, curl -k works),
 dns_lists (the DNS blocklists a start enforces without --dns-lists: false - none -, or a list of list ids, instead
@@ -112,6 +112,12 @@ address_by_name (a connection to an address nobody released, for a host name rel
 default - passes once the name is proven: the server's certificate for it and that name as every request's Host, or,
 where TLS stays unopened, the host's own resolver giving the name that address; never a private address; ask - asked
 about, as every unreleased address; --address-by-name wins).
+mcp_egress_default (where an MCP server of the network egress-all may go: session, the default - what its session's
+agent may reach, a question for the rest -, or internet - the whole public internet, as before 0.2.80; a warning is
+said where you set it; a server set to --network session or internet keeps its own; a running server follows at
+its next connection), mcp_tls_check (true: the TLS connections of a server that is the session's must name - SNI, or a
+plain request's Host header - a host its session allows, else they are refused and asked about; nothing is
+decrypted; false, the default; `sandbox-ai mcp set NAME --tls-check on|off` is one server's),
 packages_sync (the package guard's copy of the known malicious packages: daily - the default - builds it at the
 installation and refreshes it once a day by the update timer, whatever the update mode is - the signed copy when the
 release source publishes a newer one, else OSV's dumps built here; off: the installation builds none and the timer
@@ -295,6 +301,7 @@ def describe():
             "privacy_writes": list(getattr(L, "PRIVACY_WRITES", ())),
             "decide_categories": list(L.RUNTIME.DECIDE_CATEGORIES), "decide_values": list(L.RUNTIME.DECIDE_VALUES),
             "address_by_name": list(getattr(L, "ADDRESS_BY_NAME", ())),
+            "mcp_egress_default": list(getattr(L, "MCP_EGRESS_DEFAULTS", ())),
             "packages_sync": list(getattr(L, "PACKAGES_SYNC", ())),
             **loop_layers(L),
             **({"safeguard_kinds": [{"kind": k, "level": v[0], "title": v[1]}
@@ -358,6 +365,8 @@ def cli(argv, out=print):
         document, path = read()
         if a.command == "set":
             document[a.key] = parse_value(a.value)
+            if a.key == "mcp_tls_check" and document[a.key] in ("on", "off"):
+                document[a.key] = document[a.key] == "on"  # (the word of mcp set --tls-check)
             if a.key == "telemetry" and document[a.key] == getattr(launcher(), "TELEMETRY_RETIRED", None):
                 raise ValueError("telemetry is off or strict: the agents' telemetry is always off since 0.1.95 "
                                  "(on is gone)")
@@ -371,6 +380,10 @@ def cli(argv, out=print):
         check(document, path)
         write(path, document)
     out(f"{a.key} = {json.dumps(document[a.key])}" if a.command == "set" else f"{a.key} removed")
+    if a.key == "mcp_egress_default" and a.command == "set" and document[a.key] == "internet":
+        out("  WARNING: an egress-all MCP server now reaches the whole public internet, whatever its session's allow-list "
+            "says (a server set to --network session keeps to its session); running servers follow at their next "
+            "connection")
     if a.key == "packages_sync":
         keep_update_timer(out)
     return 0

@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shlex
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QToolButton,
     QVBoxLayout, QWidget,
@@ -21,8 +22,9 @@ from PySide6.QtWidgets import (
 
 from . import l10n
 from . import applog
-from . import backend
+from . import backend, unlock_offer
 from .files import printable, printable_text
+from .folder_choice import FolderChoice
 from .i18n import tr
 from .name_fields import alive
 from .widgets import ask_first, background, explanation, output_text, plain_label, safe_tooltip, set_enabled
@@ -67,7 +69,10 @@ def result_lines(result):
         lines.append(tr("Network approvals granted again: {list}", list=words) if result.get("granted") else
                      tr("Network approvals not granted (tick Grant its network approvals again): {list}", list=words))
     memory = result.get("memory") if isinstance(result.get("memory"), dict) else None
-    if memory:
+    if memory and memory.get("own"):
+        lines.append(tr("Memory: {count} files copied as the session's own memory (the project's stays as it is)",
+                        count=memory.get("added") or 0))
+    elif memory:
         lines.append(tr("Memory: {count} files added to the project's memory here", count=memory.get("added") or 0))
         for name in memory.get("kept_here") or []:
             lines.append(tr("Kept as it is here (the project's own): {file}", file=printable(name)))
@@ -92,13 +97,21 @@ class StateDialog(QDialog):
         self.output.setMaximumBlockCount(OUTPUT_LINES)
         self.output.setMinimumHeight(110)
         self.output.hide()
+        # What the command read was kept in the locked secrets (the logins and keys it takes along): Unlock… right here,
+        # then the same command runs again (this machine's secrets: where it reads them).
+        self.unlock_button = unlock_offer.UnlockButton(self, lambda: self.again(), host="local")
         self.buttons = QDialogButtonBox()
         self.close_button = QPushButton(tr("Close"))
         self.close_button.clicked.connect(lambda _=False: self.reject())
         self.buttons.addButton(self.close_button, QDialogButtonBox.ButtonRole.RejectRole)
 
+    def again(self):
+        """What Unlock… repeats: the command as the buttons ask it."""
+        self.go_button.click()
+
     def finish_layout(self):
         self.layout_.addWidget(self.status)
+        self.layout_.addWidget(self.unlock_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.layout_.addWidget(self.output, 1)
         self.layout_.addWidget(self.buttons)
         self.resize(640, 460)
@@ -128,22 +141,23 @@ def grant_text(what):
 class DuplicateDialog(StateDialog):
     """Duplicate…: a second session of this machine from the state of session NAME (sandbox-ai session duplicate)."""
 
-    def __init__(self, parent, sai, name, owner=None, succeeded=None):
+    def __init__(self, parent, sai, name, owner=None, succeeded=None, workspace=""):
         super().__init__(parent, sai, tr("Duplicate session {name}", name=printable(name)), owner, succeeded)
         self.name = name
         self.layout_.addWidget(explanation(tr(
-            "A second session from this one's state: its configuration, a copy of its HOME with the conversation, "
-            "its memory and checkpoints; each continues on its own. The workspace is shared unless its files are "
-            "copied too. A running session pauses for the snapshot; the copy starts with Resume.")))
+            "A second session from this one's state: its configuration and a copy of its HOME (conversation, memory, "
+            "checkpoints); each goes on alone. In the same folder (below) its files, .sandbox-ai.json and the "
+            "project's approvals are shared. A running session pauses for the snapshot.")))
         form = QFormLayout()
         self.new_name = QLineEdit(f"{name}-2"[:40])
         self.new_name.setMaxLength(40)
         self.new_name.setAccessibleName(tr("Name of the duplicate"))
         form.addRow(tr("Name of the duplicate"), self.new_name)
         self.layout_.addLayout(form)
-        self.with_workspace = self.check_box(tr("Copy its workspace too"), tr(
-            "The workspace's files are copied beside it as WORKSPACE-NEW (--with-workspace); without, both work in the "
-            "same folder"))
+        self.folders = FolderChoice(workspace, self.new_name.text())
+        self.new_name.textChanged.connect(self.folders.set_name)
+        self.with_workspace = self.folders.copy  # (the radio button of the copy: checked = its files go along)
+        self.layout_.addWidget(self.folders)
         self.with_secrets = self.check_box(tr("With logins and keys"), tr(
             "Its logins, keys and secrets go along into the copy (asked first; --include-secrets); without, the "
             "duplicate gets the login of this machine"))
@@ -167,6 +181,11 @@ class DuplicateDialog(StateDialog):
                                    "or digit."))
             return
         secrets, grant, files = self.with_secrets.isChecked(), self.grant.isChecked(), self.with_workspace.isChecked()
+        why = self.folders.problem()
+        if why:
+            self.status.setText(why)
+            return
+        folder = self.folders.folder() if self.folders.workspace else ""
         what = tr("the duplicate {name}", name=printable(new))
         if not self.secrets_asked(secrets, what):
             return
@@ -174,14 +193,15 @@ class DuplicateDialog(StateDialog):
                                    tr("Yes, grant them")):
             return
         applog.log("INFO", "session state", f"duplicate of session {printable(self.name)} as {printable(new)}"
-                   + (", its workspace copied" if files else "") + (", with its logins and keys" if secrets else "")
+                   + (", its workspace copied" if files else f", working in {printable(folder)}" if folder else
+                      ", the workspace shared") + (", with its logins and keys" if secrets else "")
                    + (", its approvals granted again" if grant else ""))
         self.running = True
         set_enabled(self.go_button, False, tr("A command runs."))
         self.status.setText(tr("Duplicating {name}… (a large HOME takes a while)", name=printable(self.name)))
         name = self.name
         background(lambda: self.sai.session_duplicate(name, new, with_workspace=files, include_secrets=secrets,
-                                                      grant=grant),
+                                                      grant=grant, folder=folder or None),
                    owner=self.owner, work=True, timeout=backend.TRANSFER_SECONDS + backend.STATE_SECONDS,
                    what=f"sandbox-ai session duplicate {self.name} {new}", done=self.ran)
 
@@ -191,6 +211,7 @@ class DuplicateDialog(StateDialog):
         if not alive(self):
             return
         self.running = False
+        self.unlock_button.show_for(error if error is not None else "")
         set_enabled(self.go_button, error is not None, None if error is not None else tr("Done."))
         if error is not None:
             self.status.setText(tr("Not duplicated: see what sandbox-ai said below."))
@@ -270,6 +291,7 @@ class StateExportDialog(StateDialog):
         if not alive(self):
             return
         self.running = False
+        self.unlock_button.show_for(error if error is not None else "")
         set_enabled(self.go_button, True)
         if error is not None:
             self.status.setText(tr("Not exported: {error}", error=printable_text(error)))
@@ -297,6 +319,7 @@ class ImportDialog(StateDialog):
     def __init__(self, parent, sai, owner=None, succeeded=None, path=""):
         super().__init__(parent, sai, tr("Import a session"), owner, succeeded)
         self.checked = None  # the --check result of the archive and choices it was made with
+        self.last_check = False
         self.layout_.addWidget(explanation(tr(
             "Makes a session's archive (Export with state…, sandbox-ai session export) a session here that Resume "
             "continues, conversation and all. The archive is untrusted: its files are checked against its manifest, "
@@ -372,6 +395,9 @@ class ImportDialog(StateDialog):
         self.checked = None  # (another archive or other choices: checked again before Import)
         self.update_buttons()
 
+    def again(self):
+        self.run(check=self.last_check)
+
     def update_buttons(self):
         if not alive(self):
             return
@@ -391,9 +417,10 @@ class ImportDialog(StateDialog):
             self.status.setText(tr("Not started: {error}", error=printable_text(exc)))
             return
         grant = self.grant.isChecked() and not check
-        yes = False
+        yes, checked = False, None
         if not check:
             result = self.checked or {}
+            checked = backend.checked_archive(result)  # (the archive this check looked at, no other one since)
             asked = [str(item) for item in result.get("asked") or []]
             if asked and not ask_first(self, "session-import", tr("Import a session"), tr(
                     "On this machine, its configuration gives the sandbox:\n{items}\nImport it with these options?", items="\n".join(f"  {printable(item)}" for item in asked)), tr("Yes, import")):
@@ -410,7 +437,7 @@ class ImportDialog(StateDialog):
         self.update_buttons()
         self.status.setText(tr("Checking {path}…", path=printable(path)) if check else
                             tr("Importing {path}…", path=printable(path)))
-        background(self.sai.session_import, path, name, maps, check, replace, grant, no_workspace, yes,
+        background(self.sai.session_import, path, name, maps, check, replace, grant, no_workspace, yes, checked,
                    owner=self.owner, work=not check, timeout=backend.STATE_SECONDS,
                    what=f"sandbox-ai session import {path}" + (" --check" if check else ""),
                    done=lambda result, error: self.ran(check, result, error))
@@ -421,6 +448,8 @@ class ImportDialog(StateDialog):
         if not alive(self):
             return
         self.running = False
+        self.last_check = check
+        self.unlock_button.show_for(error if error is not None else "")
         if error is not None:
             self.checked = None
             self.status.setText(tr("Not checked: see what sandbox-ai said below.") if check else

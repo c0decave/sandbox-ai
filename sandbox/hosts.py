@@ -373,6 +373,59 @@ def control_path(entry, platform=None):
     return path
 
 
+# A forward of a Unix socket on a host to one here (the app shows the browser of a start on another host through it:
+# `ssh -N -L LOCAL:REMOTE`). One folder per forward, 0700 under the control folders' top (XDG_RUNTIME_DIR/sandbox-ai/fwd,
+# ~/Library/Caches/sandbox-ai/fwd on macOS), never a path a sandbox mounts; its socket's path at most SOCKET_LIMIT bytes
+# (104 on macOS).
+FORWARD_REMOTE = re.compile(r"/[A-Za-z0-9_.@+=,~/-]{1,4000}")
+
+
+def forward_problem(remote):
+    """Why REMOTE (the path of a socket on the host, as that host's own record names it) is not forwarded, or None: a
+    host chooses it, and ssh reads LOCAL:REMOTE by its colons."""
+    if not isinstance(remote, str) or not FORWARD_REMOTE.fullmatch(remote) or ".." in remote.split("/"):
+        return "not a plain absolute path"
+    return None
+
+
+def forward_folder(platform=None):
+    """A new folder (0700, this user's alone, nobody else's, never a link) for one forward's socket, and the socket's
+    path in it, as (folder, socket); ValueError when no private folder can be made or its socket's path is too long."""
+    top = control_folders(platform)[0]
+    for parent, forbidden in (top, (temp_root(), 0o077)):
+        try:
+            parent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not private_folder(parent, forbidden) or not private_folder(parent / "fwd", 0o077):
+                continue
+            folder = parent / "fwd" / os.urandom(4).hex()
+            socket_path = folder / "v.sock"
+            if len(os.fsencode(socket_path)) > SOCKET_LIMIT or re.search(r"[\s\"':%]", str(socket_path)):
+                continue
+            os.mkdir(folder, 0o700)
+            return folder, socket_path
+        except OSError:
+            continue
+    raise ValueError("no private folder for the forward's socket (its path would be too long for a socket)")
+
+
+def forward_argv(name, local, remote, path=None):
+    """The command line that forwards the socket REMOTE on host NAME to the socket LOCAL here: this host's own ssh
+    settings (ssh_base: its identity, port, known_hosts, ConnectTimeout, keep-alives, no prompt), on a connection of
+    its own (never the shared one: the forward ends with the process), ExitOnForwardFailure, a stale LOCAL replaced.
+    ValueError: no such host, a path ssh would read differently."""
+    problem = forward_problem(remote)
+    if problem:
+        raise ValueError(f"{remote!r}: {problem}")
+    if not isinstance(local, (str, os.PathLike)) or not os.path.isabs(local) or re.search(r"[\s\"':%\0]", str(local)):
+        raise ValueError(f"{local!r}: not a plain absolute path")
+    hosts = load(path)
+    if name not in hosts:
+        raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
+    base = ssh_base(hosts[name])
+    return [*base[:-2], "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes",
+            "-o", "StreamLocalBindUnlink=yes", "-N", "-L", f"{local}:{remote}", "--", base[-1]]
+
+
 def master_lock(path):
     """An open descriptor of PATH.lock (made 0600, never through a symbolic link, this user's), or None."""
     try:
@@ -779,6 +832,8 @@ def run_with_file(name, args, source, timeout=3600, path=None, runner=subprocess
     the commands of the app). 255 when SSH failed, 124 when it did not end within TIMEOUT seconds, 127 without ssh."""
     begun = time.monotonic()
     command = argv(name, args, path=path)
+    if runner is subprocess.run:
+        runner = bounded_run  # (the host's answer kept up to OUTPUT_LIMIT, as run() keeps it; tests give their own)
     try:
         with open(source, "rb") as stream:
             done = runner(command, stdin=stream, capture_output=True, timeout=timeout)

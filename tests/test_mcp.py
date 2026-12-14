@@ -677,7 +677,7 @@ def test_catalog_entry_becomes_a_checked_definition(tmp_path):
     assert definition["image"] == f"ghcr.io/c0decave/sandbox-ai-mcp-duckduckgo@{DIGEST}" and definition["network"] == "full"
     assert any("html.duckduckgo.com:443" in line for line in out)
     # (0.1.212) no --mount: /work is the start's workspace, /out a folder of its own (test_mcp_folder_defaults.py)
-    assert m.add("t:binwalk", catalogs=sources, pull=False, out=out.append)["mounts"][0]["host"] == "@workspace"
+    assert m.add("t:binwalk", catalogs=sources, pull=False, out=out.append)["mounts"][0]["host"] == "@exchange"
     m.add("binwalk", mounts=[f"/work={firmware}"], catalogs=sources, pull=False, out=out.append)
     # (0.2.73) a required variable not given is declared by its own name and said: read when the server starts
     assert m.add("brave-search", network="full", catalogs=sources, pull=False, out=out.append)["env"] == \
@@ -703,7 +703,7 @@ def test_image_command_is_the_hardened_run_line(tmp_path, monkeypatch):
     assert command[:2] == ["podman", "run"] and command[-1] == f"ghcr.io/a/b@{DIGEST}"
     for flag in ("--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only", "--pull=never",
                  "--network=none", "--env=KEY", "--memory=2g", "--pids-limit=256", "--user=0:0",
-                 f"--volume={work.resolve()}:/work:rw"):
+                 f"--volume={work.resolve()}:/work:rw,bind"):
         assert flag in command, flag
     full = m.image_command(m.server_network("t", {**definition, "network": "full", "env": [], "mounts": []}))
     assert f"--network={s.POD_NETWORK}" in full and "--user=0:0" not in full
@@ -1812,7 +1812,8 @@ def test_a_catalog_text_never_makes_another_row_and_full_network_is_said(tmp_pat
     out = []
     m.add("helper", catalogs=catalog(tmp_path, [{**ENTRY, "name": "helper", "network": "full"}]), pull=False,
           out=out.append, unsigned=True)
-    assert any("helper reaches the internet, not your local network (its catalog entry asks for it)" in line
+    assert any("helper reaches what the session of the agent that uses it may reach, and asks you about anything "
+               "else (sandbox-ai approvals; its catalog entry asks for it); never your local network" in line
                for line in out)
 
 
@@ -1899,7 +1900,7 @@ def test_a_server_behind_a_vpn_never_runs_under_bubblewrap_instead(tmp_path, mon
     servers = {"both": {"image": "ghcr.io/x/s@sha256:" + "a" * 64, "rootfs": rootfs, "network": "full", "vpn": "anon"},
                "only": {"rootfs": rootfs, "network": "full", "vpn": "anon"}}
     monkeypatch.setattr(m, "definitions", lambda project=None: servers)
-    monkeypatch.setattr(m.launcher(), "mcp_gateway", lambda a, name, directory: None)
+    monkeypatch.setattr(m.launcher(), "mcp_gateway", lambda a, name, directory, definition=None: None)
     monkeypatch.setattr(m, "check_image_policy", lambda name, definition: None)
     monkeypatch.setattr(m, "check_image_mounts", lambda name, definition: None)
     commands = []
@@ -1928,7 +1929,7 @@ def test_a_command_server_put_behind_a_vpn_stops_on_a_failed_check(tmp_path, mon
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     servers = {"web": {"command": ["python3", "x.py"], "options": ["--vpn-check", "warn"]}}
     monkeypatch.setattr(m, "definitions", lambda project=None: servers)
-    monkeypatch.setattr(m.launcher(), "mcp_gateway", lambda a, name, directory: None)
+    monkeypatch.setattr(m.launcher(), "mcp_gateway", lambda a, name, directory, definition=None: None)
     monkeypatch.setattr(m.launcher(), "remove_stale_pod", lambda a, pod, sock: False)
     import types
     monkeypatch.setattr(m.launcher(), "load_vpn_module", lambda: fake_vpn_module(check_name=lambda name: None))
@@ -2542,7 +2543,7 @@ def test_a_start_with_a_folder_of_its_own_makes_it_and_its_instance_mounts_it(tm
     assert m.ensure_running("brain", own) == "started"
     assert folder.is_dir() and oct(folder.stat().st_mode & 0o777) == "0o700", "made as mcp add makes it"
     cmd = started[-1][0]
-    assert f"--volume={folder.resolve()}:/data:rw" in cmd and cmd[5] == str(s.mcp_socket_dir(instance) / "server.sock")
+    assert f"--volume={folder.resolve()}:/data:rw,bind" in cmd and cmd[5] == str(s.mcp_socket_dir(instance) / "server.sock")
     assert str(tmp_path / "brains" / "default") not in " ".join(cmd), "not the server's own folder"
     state = m.load_state(instance)
     assert state["mounts"] == [{"target": "/data", "host": str(folder), "mode": "rw"}]

@@ -181,7 +181,7 @@ CELLS = [
     ("llm-team-llamacpp", "team", "claude", "opencode", ["--llm", "lcpp"], None, "works"),
     ("llm-team-vllm", "team", "codex", "opencode", ["--llm", "vl", "--use-case", "coding"], None, "works"),
     ("llm-team-remote-claude", "team", "claude", "codex", ["--llm", "remote", "--llm-translate", "never"], None,
-     r"t\d+-claude: --llm remote: Claude Code speaks only the Anthropic Messages API"),
+     "works"),  # (a gap of the translation switched off is said as a WARNING and the start goes on: a1b9563f1)
     pytest.param("llm-lmstudio", "with", "opencode", "codex", ["--llm", "macbook"], None, "works",
                  marks=finding("R3", "a companion on the run's model server is refused")),
     pytest.param("llm-ollama", "helper", "opencode", "codex", ["--llm", "loc"], None, "works"),

@@ -21,10 +21,11 @@ import shlex
 import sys
 import weakref
 
-from PySide6.QtCore import QCoreApplication, QEvent, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QSize, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSplitter, QTabWidget, QToolButton, QVBoxLayout,
+    QWidget,
 )
 
 from . import applog
@@ -34,14 +35,17 @@ from .files import printable, printable_text
 from .i18n import N_, tr
 from .pty_bridge import PtyBridge
 from .widgets import (
-    ask_first, background, choose, context_menu, disclosure, exec_dropped, fill, fit_columns, inform, inset_close_tabs,
-    on_screen, plain_label, row_key, safe_tooltip, shown_as_text, table, warn,
+    ElidedLabel, ask_first, background, choose, context_menu, disclosure, exec_dropped, fill, fit_columns, inform,
+    inset_close_tabs, on_screen, plain_label, row_key, safe_tooltip, shown_as_text, table, warn,
 )
 
 WEB = Path(__file__).resolve().with_name("web")
 WHY_AFTER_MS = 4000  # after a start's tab ended, why it ended is asked this much later (TerminalsPage.ask_why)
 QWIDGETSIZE_MAX = (1 << 24) - 1  # Qt's "no maximum" of a widget's size
 TABS_MIN_HEIGHT = 160  # px: the terminal tabs' least height
+SUMMARY_ABOUT, SUMMARY_LEAST = 200, 14  # characters: the most Sessions' line of the count asks for, the least it keeps
+HOST_MOST, HOST_LEAST = 24, 10  # characters: Sessions' host chooser at most, and the least it keeps in a narrow line
+ROW_HEIGHT = 28  # px: a row of Sessions (widgets.table), higher where the theme's buttons are
 # The vendoring script next to the package (a checkout or sandbox-ai's installation; not in a wheel).
 VENDOR_SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "vendor_xterm.py"
 VENDOR_FILES = ("xterm.js", "xterm.css", "addon-fit.js")
@@ -60,8 +64,6 @@ REOPEN_RETRY = 5
 REOPEN_PATIENCE = 180
 # A note about what happened (tabs not reopened) is news, not a state: it is shown this many seconds above the tabs,
 # then it goes (the space is the terminals'); it is in the log at once and in the page's earlier notes.
-NOTE_SECONDS = 30
-NOTES_KEPT = 30  # earlier notes kept in the page
 # The tab of a session (a start in tmux, an attach) whose command ended normally (exit status 0: detached, the session
 # ended) closes by itself after this moment - the human sees it end; one that failed stays, marked, until closed.
 QUIET_MS = 1000  # ms of no output after which the screen of a start's tab is read for a question (TerminalView.quiet)
@@ -323,9 +325,17 @@ class TerminalView(QWidget):
         self.start_host = self.start_name = None
         self.instance_key = None  # the Sessions start it was found to show (TerminalsPage.instance_of)
         self.label = None  # a title given with Rename... (kept across restarts of the app)
+        # The host shells open INSIDE this tab (host_shell.py): the views, the one shown (None: this agent's own), the
+        # small buttons on its tab, the number the next one gets; and, for such a shell, the tab it belongs to.
+        self.inside, self.inside_shown, self.inside_strip, self.inside_serial, self.shell_home = [], None, None, 0, None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         page_url = QUrl.fromLocalFile(str(Path(web) / "terminal.html"))
+        # This terminal asks before a program writes the clipboard (OSC 52: the bar below, terminal_tools): so the sandbox's
+        # terminal filter passes a clipboard text on to it (its default holds it back: security check 2026-12-13, F2). A
+        # choice you made in the environment (strict, off) stays.
+        env = {**(os.environ if env is None else env)}
+        env.setdefault("SANDBOX_AI_TERMINAL_FILTER", "clipboard")
         self.bridge = PtyBridge(self.argv, cwd=cwd, env=env, theme=theme.terminal_theme(),
                                 exit_text=tr("[sandbox-ai: exit status {status}; close the tab with ×]"), parent=self)
         self.bridge.exited.connect(self.exited)
@@ -859,8 +869,9 @@ class TerminalView(QWidget):
             actions += [("", False, None), (tr("Show on the Board"), enabled, act)]
         # Session HOST Shell: the sandbox process's folder on the host, outside the sandbox (its tab's menu too).
         if page is not None and getattr(page, "host_shells", None) is not None:
-            text, enabled, _why, act = page.host_shell_entry(page.instance_of(self), self)
-            actions.append((text, enabled, act))
+            for own in (False, True):
+                text, enabled, _why, act = page.host_shell_entry(page.instance_of(self), self, own)
+                actions.append((text, enabled, act))
         return actions
 
     def show_menu(self, state, position):
@@ -1125,9 +1136,15 @@ def with_agent_tabs(entries):
     return found
 
 
+ALL_HOSTS = "*all*"  # the host chooser's "All hosts": every host's starts in one list (user 2026-12-13)
+HOST_KEY = "_host"  # the host an entry of "All hosts" was read from
+
+
 def entry_key(entry):
-    """The key of a row of Sessions: the start's name, with the agent for an agent's own terminal (with_agent_tabs)."""
-    return entry["name"] + (f"\n{entry[AGENT_TAB]}" if entry.get(AGENT_TAB) else "")
+    """The key of a row of Sessions: the start's name, with the agent for an agent's own terminal (with_agent_tabs), and
+    its host where the list shows every host's (HOST_KEY)."""
+    return (f"{entry[HOST_KEY]}\n" if entry.get(HOST_KEY) else "") + entry["name"] + \
+        (f"\n{entry[AGENT_TAB]}" if entry.get(AGENT_TAB) else "")
 
 
 VPN_PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -1193,6 +1210,28 @@ def detaches(argv, launcher=None):
     return all(arg.startswith("-") for arg in agent_args)
 
 
+class HostChooser(QComboBox):
+    """Sessions' host chooser: as wide as its hosts' names up to HOST_MOST characters, and narrower where the line has
+    no room (down to HOST_LEAST; the host chosen whole in its tooltip, every host whole in its list, which Qt makes as
+    wide as its longest entry) - the count beside it takes what is left, and a chooser as wide as its longest host
+    ("NAME  USER@ADDRESS") left it 50 px. The Terminals page does not scroll: in a narrow window its first line is
+    squeezed, not the page widened."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.currentIndexChanged.connect(lambda _index: self.setToolTip(safe_tooltip(self.currentText())))
+
+    def room(self, hint, characters):
+        return QSize(min(hint.width(), self.fontMetrics().averageCharWidth() * characters + hint.height()),
+                     hint.height())  # (its arrow is about as wide as it is high)
+
+    def sizeHint(self):  # noqa: N802 - Qt's name
+        return self.room(super().sizeHint(), HOST_MOST)
+
+    def minimumSizeHint(self):  # noqa: N802 - Qt's name
+        return self.room(super().minimumSizeHint(), HOST_LEAST)
+
+
 class TerminalsPage(QWidget):
     """Tabs with terminals, and below them, folded away at first, Sessions: every start that runs on this machine
     (or a host of `sandbox-ai hosts`), however it was started: the command line, the app, the web interface, another
@@ -1216,14 +1255,7 @@ class TerminalsPage(QWidget):
                                  "it is used (scripts/vendor_xterm.py)"))
         self.fetch.clicked.connect(self.vendor)
         bar.addWidget(self.fetch)
-        # The notes that went (say_for_a_while): one click shows them with their times.
-        self.earlier_notes, self.note_token = [], 0
-        self.earlier_button = QPushButton(tr("Earlier notes…"))
-        self.earlier_button.setToolTip(safe_tooltip(tr("The notes that were shown here and went: what was not "
-                                                       "reopened, and why (they are in the log too)")))
-        self.earlier_button.clicked.connect(lambda _=False: self.show_earlier_notes())
-        self.earlier_button.hide()
-        bar.addWidget(self.earlier_button)
+        self.last_note = None  # (say_for_a_while: the news last logged, said once)
         layout.addLayout(bar)
         self.command = None
         self.sandbox_problem = ""  # why the last terminal could not be a tab (Chromium's sandbox), until one can
@@ -1247,6 +1279,10 @@ class TerminalsPage(QWidget):
             key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             key.activated.connect(lambda index=number: self.show_tab(index))
             self.tab_keys.append(key)
+        # Ctrl+Shift+S: the tab's agent and the host shells open in it, one after the other (host_shell.py).
+        self.shell_key = QShortcut(QKeySequence(host_shell.SWITCH_KEY), self)
+        self.shell_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.shell_key.activated.connect(self.cycle_shell)
         self.tabs.tabBar().tabMoved.connect(lambda *_: self.save_tabs())
         # Right click on a tab: its session's actions and the ways to close it (tab_actions).
         self.tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -1306,6 +1342,11 @@ class TerminalsPage(QWidget):
             self.timer.timeout.connect(self.tick)
             self.timer.setInterval(backend_setting("sandboxes_interval"))  # started while the page is shown
 
+    def cycle_shell(self):
+        """Ctrl+Shift+S: the current tab shows its next view - the agent, its first host shell, the next ... and the
+        agent again; a tab without a host shell stays as it is."""
+        self.host_shells.cycle(self.tabs.currentWidget())
+
     def show_tab(self, index):
         """Alt+1 ... Alt+0: the tab at INDEX (0-9) of the terminals, with the focus in its terminal; none there: nothing."""
         if 0 <= index < self.tabs.count():
@@ -1320,7 +1361,8 @@ class TerminalsPage(QWidget):
         if not self.isVisible():
             return
         widget = self.tabs.currentWidget()
-        target = getattr(widget, "view", None) or widget
+        shown = getattr(widget, "inside_shown", None)  # (a host shell shown in the agent's tab: its terminal)
+        target = getattr(shown, "view", None) or getattr(widget, "view", None) or widget
         if isinstance(target, QWidget):
             target.setFocus(Qt.FocusReason.OtherFocusReason)
             if later:
@@ -1343,27 +1385,39 @@ class TerminalsPage(QWidget):
                                          "it was started; one in tmux opens in a tab with one click"))
         self.sessions_fold.toggled.connect(self.fold_sessions)
         top.addWidget(self.sessions_fold)
-        self.host = QComboBox(self)  # (a parent at once: load_hosts() shows or hides it - no window of its own)
+        self.host = HostChooser(self)  # (a parent at once: load_hosts() shows or hides it - no window of its own)
         self.host.setToolTip(tr("This machine, or a host of sandbox-ai hosts (over SSH)"))
         self.host.setAccessibleName(tr("Host"))
         self.load_hosts()
         self.host.currentIndexChanged.connect(lambda _i: self.host_changed())
         from .host_choice import follow_hosts
         follow_hosts(self.host, self.hosts_changed)  # a host added, renamed or removed: here at once
-        self.summary = plain_label(role="secondary")
+        # One line, whatever it says (the count, and why a host could not be read: up to 300 characters): cut with "…"
+        # where its room ends, whole in its tooltip and on a double click. It wrapped: beside the host chooser it had
+        # 50 px in a narrow window and stood there as a column of single words, cut above and below by its row.
+        self.summary = ElidedLabel(about=SUMMARY_ABOUT, role="secondary")
+        self.summary.setMinimumWidth(self.summary.fontMetrics().averageCharWidth() * SUMMARY_LEAST)
         self.refresh_button = QPushButton(tr("Refresh"))
         self.refresh_button.setToolTip(tr("Read again now (it is read every few seconds anyway)"))
         self.refresh_button.clicked.connect(lambda _=False: self.refresh_starts())
         top.addWidget(self.host)
         from .host_choice import follow_note
-        self.follow_note = follow_note()  # whose starts, when the window's pages follow the Sessions page's host
-        top.addWidget(self.follow_note)
-        top.addWidget(self.summary, 1)
+        # whose starts, when the window's pages follow the Sessions page's host (cut like the count: the page does not
+        # scroll, and a line that never gave way squeezed the fold button and the chooser)
+        self.follow_note = follow_note(elided=True)
+        # (the room the chooser leaves is the count's first: the note takes a quarter of it, never more than its text)
+        self.follow_note.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        top.addWidget(self.follow_note, 1)
+        top.addWidget(self.summary, 3)
         top.addWidget(self.refresh_button)
         box_layout.addLayout(top)
-        self.list = table([tr("Name"), tr("Agent"), tr("State"), tr("Workspace"), tr("Terminal")], stretch=3,
-                          compact=(1, 2, 4),
-                          sortable=False)
+        # Terminal - a button, or the sentence that says why there is none - takes the room left over and gives way
+        # first, then the workspace's path and a state that is a sentence ("starting: STEP"); a name is never cut for
+        # them (Name was the first to go: one start in the foreground, and every name was "pro…-on" in a list that
+        # scrolled sideways).
+        self.list = table([tr("Name"), tr("Agent"), tr("State"), tr("Workspace"), tr("Terminal"), tr("Host")],
+                          stretch=4, compact=(0, 1, 5), sortable=False)
+        self.list.setColumnHidden(5, True)  # (only with All hosts)
         self.list.setAccessibleName(tr("Sessions"))
         self.list.cellDoubleClicked.connect(lambda row, _column: self.attach_row(row))
         from .widgets import list_menu
@@ -1398,8 +1452,8 @@ class TerminalsPage(QWidget):
         auf dem das Terminal gerade läuft"): a session's tab its host's sessions, this machine's this machine's; a tab
         of no session (a build, a shell of its own) leaves it as it is."""
         view = self.tabs.currentWidget()
-        if view is None or not hasattr(self, "host"):
-            return
+        if view is None or not hasattr(self, "host") or self.chosen_host() == ALL_HOSTS:
+            return  # (All hosts shows the tab's host already)
         where = getattr(view, "start_host", None)
         host = where if where not in (None, LOCAL) else LOCAL if getattr(view, "start_name", None) else None
         if host is None:
@@ -1428,6 +1482,8 @@ class TerminalsPage(QWidget):
         self.host.blockSignals(True)
         self.host.clear()
         self.host.addItem(tr("{name} (this machine)", name=LOCAL), LOCAL)
+        if others:
+            self.host.addItem(tr("All hosts"), ALL_HOSTS)
         for entry in others:
             self.host.addItem(printable(f"{entry['name']}  {entry.get('ssh', '')}"), entry["name"])
         self.host.setCurrentIndex(max(0, self.host.findData(chosen)))
@@ -1471,8 +1527,25 @@ class TerminalsPage(QWidget):
         if self.starts is None or self.reading is not None:
             return
         host = self.chosen_host()
+        if host == ALL_HOSTS:
+            hosts = [self.host.itemData(i) for i in range(self.host.count())
+                     if self.host.itemData(i) not in (None, ALL_HOSTS)]
+            self.reading = background(lambda: self.read_hosts(hosts), timeout=90 * max(1, len(hosts)), owner=self,
+                                      done=lambda result, error: self.starts_read(host, result, error))
+            return
         self.reading = background(self.sai.host_json, host, "list", "--json", timeout=90, owner=self,
                                   done=lambda result, error: self.starts_read(host, result, error))
+
+    def read_hosts(self, hosts):
+        """[(host, `list --json` there or None, why not or None)] of every host of HOSTS (All hosts; in the background,
+        one after the other: a host that does not answer is said, the others are shown)."""
+        found = []
+        for host in hosts:
+            try:
+                found.append((host, self.sai.host_json(host, "list", "--json", timeout=90), None))
+            except Exception as exc:  # noqa: BLE001 - said in the summary line, the others shown
+                found.append((host, None, printable_text(str(exc))[:200]))
+        return found
 
     def starts_read(self, host, result, error):
         self.reading = None
@@ -1480,7 +1553,17 @@ class TerminalsPage(QWidget):
             if on_screen(self):
                 self.refresh_starts()
             return
-        if error is not None or not isinstance(result, list):
+        if host == ALL_HOSTS and error is None and isinstance(result, list):
+            entries, problems = [], []
+            for where, listed, why in result:
+                if why is not None or not isinstance(listed, list):
+                    problems.append(f"{where}: {why or tr('not a list')}")
+                    continue
+                entries += [{**e, HOST_KEY: where} for e in with_agent_tabs(grouped(where, [
+                    e for e in listed if isinstance(e, dict) and isinstance(e.get("name"), str)
+                    and e.get("state") in ("running", "paused")]))]
+            self.entries, self.problem = entries, printable_text("; ".join(problems))[:300]
+        elif error is not None or not isinstance(result, list):
             self.problem = printable_text(str(error) if error is not None else tr("not a list"))[:300]
         else:
             self.entries = with_agent_tabs(grouped(host, [
@@ -1514,13 +1597,15 @@ class TerminalsPage(QWidget):
         return None
 
     def show_starts(self):
+        self.host_shells.refresh_tabs()  # (the small shell buttons on the tabs of sessions: the listing may have changed)
         if self.starts is None:
             return
         host = self.chosen_host()
         rows, colors, open_, tips = [], [], [], []
         for entry in self.entries:
             agent = entry.get(AGENT_TAB)
-            view = self.open_view(self.start_key(host, entry["name"], agent)) if entry.get("attachable") else None
+            where = entry.get(HOST_KEY) or host
+            view = self.open_view(self.start_key(where, entry["name"], agent)) if entry.get("attachable") else None
             owner = entry.get(OWNER)
             # What belongs to a start stands below it, indented; an MCP server of no start says so.
             name = printable(entry["name"])
@@ -1535,7 +1620,8 @@ class TerminalsPage(QWidget):
             rows.append([f"    ↳ {name}" if owner else name,
                          printable(entry.get("agent") or entry.get("kind") or ""),
                          state, printable(entry.get("workspace") or ""),
-                         attach_why(entry) + (" · " + tr("belongs to no start") if owner == "" else "")])
+                         attach_why(entry) + (" · " + tr("belongs to no start") if owner == "" else ""),
+                         printable(where)])
             colors.append("bad" if terminal in ("missing", "ended") else "warn" if terminal == "starting" else
                           {"running": "ok", "paused": "warn"}.get(entry.get("state")))
             tip = tr("{agent} in the sandbox of {name}: the same workspace, rules and network, used in a terminal "
@@ -1546,12 +1632,16 @@ class TerminalsPage(QWidget):
                 tip = "\n".join(filter(None, [tip, printable_text(str(entry.get("terminal_log") or ""))[-2000:]]))
             tips.append(tip)
             open_.append(view is not None)
-        text = tr("{count} running on {host}", count=sum(1 for e in self.entries if not e.get(AGENT_TAB)), host=host)
+        count = sum(1 for e in self.entries if not e.get(AGENT_TAB))
+        text = tr("{count} running on all hosts", count=count) if host == ALL_HOSTS else \
+            tr("{count} running on {host}", count=count, host=host)
+        self.list.setColumnHidden(5, host != ALL_HOSTS)
         if self.problem:
             text += " · " + tr("could not be read: {problem}", problem=self.problem)
         self.summary.setText(text)
         signature = (host, [tuple(r) for r in rows], open_, [bool(e.get("attachable")) for e in self.entries])
         if signature == self.shown_rows:
+            self.fit_buttons()  # (another theme or font meanwhile: its buttons' height; nothing is touched otherwise)
             return  # nothing changed: no flicker, the selection and the buttons stay
         self.shown_rows = signature
         fill(self.list, rows, colors, tooltips=tips, keys=[entry_key(e) for e in self.entries])
@@ -1568,7 +1658,8 @@ class TerminalsPage(QWidget):
             if button is None:
                 button = QPushButton()
                 button.clicked.connect(lambda _=False, b=button: self.attach_start(b.property("start"),
-                                                                                  b.property("agent")))
+                                                                                  b.property("agent"),
+                                                                                  b.property("host")))
                 cell = QWidget()
                 cell_layout = QHBoxLayout(cell)
                 cell_layout.setContentsMargins(2, 0, 2, 0)
@@ -1585,7 +1676,23 @@ class TerminalsPage(QWidget):
                 button.setToolTip(tip)
             button.setProperty("start", entry["name"])
             button.setProperty("agent", entry.get(AGENT_TAB))
+            button.setProperty("host", entry.get(HOST_KEY))
+        self.fit_buttons()
         fit_columns(self.list)  # the buttons too
+
+    def fit_buttons(self):
+        """The rows as high and the Terminal column at least as wide as the rows' buttons (the theme's and the
+        language's: 30 to 36 px high in rows of 28, their lower edge was cut; under a first row that says why it has no
+        terminal the column is measured by its texts, and gives way down to this)."""
+        cells = [cell for cell in (self.list.cellWidget(row, 4) for row in range(self.list.rowCount()))
+                 if cell is not None]
+        header = self.list.verticalHeader()
+        height = max([ROW_HEIGHT, *(cell.sizeHint().height() for cell in cells)])
+        if header.defaultSectionSize() != height:
+            header.setDefaultSectionSize(height)
+            self.list.updateGeometries()  # (the cells' widgets into their rows now: Qt moves them at the next layout)
+        width = max((cell.sizeHint().width() for cell in cells), default=0)
+        self.list.fit_least = {4: width} if width else {}
 
     def entry_at(self, key):
         """The row of Sessions whose key (entry_key) is KEY, or None."""
@@ -1599,20 +1706,24 @@ class TerminalsPage(QWidget):
         name, agent = (entry["name"], entry.get(AGENT_TAB)) if entry is not None else (None, None)
         why = None if entry is not None and entry.get("attachable") else \
             attach_why(entry) if entry is not None else tr("Choose one start")
+        where = (entry or {}).get(HOST_KEY) or self.chosen_host()
         opened = entry is not None and entry.get("attachable") and \
-            self.open_view(self.start_key(self.chosen_host(), name, agent)) is not None
+            self.open_view(self.start_key(where, name, agent)) is not None
         return [(tr("Show its tab") if opened else tr("Open terminal"), why is None, why,
-                 lambda: self.attach_start(name, agent)), None, self.refresh_button]
+                 lambda: self.attach_start(name, agent, where)), None, self.refresh_button]
 
     def attach_row(self, row):
         entry = self.entry_at(row_key(self.list, row))
         if entry is not None and entry.get("attachable"):
-            self.attach_start(entry["name"], entry.get(AGENT_TAB))
+            self.attach_start(entry["name"], entry.get(AGENT_TAB), entry.get(HOST_KEY))
 
-    def attach_start(self, name, agent=None):
-        """A tab attached to the start NAME of the chosen host (AGENT: to that agent beside its own, in a terminal of
-        its own): the one open already, else a new one (or a terminal window, when the app has no terminal tabs)."""
-        host = self.chosen_host()
+    def attach_start(self, name, agent=None, host=None):
+        """A tab attached to the start NAME of HOST (default: the chosen host; AGENT: to that agent beside its own, in a
+        terminal of its own): the one open already, else a new one (or a terminal window, when the app has no terminal
+        tabs)."""
+        host = host or self.chosen_host()
+        if host == ALL_HOSTS:
+            host = LOCAL
         try:
             argv = self.attach_argv(host, name, agent)
         except (OSError, ValueError) as exc:
@@ -1646,7 +1757,7 @@ class TerminalsPage(QWidget):
             text += ("\n" if text else "") + tr("Download failed: {error}", error=problem)
         if ok and self.sandbox_problem:
             text = self.sandbox_problem
-        self.state_text = text  # (what the line shows when a note's time is over: note_over)
+        self.state_text = text
         self.say(text)
         self.fetch.setVisible(not ok and not MISSING and VENDOR_SCRIPT.is_file())
 
@@ -1657,37 +1768,14 @@ class TerminalsPage(QWidget):
         self.fit_hint()
 
     def say_for_a_while(self, text, seconds=None):
-        """TEXT above the tabs for NOTE_SECONDS (SECONDS), then it goes and the space is the terminals': news (what
-        was not reopened), not a state. It is in the log at once and kept among the earlier notes. A newer note is
-        never taken away by the end of an older one's time."""
-        import time as clock
+        """News (what was not reopened, and why) goes to the log only - never a line, box or button in the work area
+        (user 2026-12-13: "sowas kann ins log", "aber doch nicht als button mit box im arbeitsbereich"). The same news
+        again is logged once. SECONDS: kept for callers, unused."""
         text = str(text)
-        if not text:
+        if not text or text == self.last_note:
             return
-        if not self.earlier_notes or self.earlier_notes[-1][1] != text:  # (the same again: shown anew, said once)
-            applog.log("INFO", "terminal", text)
-            self.earlier_notes = (self.earlier_notes + [(clock.time(), text)])[-NOTES_KEPT:]
-        self.note_token += 1
-        token = self.note_token
-        self.say(text)
-        QTimer.singleShot(int((NOTE_SECONDS if seconds is None else seconds) * 1000), lambda: self.note_over(token))
-
-    def note_over(self, token):
-        """The time of the note TOKEN is over: its line goes, unless a newer note replaced it."""
-        try:
-            if token != self.note_token:
-                return
-            self.say(getattr(self, "state_text", ""))  # (a state that came meanwhile stays: it is no news)
-            self.earlier_button.setVisible(bool(self.earlier_notes))
-        except RuntimeError:  # the page is gone
-            return
-
-    def show_earlier_notes(self):
-        """The notes that were shown above the tabs, newest last, with their times, in a window to read and copy."""
-        from .widgets import show_text_window
-        lines = [f"{l10n.date_time(when, seconds=True)}  {printable_text(text)}"
-                 for when, text in self.earlier_notes]
-        show_text_window(self, tr("Earlier notes"), "\n".join(lines) or tr("Nothing yet."))
+        self.last_note = text
+        applog.log("INFO", "terminal", text)
 
     def fit_hint(self):
         """The line above the tabs as high as its text wraps to at its width: a narrow window gets taller, the
@@ -1742,12 +1830,13 @@ class TerminalsPage(QWidget):
             inform(window, tr("A terminal window instead of a tab"), self.sandbox_problem, warning=True, modal=False)
         return False
 
-    def open(self, argv, title, cwd=None, done=None, plain=False):
+    def open(self, argv, title, cwd=None, done=None, plain=False, into=None):
         """A tab running ARGV, or the tab attached to that start already (returned, and DONE(it) at once). A new tab
         waits for Chromium's sandbox check (chromium.check, in a thread: no local event loop, the window goes on as
         always); DONE(view) then - None when Chromium's sandbox cannot start now (chromium_ready): the caller uses a
         terminal window. Returns None while it waits. The same command asked for again while it waits (a double
-        click) opens one tab. PLAIN: a shell of the user's own (host_shell.py), no start: it gets no tag of a start."""
+        click) opens one tab. PLAIN: a shell of the user's own (host_shell.py), no start: it gets no tag of a start.
+        INTO: the terminal of a tab (a host shell of its agent): it opens inside that tab, no tab of its own."""
         # One tab per start: attaching again (here, from Sandboxes & sessions or the Hosts page) shows its tab.
         view = self.open_view(attach_key(argv))
         if view is not None:
@@ -1756,9 +1845,9 @@ class TerminalsPage(QWidget):
             if done is not None:
                 done(view)
             return view
-        if any(list(argv) == waiting[0] and title == waiting[1] for waiting in self.waiting):
+        if any(list(argv) == waiting[0] and title == waiting[1] and into is waiting[5] for waiting in self.waiting):
             return None
-        self.waiting.append((list(argv), title, cwd, done, plain))
+        self.waiting.append((list(argv), title, cwd, done, plain, into))
         if not self.checking:
             self.checking = True
             background(chromium.check, done=self.checked)
@@ -1771,10 +1860,23 @@ class TerminalsPage(QWidget):
         if error is not None:
             result = chromium.Probe(False, False, "error", f"the check failed: {error}")
         ready = self.chromium_ready(result)
-        for argv, title, cwd, done, plain in waiting:
-            view = self.make_tab(argv, title, cwd, plain=plain) if ready else None
+        for argv, title, cwd, done, plain, into in waiting:
+            view = (self.make_tab(argv, title, cwd, plain=plain) if into is None else
+                    self.make_inner(argv, title, cwd, into)) if ready else None
             if done is not None:
                 done(view)
+
+    def make_inner(self, argv, title, cwd, into):
+        """A terminal inside the tab INTO (a host shell of its agent: host_shell.py), not a tab: hidden until the
+        caller shows it; None when the tab is gone meanwhile."""
+        if self.index_of(into) < 0:
+            return None
+        view = TerminalView(argv, self.web, cwd, into)
+        view.start_host = view.start_name = None
+        view.tab_title = title
+        view.hide()  # (before the layout takes it: a widget added to a shown parent is shown otherwise)
+        into.layout().addWidget(view, 1)
+        return view
 
     def make_tab(self, argv, title, cwd=None, at=None, plain=False):
         env = None
@@ -1886,9 +1988,10 @@ class TerminalsPage(QWidget):
         the human has it. WHY: for the log."""
         try:
             index = self.tabs.indexOf(view)
-            if index < 0 or view.running:
+            if index < 0 or view.running or view.inside:
                 applog.log("DEBUG", "terminal", f"tab {printable(getattr(view, 'tab_title', '?'))}: not closed by "
-                           "itself - " + ("closed already" if index < 0 else "it runs again"))
+                           "itself - " + ("closed already" if index < 0 else "it runs again" if view.running else
+                                          "a host shell is open in it"))
                 return
         except RuntimeError:  # the page or the tab is gone
             return
@@ -1911,6 +2014,8 @@ class TerminalsPage(QWidget):
             for index in range(self.tabs.count()):
                 self.mark_where(self.tabs.widget(index))
                 self.mark_asks_color(self.tabs.widget(index))
+            if getattr(self, "host_shells", None) is not None:
+                self.host_shells.restyle()
 
     # -- a tab whose program waits for the human (user 2026-11-30: "when claude or codex asks a question, the tab should
     # show it") --
@@ -2047,7 +2152,8 @@ class TerminalsPage(QWidget):
             if host is None and tag is None:
                 continue  # (a start on another host whose host is not one of sandbox-ai hosts)
             listed = next((e for e in self.entries if (tag and e.get("app_tab") == tag) or
-                           (name and e.get("name") == name and (host or LOCAL) == self.chosen_host())), None) \
+                           (name and e.get("name") == name and
+                            (host or LOCAL) == (e.get(HOST_KEY) or self.chosen_host()))), None) \
                 if self.starts is not None else None
             known = self.instance_of(view) if not (listed or {}).get("id") else None  # (Sessions')
             entry = {"host": host or LOCAL, "name": name or (listed or {}).get("name") or getattr(known, "name", None),
@@ -2267,9 +2373,10 @@ class TerminalsPage(QWidget):
             if matched:  # its run says it (a run of 0.1.95 or later records both; an older one: no VPN recorded)
                 return next(filter(None, (record_privacy(r.get("vpn_type"), r.get("vpn_profile"))
                                           for r in matched)), None) or argv_privacy(view.argv)
-        if self.chosen_host() == host:
+        if self.chosen_host() in (host, ALL_HOSTS):
             for entry in self.entries:
-                if isinstance(entry, dict) and mine(entry, (entry.get("name"),)):
+                if isinstance(entry, dict) and (entry.get(HOST_KEY) or host) == host and \
+                        mine(entry, (entry.get("name"),)):
                     found = record_privacy(entry.get("vpn_type"), entry.get("vpn_profile"))
                     if found:
                         return found
@@ -2321,9 +2428,14 @@ class TerminalsPage(QWidget):
             index = self.index_of(view)  # (the question blocks no window: the tabs moved, or it went by itself)
             if index < 0:
                 return
+        elif ask and self.host_shells.running_inside(view) and not ask_first(
+                self, "terminal-end", tr("Close terminal"), tr("A host shell in this tab still runs. End it?"),
+                tr("End it")):
+            return
         applog.log("INFO" if ask else "DEBUG", "terminal", f"tab {printable(self.tabs.tabText(index))} closed"
                    + ("" if not getattr(view, "running", False) else " while its command runs" + (
                        " (its session runs on)" if detaches(view.argv, self.launcher()) else " (the command ends)")))
+        self.host_shells.end_inside(view)  # (the shells open in this tab end with it)
         view.close_terminal()
         self.tabs.removeTab(index)
         view.deleteLater()
@@ -2500,6 +2612,7 @@ class TerminalsPage(QWidget):
         title = view.label or view.tab_title
         new = self.make_tab(argv, title, at=index)
         new.label = view.label
+        self.host_shells.hand_over(view, new)  # (the host shells open in the tab stay: Attach again, Restart)
         view.close_terminal()
         self.tabs.removeTab(self.tabs.indexOf(view))
         view.deleteLater()
@@ -2705,10 +2818,10 @@ class TerminalsPage(QWidget):
             tr("Only while the session runs (a session the app knows: see Sessions)")
         return (tr("Open shell"), why is None, why, lambda: self.shell_request(instance))
 
-    def host_shell_entry(self, instance, view=None):
+    def host_shell_entry(self, instance, view=None, own=False):
         """The menus' "Session HOST Shell" (user 2026-12-05): a shell OUTSIDE the sandbox, on the host where it runs,
         in the folder its process is in (host_shell.py) - a tab that can be undocked into a window; while it runs."""
-        return self.host_shells.entry(instance, view)
+        return self.host_shells.entry(instance, view, own)
 
     def run_menu(self, instance):
         """The tab menu's "While it runs" submenu (user 2026-11-19): the Sessions page's actions for a running start -

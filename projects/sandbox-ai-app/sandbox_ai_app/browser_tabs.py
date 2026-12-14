@@ -16,7 +16,7 @@ import time
 from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from . import applog, theme, tor_view, vnc_view
+from . import applog, browser_forward, theme, tor_view, vnc_view
 from .files import printable
 from .i18n import tr
 
@@ -136,7 +136,8 @@ class BrowserTabs:
             return panel
         panel = vnc_view.BrowserPanel(title_of(name), browser["vnc"], browser.get("control") or "human",
                                       tor=vnc_view.tor_of(browser), kind=browser["kind"], name=name,
-                                      where=browser.get("where"))
+                                      where=browser.get("where"),
+                                      forward=browser_forward.of(self.page.sai, instance, browser))  # (another host)
         panel.instance_key, panel.name = instance.key, name
         tor_view.bind_panel(panel, self.page.sai, instance)
         panel.back.clicked.connect(lambda _=False, p=panel: self.to_tabs(p))

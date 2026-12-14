@@ -177,9 +177,20 @@ def check_folders(folders):
         if not path.is_absolute():
             raise ValueError(f"--workspace {folder!r}: an absolute path of an existing folder")
         if not path.is_dir():
-            raise ValueError(f"--workspace {folder}: no such folder")
+            # (a folder you name that is not there is made when the new sandbox starts - nothing is made by a plan -,
+            # if it can be: the one that stops it is named)
+            why = load_module("transfer_guard.py", "sandbox_ai_transfer_guard").folder_problem(path, True)
+            if why:
+                raise ValueError(f"--workspace {folder}: {why}")
         found.append(str(path))
     return found
+
+
+def make_folders(folders):
+    """The folders of FOLDERS (check_folders') that are not there made now (with their parents), for a start."""
+    for folder in folders:
+        if folder.startswith("/") and not os.path.isdir(folder):
+            os.makedirs(folder, exist_ok=True)
 
 
 def new_plan(s, name, new_name=None, with_workspaces=True, workspaces=()):
@@ -236,6 +247,7 @@ def run_new_from(s, a, out=print):
                 out(json.dumps(plan, indent=2))
             return 1
         if a.start:
+            make_folders(plan["workspaces"])
             result = subprocess.run(start_command(s, plan), stdin=subprocess.DEVNULL if a.json else None,
                                     capture_output=a.json, text=True, timeout=START_SECONDS, check=False)
             if result.returncode != 0:
@@ -246,7 +258,7 @@ def run_new_from(s, a, out=print):
     if a.json:
         out(json.dumps(plan, indent=2))
         return 1 if plan.get("problems") else 0
-    for line in new_lines(plan):
+    for line in si.answer_lines(a.host, "new-from", new_lines, plan):
         out(line)
     return 1 if plan.get("problems") else 0
 
@@ -460,7 +472,7 @@ def run_preset(s, a, out=print):
     if a.json:
         out(json.dumps(result, indent=2))
         return 0
-    for line in preset_lines(result):
+    for line in si.answer_lines(a.host, "preset", preset_lines, result):
         out(line)
     return 0
 

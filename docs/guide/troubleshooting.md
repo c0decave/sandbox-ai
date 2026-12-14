@@ -155,6 +155,10 @@ the versions, the system and the last 400 lines of `app.log` and
 written as `~` - paste that into a report. `sandbox-ai-app --debug` (or
 `SANDBOX_AI_APP_DEBUG=1`) adds every step.
 
+- **The app hangs or you want its state:** `kill -USR1 PID` (the PID is in `app.log`'s start line) writes the
+  stack of every thread into `app.log`; the app runs on. A crash writes them by itself; a kill from outside or the
+  out-of-memory killer is reported at the next start.
+
 | Symptom | Check |
 |---|---|
 | Claude "not logged in" / "Login expired · Please run /login" | `sandbox-ai login --status` shows the login sandboxes get. `sandbox-ai login claude` gives them their own, independent of the host's (recommended when Claude also runs on the host: both refreshing one login logs one of them out). Refresh needs `console.anthropic.com`/`platform.claude.com`, allowed by default. |

@@ -937,6 +937,45 @@ def test_what_the_observer_is_shown_of_the_peers_records_is_masked_whatever_the_
     assert "echo ok-visible" in shown and token not in shown and "A1b2C3d4A1b2C3d4" not in shown
 
 
+
+def test_the_observer_is_never_shown_the_peers_secret_values_even_without_a_token_shape(world):
+    """The user (2026-12-13): an agent that watches another session gets that session's secret VALUES masked - those of
+    its start (a password from the secret store has no token shape) and those given while it runs - whatever the
+    peer's redact_activity says; the peer's own records keep them (redaction off masks nothing there)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("activity_t", Path(s.__file__).with_name("activity.py"))
+    activity = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(activity)
+    alpha, beta = world.make("alpha"), world.make("beta")
+    password, later = "correct horse battery staple", "pl41n-l4ter-v4lue"
+    assert activity.keep_observer_secrets(beta.run, [password, "short"])
+    assert oct((beta.run / activity.OBSERVER_SECRETS_FILE).stat().st_mode & 0o777) == "0o600"
+    (beta.run / activity.LIVE_SECRETS_FILE).write_text(json.dumps({"version": 1, "given": [{"name": "X", "value": later}]}))
+    line = {"v": 1, "time": "2026-11-14T10:00:00Z", "run": "session-beta", "kind": "command", "details": {},
+            "summary": f"mysql -p'{password}' && export X={later} && echo ok-visible short"}
+    (beta.logs / "activity.jsonl").write_text(json.dumps(line) + "\n")
+    world.add("alpha", "beta", "watch")
+    shown = text(call(alpha, "bridge-beta", "watch_activity", {"limit": 5}))
+    assert "echo ok-visible" in shown and password not in shown and later not in shown, shown
+    assert "short" in shown  # (under six characters: no value, as everywhere)
+    assert password in (beta.logs / "activity.jsonl").read_text()  # (the peer's own record: as it was)
+
+
+def test_observer_secrets_without_a_directory_or_a_value_are_patterns_alone(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("activity_t2", Path(s.__file__).with_name("activity.py"))
+    activity = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(activity)
+    assert not activity.keep_observer_secrets(None, ["a-long-value"]) and not activity.keep_observer_secrets(tmp_path, [])
+    assert activity.observer_redactor(None)("token sk-ant-api03-" + "A1b2C3d4" * 6) != "token sk-ant-api03-" + "A1b2C3d4" * 6
+    (tmp_path / activity.OBSERVER_SECRETS_FILE).write_text("{not json")
+    assert activity.observer_redactor(tmp_path)("plain text") == "plain text"  # (a broken file: patterns alone)
+    link = tmp_path / "link"
+    link.mkdir()
+    (tmp_path / "real.json").write_text(json.dumps({"version": 1, "values": ["linked-secret-value"]}))
+    (link / activity.OBSERVER_SECRETS_FILE).symlink_to(tmp_path / "real.json")
+    assert "linked-secret-value" in activity.observer_redactor(link)("linked-secret-value")  # (a symlink is not read)
+
 # --- the observer's terminal snapshot -------------------------------------------------------------------------------
 
 class Relay:
@@ -1036,6 +1075,23 @@ def test_terminal_text_is_bounded_whatever_the_screen():
     assert b.terminal_text(b"short", cut=True).endswith(b.CUT_NOTE)
 
 
+def test_the_observer_is_not_shown_the_peers_secret_values_on_its_screen(world, relays, tmp_path, monkeypatch):
+    """As watch_activity (user 2026-12-13): the terminal snapshot an agent is given has the watched session's secret
+    values and token shapes masked."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("activity_t3", Path(s.__file__).with_name("activity.py"))
+    activity = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(activity)
+    alpha, beta = world.make("alpha"), world.make("beta")
+    password, token = "correct horse battery staple", "ghp_" + "Z9y8X7w6" * 5
+    activity.keep_observer_secrets(beta.run, [password])
+    fake_tmux(tmp_path, monkeypatch, f"$ mysql -p'{password}'\r\n$ echo {token}\r\nok-visible\r\n".encode())
+    relays(world, "beta")
+    world.add("alpha", "beta", "watch")
+    got = text(call(alpha, "bridge-beta", "watch_terminal"))
+    assert "ok-visible" in got and password not in got and token not in got, got
+
+
 def test_the_observer_sees_the_peers_screen_made_inside_its_sandbox(world, relays, tmp_path, monkeypatch):
     alpha, beta = world.make("alpha"), world.make("beta")
     fake = fake_tmux(tmp_path, monkeypatch, HOSTILE_SCREEN)
@@ -1045,7 +1101,7 @@ def test_the_observer_sees_the_peers_screen_made_inside_its_sandbox(world, relay
     got = text(snapshot)
     assert not snapshot["isError"], got
     # The relay of beta's sandbox ran tmux capture-pane on its agent window: no tmux client of this host.
-    assert (fake / "args").read_text().split("\n")[:5] == ["capture-pane", "-p", "-t", "sandbox:agent", ""]
+    assert (fake / "args").read_text().split("\n")[:6] == ["capture-pane", "-p", "-J", "-t", "sandbox:agent", ""]
     assert "red text" in got and "\x1b" not in got and "\x07" not in got and "‮" not in got
     first, *_, last = got.split("\n")
     marker = first.split("marker ")[1].rstrip("]")
@@ -1057,9 +1113,9 @@ def test_the_observer_sees_the_peers_screen_made_inside_its_sandbox(world, relay
     assert again["isError"] and "every 2 seconds" in text(again)
     monkeypatch.setattr(b, "TERMINAL_INTERVAL", 0.0)
     assert not call(alpha, "bridge-beta", "watch_terminal", {"lines": 50})["isError"]
-    assert (fake / "args").read_text().split("\n")[4:6] == ["-S", "-50"]
+    assert (fake / "args").read_text().split("\n")[5:7] == ["-S", "-50"]
     assert not call(alpha, "bridge-beta", "watch_terminal", {"lines": 10 ** 9})["isError"]
-    assert (fake / "args").read_text().split("\n")[4:6] == ["-S", f"-{b.TERMINAL_SCROLLBACK}"]
+    assert (fake / "args").read_text().split("\n")[5:7] == ["-S", f"-{b.TERMINAL_SCROLLBACK}"]
     assert "a whole number" in text(call(alpha, "bridge-beta", "watch_terminal", {"lines": "all"}))
     calls = [r for r in b.recent_calls(data["id"]) if r.get("tool") == "watch_terminal"]
     assert calls[-1]["error"] and not calls[-2]["error"] and calls[-2]["bytes"] > 0

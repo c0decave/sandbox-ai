@@ -28,7 +28,7 @@ sandbox-ai prompts agents                                      # welche Agenten 
 
 - Dieselben Optionen gelten in einer **Projektdatei** (`"options": ["--instructions", "Code review"]`; eine Datei dort ist ein absoluter Pfad), in einer **Vorlage** (Preset) und als Voreinstellung: `sandbox-ai defaults set instructions "Code review"` (jeder Start ohne `--instructions`).
 - Ein Start mit Agenten-Argumenten nach `--` behält sie (sie gehen vor `--prompt`). Eine angehaltene Sitzung, die fortgesetzt wird, macht mit ihrem Gespräch weiter: der erste Prompt wird nicht noch einmal gegeben.
-- Eine `DATEI` wird beim Start einmal gelesen: eine reguläre Datei (kein Symlink), höchstens 64 KiB, nie an einem privaten Ort (Schlüssel, Zugänge).
+- Eine `DATEI` wird beim Start einmal gelesen: eine reguläre Datei (kein Symlink), höchstens 64 KiB, nie an einem privaten Ort (Schlüssel, Zugänge) und nie eine Datei mit Zugängen, Tokens oder Schlüsseln (`hosts.yml` von gh, `credentials*`, `auth.json`, `.pem`, `.npmrc`, `.password-store` ...).
 
 ## Angehängt oder ersetzend
 

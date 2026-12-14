@@ -293,7 +293,8 @@ def test_why_not_and_one_window_per_browser(qapp, tmp_path, monkeypatch):
     shown = {"kind": "chromium", "control": "human", "vnc": str(tmp_path / "x.browser-vnc" / "vnc.sock")}
     assert V.why_not(None) == "Select a start first."
     assert "no browser of its own" in V.why_not(instance())
-    assert "only a browser of this machine" in V.why_not(instance(host="ct1", browser=shown))
+    assert V.why_not(instance(host="ct1", browser=shown)) is None, "a host's browser: through its forward (2026-12-13)"
+    assert "older version" in V.why_not(instance(host="ct1", browser={**shown, "vnc": None}))
     assert "Only the agent drives" in V.why_not(instance(browser={**shown, "control": "agent", "vnc": None}))
     assert V.why_not(instance(state="paused", browser=shown)) == "It does not run."
     assert "no browser" in V.why_not(instance(browser={**shown, "kind": "opera"})), "a damaged record: none"
@@ -334,7 +335,7 @@ def test_the_browser_button_of_the_sandboxes_page(qapp, sai, tmp_path, monkeypat
     # A start with a browser can be clicked also when it cannot be shown now (live use 2026-11-14: a greyed-out entry
     # did nothing): the tooltip says what the click will say. A start without one stays greyed out.
     for instance, enabled, why in ((with_browser, True, ""), (without, False, "no browser of its own"),
-                                   (remote, True, "Not now: Its browser's display is a socket on that host")):
+                                   (remote, True, "")):
         monkeypatch.setattr(page, "current", lambda i=instance: i)
         page.update_buttons()
         button = page.run_named["browser"]

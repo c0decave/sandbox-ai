@@ -707,6 +707,7 @@ NAMED = {
     ("hosts", "update", "names"): host_names, ("mcp", "update", "names"): mcp_names,
     ("mcp", "check", "names"): mcp_names, ("mcp", "selftest", "names"): mcp_names,
     ("mcp", "attach", "start"): start_names, ("mcp", "change", "start"): start_names,
+    ("mcp", "exchange", "start"): start_names, ("mcp", "exchange", "server"): mcp_names,
     ("mcp", "detach", "start"): start_names, ("rules", "show", "name"): start_names,
     ("rules", "reload", "name"): start_names, ("presets", "show", "name"): preset_names,
     ("presets", "check", "name"): preset_names,
@@ -824,8 +825,14 @@ def browser_sizes():
     return ["1024x768", "1280x800", "1366x768", "1600x1000", "1920x1080", "2560x1440"]
 
 FREE_TEXT = {
+    # session import: the manifest digest a check of the archive reported (--check --json: manifest_sha256)
+    "--checked": "the manifest_sha256 a check of the same archive reported (session import)",
     # an item of what a running start got (sandbox-ai keep NAME lists their ids; its supervisor is not asked on a Tab)
-    "--only": "an item's id from sandbox-ai keep NAME",
+    "--only": "an item's id from sandbox-ai keep NAME (install: an item of sandbox-ai install --list)",
+    # install: items by id or name, as sandbox-ai install --list names them (the catalogs are read over the network,
+    # never on a Tab)
+    "--skip": "an item of sandbox-ai install --list (comma-separated)",
+    "--accept-license": "an item under a license, from sandbox-ai install --list (comma-separated)",
     # an item the session's last run released for the run (sandbox-ai keep NAME --last-run lists their ids)
     "--again-only": "an item's id from sandbox-ai keep NAME --last-run",
     # a toolchain of the signed catalog: `sandbox-ai toolchain catalog` lists them (nothing is downloaded on a Tab)
@@ -954,7 +961,8 @@ FREE_TEXT = {
 }
 
 # Secrets are not listed: reading their names may ask the keyring to unlock, which a Tab must never do.
-VALUES = {"--size": lambda: browser_sizes(),  # browser start: its display (any WxH is taken)
+VALUES = {"--groups": lambda: ["images", "mcp", "toolchains", "data"],  # install --all, --plan (comma-separated)
+          "--size": lambda: browser_sizes(),  # browser start: its display (any WxH is taken)
           "--home": start_names, "--unpack": start_names, "--detail": start_names,  # gc: a kept start
           "--hide": lambda: hide_globs(),  # the suggested globs (any other is yours)
           # a start's --decide: CATEGORY=VALUE (runtime.DECIDE_CATEGORIES and DECIDE_VALUES: the launcher's own lists)
@@ -962,6 +970,8 @@ VALUES = {"--size": lambda: browser_sizes(),  # browser start: its display (any 
           "--instructions": lambda: prompt_names("instructions"), "--prompt": lambda: prompt_names("task"),  # a start's prompts
           "--pentest-profile": profile_names, "--from-run": run_names,  # a start's profile; profiles save --from-run
           "--ssh-key": lambda: ssh_key_names(),
+          # --mcp-mount: the server (or * for every one that has the target) and its colon; the rest is yours
+          "--mcp-mount": lambda: ["*:", *(f"{name}:" for name in mcp_names() or [])],
           "--kit": kit_names, "--skip-kit": default_kit_names, "--mcp": mcp_names, "--llm": llm_names, "--vpn": vpn_names, "--preset": preset_names, "--dns-lists": dns_list_ids, "--in-list": dns_list_ids,
           "--board": lambda: board_names(),
           "--server": llm_names, "--use-case": use_case_names,  # llm recommend, a start's --use-case

@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import applog
-from . import backend
+from . import backend, unlock_offer
 from . import l10n
 from .files import printable, printable_text
 from .host_choice import HostChooser, follow_hosts
@@ -131,6 +131,9 @@ class SessionTransferDialog(QDialog):
         self.folders = QWidget()
         self.folders_form = QFormLayout(self.folders)
         self.folders_form.setContentsMargins(0, 0, 0, 0)
+        # (each path above its field: beside it, a long path was a column a few letters wide in a large font - lower
+        # than its text, most of it cut)
+        self.folders_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapAllRows)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.folders)
@@ -140,6 +143,11 @@ class SessionTransferDialog(QDialog):
         self.status = plain_label(tr("Reading the session's folders…"), role="secondary", selectable=True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.status)
+        # The command read a secret (the session's, or what it takes along) and they are locked: Unlock… right here,
+        # then the same check, copy or move runs once more (this machine's secrets: where the command reads them).
+        self.unlock_button = unlock_offer.UnlockButton(self, lambda: self.run(check=self.last_check), host="local")
+        self.last_check = False
+        layout.addWidget(self.unlock_button, 0, Qt.AlignmentFlag.AlignLeft)
         # How far it is: the phase it is in and a bar (busy while its size is not known); only while it runs.
         self.progress_box = QWidget()
         row = QHBoxLayout(self.progress_box)
@@ -342,6 +350,7 @@ class SessionTransferDialog(QDialog):
                    + (f", folders mapped: {len(maps)}" if maps else "") + (", replacing it there" if replace else "")
                    + (", with its state" if state else ", only its configuration" if self.state_supported else ""))
         self.running = True
+        self.unlock_button.hide()
         self.cancel_event.clear()
         self.cancelling, self.said = False, ""
         self.status.setText(tr("Checking on {host}…", host=printable(host)) if check else
@@ -482,6 +491,8 @@ class SessionTransferDialog(QDialog):
             (tr("Done: it runs on {host}, with warnings: see below.", host=printable(host)) if warned else
              tr("Done: it runs on {host}.", host=printable(host))) if status == 0 else
             tr("It failed (exit {status}): see what sandbox-ai said below.", status=status))
+        self.last_check = check
+        self.unlock_button.show_for(said if status != 0 else "")
         self.update_buttons()
         if self.close_when_done:
             self.close_when_done = False

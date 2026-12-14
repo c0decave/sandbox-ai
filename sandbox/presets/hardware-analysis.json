@@ -20,7 +20,9 @@
     "--allow-host-port",
     "{port}",
     "--device",
-    "{device}"
+    "{device}",
+    "--mcp-mount",
+    "*:/work=workspace:ro"
   ],
   "mcp": [
     "mcp:binwalk"

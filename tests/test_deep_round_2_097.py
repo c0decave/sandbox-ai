@@ -434,7 +434,11 @@ def test_journey_revoked_means_gone_for_a_hostile_agent(world, monkeypatch):  # 
         held.sendall(b'{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "send_message", '
                      b'"arguments": {"text": "still here"}}}\n')
     with contextlib.suppress(OSError):
-        assert held.recv(4096) == b""
+        # (closed, or - the connection was taken before its socket went - the refusal a connection without a server
+        # gets (runtime.mcp_answer_refused): an error naming the reason, never a result)
+        answered = held.recv(4096)
+        assert answered == b"" or (b'"error"' in answered and b'"result"' not in answered
+                                   and b"still here" not in answered), answered
     held.close()
     assert not socket_path.exists()
     assert world.broker(data["id"]).stopping.is_set() and world.broker(data["id"]).closed  # (its broker ended)

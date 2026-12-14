@@ -68,8 +68,11 @@ def test_new_from_with_a_workspace_of_its_own_replaces_the_old_ones(tmp_path):
     plan = new.new_plan(m, "alpha", workspaces=[str(tmp_path / "other")])
     assert plan["workspaces"] == [str(tmp_path / "other")] and plan["with_workspaces"] is True
     assert plan["options"][:2] == ["--workspace", str(tmp_path / "other")] and str(tmp_path / "w1") not in plan["line"]
-    with pytest.raises(ValueError, match="no such folder"):
-        new.new_plan(m, "alpha", workspaces=[str(tmp_path / "missing")])
+    missing = new.new_plan(m, "alpha", workspaces=[str(tmp_path / "missing")])  # (made at the start, not refused)
+    assert missing["workspaces"] == [str(tmp_path / "missing")] and not (tmp_path / "missing").exists()
+    (tmp_path / "file").write_text("x")
+    with pytest.raises(ValueError, match="is a file, not a folder"):
+        new.new_plan(m, "alpha", workspaces=[str(tmp_path / "file" / "sub")])
     with pytest.raises(ValueError, match="absolute"):
         new.new_plan(m, "alpha", workspaces=["relative"])
 

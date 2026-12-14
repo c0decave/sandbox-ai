@@ -237,7 +237,9 @@ def explain(exit_record=None, stop=None, tmux=None, supervisor_end=None, alive=N
             return {"ended_by": "unknown", "evidence": "; ".join(without_end(facts, boot, look) + [
                 f"the sandbox's own record says the agent exited with status {tmux['status']}{after} (written "
                 "inside the sandbox: its word, not the host's)"])}
-        return {"ended_by": "agent-exit", "evidence": f"the agent exited with status {tmux['status']}{after}"}
+        # (the status is written in a folder the agent writes: said as the sandbox's word - security check 2026-12-13, R2)
+        return {"ended_by": "agent-exit", "evidence": f"the agent exited with status {tmux['status']}{after} (the "
+                                                      "sandbox's word: the agent can write that status itself)"}
     if record.get("ended_by") == "unknown" and record.get("evidence"):
         return {"ended_by": "unknown", "evidence": str(record["evidence"])}
     status = record.get("status")

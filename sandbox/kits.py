@@ -582,10 +582,13 @@ MEMORY_NOTES = 20
 SEED_MARKER = ".seed-template"
 
 
-def memory_store(project, agent):
-    """Where the memory of PROJECT (its first workspace) is kept for AGENT."""
+def memory_store(project, agent, scope=None):
+    """Where the memory of PROJECT (its first workspace) is kept for AGENT. SCOPE: the memory of one session of the
+    project that is its own (a duplicate that works in the same folder as its original: its memory goes on beside the
+    original's, never into it); None: the project's, which every other start of the folder shares."""
     project = Path(project)
-    digest_ = hashlib.sha256(os.fsencode(str(project))).hexdigest()[:12]
+    key = os.fsencode(str(project)) + (b"\0session:" + os.fsencode(str(scope)) if scope else b"")
+    digest_ = hashlib.sha256(key).hexdigest()[:12]
     return state_root() / "memory" / f"{(project.name or 'root')[:64]}-{digest_}" / agent
 
 
@@ -831,14 +834,14 @@ def pending_path(store, home):
     return store.parent / f".pending-{store.name}-{key}.json"
 
 
-def memory_prepare(agent, project, home, template=None, check=None, persistent=False):
+def memory_prepare(agent, project, home, template=None, check=None, persistent=False, scope=None):
     """Put the project's memory into the sandbox HOME; returns (manifest, seeded label or None, store, notes).
 
     The manifest {HOME path: sha256} is what memory_save() compares against after the run. The first run
     of a project creates its store from the kit's memory template (checked with CHECK(path, label) like
     every kit file: checked_target). A PERSISTENT HOME whose last run never saved its memory (crash, failed save) is
     saved first, so that its changes are not overwritten."""
-    store = memory_store(project, agent)
+    store = memory_store(project, agent, scope)
     seeded, notes, data = None, [], None
     if template:
         label, path = template
@@ -942,11 +945,11 @@ def save_locked(agent, store, home, manifest):
     return changed, notes
 
 
-def memory_save(agent, project, home, manifest):
+def memory_save(agent, project, home, manifest, scope=None):
     """Take what the agent changed in its memory back into the project's store: (changed count, notes).
     Only files this run changed are written and only files it deleted are removed, so a second
     sandbox of the same project that saved meanwhile keeps its own changes."""
-    store = memory_store(project, agent)
+    store = memory_store(project, agent, scope)
     with locked(store.parent):
         changed, notes = save_locked(agent, store, home, manifest)
         pending = pending_path(store, home)

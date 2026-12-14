@@ -134,15 +134,28 @@ Another host's start: `sandbox-ai hosts run HOST -- shell NAME`. The desktop
 app's Sessions page and the web interface have a **Shell** button beside
 Attach, which opens it in a terminal tab.
 
+**Session HOST Shell.** In the desktop app the small shell logo on a session's
+terminal tab (or the right click › *Session HOST Shell*) opens a shell *outside*
+the sandbox, with all your rights, on the host where it runs and in the folder
+the sandbox's process is in, inside that same tab: the agent's window stays the
+default view, each further shell adds one small numbered icon, a click on an
+icon shows that shell, a click on the tab's title the agent again
+(Ctrl+Shift+S goes round them), and a right click on an icon closes it or opens
+it in a window or a tab of its own.
+
 **What the sandbox may do on your terminal.** `sandbox-ai attach` and
 `sandbox-ai shell` write what the sandbox sends to *your* terminal, whose
 parser then acts on it. A filter on your side stands between the two
 (`runtime.TerminalFilter`): text, colours, the cursor, erasing, scrolling,
-modes and character sets pass, as do colours set or reset, a clipboard text
-*set* (OSC 52: your terminal, or the desktop app, which asks, decides whether a
-program may) and the questions a terminal answers with numbers or its own name
+modes and character sets pass, as do colours set or reset and the questions
+a terminal answers with numbers or its own name
 (the cursor's position, device attributes, a mode's state, the window's size, a
-colour: interfaces wait for them). Everything else is dropped whole and never
+colour: interfaces wait for them). A clipboard text *set* (OSC 52) is held back
+like the question for it, and said at the end of the command ("the sandbox
+tried to put text on your clipboard 1 time"): what the sandbox puts there is
+what you paste into a shell next. `SANDBOX_AI_TERMINAL_FILTER=clipboard` passes
+it on to a terminal that asks or that you trust (the desktop app's terminal
+tabs choose it, and ask you). Everything else is dropped whole and never
 reaches the terminal: a question for the clipboard's text or the window's title,
 titles, hyperlinks (OSC 8), notifications, the directory of the next tab (OSC
 7), iTerm2's file transfer (OSC 1337), the font (OSC 50), printer and window
@@ -151,7 +164,7 @@ passthrough, DECRQSS, XTGETTCAP), C1 control characters, the answerback, and
 sequences that are too long, malformed or cut off. When the sandbox asked for
 your clipboard, the command says so at its end ("the sandbox asked your
 terminal for the clipboard's text 2 times (OSC 52); the request was not passed
-on"). `SANDBOX_AI_TERMINAL_FILTER=strict` passes no question at all and no
+on"). `=strict` passes no question at all and no
 clipboard text (an interface that waits for the cursor's position may then
 stall); `=off` passes the bytes as they come, for a terminal you trust with
 them. Output that goes into a file or a pipe is never changed (`sandbox-ai
@@ -185,7 +198,7 @@ hooks or the MCP relays; and an environment without the run's secrets and
 without anything named like a key, token or password (`--env NAME` keeps one). Files in HOME called like a secret (`key.pem`, `api-key.txt`, `token_cache`, `.env`, `id_*` ...: [what is searched, and what is not](security.md#the-sandboxs-isolation)) are searched for at the command's start and are no more readable than the fixed paths.
 Its network is the sandbox's. `--check` in place of the command says what
 holds on this kernel, and `sandbox-ai doctor` ("Landlock (--untrusted)") says
-it for the host's kernel, which every sandbox shares. A kernel without Landlock: the command is **not run**
+it for the host's kernel, which every sandbox shares. A kernel without Landlock, or one that still lets the command read the environment of the agent's processes (asked of the kernel when the command starts): the command is **not run**
 ("not run - the command cannot be confined"), never unconfined; what an older
 kernel cannot keep it from is said in one line. How many files HOME holds
 does not matter: only the folders on the way to the protected ones (`/`, HOME,

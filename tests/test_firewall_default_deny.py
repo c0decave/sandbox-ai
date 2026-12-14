@@ -45,7 +45,10 @@ def start_rules(*options, proxy=True, log=True):
 # What the output chain of a start without any allowance accepts (before the chain "runtime" and the allowances).
 UNCONDITIONAL = {
     'oifname "lo" accept',
-    "ct state established,related accept",
+    # (the SYN gate, 0.2.78: only established TCP and the ICMP errors the kernel answers with pass by state - a revoked
+    # UDP, ICMP or SCTP flow does not ride on its conntrack state)
+    "ct state established meta l4proto tcp accept",
+    "ct state related meta l4proto { icmp, ipv6-icmp } accept",
     "ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept",
     f"ct status dnat ip daddr 127.0.0.1 tcp dport {s.PROXY_PORT} accept",
     f"ct status dnat ip6 daddr ::1 tcp dport {s.PROXY_PORT} accept",

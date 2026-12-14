@@ -184,7 +184,8 @@ def option_path(name, value):
         host = value.partition("=")[2]
         if host.count(":") and host.rsplit(":", 1)[1] in ("ro", "rw"):
             host = host.rsplit(":", 1)[0]
-        return None if host in ("", "default") else host
+        return None if host in ("", "default", "exchange", "empty", "workspace", "@exchange", "@empty",
+                                "@workspace") else host
     if name == "--workspace-name":
         return value.partition("=")[2] or None
     getter = launcher().PATH_OPTIONS.get(name)

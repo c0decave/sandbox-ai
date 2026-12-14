@@ -363,3 +363,27 @@ def test_the_security_mode_of_the_project_file_counts_before_the_launcher_has_ch
     assert [p for p in B.problems(sai, board) if "pushes=allow" in p.text and p.level == "warning"]
     board.extra += ["--mode", "low"]  # (an option of the board wins over the file's key, as on a command line)
     assert B.security_mode(board) == "low"
+
+
+def test_a_start_of_an_untrusted_board_here_asks_apply_and_goes_on(qapp, sai, monkeypatch, tmp_path):
+    """User 2026-12-13: ".sandbox-ai.json ist nicht vertraut: ... wählen Sie dann Übernehmen ... <-- warum wird nicht
+    nach Übernehmen gefragt sondern abgebrochen???" - Start on a board whose project file is not trusted opens the
+    Apply question (the file and its changes, Write and trust) at once, and the start goes on after the yes; no
+    'Not started' message."""
+    from sandbox_ai_app import board_view as BV
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    monkeypatch.setattr(widgets, "SHOWN", [])
+    page = BV.BoardPage(sai, lambda *a, **k: None, lambda: {"board_grid": 20})
+    try:
+        folder = tmp_path / "proj"
+        folder.mkdir()
+        page.board = B.from_argv(sai, "claude", ["--workspace", str(folder)], [], workspaces=[str(folder)])
+        page.directory = folder
+        page.untrusted[page.key_of(folder)] = str(folder / ".sandbox-ai.json")
+        asked = []
+        monkeypatch.setattr(page, "apply", lambda then=None, lead="": asked.append((then, lead)) or True)
+        assert page.start(session="s1") is False  # (waits for the Apply question)
+        assert len(asked) == 1 and callable(asked[0][0]) and "not trusted" in asked[0][1]
+        assert not [t for t, _, _ in widgets.SHOWN if t == i18n.tr("Not started")], widgets.SHOWN
+    finally:
+        page.deleteLater()

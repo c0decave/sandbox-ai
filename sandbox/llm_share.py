@@ -55,7 +55,7 @@ LIMIT = 1 << 20           # bytes of llm-shares.json, and of an entry on `llm re
 ORIGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 # What a copy carries: the entry's settings. What a server listed (its models, context windows) is learnt there.
 COPIED = ("kind", "url", "api_key_secret", "headers", "vpn", "model", "anthropic", "insecure_http", "params", "forced",
-          "loop_guard", "evict", "memory_gb")
+          "loop_guard", "evict", "memory_gb", "translate", "no_v1")
 LEARNED = ("models", "checked", "contexts", "vision")
 OFFLINE = (124, 127, 255)  # hosts.run: no answer, no ssh, SSH did not reach the host
 
@@ -218,6 +218,8 @@ def payload(endpoint):
     record = {key: endpoint[key] for key in COPIED if endpoint.get(key) not in (None, False, {}, [], "")}
     if record.get("evict") == "never":
         record.pop("evict")
+    if record.get("translate") == "auto":
+        record.pop("translate")
     return {"name": endpoint["name"], "record": record, "ca": llm().ca_text(endpoint)}
 
 

@@ -239,7 +239,7 @@ def test_e2e_mcp_update_through_sandbox_ai(tmp_path):
     assert updated.returncode == 0, updated.stderr
     definition = json.loads((host.home / ".config/sandbox-ai/mcp.json").read_text())["radare2"]
     assert definition["image"] == f"{RADARE2['image']}@{NEW}"
-    assert definition["mounts"] == [{"target": "/work", "host": "@workspace", "mode": "ro"}]
+    assert definition["mounts"] == [{"target": "/work", "host": "@exchange", "mode": "rw"}]
     assert "sandbox-ai mcp update" not in host.run("mcp", "list", timeout=60).stdout
 
 

@@ -290,6 +290,7 @@ class RunProxy:
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen()
         self.port = self.listener.getsockname()[1]
+        self.server.hosts_file = started.session / "hosts"  # (the run's /etc/hosts: the names it may reach)
         self.server.serve([self.listener])
 
     def close(self):
@@ -424,6 +425,10 @@ def test_a_start_puts_each_credential_where_it_is_used_and_nowhere_else(host, tm
         assert API_SECRET not in log and '"api_keys": ["API_KEY"]' in log
     finally:
         through.close()
+    # (evil.creds.test is a host the run may reach, pinned beside the key's: a name no host of the run is, on an address
+    # open for its hosts only, is refused outright - review 0.2.80)
+    with open(run.session / "hosts", "a") as hosts:
+        hosts.write(f"{pinned(run, 'api.creds.test')} evil.creds.test\n")
     through = RunProxy(tmp_path / "to-other", pki, run, pinned(run, "api.creds.test"), other_port)
     try:  # the same placeholder sent to another server: it stays the placeholder
         got = wire(through, pki, "evil.creds.test", b"GET /v1/models HTTP/1.1\r\nHost: evil.creds.test\r\n"
@@ -749,6 +754,8 @@ def test_a_secret_given_during_the_run_is_put_in_on_the_wire_for_its_host_until_
     pki = {**pki, "upstream": both}
     request = (b"POST /api/v1/chat HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer " + placeholder.encode() +
                b"\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+    with open(run.session / "hosts", "a") as hosts:  # (a host of the run beside the key's: a stranger name is refused)
+        hosts.write("192.0.2.77 evil.creds.test\n")
     through = RunProxy(tmp_path / "to-api", pki, run, "192.0.2.77", api.server_address[1], proxy_run=proxy_run)
     elsewhere = RunProxy(tmp_path / "to-other", pki, run, "192.0.2.77", other.server_address[1], proxy_run=proxy_run)
     try:
@@ -771,8 +778,13 @@ def test_a_secret_given_during_the_run_is_put_in_on_the_wire_for_its_host_until_
         revoked = host.run("secrets", "revoke", run.run, "OPENROUTER")
         assert revoked.returncode == 0 and "API key OR_KEY taken back" in revoked.stdout, revoked.stderr
         assert json.loads(added.read_text())["api_keys"] == []
-        assert wire(through, pki, "api.creds.test", request % b"api.creds.test")["authorization"] == \
-            f"Bearer {placeholder}"
+        # (the key's host was opened by the key's give: with the key taken back, the address serves only the hosts the
+        # run allows (review 0.2.80), so the request is refused or goes on with its placeholder - never with the key)
+        try:
+            after = wire(through, pki, "api.creds.test", request % b"api.creds.test")["authorization"]
+        except (OSError, ssl.SSLError):
+            after = f"Bearer {placeholder}"
+        assert after == f"Bearer {placeholder}" and SECOND_KEY not in through.log.read_text()
     finally:
         through.close()
         elsewhere.close()
@@ -1042,23 +1054,36 @@ def test_credentials_for_a_session_on_another_host_go_to_that_host_and_stay_ther
 LOGIN_SECRET = "LOGIN-TOKEN-VALUE"  # every token of the login files below holds it: it may appear in no output
 
 
-def codex_login(refresh="1", account="acct-codex-1"):
-    """A Codex login file (auth.json) as `codex login` writes one: ChatGPT tokens of ACCOUNT."""
+def codex_login(refresh="1", account="acct-codex-1", issuer=None, exp=1000):
+    """A Codex login file (auth.json) as `codex login` writes one: ChatGPT tokens of ACCOUNT - signed by ISSUER (the
+    fake issuer of codex_jwt_rig, whose signature a write-back checks) when given."""
     def part(value):
         return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
 
     def jwt(claims):
         return f"{part({'alg': 'none'})}.{part(claims)}.{LOGIN_SECRET}-signature"
+    if issuer is not None:
+        return json.dumps({"tokens": issuer.tokens(account=account, refresh=f"{LOGIN_SECRET}-refresh-{refresh}", exp=exp),
+                           "last_refresh": "2026-11-17T10:00:00Z"})
     return json.dumps({"tokens": {"id_token": jwt({"email": "dev@example.com"}),
                                   "access_token": jwt({"exp": int(time.time()) + 3600, "x": LOGIN_SECRET}),
                                   "refresh_token": f"{LOGIN_SECRET}-refresh-{refresh}", "account_id": account},
                        "last_refresh": "2026-11-17T10:00:00Z"})
 
 
-def test_agent_logins_reach_a_session_from_a_file_the_store_and_another_session(host, tmp_path):
+@pytest.fixture
+def issuer(host, monkeypatch, tmp_path):
+    """The fake issuer whose signature the write-back of a refreshed Codex login checks (the start's environment)."""
+    import codex_jwt_rig
+    with codex_jwt_rig.Issuer(monkeypatch, tmp_path / "issuer") as found:
+        host.env.update(SANDBOX_AI_CODEX_ISSUER=found.url, XDG_CACHE_HOME=str(tmp_path / "issuer-cache"))
+        yield found
+
+
+def test_agent_logins_reach_a_session_from_a_file_the_store_and_another_session(host, tmp_path, issuer):
     host.add_image("localhost/codex-sandbox:latest")
     login = tmp_path / "auth.json"
-    login.write_text(codex_login())
+    login.write_text(codex_login(issuer=issuer))
     login.chmod(0o600)
     said = []
 
@@ -1096,10 +1121,13 @@ def test_agent_logins_reach_a_session_from_a_file_the_store_and_another_session(
     row = next(r for r in listed["sessions"] if r["name"] == second.record["name"])
     assert row["source"] == "store" and row["shares_central"] is True
     # The agent refreshes its tokens during the run: they go back into the store when the run ends.
-    file.write_text(codex_login(refresh="2"))
+    file.write_text(codex_login(refresh="2", issuer=issuer, exp=2000))
     ended(second)
     assert "refreshed codex login written back" in said[-1]
-    assert json.loads(store.read_text())["tokens"]["refresh_token"] == f"{LOGIN_SECRET}-refresh-2"
+    # (the refresh token the agent used is redeemed once on the host - review 0.2.80 F: the store holds the issuer's
+    # answer, its fresh token, not the agent's own, which that used up; the sandbox's file gets the same back)
+    assert json.loads(store.read_text())["tokens"]["refresh_token"] == "fresh-1-acct-codex-1"
+    assert issuer.redeemed[-1]["refresh_token"] == f"{LOGIN_SECRET}-refresh-2"
     # --auth-from-session: the first session's login (with the warning about rotating tokens), not the store's.
     third, file = codex("--auth-from-session", first.record["name"])
     assert json.loads(file.read_text())["tokens"]["refresh_token"] == f"{LOGIN_SECRET}-refresh-1"
@@ -1430,7 +1458,7 @@ def test_a_killed_launcher_leaves_its_credentials_only_until_the_next_command(ho
     run.process.communicate()
     store = host.home / ".local/share/sandbox-ai/secrets"
     left = files_with([host.directory], EVERY_VALUE, skip=[store])
-    assert sorted(Path(path).name for path in left) == ["config.json", "git-logins.json", "proxy.json"]
+    assert sorted(Path(path).name for path in left) == ["config.json", "git-logins.json", "observer-secrets.json", "proxy.json"]
     for path in left:
         assert stat.S_IMODE(os.stat(path).st_mode) & 0o077 == 0 and stat.S_IMODE(
             os.stat(Path(path).parent).st_mode) & 0o077 == 0, f"{path}: private, in a private folder"

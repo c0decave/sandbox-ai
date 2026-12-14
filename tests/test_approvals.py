@@ -218,6 +218,20 @@ def test_a_cut_runs_url_is_not_opened_elsewhere_either(run, monkeypatch):
     ap.answer("1-1-1", "allow", runs=run, no_open=True, out=lambda line: None)
 
 
+def test_a_gate_question_lists_the_names_of_the_runs_dns_as_a_hint(run):
+    """The SYN gate's question for an address the run's DNS answered for (decision 2026-12-14): the list (the app's and
+    the web page's source) carries the names escaped and the sentence says it is a hint; a bad hint is left out."""
+    ask(run, "1-1-1", kind="connect", destination="104.18.32.7:443", address="104.18.32.7", port=443, protocol="tcp",
+        dns_hint={"names": ["api.example.org", "b.example.org\x1b[2J"], "more": 1})
+    ask(run, "1-1-2", kind="connect", destination="104.18.32.8:443", address="104.18.32.8", port=443, protocol="tcp",
+        dns_hint={"names": "not a list"})
+    found = {entry["id"]: entry for entry in ap.listed(runs=run)}
+    assert found["1-1-1"]["dns_hint"] == {"names": ["api.example.org", "b.example.org\\x1b[2J"], "more": 1}
+    assert "from this run's DNS: api.example.org, b.example.org\\x1b[2J and 1 more (a hint, not a proof)" in \
+        found["1-1-1"]["question"]
+    assert "dns_hint" not in found["1-1-2"] and "DNS" not in found["1-1-2"]["question"]
+
+
 def test_watch_notifies_once_per_question(run):
     directory = Path(run["claude-1"]["directory"]) / "approvals"
     notes, stop = [], threading.Event()

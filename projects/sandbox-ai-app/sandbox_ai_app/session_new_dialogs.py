@@ -7,6 +7,7 @@ made), asks for a name, and starts it only on Start; every command runs in the b
 is read, and the new sandbox started, there."""
 from __future__ import annotations
 
+import os
 import shlex
 
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLineEdit, QPlainTextEdit, QPushButton
@@ -16,7 +17,7 @@ from .files import printable, printable_text
 from .i18n import tr
 from .name_fields import alive
 from .session_state_dialogs import StateDialog
-from .widgets import background, explanation, output_text, safe_tooltip, set_enabled
+from .widgets import background, explanation, output_text, plain_label, safe_tooltip, set_enabled
 
 LOCAL = "local"
 
@@ -88,6 +89,12 @@ class NewFromDialog(StateDialog):
             self.folder.changed.connect(self.show_line)
             form.addRow(tr("Workspace folder"), self.folder)
         self.layout_.addLayout(form)
+        self.folder_note = explanation(
+            tr("A folder that is not there is made when it starts.") if not with_workspaces else
+            tr("It works in the same folders: their files and the project's .sandbox-ai.json are shared."))
+        self.folder_status = plain_label("")
+        self.layout_.addWidget(self.folder_note)
+        self.layout_.addWidget(self.folder_status)
         self.line = QPlainTextEdit()
         self.line.setReadOnly(True)
         self.line.setAccessibleName(tr("The command line it starts with"))
@@ -136,6 +143,9 @@ class NewFromDialog(StateDialog):
         name = self.new_name.text().strip()
         valid = bool(backend.SESSION_NAME.fullmatch(name))
         folder = self.folder_text()
+        if self.folder is not None:
+            missing = bool(folder) and self.host == LOCAL and folder.startswith("/") and not os.path.exists(folder)
+            self.folder_status.setText(tr("This folder is not there: it is made first.") if missing else "")
         self.line.setPlainText(printable((tr("On {host}: ", host=self.host) if self.host != LOCAL else "")
                                          + command_line(self.plan, name or "NAME", folder)))
         why = None if valid else tr("A session's name is 1-40 letters, digits, '_', '.' or '-', beginning with a "

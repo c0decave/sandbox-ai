@@ -44,7 +44,7 @@ from .board_live_parts import BoardLiveParts
 from .board_active import BoardActive
 from .board_problems import BoardProblems
 from .board_policy import BoardPolicy
-from . import help_view, labels as OL, project_trust as PT, rules_tools, tables, theme
+from . import help_view, labels as OL, project_trust as PT, rules_tools, tables, theme, unlock_offer
 from .files import printable, printable_text
 from .host_choice import on_host
 from .name_fields import NameButton, NameField, add_line
@@ -2009,6 +2009,11 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         self.secret_button.hide()
         self.secret_button.clicked.connect(lambda: self.keep_secret())
         verdict_flow.addWidget(self.secret_button)
+        # The launcher's refusal is that the secrets are locked (a key the start reads is kept encrypted with the primary
+        # password: nobody typed it): Unlock… asks for it right here, then the board is checked again.
+        self.unlock_button = unlock_offer.UnlockButton(self, lambda: self.check())
+        self.unlock_state = None
+        verdict_flow.addWidget(self.unlock_button)
         # The ways out the launcher's refusal names itself (its fixes: start without --dns, the hosts one by one):
         # one button each, the board changed as it says (take_way), then checked again.
         self.ways, self.ways_state, self.way_buttons = [], None, []
@@ -2161,6 +2166,7 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         self.bypass_button.hide()
         self.offered_keys, self.secret_state = [], None
         self.secret_button.hide()
+        self.unlock_button.hide()
         self.show_ways([])
         self.show_folder()
         self.undo.clear()
@@ -3240,6 +3246,8 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         # (the buttons of a verdict about another board did nothing when pressed: gone until this board's verdict)
         if self.secret_state != self.board.state():
             self.secret_button.hide()
+        if self.unlock_state != self.board.state():
+            self.unlock_button.hide()
         if self.bypass_state != self.board.state():
             self.bypass_button.hide()
         if self.ways_state != self.board.state():
@@ -3308,6 +3316,8 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         one more after it, with the board as it is then; an answer for an older board or another host is dropped
         (the token)."""
         agent, _, _ = B.values(self.board)
+        if not str(agent).strip():  # (a project file without "agent" shown for a running session: that session's)
+            agent = self.agent_of_running() or agent
         host = self.host()
         if host != LOCAL and str(agent).strip():  # (no agent: nothing to ask; the check says so: backend.NoAgent)
             self.read_host_options(host, agent)
@@ -3472,6 +3482,8 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
                 "keep it (sandbox-ai secrets set {name}; the value goes on the command's standard input, is never "
                 "shown or logged), then the board is checked again", name=self.offered_keys[0])))
         self.secret_button.setVisible(bool(self.offered_keys))
+        self.unlock_state = getattr(self, "checking_state", None)
+        self.unlock_button.show_for(message if plan is None and error is None else "")
         self.show_ways(B.refusal_ways(getattr(message, "fixes", ())) if plan is None and error is None else [])
         self.build_commands = B.build_offers(message) if plan is None else []
         self.build_button.setVisible(bool(self.build_commands))
@@ -5542,7 +5554,10 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
                 "{host}? Its value goes over the SSH connection into that host's secret store and is kept there from "
                 "then on: whoever controls {host} can use it. It is never in a command line, a log or a file on the "
                 "way.", host=printable(host), name=printable(name)), tr("Send it"), reject=tr("Type it instead")):
-            self.secret_button.setEnabled(False)
+            def send():
+                self.secret_button.setEnabled(False)
+                background(lambda: unlock_offer.send_unlocking(self.sai, name, host), owner=self,
+                           work=True, timeout=240, done=sent)
 
             def sent(result, error):
                 if alive(self):
@@ -5555,10 +5570,12 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
                                             host=printable(host)))
                         self.check()
                     else:
+                        # (a command of this machine: a locked store it names is this machine's or HOST's - never
+                        # the board's host by default; Unlock… then sends it again)
                         warn(self, tr("Keep the key"), tr("Not sent: {error}", error=printable_text(
-                            (err or out).strip())[-500:] or tr("exit status {status}", status=status)))
-            background(lambda: self.sai.call("secrets", "send", name, host, "--yes", timeout=180), owner=self,
-                       work=True, timeout=240, done=sent)
+                            (err or out).strip())[-500:] or tr("exit status {status}", status=status)),
+                            unlock=lambda: alive(self) and send(), unlock_host=LOCAL)
+            send()
             return
         self.type_key(name, host)
 
@@ -5644,7 +5661,9 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         # A clone of a board from a project file nobody trusted is not trusted either: it carries that file's keys no
         # part of the board shows (its security mode, canaries, ...), and Start ran them unasked. Apply (it shows
         # everything it trusts) lifts it, as for the original.
-        untrusted = self.untrusted.get(self.key_of(old_directory)) if old_directory else None
+        # (a board of no folder too - one read from another host's file, this machine chosen since: its mark is
+        # kept under the key of no folder)
+        untrusted = self.untrusted.get(self.key_of(old_directory))
         self.sources[key] = {"digest": None, "trusted": not untrusted}
         if untrusted:
             self.untrusted[key] = untrusted
@@ -5746,6 +5765,9 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
             button = QPushButton(tr("Apply these limits to {run} now", run=printable(run)))
             button.clicked.connect(lambda: self.live_limits(run, node.props, button, host))
         self.inspector.addRow(button)
+        if node.kind == "mcp" and node.props.get("name"):  # (its exchange folder in this run: where, how big, empty it)
+            self.exchange_part = MF.ExchangeFolder(self.sai, host, run, str(node.props["name"]))
+            self.inspector.addRow(tr("Folder /work now"), self.exchange_part)
         if node.kind == "devices":  # (below the part's whole list: what the run has now, one device more or less)
             from .live_devices import LiveDevices
             live = self.live_devices_part = LiveDevices(self.sai, run, host)
@@ -5786,16 +5808,19 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         restart offers it (restart_question)."""
         name = str(props.get("name") or "")
         limits = {key: str(value) for key, value in (props.get("limits") or {}).items() if str(value or "").strip()}
-        if not limits:
+        folder = str(props.get("folder") or "").strip()
+        if not limits and not folder:
             inform(self, tr("Board"), tr("Set a limit on the part first."))
             return
-        shown = ", ".join(f"{key}={printable(value)}" for key, value in limits.items())
+        shown = ", ".join([*(f"{key}={printable(value)}" for key, value in limits.items()),
+                           *([f"/work={printable(folder)}"] if folder else [])])
         if not confirm(self, tr("MCP server"), tr("Restart {run}'s instance of {name} with {limits} now? The agent "
                                                   "keeps running; a call it has open ends with an error that says so. "
                                                   "Other starts keep theirs.", run=printable(run),
                                                   name=printable(name), limits=shown), tr("Apply now")):
             return
-        background(lambda: self.sai.mcp_change(host, run, name, limits), owner=self, source=button, timeout=900,
+        mounts = [f"/work={folder}"] if folder else []
+        background(lambda: self.sai.mcp_change(host, run, name, limits, mounts), owner=self, source=button, timeout=900,
                    work=True, done=lambda result, error: self.live_mcp_done(host, run, result, error))
 
     def live_mcp_done(self, host, run, result, error):
@@ -6912,6 +6937,18 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
             self.set_prop(node_id, "limits", values or None)
         fields.committed.connect(commit)
         self.inspector.addRow(tr("Limits for this board"), fields)
+        if isinstance(definition, dict) and any(isinstance(m, dict) and m.get("target") == "/work"
+                                                for m in definition.get("mounts") or []) and not \
+                node.props.get("project"):
+            # The server's /work for this board's starts: its own (the exchange folder), the exchange folder, an empty
+            # one, the project or a folder of yours (--mcp-mount NAME:/work=...; user 2026-12-13)
+            folder = MF.WorkFolderRow(node.props.get("folder") or "", folders=False)
+            folder.setToolTip(safe_tooltip(tr("What the server has as /work in this board's starts (--mcp-mount): the "
+                                              "exchange folder (empty, made for the session; you have it as "
+                                              "/mcp/NAME), an empty folder only it sees, or the project. A folder of "
+                                              "yours: --mcp-mount among the Other options.")))
+            folder.committed.connect(lambda: self.set_prop(node_id, "folder", folder.value() or None))
+            self.inspector.addRow(tr("Folder /work for this board"), folder)
         if not B.launcher_knows(self.sai, "--mcp-limits"):
             fields.setEnabled(False)
             self.inspector.addRow("", plain_label(tr("This sandbox-ai has no --mcp-limits: the server runs with its "
@@ -8085,7 +8122,8 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
             main.props["path"] = folder
         # A board read from a project file nobody trusted carries what that file set (also what no part shows): on
         # the new folder it is not trusted either - as a clone of it is not - until Apply shows it all and asks.
-        carried = self.untrusted.get(self.key_of(before_dir)) if before_dir else None
+        # (also a board of no folder: one read from another host's untrusted file, this machine chosen since)
+        carried = self.untrusted.get(self.key_of(before_dir))
         if own_file:
             self.untrusted[self.key_of(folder)] = PT.path_text(folder)
             self.reasked = tr("{path} has a project file of its own that this board does not show: Apply writes the "
@@ -8691,7 +8729,7 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         # registries and what its parts open in the Toolchains and Network parts until this host's check came)
         self.plan_found = (None, None)
         self.offered_keys, self.build_commands, self.bypass_target = [], [], None
-        for button in (self.secret_button, self.build_button, self.bypass_button):
+        for button in (self.secret_button, self.unlock_button, self.build_button, self.bypass_button):
             button.hide()
         self.show_ways([])
         self.fill_findings()
@@ -8936,13 +8974,13 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
                    B.check_argv(self.sai, self.board, local=self.host() == LOCAL, rules_there=self.rules_there()),
                    owner=self,
                    source=[self.dry_button, *([also] if also is not None else [])], timeout=120,
-                   done=lambda result, error: self.dry_run_done(result, error, asked))
+                   done=lambda result, error: self.dry_run_done(result, error, asked, also))
 
     def dry_run_asked(self):
         """What a dry run is asked for (widgets.dry_run_answer): the board as it is, its host, the time."""
         return "board", self.board.state(), self.host(), time.strftime("%H:%M:%S")
 
-    def dry_run_done(self, result, error, asked=None):
+    def dry_run_done(self, result, error, asked=None, also=None):
         """The launcher's plan (or refusal) of the board; one for a board changed meanwhile, or another host chosen,
         is said to be out of date, with the host and time it is from (R2-20)."""
         from .widgets import dry_run_answer, show_text
@@ -8956,7 +8994,8 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
             warn(self, tr("The launcher did not answer") + suffix, lead + printable_text(message))
             return
         if plan is None:
-            warn(self, tr("The launcher refused these options") + suffix, lead + printable_text(message))
+            warn(self, tr("The launcher refused these options") + suffix, lead + printable_text(message),
+                 unlock=lambda: self.dry_run(also=also))
             return
         show_text(self, tr("Plan (dry run)") + suffix,
                   lead + (printable_text(message) + "\n\n" if message else "") + json.dumps(plan, indent=2))
@@ -9040,8 +9079,19 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
             if not self.start_untrusted_on_host(untrusted):
                 return False
         elif untrusted:
-            warn(self, tr("Not started"), tr("{path} is not trusted: look at the board, then Apply (it writes and trusts "
-                                             "what you see) before you start it.", path=printable(untrusted)))
+            # (user 2026-12-13: asked, never only refused) Apply's question - the file as the board shows it, its
+            # changes against the version trusted last, Write and trust - and after the yes the start goes on.
+            applog.log("INFO", "board", f"Start: {printable(untrusted)} is not trusted - Apply is asked first")
+            here = self.directory is not None and \
+                self.key_of(os.path.dirname(str(untrusted))) == self.key_of(self.directory)
+            # (user 2026-12-14: another folder chosen, and the start named the old folder's file as if it used it:
+            # the board's settings came from there, and Apply writes them into the folder chosen)
+            lead = tr("{path} is not trusted yet: the start uses what you trust now.", path=printable(untrusted)) \
+                if here or self.directory is None else tr(
+                "The board's settings come from {path}, which is not trusted yet (another folder is chosen now): Apply "
+                "writes them into {folder} and trusts them, then the start goes on there.", path=printable(untrusted),
+                folder=printable(self.directory))
+            self.apply(then=lambda: self.start(embedded, session, recheck), lead=lead)
             return False
         if session == "":
             inform(self, tr("Session"), tr("Give the session a name first."))
@@ -9290,6 +9340,25 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         background(self.sai.host_receive_rules, host, rules, owner=self, timeout=90,
                    what=f"copying the project's ruleset to {host} (sandbox-ai rules receive there)", done=done)
 
+    def running_session_agent(self, host, folder, agent):
+        """The Board shows the project of a running session (board_follow.show) whose agent is AGENT: a board of that
+        project that names no agent - a project file without "agent", shown where what the session runs with could
+        not be (another host, an older sandbox-ai, a slow read) - is checked and started with it (agent_of_running).
+        The board itself is not changed by looking (user 2026-12-13)."""
+        agent = str(agent or "").strip()
+        self.running_agent = (str(host or LOCAL), str(folder), agent) if agent and folder else None
+
+    def agent_of_running(self):
+        """The agent of the running session whose project the Board shows now (running_session_agent), or ""."""
+        found = getattr(self, "running_agent", None)
+        if not found:
+            return ""
+        host, folder, agent = found
+        remote = getattr(self, "remote_project", None)
+        here = (remote[0], str(remote[1])) if remote else (LOCAL, str(self.directory) if self.directory else "")
+        agents = list(getattr(self.sai, "agents", ()) or ())
+        return agent if (host, folder) == here and (agent in agents or not agents) else ""
+
     def agent_chosen_first(self, then):
         """True when the board's agent is one of this sandbox-ai's; else the agents are offered to choose from (the
         board names none - a project file, a saved board or a start record without one - or one it has not): the one
@@ -9299,6 +9368,12 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
         agent = str(node.props.get("agent", "claude")) if node is not None else "claude"
         agents = list(getattr(self.sai, "agents", ()) or ())
         if node is None or agent in agents or not agents:
+            return True
+        running = self.agent_of_running() if not agent.strip() else ""
+        if running:  # (the running session's project names none: its session's agent goes onto the board it starts)
+            applog.log("INFO", "board", f"the board names no agent: the running session's {printable(running)} is "
+                                        "taken for it")
+            self.change(tr("Change {name}", name=tr("Agent")), lambda: B.switch_agent(node.props, running))
             return True
         applog.log("INFO", "board", f"not started yet: the board's agent is {printable(agent) or 'empty'}, none of "
                                     "this sandbox-ai's: the agents are offered")
@@ -9351,7 +9426,7 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
             if chosen is not None:
                 self.take_way(int(chosen))
             return True
-        warn(self, tr("Not started"), refusal)
+        warn(self, tr("Not started"), refusal, unlock=lambda: self.start(embedded, session))
         return True
 
     def start_untrusted_on_host(self, path):

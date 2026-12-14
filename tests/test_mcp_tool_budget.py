@@ -330,3 +330,35 @@ def test_e2e_a_real_start_says_it_and_goes_on(tmp_path):
         assert host.leftovers() == {}
     finally:
         server.shutdown()
+
+
+def test_the_snapshot_holds_the_tools_asked_first():
+    """mcp_catalog_tools.json's "asks": the tools a catalog server's record (tools.json "ask_tools") names as asked
+    before each call, with the reason; every one is a tool of that server."""
+    asks = mb.catalog_asks()
+    assert sorted(asks["mcp:axross"]) == ["install_app", "list_sms", "send_at_command", "send_sms", "start_app",
+                                          "stop_app", "uninstall_app", "write_sms"]
+    tools = mb.catalog_tools()
+    for ident, asked in asks.items():
+        assert set(asked) <= set(tools[ident]), ident
+        assert all(isinstance(reason, str) and 0 < len(reason) <= 200 for reason in asked.values())
+
+
+def test_the_asks_come_from_the_checkouts_tools_json(tmp_path):
+    script = load("catalog_tools_script_asks", "scripts/catalog_tools.py")
+    mcp = tmp_path / "mcp"
+    (mcp / "servers/one").mkdir(parents=True)
+    (mcp / "catalog.json").write_text(json.dumps({"entries": [{"id": "mcp:one", "name": "one"}]}))
+    (mcp / "servers/one/tools.json").write_text(json.dumps({"tools": ["a", "b"], "ask_tools": {"b": "changes b",
+                                                                                          "zz": "not a tool"}}))
+    made = script.snapshot({"mcp": mcp, "hub": None}, {"servers": {}, "sources": {}, "asks": {"hub:x": {"t": "r"}}})
+    assert made["asks"] == {"hub:x": {"t": "r"}, "mcp:one": {"b": "changes b"}}
+
+
+def test_a_broken_asks_section_is_no_ask(tmp_path):
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps({"servers": {"mcp:a": ["t"]}, "asks": {"mcp:a": {"t": 7, "u": "x" * 500},
+                                                                      "mcp:b": ["t"]}}))
+    assert mb.catalog_asks(path) == {}
+    path.write_text(json.dumps({"servers": {"mcp:a": ["t"]}, "asks": {"mcp:a": {"t": "changes t"}}}))
+    assert mb.catalog_asks(path) == {"mcp:a": {"t": "changes t"}}

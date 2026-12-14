@@ -8,6 +8,7 @@ merge conflicts. Check: python3 scripts/i18n_coverage.py --check (docs/design/i1
 
 TEXTS = {
     # == labels-01 ==
+    'oh-my-pi: features turned on again': 'oh-my-pi: ponownie włączone funkcje',
     'Trust a CA for a host (HOST=FILE)': 'Zaufaj CA dla hosta (HOST=PLIK)',
     'Files hidden from the agent (globs)': 'Pliki ukryte przed agentem (wzorce)',
     'Extra mounts': 'Dodatkowe montowania',

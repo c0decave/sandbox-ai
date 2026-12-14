@@ -30,9 +30,11 @@ def test_mcp_networks_are_shown_in_the_agents_words_and_sent_as_every_host_knows
     from sandbox_ai_app import mcp_fields
     box = mcp_fields.network_choice("full", ["a.example.com:443"])
     texts = [box.itemText(i) for i in range(box.count())]
-    assert texts == ["egress-all (the internet, not your LAN)", "allowlist (only its hosts)",
+    assert texts == ["egress-all (what its session may reach, asks for the rest)",
+                     "session (what its session may reach, whatever your default says)",
+                     "internet (the whole internet, not your LAN)", "allowlist (only its hosts)",
                      "lan (the internet and your LAN; a warning)", "targets (only what you release)", "offline"]
-    assert [box.itemData(i) for i in range(box.count())] == ["full", "allowlist", "lan", "targets", "none"], \
+    assert [box.itemData(i) for i in range(box.count())] == ["full", "session", "internet", "allowlist", "lan", "targets", "none"], \
         "sent as every sandbox-ai knows them (targets: 0.2.25 on; an older host refuses it, saying so)"
     assert box.currentData() == "full"
     # A host (or a catalog) that says it in the new words: read as the same.
@@ -99,3 +101,24 @@ def test_a_git_login_from_a_variable_or_file_is_given_from_credentials(qapp, mon
     dialog.ref.setText("")
     assert dialog.entry() is None, "the server and where its token is: both"
     dialog.deleteLater()
+
+
+def test_the_internet_choice_has_its_warning_and_is_sent_as_internet(qapp):
+    """The human may give a server the whole internet (a warning, asked first - never refused): `mcp set NAME
+    --network internet`; egress-all is the session's."""
+    from PySide6 import QtWidgets
+    from sandbox_ai_app import backend, mcp_fields
+    box = mcp_fields.network_choice("internet")
+    assert box.currentData() == "internet" and backend.mcp_network("internet") == "internet"
+    warning = mcp_fields.internet_warning(box)
+    assert warning.text().startswith("internet:") and "whatever the allow-list of the session" in warning.text()
+    holder = QtWidgets.QWidget()
+    label = mcp_fields.internet_warning(box)
+    label.setParent(holder)
+    holder.show()
+    box.setCurrentIndex(box.findData("full"))
+    assert label.isHidden(), "egress-all keeps it to its session: no warning"
+    box.setCurrentIndex(box.findData("internet"))
+    assert not label.isHidden()
+    assert backend.needs_confirm("mcp-internet"), "asked first, as lan is"
+    assert backend.mcp_network_word("internet") == "internet" and backend.mcp_network_word("full") == "egress-all"

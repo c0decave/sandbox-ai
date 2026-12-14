@@ -96,6 +96,24 @@ sandbox-ai mcp change jadx web --limits memory=4g,cpus=4
 sandbox-ai mcp change engram web --mount /data=~/brains/web --keep
 ```
 
+**What a server works on: its `/work`.** Every server with a `/work` has it as one of four, chosen when it is added (`--mount /work=...`), for one start (`--mcp-mount NAME:/work=...`), while a start runs (`mcp attach NAME START --live --mount /work=...`, `mcp change NAME START --mount /work=...`), and in the app and the web interface (a chooser wherever a server is added to a start):
+
+- **`exchange`, the default.** An empty folder made for the session (kept with a kept session, removed with it or when a start without one ends, never shared with another session or server). The server has it as `/work`, the agent as `/mcp/NAME`: copy there what the server shall work on; what it writes appears there. The server sees nothing else of the project or the disk. Copies take space on the host's disk: the start says where the folder is and how much is free there (louder below 2 GiB, never refused). `sandbox-ai mcp exchange [START [NAME]] [--empty]` lists the folders with their sizes and empties one (the app: *Open* and *Empty it* at the MCP part of a running start).
+- **The agent cannot swap the folder.** `/mcp` in the agent's sandbox is read-only, and each server's folder is mounted on a mount point of its own there: the agent cannot rename or replace `/mcp/NAME` (for example with a link to the host's `/`) while a server starts. One attached to a running start gets its folder mounted live, without a restart. The server's side checks the folder again when its first answer arrives and stops the server (the agent is told why) where it is no longer the one that was checked.
+- **`empty`.** The same, but only the server sees it (the agent's sandbox does not mount it).
+- **`workspace[:ro|rw]`.** The start's first workspace (the old default): only where chosen.
+- **A folder of yours.** You decide, it is never refused; it is mounted without what is mounted below it (Podman's `bind`, not `rbind`; Bubblewrap covers each file system below it with an empty tmpfs): never `/proc`, `/sys`, `/dev` or another disk. The risks of the folder (`/`, your HOME, sandbox-ai's own folders, sockets, `/tmp`) are said at the start - in its output, in the app and the web interface - not only in the launcher's log.
+- Other folders of a server (`/out`, `/data` ...) are as before (its own folders; `memory` and `engram` keep theirs). A server added before this version whose `/work` was the old default becomes `exchange` at the first start (said once: `--mcp-mount NAME:/work=workspace` gives it the project again). A preset whose servers work on the project says `workspace` itself.
+- **One choice for every server: `*`.** `--mcp-mount '*:TARGET=WORD-OR-HOST[:ro|rw]'` (e.g. `*:/work=workspace`: the project for every server) gives each `--mcp` server of the start (also one attached while it runs) whose definition has TARGET that folder, with the definition's mode unless you say `:ro` or `:rw`; servers without TARGET are left out without a word (a blanket `:rw` also leaves out one that mounts the folder read-only), and a target no server of the start has is said as a note, never refused. A `--mcp-mount NAME:TARGET=...` of its own wins over `*` whatever the order (`NAME:TARGET=default` too), and `*:TARGET=default` takes the blanket back. A preset says `*:/work=workspace` once and `exec:/work=workspace:rw` for the servers that write.
+
+```bash
+sandbox-ai claude --mcp binwalk                                   # /work: the exchange folder (agent: /mcp/binwalk)
+sandbox-ai claude --mcp radare2 --mcp-mount radare2:/work=workspace:ro   # the project, read-only
+sandbox-ai mcp set binwalk --mount /work=empty                    # the server's own default from now on
+sandbox-ai mcp attach radare2 web --live --mount /work=exchange
+sandbox-ai mcp exchange web binwalk --empty
+```
+
 **How a server is reached.** There is no network path between the sandboxes: the server sandbox listens on a Unix socket in `~/.local/state/sandbox-ai/mcp/NAME/sock/` and starts one instance of the stdio server per connection; the agent sandbox mounts that directory read-only and talks to it through a small stdio bridge. The launcher registers each server with the agent: Claude via `--mcp-config`, Codex via `-c mcp_servers.NAME…`, OpenCode via `OPENCODE_CONFIG_CONTENT`.
 
 **The built-in `demo`** server is a dependency-free test server with two tools: `list_directory(path)` (default `/work` of the server sandbox) and `version`, which reports its version with hostname, kernel, PID namespace and Seccomp state, showing that it runs confined in its own sandbox.
@@ -129,7 +147,7 @@ What an MCP server's `tools/list` tells the model (each tool's name, title, desc
 - A description in which the hidden-text checker finds something (invisible characters, instruction phrasing, see [Safeguard warnings](approvals.md#safeguard-warnings)) is asked about too, also in a first list.
 - *Allow always* pins the new list for the project; *Allow for this run* holds until the run ends (*Allow once*: this list, this time).
 - Denied, or not answered, the new and changed tools leave the list and their calls are refused (`the definition of the tool ... was not approved`). A question that timed out stays answerable: allowed later (the Approvals page, `sandbox-ai approvals allow ID`), the tools come back, at once with a `notifications/tools/list_changed` to the agent when the server's handshake said its list may change (`tools.listChanged`), else at the agent's next `tools/list`.
-- A server without a pin has its first list pinned after the run (trust on first use); within that run a change is asked about already.
+- A server without a pin has its first list pinned as the run's relay saw it (trust on first use: while the run goes on, not only after it - a run that is killed pinned nothing before); within that run a change is asked about already. The pin is the relay's, for every process that connects to the server's socket in the sandbox, not only the agent's bridge.
 
 ```bash
 sandbox-ai mcp tools                  # the pinned servers of the project here, and whether the list seen last differs
@@ -176,10 +194,10 @@ What the target cannot take as it is must be resolved:
 **Folders**
 
 - `--path OLD=NEW` gives it a folder there (`--path OLD=OLD` keeps the path).
-- `--drop-path OLD` says OLD is a path of the source that means nothing there, so the server gets its default folder there, as `mcp add` without `--mount` gives it: `/work` is the workspace of the start that uses it; any other is a folder of its own made there, new and empty (the output says `/out ...: the default folder on HOST`). A command server's option naming OLD is left out.
+- `--drop-path OLD` says OLD is a path of the source that means nothing there, so the server gets its default folder there, as `mcp add` without `--mount` gives it: `/work` is an exchange folder of the session that uses it; any other is a folder of its own made there, new and empty (the output says `/out ...: the default folder on HOST`). A command server's option naming OLD is left out.
 - The folders you give are checked and warned about as `mcp add --mount` does (you decide).
 - The source's word on a folder is data: the workspace (`@workspace`) is taken unasked only where it is the default there too (a catalog server's `/work`); elsewhere, and for an image of your own, only with `--path @workspace=@workspace` (or `=FOLDER`, or `--drop-path @workspace`).
-- A catalog server's folder is never more writable than its catalog entry declares (the output says what was `capped:`; `sandbox-ai mcp set NAME --mount TARGET=FOLDER:rw` there makes it writable, if you mean it). `/work` dropped to its default is the workspace read-only.
+- A catalog server's folder is never more writable than its catalog entry declares (the output says what was `capped:`; `sandbox-ai mcp set NAME --mount TARGET=FOLDER:rw` there makes it writable, if you mean it). `/work` dropped to its default is the exchange folder (always writable).
 
 **Images**
 
@@ -214,7 +232,7 @@ A bridge lets one running session reach another through a broker on the host (ne
 | `ask` | ask and wait for the peer's answer |
 | `files:ro:PATH` | read files (PATH relative to the peer's workspace, or as its agent sees it: `/work/PATH`) |
 | `files:rw:PATH` | write files (every write is asked, with the diff) |
-| `watch` | activity, LLM traffic, workspace changes, a snapshot of its terminal, alerts; `--observer-actions` adds hint, net-cut, pause |
+| `watch` | activity, LLM traffic, workspace changes, a snapshot of its terminal, alerts (the watched session's secret values and token shapes always masked, whatever its redaction); `--observer-actions` adds hint, net-cut, pause |
 
 - **Limits:** `--limit KEY=VALUE` (repeatable): `rate=N` calls a minute and side (60), `size=BYTES` of one message, question or answer (16k), `ask-timeout=SECONDS` (300), `daily=BYTES` a day (64m).
 - Only you make, widen or end a bridge. It never reaches a third session, ends with either session (not restored on resume), at `--until` or on `revoke`. A kill switch or a canary alarm suspends it until `bridge resume ID`.
@@ -271,7 +289,7 @@ sandbox-ai mcp add frida --network egress-all --env FRIDA_DEVICE=192.168.1.33:27
 sandbox-ai mcp add gowitness --env ALLOW_PRIVATE_TARGETS=1 --allow-private 192.168.1.0/24   # your LAN, said
 sandbox-ai mcp add telegram --env TELEGRAM_BOT_TOKEN@MY_BOT  # the secret MY_BOT
 sandbox-ai mcp add hub:binwalk --mount /work=~/firmware:ro --mount /out=~/extracted:rw
-sandbox-ai mcp add radare2                           # no --mount: /work is the start's workspace (read-only)
+sandbox-ai mcp add radare2                           # no --mount: /work is the exchange folder of the session (agent: /mcp/radare2)
 sandbox-ai mcp add jadx --mount /work=~/apks:ro      # APK/DEX/JAR decompiler, no network
 sandbox-ai mcp add axross --mount /work=~/projects/app:ro --mount /axross=~/.config/axross:ro \
   --mount /ssh=~/.ssh:ro   # axross's file tools; a saved SFTP host: --network egress-all --allow-tcp IP:22 --env AXROSS_PASSWORDS
@@ -282,10 +300,10 @@ sandbox-ai claude --mcp duckduckgo --mcp binwalk
 
 **Folders** (`-m TARGET=HOST[:ro|rw]`: TARGET is the folder inside the server's container, HOST the folder on this machine). A writable one that is not there yet is created; a read-only one must be there. **No `--mount` is needed:** a folder left out gets its default.
 
-- `/work`: the workspace of the start that uses the server (bound at each start, each workspace its own instance of the server).
+- `/work`: an exchange folder of the session that uses the server (made for each session, each session its own instance of the server; see *What a server works on* above: `--mount /work=empty|workspace|FOLDER` chooses another way).
 - Every other: a folder of the server's own, `~/.local/share/sandbox-ai/mcp-folders/NAME/TARGET`, made at add. For a server bound to the start's workspace, one of each workspace's own below it (`.workspaces/`), so what it writes for one project never reaches another's start.
 - `--mount TARGET=default` goes back to it; `mcp show NAME` names them.
-- A default never gives a server a folder your other programs share: where the start's workspace is the temporary directory, your HOME, the root directory or `XDG_RUNTIME_DIR` (or holds one of them), the server's `/work` is a folder of its own for that workspace instead (`mcp-folders/NAME/.workspaces/KEY/work`, made empty before it starts; the start says where it is), until you give it one with `--mcp-mount NAME:/work=FOLDER` (a folder you give is mounted, with the launcher's warning of what it holds).
+- A default never gives a server a folder your other programs share (the exchange folder is one made for the session, so it never does); where the start's workspace is the temporary directory, your HOME, the root directory or `XDG_RUNTIME_DIR` (or holds one of them), the server's `/work` is a folder of its own for that workspace instead (`mcp-folders/NAME/.workspaces/KEY/work`, made empty before it starts; the start says where it is), until you give it one with `--mcp-mount NAME:/work=FOLDER` (a folder you give is mounted, with the launcher's warning of what it holds).
 - The servers' own folders are never said to be "sandbox-ai's own folder" (also where your HOME is reached through a link): nothing sandbox-ai reads is in them. Any other folder of sandbox-ai's data that you choose still is.
 
 **Variables:** each one its catalog entry declares (with a description, whether it is required and whether it is a secret), in one of three forms:
@@ -315,15 +333,30 @@ sandbox-ai claude --mcp duckduckgo --mcp binwalk
 
 **Where a server with network reaches.** A network means the internet, not your local network. Each catalog server's network namespace gets nftables rules before the server runs there: each connection's container is created, initialised, given the rules and checked, and only then started; under Bubblewrap the sandbox waits on its gate until slirp4netns and the rules are in place; behind a VPN or Tor the VPN container loads them, before its own redirects, and each connection checks them.
 
-`mcp add|set NAME --network`, in the agents' words (`--offline`, `--egress-all-allow`): `offline`, `egress-all`, `allowlist`, `lan`, `targets`. The older names `none` and `full` are still taken (command line, a catalog, `mcp.json`) and shown in the new words; `mcp.json` keeps them as before, so an older sandbox-ai reads it too.
+`mcp add|set NAME --network`, in the agents' words (`--offline`, `--egress-all-allow`): `offline`, `egress-all`, `internet`, `allowlist`, `lan`, `targets`. The older names `none` and `full` are still taken (command line, a catalog, `mcp.json`) and shown in the new words; `mcp.json` keeps them as before, so an older sandbox-ai reads it too.
 
 | Network | Reaches | Never |
 |---|---|---|
-| `egress-all` (the internet, not your LAN; formerly `full`) | every public address; DNS to its namespace's resolver, port 53 only | private (RFC 1918) and carrier-grade NAT addresses (100.64/10, a tailnet's), loopback, link-local with the clouds' metadata service 169.254.169.254, the documentation, benchmark and reserved networks, multicast, IPv6 unique-local (fc00::/7) and link-local (fe80::/10), the prefixes that embed an IPv4 address, this host's own addresses - whatever a DNS answer said (rebinding meets the same refusal) |
+| `egress-all` (what its session may reach, asks for the rest; formerly `full`) | what the session of the agent that uses it may reach (its allow-list and what is released or answered while it runs), and a question for anything else; its only resolver is a stub in its namespace | everything not so far allowed or answered, and what `internet` never reaches |
+| `internet` (the whole internet, not your LAN; a warning, your explicit choice) | every public address, whatever the session's allow-list says; DNS to its namespace's resolver, port 53 only | private (RFC 1918) and carrier-grade NAT addresses (100.64/10, a tailnet's), loopback, link-local with the clouds' metadata service 169.254.169.254, the documentation, benchmark and reserved networks, multicast, IPv6 unique-local (fc00::/7) and link-local (fe80::/10), the prefixes that embed an IPv4 address, this host's own addresses - whatever a DNS answer said (rebinding meets the same refusal) |
 | `allowlist` (only its hosts) | the hosts its catalog entry declares (`NAME:PORT`), looked up when each connection begins (public answers only) and pinned in the rules and in its `/etc/hosts` | everything else, DNS included (no lookups of its own: no channel out through DNS) |
 | `lan` (the internet and your LAN, a warning) | the internet and your local network, this host too | the clouds' metadata service |
 | `targets` (only what you release; 0.2.25) | only `--allow-tcp IP:PORT`, `--allow-private CIDR` and `--allow-host NAME:PORT` (looked up when each connection begins and pinned, an answer in your network too: you named it) | everything else, DNS included |
 | `offline` (formerly `none`) | nothing | everything |
+
+**egress-all is the session's (0.2.80).** A pentest found that a server with the whole internet (ffuf, playwright, fetch) let an agent that may reach one host make it send anything anywhere. Now:
+
+- An `egress-all` server reaches only what the session of the agent that uses it may reach: its allow-list, what is released with `net allow` while it runs, what you answered for it. Another session is another instance of the server (`NAME.HASH`); a server started on its own (`mcp start`, `mcp test`) has no session and asks into its own queue (the run `mcp-NAME`).
+- Anything else is asked, as the agent's own connections are: "MCP server playwright of session X wants example.com:443" - in the session's approvals queue, answered with once, run, always (this project's later starts too) or deny, in `sandbox-ai approvals` and the app's Approvals page. The server's connection fails meanwhile (as the agent's does while nobody answers); the answer opens the destination for the running server at once, an answer that comes late too. An answer opens it for this server only, never for the agent.
+- How: the server's namespace holds a table that refuses everything and opens only pinned addresses; its resolver is a stub the launcher's watch runs there, which answers only addresses (A, AAAA; TXT and the rest empty), public ones only, and pins those of a name the session may reach (HTTPS, port 443). A name the session may not reach is not looked up at all (the lookup would carry the server's words out through this host's resolver, and a name on an open CDN address would get that address): the stub says it does not exist and you are asked `NAME:443`; once allowed, the same lookup works, and another port of it is asked on its own. A refused connection is judged by the name the server looked up for that address, or asked as `ADDRESS:PORT`. UDP (HTTP/3) fails closed. Addresses are pinned, not names: a server that connects to a pinned CDN address itself reaches the other names served there. Answers "for the run" end with the session's run; the questions of a connection that ended are closed.
+- The kill switch holds for such a server (and for `--network internet` ones, by the runs that reach them): `sandbox-ai net cut` (`remote`, `api`, `all`; the app's emergency stop too) empties the server's table within seconds - connections it carried end - and nothing is looked up, pinned or asked while it holds; `net cut local` cuts what you opened for a server in your own network (`--allow-private`, `--allow-tcp`), not its public addresses, as for the agent. After `net cut off` everything it may reach is opened again from the session's allow-list, your answers and what you released with `mcp allow`. A server started on its own (no session) has no run whose cut reaches it.
+- What the session takes back, its servers lose within seconds (0.2.81): `sandbox-ai net revoke`, a wildcard taken back, a stricter `sandbox-ai mode`. The server's table is emptied - connections there end - and what still holds is opened again. Not taken back with it: what you answered for the server itself and what you released with `mcp allow` (until it stops). A paused session takes nothing back.
+- At most 20 of these questions are open and 500 are asked per run, over all connections of all of its servers (a server that reconnects gets no fresh budget); past that nothing more is asked, the refusal is recorded (`mcp show`, `sandbox-ai logs`) and said once. Questions a killed server guard left open are closed at the next start or stop of the server.
+- `--network internet` (`mcp add|set`, the app's Network choice, with its warning; asked first in the app) gives a server the whole public internet whatever the session says; `--network session` takes it back.
+- **Where egress-all goes is your default:** `sandbox-ai defaults set mcp_egress_default session` (the default: the session's allow-list, the rest asked) or `internet` (as before 0.2.80, with a warning; also in Settings and the web interface). A server's own `--network internet` or `--network session` wins; `--network egress-all` follows the default again. Running servers follow at their next connection. Behind a VPN or Tor the default is read when the plan is made.
+- **TLS name check, off by default:** `sandbox-ai defaults set mcp_tls_check on` or `mcp set NAME --tls-check on|off|default`. A server of the session (egress-all, session) must then name (SNI) a host its session allows on port 443 and any port it pins, plain HTTP on port 80 its `Host`; any other name, or none, is refused and asked in Approvals like a new host. Nothing is decrypted, no CA: a relay in the server's namespace reads the ClientHello only. Only the first request of a plain HTTP connection is checked. A server that speaks first (SSH, SMTP) has no name: its address is asked, or release it with `mcp allow`. If the relay is not up, connections are refused. Off, a pinned shared (CDN) address can be reached under another TLS name.
+- **What the name check does not see:** the name inside the encryption. A server that sends an allowed name as SNI and asks for another site within TLS (Encrypted Client Hello, domain fronting) reaches that site where the address's operator serves it. Both backends (Podman, Bubblewrap); not behind a VPN or Tor.
+- Behind a VPN or Tor there is no stub yet: an `egress-all` server there reaches only what you release for it (`sandbox-ai mcp allow NAME --allow-host NAME:PORT`), or all with `--network internet` (the VPN still carries it).
 
 An MCP server talks to sandbox-ai (over its connection) and to the targets you released, nothing else. A server whose target is your own (frida, gitea, grafana, kubernetes, imap, Burp in container mode) is added with `targets`: release its target at the start (`sandbox-ai mcp add gitea --allow-host gitea.example.org:443`, `mcp set frida --allow-tcp 192.168.1.33:27042`) or while it runs, without a restart:
 
@@ -408,9 +441,9 @@ The error says why in one short line (Podman's error line, the VPN guard's refus
 - the connections its rules refused (`egress-refused.jsonl`) and its last failure.
 - Options: `--lines N`, `--follow` (its `supervisor.log` as it is written), `--json`.
 - A server whose tool only says "failed" in its answer (radare2's "Failed to open file." until sandbox-ai-mcp's patch 0003, which now says why: no such file in the server's container, a hidden path, outside `/work`) shows that answer's text here too.
-- An image server's `/work` is the folder its sandbox mounts there (by default the workspace of the start that uses it), not the agent's own view of a folder of that name: `mcp show NAME` names it.
+- An image server's `/work` is the folder its sandbox mounts there (by default an exchange folder of the session that uses it: the agent has it as `/mcp/NAME`), not the agent's own view of a folder of that name: `mcp show NAME` names it.
 
-**Every server checked in minutes: `sandbox-ai mcp check`.** `sandbox-ai mcp check NAME...` (or `--all`) starts each server as a start would (its definition, limits, folder defaults (a server bound to the start's workspace gets an empty one) and VPN (`--vpn PROFILE` puts one in front of each server that reaches the network)), makes one connection the way an agent's goes (MCP initialize and tools/list), and stops it again if the check started it.
+**Every server checked in minutes: `sandbox-ai mcp check`.** `sandbox-ai mcp check NAME...` (or `--all`) starts each server as a start would (its definition, limits, folder defaults (a server bound to the start's workspace or the session gets an empty one) and VPN (`--vpn PROFILE` puts one in front of each server that reaches the network)), makes one connection the way an agent's goes (MCP initialize and tools/list), and stops it again if the check started it.
 
 - One line per server: ok with its tools and seconds, or FAILED with the reason and the fix. `--json` for programs, `--timeout SECONDS` per server (default 120), `--backend podman|bwrap`; the exit status is 1 when one failed.
 - The app's MCP page has Check and Check all with a Check column, the web page Check per server and Check all.
@@ -497,6 +530,12 @@ The error says why in one short line (Podman's error line, the VPN guard's refus
 
 - When a server has answered the agent's `initialize` and advertises resources or prompts, the relay asks it once what it lists (`resources/list`, `resources/templates/list`, `prompts/list`) and passes the answer on without the capabilities that list nothing; `mcp-calls.jsonl` has a `capabilities` record of what was left out.
 - A capability stays when the server lists something, says the list may change (`listChanged`, `subscribe`), answers with an error, or does not answer within 5 seconds.
+
+**Tools a catalog entry asks first.** A catalog server's record can name tools that change a device or reach someone
+(axross: `start_app`, `stop_app`, `install_app`, `uninstall_app`, `write_sms`, `send_sms`, `send_at_command`, `list_sms`).
+- The server's relay asks before each call of them, with the reason, under whatever name the server was added and
+  without a rule of yours: a ruleset of its own, `catalog (ENTRY)`, which only asks and so widens nothing.
+- Your `deny` still wins. The list is `sandbox/mcp_catalog_tools.json` (`"asks"`), made by `scripts/catalog_tools.py`.
 
 ### Burp Suite as an MCP server
 

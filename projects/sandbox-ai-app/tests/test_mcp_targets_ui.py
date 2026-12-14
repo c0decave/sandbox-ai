@@ -42,7 +42,7 @@ def test_the_network_choice_offers_targets(qapp):
     box = MF.network_choice("targets")
     assert box.currentData() == "targets" and "only what you release" in box.currentText()
     assert "targets" in backend.MCP_NETWORKS and backend.mcp_network_word("targets") == "targets"
-    assert "Release a target" in box.toolTip()
+    assert "what you release" in box.toolTip()
     assert backend.mcp_set_args("frida", network="targets") == ["mcp", "set", "frida", "--network=targets"]
 
 

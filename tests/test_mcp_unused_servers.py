@@ -273,9 +273,14 @@ def test_stopping_a_server_takes_the_note_of_its_last_use_with_it(monkeypatch, t
     killed = []
     monkeypatch.setattr(m.os, "kill", lambda pid, sig: killed.append((pid, sig)) or RUNNING.discard("fetch"))
     monkeypatch.setattr(m, "load_state", lambda name: {"pid": 99, "backend": "bwrap"})
-    monkeypatch.setattr(m, "egress_module", lambda: types.SimpleNamespace(RELEASED_FILE="egress-released.json"))
+    cleaned = []
+    session = types.SimpleNamespace(forget_decisions=lambda folder: cleaned.append("decisions"))
+    monkeypatch.setattr(m, "egress_module", lambda: types.SimpleNamespace(
+        RELEASED_FILE="egress-released.json", session_module=lambda: session,
+        sweep_instance=lambda name, folder: cleaned.append("questions")))
     m.stop_locked("fetch", timeout=1, quiet=True)
     assert killed and not note.exists()
+    assert cleaned == ["decisions", "questions"], "its answers for the run and a killed guard's questions go too"
 
 
 # --- the launcher's end of a run ---------------------------------------------------------------------------------------

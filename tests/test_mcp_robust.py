@@ -614,3 +614,19 @@ def test_a_vpn_profile_that_is_gone_is_refused_before_anything_starts(isolated, 
         m.ensure_running("gowitness-tor", s.parse_args(["codex"]))
     assert str(caught.value).startswith("MCP server gowitness-tor: its VPN: "), caught.value
     assert "gone1" in str(caught.value)
+
+
+def test_a_servers_own_read_only_folder_that_is_not_there_is_offered_made_at_the_start(isolated, monkeypatch):
+    """User 2026-12-14 ("warum wird nicht vorher geprüft ob der Ordner existiert und wenn nicht erstellt?"): a server's
+    own definition with a read-only folder that this machine does not have (a definition copied from another host)
+    stopped the start with words only; the start offers it made, empty - as for a start's --mcp-mount - with the
+    problem still said (the server sees an empty folder: the definition may want another one)."""
+    missing = isolated / "c0de" / "project-elsewhere"
+    define({"ffuf": {"image": IMAGE, "network": "none",
+                     "mounts": [{"target": "/work", "host": str(missing), "mode": "ro"}]}})
+    monkeypatch.setattr(m, "image_present", lambda image, run=None: True)
+    fixes = []
+    problems = m.start_problems(s.parse_args(["codex"]), ["ffuf"], fixes=fixes)[0]
+    assert any("is not there" in problem and "mcp set ffuf --mount" in problem for problem in problems), problems
+    assert [item["commands"] for item in fixes] == [[["sandbox-ai", "folder", "create", "--", str(missing)]]], fixes
+    assert not missing.exists(), "offered, not made unasked"

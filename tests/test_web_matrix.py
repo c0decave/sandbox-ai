@@ -532,6 +532,10 @@ ACTIONS = [
      [["session", "export", "web", "--json", "--with-workspace", "--", "/srv/out/web.tar.gz"]]),
     ("POST", "/starts/web/session-duplicate", {"new": "web-2", "with_workspace": True},
      [["session", "duplicate", "web", "web-2", "--json", "--with-workspace"]]),
+    ("POST", "/starts/web/session-duplicate", {"new": "web-2", "with_workspace": True, "folder": "/srv/Kopie ü"},
+     [["session", "duplicate", "web", "web-2", "--json", "--with-workspace", "--folder", "/srv/Kopie ü"]]),
+    ("POST", "/starts/web/session-duplicate", {"new": "web-2", "folder": "/srv/other"},
+     [["session", "duplicate", "web", "web-2", "--json", "--folder", "/srv/other"]]),
     ("POST", "/starts/web/session-duplicate", {"new": "web-2", "include_secrets": True, "confirm": True},
      [["session", "duplicate", "web", "web-2", "--json", "--include-secrets", "--yes"]]),
     ("POST", "/session-import", {"path": "/srv/in/web.tar.gz", "map": [["/home/me/w", "/srv/w"]], "check": True},
@@ -540,6 +544,9 @@ ACTIONS = [
                                  "confirm": True},
      [["session", "import", "--json", "--as", "web", "--replace", "--grant-approvals", "--yes", "--",
        "/srv/in/web.tar.gz"]]),
+    # ... and only the archive its check looked at (review 0.2.81 c: "checked", the check's manifest_sha256)
+    ("POST", "/session-import", {"path": "/srv/in/web.tar.gz", "checked": "ab" * 32, "confirm": True},
+     [["session", "import", "--json", "--yes", "--checked=" + "ab" * 32, "--", "/srv/in/web.tar.gz"]]),
     # the logins of the sessions (read only), and one imported as the central login (confirmed: login-import; only
     # the login shown, by its fingerprint)
     ("GET", "/session-logins", None, [["login", "--status", "--sessions", "--json"]]),
@@ -1346,6 +1353,15 @@ def test_a_failing_host_says_why_without_its_secrets_or_escapes(web, host):
     error = json.loads(data)["error"]
     assert status == 502 and "Connection refused" in error and "\x1b" not in error and "\x07" not in error
     web.assert_nothing_leaked()
+
+
+@pytest.mark.parametrize("checked", ["--replace", "AB" * 32, "ab" * 31, 5, ["ab" * 32], "ab" * 32 + "\n", ""])
+def test_what_is_no_digest_of_a_checked_archive_never_reaches_a_host(web, checked):
+    status, _, data = web.request("POST", "/api/hosts/ct1/session-import",
+                                  {"path": "/srv/in/web.tar.gz", "checked": checked, "confirm": True},
+                                  web.headers("full"))
+    assert status == 400 and "checked" in json.loads(data)["error"], data
+    assert web.processes.log == []
 
 
 # -- the page itself: every call it makes is one of the matrix --

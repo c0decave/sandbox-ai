@@ -223,7 +223,8 @@ def locate(name, found=None):
     options = data.get("options") if isinstance(data.get("options"), list) else []
     workspace = entry.get("workspace") if isinstance(entry.get("workspace"), str) else data.get("workspace")
     memory = "--no-memory" not in options and isinstance(workspace, str) and os.path.isabs(workspace)
-    store = str(module("kits").memory_store(workspace, entry["agent"])) if memory else None
+    scope = data.get("memory_scope") if isinstance(data.get("memory_scope"), str) else None
+    store = str(module("kits").memory_store(workspace, entry["agent"], scope)) if memory else None
     return {"name": entry.get("name") or name, "id": entry.get("id"), "agent": entry["agent"],
             "state": entry.get("state"), "kind": entry.get("kind"), "home": home, "home_why": why,
             "directory": str(directory) if directory is not None else None, "workspace": workspace,
@@ -1571,6 +1572,19 @@ def local_host(host):
     return host in (None, "", "local")
 
 
+def answer_lines(host, command, render, *answer):
+    """What RENDER says of the ANSWER of `session COMMAND`. This machine's own answer as it is. A HOST's answer is that
+    host's words (review 0.2.81 c): one of another shape is a ValueError (it ended in a KeyError's traceback), and
+    every line is text for a terminal (the command line new-from says to run was written with the host's escape
+    sequences)."""
+    if local_host(host):
+        return render(*answer)
+    try:
+        return [printable(line) for line in render(*answer)]
+    except (KeyError, TypeError, AttributeError, IndexError):
+        raise ValueError(f"{one_line(host)}: not what sandbox-ai session {command} says") from None
+
+
 def remote_view(host, args, hide):
     """remote() of a file view, with --hide-secrets when HIDE (yours: --hide-secrets or your defaults here; that host's
     own defaults may hide them too). An older sandbox-ai there knows no --hide-secrets - it never lists logins and
@@ -1600,7 +1614,7 @@ def cli_memory(a, out=print):
     if a.json:
         out(json.dumps(result, indent=2))
     else:
-        for line in memory_lines(result, a.file, a.all, a.raw):
+        for line in answer_lines(a.host, "memory", memory_lines, result, a.file, a.all, a.raw):
             out(line)
     return 0
 
@@ -1633,7 +1647,7 @@ def cli_files(a, out=print):
         if a.json:
             out(json.dumps(result, indent=2))
         else:
-            for line in search_lines(result):
+            for line in answer_lines(a.host, "files", search_lines, result):
                 out(line)
         return 0
     if not local_host(a.host):
@@ -1650,7 +1664,7 @@ def cli_files(a, out=print):
     if a.json:
         out(json.dumps(result, indent=2))
     else:
-        for line in files_lines(result):
+        for line in answer_lines(a.host, "files", files_lines, result):
             out(line)
     return 0
 
@@ -1685,7 +1699,7 @@ def cli_export(a, out=print, ask=None):
     if a.json:
         out(json.dumps(result, indent=2))
     else:
-        for line in export_lines(result):
+        for line in answer_lines(a.host, "export", export_lines, result):
             out(line)
     return 0
 

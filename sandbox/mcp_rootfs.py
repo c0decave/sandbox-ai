@@ -22,6 +22,7 @@ import ctypes
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -361,10 +362,90 @@ def tmp_bytes(size):
     return int(match[1]) << (30 if match[2] == "g" else 20) if match else 64 << 20
 
 
-def bwrap_args(definition, environ=None, hosts_file=None):
+def submounts(host, mountinfo="/proc/self/mountinfo"):
+    """[mount point] of the file systems mounted below the host folder HOST (this machine's mount table), the topmost of
+    each branch only (what lies below one of them is covered with it), never HOST itself (with / as the folder the
+    table's / is the folder, not below it). [] where the table cannot be read."""
+    base = str(host).rstrip("/")
+    try:
+        text = Path(mountinfo).read_text(errors="replace")
+    except OSError:
+        return []
+    found = []
+    for line in text.splitlines():
+        fields = line.split(" - ")[0].split()
+        if len(fields) < 5:
+            continue
+        point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), fields[4])
+        if point.startswith(base + "/") and point.rstrip("/") != base and point not in found:
+            found.append(point)
+    found.sort(key=lambda point: (point.count("/"), point))
+    top = []
+    for point in found:
+        if not any(point.startswith(above.rstrip("/") + "/") for above in top):
+            top.append(point)
+    return top
+
+
+def checked_records(environ, definition):
+    """The records the server's start made of its host folders (SANDBOX_AI_MCP_MOUNTS: [{"path", "dev", "ino"}], one per
+    mount of DEFINITION in its order), or None where there are none to compare with."""
+    try:
+        records = json.loads((environ or {}).get("SANDBOX_AI_MCP_MOUNTS") or "[]")
+    except (ValueError, RecursionError):
+        return None
+    mounts = definition.get("mounts", [])
+    if not records or not isinstance(records, list) or len(records) != len(mounts) or not all(
+            isinstance(record, dict) and isinstance(record.get("path"), str) for record in records):
+        return None
+    return records
+
+
+def checked_host(mount, host, record):
+    """The folder HOST of MOUNT, which bwrap resolves by its path when it starts: it must be the folder the server's start
+    recorded (RECORD: path, device, inode) - itself, no link, the same folder. ValueError otherwise (the server is not
+    started: a folder the agent could write was swapped, review 0.2.80 F). Returns the recorded path."""
+    path = record["path"]
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        raise ValueError(f"the folder {mount['target']} ({path}) cannot be looked at: {exc.strerror or exc}") from None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != (
+            record.get("dev"), record.get("ino")) or host != path:
+        raise ValueError(f"the folder {mount['target']} ({path}) has changed since the server started (a link, or another "
+                         "folder): start the server again after checking it")
+    return path
+
+
+def submount_masks(host, target, mountinfo="/proc/self/mountinfo"):
+    """[path in the server] of the file systems mounted below the host folder HOST that bound at TARGET would carry along
+    (submounts): what bwrap_args covers. [] where the table cannot be read."""
+    base = str(host).rstrip("/")
+    return [str(PurePosixPath(target) / point[len(base) + 1:]) for point in submounts(host, mountinfo)]
+
+
+def submount_covers(host, target, mountinfo="/proc/self/mountinfo"):
+    """bwrap's arguments that cover what is mounted below the host folder HOST bound at TARGET: an empty tmpfs on a
+    folder, /dev/null on a single mounted file (a tmpfs goes on no file: Bubblewrap would end), nothing for a mount
+    point you cannot reach - the server, as you, cannot either, and Bubblewrap would end at it."""
+    base, args = str(host).rstrip("/"), []
+    for point in submounts(host, mountinfo):
+        inside = str(PurePosixPath(target) / point[len(base) + 1:])
+        try:
+            folder = stat.S_ISDIR(os.stat(point).st_mode)
+        except PermissionError:
+            continue
+        except OSError:
+            folder = True
+        args += ["--tmpfs", inside] if folder else ["--ro-bind", "/dev/null", inside]
+    return args
+
+
+def bwrap_args(definition, environ=None, hosts_file=None, mountinfo="/proc/self/mountinfo"):
     """bwrap's arguments for one instance of a rootfs server, hardened as image_command. They go to bwrap through a
     pipe (--args FD), never on a command line: a variable's value (a secret) would show in /proc/PID/cmdline.
-    HOSTS_FILE: an allowlist server's /etc/hosts (its pinned hosts)."""
+    HOSTS_FILE: an allowlist server's /etc/hosts (its pinned hosts). MOUNTINFO: this machine's mount table (what is mounted
+    below a folder is covered: submount_covers)."""
     environ = os.environ if environ is None else environ
     rootfs = definition["rootfs"]
     user = str(rootfs.get("user", 65534))
@@ -380,14 +461,22 @@ def bwrap_args(definition, environ=None, hosts_file=None):
         args.insert(args.index("--unshare-pid") + 1, "--as-pid-1")
     if definition.get("network", "none") != "none":
         # The resolver slirp4netns answers at (10.0.2.3), as pasta gives the image servers theirs.
-        args += ["--ro-bind", resolv_conf(), "/etc/resolv.conf"]
+        # (a server of its session's network: the stub of its namespace, mcp_session_egress.py)
+        args += ["--ro-bind", resolv_conf((definition.get("egress") or {}).get("kind") == "session"), "/etc/resolv.conf"]
     if hosts_file is not None:
         args += ["--ro-bind", str(hosts_file), "/etc/hosts"]
-    for mount in definition.get("mounts", []):
+    records = checked_records(environ, definition)
+    for index, mount in enumerate(definition.get("mounts", [])):
         if not os.path.isabs(os.path.expanduser(str(mount["host"]))):  # (the start's workspace, bound at a start only)
             raise ValueError(f"the folder {mount['target']} is the start's workspace, bound only for a start")
         host = str(Path(os.path.expanduser(mount["host"])).resolve())
+        if records is not None:
+            host = checked_host(mount, host, records[index])
         args += ["--bind" if mount.get("mode") == "rw" else "--ro-bind", host, mount["target"]]
+        # Bubblewrap's bind carries every file system mounted below the folder along (it has no form without them): each
+        # is covered with an empty tmpfs, so that /proc, /sys, /dev and other disks below it never reach the server
+        # (security report M1, 2026-12-13). The closest safe form there is.
+        args += submount_covers(host, mount["target"], mountinfo)
     for key, value in sorted(rootfs.get("env", {}).items()):
         args += ["--setenv", key, value]
     for name in definition.get("env", []):  # from the bridge's environment, as podman's --env=NAME
@@ -411,12 +500,14 @@ def bwrap_command(definition_file, definition, launcher=None):
     return [*prefix, sys.executable, "-I", str(Path(__file__).resolve()), "--internal-bwrap", str(definition_file)]
 
 
-def resolv_conf():
-    """A resolv.conf naming slirp4netns's DNS forwarder, written once for every server."""
-    path = store() / "resolv.conf"
-    if not path.is_file() or path.read_text() != "nameserver 10.0.2.3\n":
+def resolv_conf(stub=False):
+    """A resolv.conf naming slirp4netns's DNS forwarder, written once for every server; STUB (a server of its session's
+    network): the DNS stub of its own namespace, 127.0.0.1."""
+    path = store() / ("resolv-stub.conf" if stub else "resolv.conf")
+    text = "nameserver 127.0.0.1\n" if stub else "nameserver 10.0.2.3\n"
+    if not path.is_file() or path.read_text() != text:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.write_text("nameserver 10.0.2.3\n")
+        path.write_text(text)
         path.chmod(0o644)
     return str(path)
 
@@ -509,6 +600,23 @@ def end_anchor(anchor):
         anchor.wait()
 
 
+def started_folders(pid, definition, records, proc="/proc"):
+    """The folders of the server whose bwrap is process PID, held back on --block-fd: each mount's TARGET in the server's own
+    mount namespace (/proc/PID/root) is the folder its record says (device and inode), seen after bwrap resolved the host
+    path by itself - not what a link put in its place since the start's check was. ValueError otherwise (the server is
+    never released: the caller kills bwrap), also where it cannot be looked at (fail closed)."""
+    for mount, record in zip(definition.get("mounts", []), records):
+        inside = f"{proc}/{int(pid)}/root{mount['target']}"
+        try:
+            info = os.stat(inside)
+        except OSError as exc:
+            raise ValueError(f"the folder {mount['target']} of the server cannot be looked at in its sandbox "
+                             f"({exc.strerror or exc}): not started") from None
+        if (info.st_dev, info.st_ino) != (record.get("dev"), record.get("ino")):
+            raise ValueError(f"the folder {mount['target']} in the server's sandbox is not the folder that was checked "
+                             f"({record['path']}): something replaced it while the server started; not started")
+
+
 def run(definition, environ=None):
     """One instance: bwrap with the arguments through --args; for a server with network, slirp4netns attached to its
     network namespace (the outside network, never the host's loopback) and its egress rules ("egress" of the checked
@@ -523,18 +631,32 @@ def run(definition, environ=None):
     pins, hosts_file = [], None
     if network:
         egress = egress_module()
+        # As the Podman guard reads them at each connection (mcp_egress.resolved): where an egress-all server goes (your
+        # default mcp_egress_default) and the TLS name check (the server's own, else mcp_tls_check). Read here, before
+        # bwrap's arguments are made (its resolv.conf is the kind's): the plan's egress alone ran no relay with the
+        # check on, shown as on (review 0.2.81 a).
+        config = egress.resolved(config)
+        definition = {**definition, "egress": config}
+        tls = config.get("tls_check") is True
+        if tls and not (config["kind"] == "session" and config.get("log")):
+            return refused("the TLS name check is for a server of its session, whose connections are watched")
         try:
             pins, names = egress.pins_of(config)
             if config["kind"] in ("hosts", "targets"):  # (mcp_egress.PINNED)
                 hosts_file = egress.write_hosts(config["hosts_file"], names)
         except (OSError, ValueError, KeyError) as exc:
             return refused(str(exc))
-    args = args_pipe(bwrap_args(definition, environ, hosts_file))
+    try:
+        built = bwrap_args(definition, environ, hosts_file)
+    except ValueError as exc:  # (a folder that is not the one that was checked: nothing of the server runs)
+        return refused(str(exc))
+    args = args_pipe(built)
     # bwrap's own process is PID 1 of the server's PID namespace and keeps the environment it was started with (every
     # process of the server reads it at /proc/1/environ; --clearenv empties only the command's): PATH alone, never
     # the launcher's environment with its API keys. What the server needs goes through --setenv in the args pipe.
     bare = bwrap_environment()
-    if not network:
+    records = checked_records(os.environ if environ is None else environ, definition)
+    if not network and records is None:
         os.execvpe("bwrap", ["bwrap", "--args", str(args), *entrypoint(definition)], bare)
     info_r, info_w = os.pipe()
     ready_r, ready_w = os.pipe()
@@ -549,27 +671,42 @@ def run(definition, environ=None):
         with os.fdopen(info_r, "rb") as stream:
             info_r = None
             pid = int(bwrap_info(stream)["child-pid"])
-        target, anchor = slirp_anchor(pid, egress)
-        try:
-            slirp = subprocess.Popen(["slirp4netns", "--configure", "--disable-host-loopback", "--enable-sandbox",
-                                      "--enable-seccomp", "--mtu=65520", "--ready-fd", str(ready_w), str(target),
-                                      "tap0"], pass_fds=(ready_w,), stdin=subprocess.DEVNULL,
-                                     stdout=subprocess.DEVNULL)
-            os.close(ready_w)
-            ready_w = None
-            ready = os.read(ready_r, 1)
-        finally:
-            end_anchor(anchor)
-        if ready != b"1":  # it ended without a word: the server would run with no network at all
-            raise ValueError("slirp4netns did not attach to the server's network namespace (its error above)")
-        egress.load_into_sandbox(pid, egress.rules_for(config, SLIRP_RESOLVER, pins=pins), config["kind"])
-        if config.get("log"):
-            # What its rules refuse, logged; what you release while it runs, opened (mcp_egress.Watch): its watch in
-            # the sandbox's namespaces with CAP_NET_ADMIN there, which the server never has.
-            libc = ctypes.CDLL(None, use_errno=True)
-            watch = egress.Watch.started(config, [sys.executable, "-I", str(Path(__file__).resolve().with_name(
-                "vpn_runtime.py")), "egress-watch"], popen=lambda command, **options: subprocess.Popen(
-                    command, preexec_fn=lambda: egress.enter_namespaces(pid, libc), **options))
+        # Before anything of the server runs: what bwrap mounted as its folders is the folder that was checked - looked
+        # at in its own mount namespace, where bwrap has resolved the paths itself (review 0.2.80 F).
+        if records is not None:
+            started_folders(pid, definition, records)
+        if network:
+            target, anchor = slirp_anchor(pid, egress)
+            try:
+                slirp = subprocess.Popen(["slirp4netns", "--configure", "--disable-host-loopback", "--enable-sandbox",
+                                          "--enable-seccomp", "--mtu=65520", "--ready-fd", str(ready_w), str(target),
+                                          "tap0"], pass_fds=(ready_w,), stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL)
+                os.close(ready_w)
+                ready_w = None
+                ready = os.read(ready_r, 1)
+            finally:
+                end_anchor(anchor)
+            if ready != b"1":  # it ended without a word: the server would run with no network at all
+                raise ValueError("slirp4netns did not attach to the server's network namespace (its error above)")
+            egress.load_into_sandbox(pid, egress.rules_for(config, SLIRP_RESOLVER, pins=pins), config["kind"])
+            session = config["kind"] == "session"
+            if config.get("log"):
+                # What its rules refuse, logged; what you release while it runs, opened (mcp_egress.Watch): its watch in
+                # the sandbox's namespaces with CAP_NET_ADMIN there, which the server never has.
+                libc = ctypes.CDLL(None, use_errno=True)
+                watch = egress.Watch.started(config, [sys.executable, "-I", str(Path(__file__).resolve().with_name(
+                    "vpn_runtime.py")), "egress-watch", *(["--dns-gate"] if session else []),
+                    *(["--tls-check"] if tls else [])],
+                    popen=lambda command, **options: subprocess.Popen(
+                        command, preexec_fn=lambda: egress.enter_namespaces(pid, libc), **options),
+                    gate=egress.session_gate(config) if session else None,
+                    cut=egress.cut_source(config))  # (sandbox-ai net cut reaches it, as a container's guard)
+            if session and (watch is None or not watch.dns):
+                raise ValueError("the DNS stub of the server's namespace did not start")
+            if tls and (watch is None or not watch.tls):
+                # (fail closed: with the check on, no connection passes unchecked - not one without its relay)
+                raise ValueError("the TLS name check's relay in the server's namespace did not start")
         os.write(gate_w, b"1")
         try:
             return child.wait()

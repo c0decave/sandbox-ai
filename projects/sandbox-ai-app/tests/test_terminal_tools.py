@@ -559,3 +559,23 @@ def test_a_key_typed_for_the_terminal_does_not_choose_what_a_program_asked(termi
         assert not view.bar.choices() and view.bar.isHidden()
     finally:
         view.close_terminal()
+
+
+def test_the_tab_that_asks_before_a_clipboard_write_has_the_sandboxs_filter_pass_it_on(terminal, web, wait, tmp_path,
+                                                                                         monkeypatch):
+    """The sandbox's terminal filter holds a clipboard text back by default (security check 2026-12-13, F2); this tab asks the
+    human before it writes the clipboard, so its commands get the choice that passes it on - unless the environment chose."""
+    monkeypatch.delenv("SANDBOX_AI_TERMINAL_FILTER", raising=False)
+    seen = tmp_path / "choice"
+    view = open_view(terminal, web, wait, ["sh", "-c", f"printenv SANDBOX_AI_TERMINAL_FILTER > {seen}; sleep 30"])
+    try:
+        assert wait(lambda: seen.exists() and seen.read_text().strip() == "clipboard", 20)
+    finally:
+        view.close_terminal()
+    monkeypatch.setenv("SANDBOX_AI_TERMINAL_FILTER", "strict")
+    chosen = tmp_path / "chosen"
+    view = open_view(terminal, web, wait, ["sh", "-c", f"printenv SANDBOX_AI_TERMINAL_FILTER > {chosen}; sleep 30"])
+    try:
+        assert wait(lambda: chosen.exists() and chosen.read_text().strip() == "strict", 20)
+    finally:
+        view.close_terminal()

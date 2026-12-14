@@ -313,7 +313,7 @@ def test_catalog_servers_are_refused_on_a_mac(mac, monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(mcp, "definitions", lambda document=None: {"hub": {"image": "ghcr.io/x/y@sha256:" + "0" * 64,
                                                                            "network": "none"}})
-    monkeypatch.setattr(mcp.launcher(), "mcp_gateway", lambda a, name, approvals: None)
+    monkeypatch.setattr(mcp.launcher(), "mcp_gateway", lambda a, name, approvals, definition=None: None)
     a = s.parse_args(["claude", "--workspace", str(tmp_path)])
     with pytest.raises(ValueError, match="not supported yet"):
         mcp.ensure_running_locked("hub", a)

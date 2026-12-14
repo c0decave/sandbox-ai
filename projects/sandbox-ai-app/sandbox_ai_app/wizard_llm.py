@@ -120,8 +120,8 @@ TRANSLATE_VALUES = tuple(key for key, _ in TRANSLATE)
 TRANSLATE_HELP = N_("How Claude Code's Anthropic Messages API and Codex's Responses API reach this server. Automatic: "
                     "the connection proxy translates them to Chat Completions where the server has no such API of its "
                     "own, and passes them as they are where it has. Always: translate even then (a server whose own "
-                    "API works badly). Never: never (Claude Code is then refused where the server has no Messages "
-                    "API). A start can choose another way (--llm-translate).")
+                    "API works badly). Never: never (Claude Code and Codex then meet the server's own refusal where it "
+                    "lacks their API; the start says so and goes on). A start can choose another way (--llm-translate).")
 API_WORDS = {"chat": N_("Chat Completions"), "responses": N_("Responses"), "messages": N_("Messages")}
 
 

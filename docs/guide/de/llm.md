@@ -142,7 +142,8 @@ Für einen solchen Server übersetzt der Verbindungs-Proxy in beide Richtungen, 
   (`llm show` zeigt die Zeile „APIs its last check found“), sodass `auto` die eigene API des Servers nutzt, wo er sie hat.
 - **Erzwingen:** `llm add NAME --translate always|never|auto` (oder `llm set NAME --translate ...`), oder je Start
   `--llm-translate always|never|auto`. `always`: auch dort, wo der Server die API hat (seine eigene arbeitet
-  schlecht); `never`: der Agent spricht nur die eigene API des Servers (Claude Code wird dann abgelehnt, wo es keine gibt).
+  schlecht); `never`: der Agent spricht nur die eigene API des Servers (Claude Code und Codex stoßen dann auf die Ablehnung des Servers, wo
+  er ihre API nicht hat: der Start sagt es in einer Zeile und läuft weiter).
 - **Was übersetzt wird:** Systemprompts, Text, Bilder, Tool-Aufrufe und ihre Ergebnisse (auch parallele),
   `tool_choice`, `max_tokens`, Sampling, Stop-Sequenzen, ein Thinking-Budget (an ein Modell, das laut Liste denkt),
   Codex' Freiform-Tools (`apply_patch`), `previous_response_id` (die letzten Gespräche bleiben für den Lauf erhalten);
@@ -159,6 +160,55 @@ Für einen solchen Server übersetzt der Verbindungs-Proxy in beide Richtungen, 
 - **Der Rest bleibt:** der Tausch des Platzhalter-Schlüssels, der Schleifenschutz, die Sampling-Parameter und der
   Verbrauch, die Limit-Header, das Antwort-Fenster; das LLM-Traffic-Log zeichnet die Anfrage des Agenten und die
   Chat-Completions-Anfrage auf, die hinausging (`upstream`), und die Antwort des Servers neben der des Agenten.
+
+**Welcher Agent mit welchem Server arbeitet.** Die Matrix unten wird aus dem Code erzeugt (`llm.agent_matrix`; ein Test
+hält diese Tabelle und den Code gleich). *funktioniert*: Der Server hat die API des Agenten selbst, und der Agent spricht
+über den Verbindungs-Proxy direkt mit ihm; *übersetzt*: Er hat sie nicht, und der Proxy übersetzt (oben: `auto`; `llm
+check NAME --agent AGENT` sagt, was zutrifft). Jeder andere Agent spricht Chat Completions, das jeder dieser Server hat.
+
+<!-- llm-matrix:start -->
+| Agent | Spricht | Ollama | LM Studio | llama.cpp | vLLM | OpenAI-compatible | + --anthropic | OpenAI | OpenRouter | Mistral | Melious |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Claude Code | Messages | funktioniert | funktioniert | funktioniert | funktioniert | übersetzt | funktioniert | übersetzt | funktioniert (a) | übersetzt | funktioniert |
+| Codex | Responses | funktioniert | funktioniert | funktioniert | funktioniert | übersetzt | übersetzt | funktioniert | funktioniert (b) | übersetzt | übersetzt |
+| OpenCode | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| OpenCode 2 | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| Hermes | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| DeepSeek Harness | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| Qwen Code | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| Goose | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| OpenHands | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| nanobot | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| Letta Code | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| Pi | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| oh-my-pi | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| Mistral Vibe | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+
+(a) OpenRouters Anthropic-kompatible API ist nur für Anthropics Modelle (anthropic/...) dokumentiert; ein Start mit einem anderen Modell sagt das
+(b) OpenRouter bietet die Responses-API als Beta an
+<!-- llm-matrix:end -->
+
+- **Schlüssel:** ohne Schlüssel, mit `--api-key-secret` und mit `--header-secret` ist es für jeden Agenten gleich: Der
+  Agent hält den Platzhalter, der Proxy tauscht ihn gegen den Schlüssel (Bearer, oder `x-api-key`, wo der Agent ihn dorthin
+  setzt), lässt ihn weg, wo der Server keinen Schlüssel hat, und fügt die Header-Secrets hinzu. Ein Server, der seinen
+  Schlüssel in einem eigenen Header will (Anthropics eigene API: `x-api-key`), bekommt ihn als
+  `--header-secret x-api-key=SECRET`.
+- **OpenAIs eigene API** (`https://api.openai.com/v1`, von Hand angelegt): Codex spricht direkt ihre Responses-API; die
+  Agenten mit Chat Completions und die Übersetzung von Claude Code senden `max_tokens`, das ihre o-Serie und gpt-5
+  ablehnen, deshalb benennt der Proxy es für diesen Host (und nur dort) in `max_completion_tokens` um.
+- **Eine Basis ohne `/v1`** (Gemini: `https://generativelanguage.googleapis.com/v1beta/openai`, ein Gateway mit eigenem
+  Pfad): `llm add NAME --kind openai-compatible --url URL --no-v1`; die Agenten bekommen die URL dann unverändert, die
+  Übersetzung des Proxys und `llm check` nutzen die Pfade ebenfalls ohne `/v1`.
+- **Was nicht gehen kann, sagt der Start in einer Zeile, und er läuft weiter** (nie eine Ablehnung): Claude Code oder
+  Codex an einem Server ohne ihre API bei abgeschalteter Übersetzung (`--translate never`); ein Modell, dessen Liste
+  keine Tool-Aufrufe, keine Bilder oder kein Reasoning meldet (jeder Agent: das Modell chattet nur, oder ein Bild bekommt
+  den Fehler des Servers); Letta Code, dem der Server sein Kontextfenster nicht sagen kann; und die anderen Modelle des
+  Servers, die Pi, oh-my-pi, Mistral Vibe, Letta Code, nanobot und OpenHands nicht anbieten. `llm check NAME --agent
+  AGENT`, `llm show NAME` und die LLM-Seite der App und des Webs sagen dasselbe.
+- **Ein älterer Server:** Ollama vor 0.14.0, LM Studio vor 0.4.1, llama.cpp vor b7187 und vLLM vor 0.11.1 haben keine
+  Messages-API (für die Responses-API: Ollama 0.13.3, LM Studio 0.3.29, llama.cpp b7793, vLLM 0.10.0): `llm check NAME
+  --agent claude|codex` findet das, merkt es sich (`llm show`: „APIs its last check did not find“) und der nächste Start
+  übersetzt.
 
 **URLs.** `--url` nennt die Wurzel des Servers, mit Pfadpräfix, wenn ein
 Gateway eines davorsetzt (`https://gw.example.org/ollama`); jeder Agent hängt

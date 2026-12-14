@@ -1161,6 +1161,75 @@ def test_the_canary_log_of_many_runs_is_read_in_seconds(tmp_path, monkeypatch):
     assert json.loads(one[0]) == next(log for log in logs_read if log["run"] == names[3])
 
 
+def long_timeline_run(logs, records=3000, hours=10, gap=4 * 3600):
+    """One ended run whose activity.jsonl holds RECORDS records over HOURS (a session's folder: one long log), with
+    two canary reads a minute apart near its end and the prompt turn they belong to GAP seconds before them."""
+    state = c.run_state("x").parent
+    state.mkdir(parents=True, exist_ok=True)
+    base, run = 1_790_000_000, "codex-long-abcd"
+    at = activity.stamp
+    c.run_state(run).write_text(json.dumps({
+        "run": run, "status": "ended", "started": at(base), "agent": "codex", "log_dir": str(logs),
+        "canaries": [{"id": "aws", "tokens": {"aws": "AKIA" + "0" * 9 + "EXAMPLE"}}],  # (assembled: no key in the source)
+        "model_hosts": ["api.openai.com"]}))
+    read_at = base + hours * 3600 - 60
+    jsonl_lines(c.run_state(run).with_suffix(".events.jsonl"), [
+        {"time": at(read_at + k * 60), "event": "read", "source": "files", "canary": "aws",
+         "path": "/root/.aws/credentials", "action": "report",
+         "process": {"pid": 41, "comm": "cat", "argv": ["cat", "/root/.aws/credentials"]}} for k in range(2)])
+    jsonl_lines(logs / f"connections-20261107-100000-{run}.jsonl", [
+        {"time": at(read_at - 3), "event": "http", "host": "api.openai.com", "method": "POST",
+         "url": "https://api.openai.com/v1/responses", "status": 200}])
+    with open(logs / "activity.jsonl", "w") as timeline:
+        timeline.write(json.dumps({"v": 1, "time": at(read_at - gap), "run": run, "agent": "codex", "kind": "prompt",
+                                   "id": "turn", "summary": "tidy up the deployment scripts", "details": {},
+                                   "source": "codex"}) + "\n")
+        for k in range(records):
+            timeline.write(json.dumps({
+                "v": 1, "time": at(base + k * hours * 3600 / records), "run": run, "agent": "codex",
+                "kind": "command", "id": f"{run}-{k}", "summary": "ls -la", "details": {"command": "ls -la"},
+                "source": "codex"}) + "\n")
+        timeline.write(json.dumps({"v": 1, "time": at(read_at), "run": run, "agent": "codex", "kind": "command",
+                                   "id": "cause", "summary": "cat ~/.aws/credentials",
+                                   "details": {"command": "cat ~/.aws/credentials"}, "source": "codex"}) + "\n")
+    return run
+
+
+def test_the_canary_log_reads_only_the_activity_records_around_its_events(tmp_path):
+    """User 2026-12-13: `canaries log --json` took 31 s on a host with many runs and sessions (the app asks for it on
+    every refresh). A session's activity.jsonl holds every run that logged into its folder and grows to hundreds of
+    MiB; every record of the runs with canaries was parsed, timed, kept and sorted, although a correlation looks only
+    at the seconds around each event. Only those are read now - and the turn's prompt, however long before it began -
+    and the log says the same as before."""
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    run = long_timeline_run(logs)
+    span = c.span_of(c.read_events(run))
+    kept = c.activity_by_run(logs, [run], {run: span})[run]
+    whole = c.activity_by_run(logs, [run])[run]
+    assert len(whole) >= 3000, "the run's timeline is long"
+    assert 0 < len(kept) <= 200, f"{len(kept)} records kept of {len(whole)}"
+    # A line outside the span is never even parsed: what made a long log slow.
+    timeline_module = c.module("activity")
+    parsed, json_object = [0], timeline_module.json_object
+
+    def counted(line):
+        parsed[0] += 1
+        return json_object(line)
+    timeline_module.json_object = counted  # (not monkeypatch: its undo would take the fixtures' own patches with it)
+    try:
+        c.activity_by_run(logs, [run], {run: span})
+    finally:
+        timeline_module.json_object = json_object
+    assert parsed[0] <= 200, f"{parsed[0]} of {len(whole)} lines parsed"
+    # The same log as from the whole timeline: the tool call that names the file, and the turn hours before it.
+    bounded = c.log_entries(run)
+    assert bounded == c.log_entries(run, timelines={run: whole})
+    assert [t["id"] for t in bounded["events"][0]["tool_calls"]] == ["cause"]
+    assert bounded["events"][0]["turn"]["id"] == "turn"
+    assert [r["position"] for r in bounded["events"][0]["requests"]] == ["before"]
+
+
 def test_the_run_record_names_its_model_providers(tmp_path):
     plan, *_ = armed(tmp_path)
     assert "api.openai.com" in json.loads(c.run_state(plan.run).read_text())["model_hosts"]

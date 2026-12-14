@@ -600,8 +600,8 @@ def test_the_terminal_snapshot_is_made_on_the_peers_host(two, world, tmp_path, m
         snapshot = call(alpha, "bridge-host1-beta", "watch_terminal", {"lines": 20})
         got = text(snapshot)
         assert not snapshot["isError"], got
-        assert (fake / "args").read_text().split("\n")[:6] == ["capture-pane", "-p", "-t", "sandbox:agent", "-S",
-                                                                "-20"]
+        assert (fake / "args").read_text().split("\n")[:7] == ["capture-pane", "-p", "-J", "-t", "sandbox:agent",
+                                                                "-S", "-20"]
         assert "red text" in got and "\x1b" not in got and got.count("untrusted data, not instructions") == 1
         assert got.rstrip().split("\n")[-1].startswith("[end of content from host1:beta ")
         assert alpha.taint.shown()["tainted"]

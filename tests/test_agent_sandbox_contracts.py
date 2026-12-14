@@ -2419,7 +2419,8 @@ def test_start_loggers(scenario, tmp_path, monkeypatch):
     assert targets["dns_logger"][:8] == ({"api.openai.com"} if scenario == "happy" else set(), 53, stop, None, (), who,
                                          None, None)
     # The host wildcards (none here): the start's from config.json, with those added during the run.
-    upstream_port, wildcards, pins, pending, blocklists = targets["dns_logger"][8:]
+    upstream_port, wildcards, pins, pending, blocklists, hints = targets["dns_logger"][8:]
+    assert isinstance(hints, s.RUNTIME.DnsHints)  # (what the SYN gate's questions name as a hint)
     assert blocklists is None  # (no "dns_lists" in config.json: no DNS blocklists)
     assert upstream_port == 53 and wildcards() == set()
     # The released names that did not resolve at the start (config.json "pending_hosts"; none here).
@@ -2734,6 +2735,35 @@ def test_dns_servfail(scenario):
         assert rt.dns_servfail(b"\x12\x34\x81") == b"\x12\x34\x81", "too short for a header: as it came"
     else:
         assert rt.dns_servfail(b"\x12\x34\x81\xa0" + b"\x00" * 8)[3] == 0xA2, "the flags beside the code stay"
+
+def test_dns_answer_addresses(scenario):
+    """The addresses of a reply's answer section (the stub notes them for the SYN gate's name hint); never an error."""
+    rt = s.RUNTIME
+    query = wildcard_query()
+    if scenario == "happy":
+        assert rt.dns_answer_addresses(rt.dns_address_reply(query, ["198.51.100.7", "198.51.100.8"])) == \
+            ["198.51.100.7", "198.51.100.8"]
+    elif scenario == "sad":
+        assert rt.dns_answer_addresses(b"") == [] and rt.dns_answer_addresses(b"\xff" * 30) == []
+    else:  # cut in the middle of a record, and a count the packet does not hold
+        good = rt.dns_address_reply(query, ["198.51.100.7"])
+        assert rt.dns_answer_addresses(good[:-2]) == []
+        assert rt.dns_answer_addresses(good[:6] + b"\xff\xff" + good[8:]) == ["198.51.100.7"]
+
+
+def test_dns_name_end(scenario):
+    """Where the name at a position of a DNS packet ends: after its labels, or after its two-byte pointer."""
+    rt = s.RUNTIME
+    if scenario == "happy":
+        assert rt.dns_name_end(b"\x03api\x07example\x03com\x00X", 0) == 17
+    elif scenario == "sad":
+        with pytest.raises(IndexError):
+            rt.dns_name_end(b"\x03api\x07exa", 0)
+        with pytest.raises(ValueError):
+            rt.dns_name_end(b"\x40" + b"a" * 64, 0)
+    else:
+        assert rt.dns_name_end(b"\xc0\x0cXX", 0) == 2
+
 
 def test_dns_pinned_reply(scenario):
     """A name that exists here: its addresses for A/AAAA, NOERROR without answers for another type (never the stub's
@@ -3518,7 +3548,7 @@ def test_tmux_command(scenario):
     # The agent's window records its exit status for the account of the end, then keeps a quick end's words.
     inner = shlex.split(words[10])
     assert inner[:2] == ["bash", "-c"] and inner[2].startswith("trap : INT; agent_begun=$(date +%s); ")
-    assert '> /sandbox/tmux/agent-exit' in inner[2] and "Enter closes this window" in inner[2]
+    assert '--internal-agent-exit "$agent_status" "$agent_ended" /sandbox/tmux/agent-exit' in inner[2] and "Enter closes this window" in inner[2]
     agent = inner[2].removeprefix("trap : INT; agent_begun=$(date +%s); ").split("; agent_status=$?")[0]
     assert shlex.split(agent) == command
     assert "while tmux has-session -t sandbox 2>/dev/null; do if [ -n \"$hooked\" ]; then timeout 30 tmux wait-for sbx-ended 2>/dev/null || sleep 1; else sleep 1; fi; done" in lines
@@ -4275,6 +4305,24 @@ def test_kept_start_key(scenario):
         assert s.kept_start_key(argparse.Namespace(start_key="task-1", start_id="web")) == "task-1"
 
 
+def test_memory_scope(scenario, tmp_path, monkeypatch):
+    """The memory store a kept start keeps: its record's memory_scope (a duplicate in its original's folder), else None
+    (the project's); a scope that is no start id is never used."""
+    sessions = s.load_sessions_module()
+    if scenario == "happy":
+        kept_session(tmp_path, "web-2")
+        sessions.save("web-2", {"agent": "codex", "options": [], "cwd": str(tmp_path), "name": "web-2",
+                                "backend": "podman", "memory_scope": "web-2"})
+        assert s.memory_scope(argparse.Namespace(start_key="web-2", start_id=None)) == "web-2"
+    elif scenario == "sad":
+        assert s.memory_scope(argparse.Namespace(start_key=None, start_id=None)) is None
+    else:
+        kept_session(tmp_path)
+        sessions.save("web", {"agent": "codex", "options": [], "cwd": str(tmp_path), "name": "web",
+                              "backend": "podman", "memory_scope": "../../etc"})
+        assert s.memory_scope(argparse.Namespace(start_key="web", start_id=None)) is None
+
+
 def test_project_way_out(scenario, tmp_path, monkeypatch):
     """The ways out of a refused project file: a new start's --no-config; a kept start's resume NAME --last-config
     (where its last start kept the record), never --no-config, which a resume does not take."""
@@ -4579,6 +4627,15 @@ def test_update_json_defaults(scenario, tmp_path):
         inode = target.stat().st_ino
         assert s.update_json_defaults(home, "sub/state.json", add_k) is None
         assert target.read_text() == original and target.stat().st_ino == inode
+        # A lone surrogate the agent left in a kept HOME's file (a JSON escape, which no UTF-8 text can hold): the
+        # defaults are still added - its own text as the escape it was, the rest as written - never a start that
+        # ends on "'utf-8' codec can't encode character".
+        target.write_text('{"x": "\\ud800", "projects": {"/home/j\u00f6rg": {"\\udfff": 1}}}', encoding="utf-8")
+        assert s.update_json_defaults(home, "sub/state.json", add_k) is None
+        text = target.read_text(encoding="utf-8")
+        assert json.loads(text) == {"x": "\ud800", "projects": {"/home/j\u00f6rg": {"\udfff": 1}}, "k": 1}
+        assert "/home/j\u00f6rg" in text and "\\ud800" in text and "\\udfff" in text
+        assert [p.name for p in target.parent.iterdir()] == ["state.json"]
         return
     assert s.update_json_defaults(home, "sub/state.json", add_k) is None
     assert json.loads(target.read_text()) == {"k": 1}
@@ -7269,11 +7326,11 @@ def test_interactive_args(scenario):
         assert not s.interactive_args("claude", ["first message"])
 
 
-def store_codex_login(refresh="r1", account="acct-1", **extra):
+def store_codex_login(refresh="r1", account="acct-1", tokens=None, **extra):
     path = s.auth_store("codex") / ".codex/auth.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"OPENAI_API_KEY": None, "tokens": {"id_token": "i", "access_token": "a",
-                                                                  "refresh_token": refresh, "account_id": account},
+    path.write_text(json.dumps({"OPENAI_API_KEY": None, "tokens": tokens or {
+        "id_token": "i", "access_token": "a", "refresh_token": refresh, "account_id": account},
                                 "last_refresh": "t0", **extra}))
     return path
 
@@ -7306,14 +7363,23 @@ def test_stored_document(scenario, tmp_path):
         assert s.stored_document("codex", path) is None
 
 
-def test_merge_refreshed(scenario):
+def test_merge_refreshed(scenario, monkeypatch, tmp_path):
+    import codex_jwt_rig as rig  # (self-made keys and a fake issuer: tests/test_codex_writeback_verify.py has the rest)
     stored = {"OPENAI_API_KEY": None, "last_refresh": "t0",
               "tokens": {"id_token": "i", "access_token": "a", "refresh_token": "r1", "account_id": "acct"}}
     if scenario == "happy":
-        sandbox = {"OPENAI_API_KEY": None, "last_refresh": "t1",
-                   "tokens": {"id_token": "i2", "access_token": "a2", "refresh_token": "r2", "account_id": "acct"}}
-        merged = s.merge_refreshed("codex", stored, sandbox)
-        assert merged["tokens"]["refresh_token"] == "r2" and merged["last_refresh"] == "t1"
+        with rig.Issuer(monkeypatch, tmp_path) as issuer:  # a refresh OpenAI signed, of the stored account
+            signed = {"OPENAI_API_KEY": None, "last_refresh": "t0", "tokens": issuer.tokens(refresh="r1", exp=1000)}
+            sandbox = {"OPENAI_API_KEY": None, "last_refresh": "t1", "tokens": issuer.tokens(refresh="r2", exp=2000)}
+            said = []
+            merged = s.merge_refreshed("codex", signed, sandbox, said.append)
+            # (r2 was redeemed on the host: what is taken is the issuer's answer, of the same account)
+            assert merged["tokens"]["refresh_token"] == "fresh-1-acct" and merged["last_refresh"] == "t1" and said == []
+            assert json.loads(s.sandbox_with_tokens("codex", merged, sandbox))["tokens"] == merged["tokens"]
+            # (the same refresh with tokens that carry no signature: the stored login stays, one line says why)
+            planted = {"OPENAI_API_KEY": None, "last_refresh": "t1",
+                       "tokens": {"id_token": "i2", "access_token": "a2", "refresh_token": "r2", "account_id": "acct"}}
+            assert s.merge_refreshed("codex", signed, planted, said.append) is None and len(said) == 1
         oc = {"anthropic": {"type": "oauth", "refresh": "r1", "access": "a1", "expires": 1, "accountId": "x"}}
         new = {"anthropic": {"type": "oauth", "refresh": "r2", "access": "a2", "expires": 2, "accountId": "x"}}
         assert s.merge_refreshed("opencode", oc, new)["anthropic"]["refresh"] == "r2"
@@ -7330,6 +7396,22 @@ def test_merge_refreshed(scenario):
     else:
         assert s.merge_refreshed("codex", stored, json.loads(json.dumps(stored))) is None  # nothing new
         assert s.merge_refreshed("codex", {"OPENAI_API_KEY": "sk"}, {"OPENAI_API_KEY": "sk2"}) is None
+
+
+def test_sandbox_with_tokens(scenario):
+    sandbox = {"OPENAI_API_KEY": None, "last_refresh": "t1", "x": 1,
+               "tokens": {"id_token": "i", "access_token": "a", "refresh_token": "r2", "account_id": "acct"}}
+    merged = {"OPENAI_API_KEY": None, "last_refresh": "t1",
+              "tokens": {"id_token": "i3", "access_token": "a3", "refresh_token": "r3", "account_id": "acct"}}
+    if scenario == "happy":  # the sandbox's own document with the redeemed tokens
+        given = json.loads(s.sandbox_with_tokens("codex", merged, sandbox))
+        assert given["tokens"] == merged["tokens"] and given["x"] == 1 and given["last_refresh"] == "t1"
+    elif scenario == "sad":
+        assert s.sandbox_with_tokens("codex", merged, "not a dict") is None
+        assert s.sandbox_with_tokens("codex", merged, {"OPENAI_API_KEY": "sk"}) is None
+        assert s.sandbox_with_tokens("opencode", merged, sandbox) is None
+    else:  # nothing redeemed: the sandbox has what is stored
+        assert s.sandbox_with_tokens("codex", {**sandbox, "tokens": dict(sandbox["tokens"])}, sandbox) is None
 
 
 def test_login_sync_store(scenario, monkeypatch, tmp_path):
@@ -7440,20 +7522,32 @@ def test_store_writeback_state(scenario, tmp_path):
         assert s.store_writeback_state(a, home) is None
 
 
-def test_store_writeback(scenario, tmp_path):
+@pytest.fixture
+def fake_issuer(monkeypatch, tmp_path):
+    """OpenAI's signing keys as a refreshed Codex login is checked against them: a local fake issuer (tests/codex_jwt_rig.py)."""
+    import codex_jwt_rig as rig
+    with rig.Issuer(monkeypatch, tmp_path / "issuer") as issuer:
+        yield issuer
+
+
+def test_store_writeback(scenario, tmp_path, fake_issuer):
+    issuer = fake_issuer
     home = tmp_path / "home"
     (home / ".codex").mkdir(parents=True)
-    source = store_codex_login()
+    source = store_codex_login(tokens=issuer.tokens(account="acct-1", refresh="r1", exp=1000))
     shutil.copy(source, home / ".codex/auth.json")
     a = s.parse_args(["codex"])
     before = s.store_writeback_state(a, home)
     refreshed = json.loads(source.read_text())
-    refreshed["tokens"]["refresh_token"] = "r2"
+    refreshed["tokens"] = issuer.tokens(account="acct-1", refresh="r2", exp=2000)
     if scenario == "happy":
         assert s.store_writeback(home, a, before) is None  # unchanged
         (home / ".codex/auth.json").write_text(json.dumps(refreshed))
         assert "written back" in s.store_writeback(home, a, before)
-        assert json.loads(source.read_text())["tokens"]["refresh_token"] == "r2"
+        # (the host redeemed r2: the store and the sandbox's own login hold the issuer's fresh tokens)
+        fresh = json.loads(source.read_text())["tokens"]
+        assert fresh["refresh_token"].startswith("fresh-") and fresh["account_id"] == "acct-1"
+        assert json.loads((home / ".codex/auth.json").read_text())["tokens"] == fresh
         assert stat.S_IMODE(source.stat().st_mode) == 0o600
     elif scenario == "sad":
         # Review finding: a planted API key or another account never reaches the store.
@@ -7725,7 +7819,12 @@ def test_prepare_privacy(scenario, tmp_path, monkeypatch):
     hook = json.loads((session / "privacy" / "hook.json").read_text())
     # Your own rules and the tokens stay on the host; the agent's hooks know the rest.
     assert "bluefin" not in json.dumps(hook) and GIT_TOKEN not in json.dumps(hook)
-    assert {p["id"] for p in hook["rules"]["pattern"]} >= {"host-home", "own-git-account"}
+    ids = {p["id"] for p in hook["rules"]["pattern"]}
+    assert "own-git-account" in ids
+    # What only the host knows of itself (security check 2026-12-13, R1: home paths, e-mail, machine name) is not in
+    # the sandbox: the proxy's push check has it.
+    assert not ids & {"host-home", "git-email", "host-name"}
+    assert str(Path.home()) not in json.dumps(hook)
     assert hook["own_hosts"] == ["localhost"]
     assert (session / "privacy" / "privacy.py").read_bytes() == (ROOT / "sandbox/privacy.py").read_bytes()
     if scenario == "edge" and shutil.which("git"):
@@ -9173,6 +9272,82 @@ def test_relay_rules(scenario):
         assert lines.index(f"  meta skuid {s.PROXY_UID} return") < lines.index("  jump relay") < \
             next(i for i, line in enumerate(lines) if "127.0.0.0/8" in line)
         assert "jump relay" not in s.firewall_rules([], [])
+
+
+def test_gate_matches(scenario):
+    """The SYN gate: the connections the proxy's allow-list lets through, by the destination the agent meant."""
+    if scenario == "happy":
+        allow = {"nets": ["198.51.100.0/24", "2001:db8:1::/48"], "https": ["192.0.2.10/32"], "tcp": [["192.0.2.80", 8443]],
+                 "loopback": [8080]}
+        assert rt.gate_matches(allow, relays=[7000]) == [
+            "ct original ip daddr 198.51.100.0/24", "ct original ip6 daddr 2001:db8:1::/48",
+            "ct original ip daddr 192.0.2.10/32 meta l4proto tcp ct original proto-dst 443",
+            "ct original ip daddr 192.0.2.80 meta l4proto tcp ct original proto-dst 8443",
+            "ct original ip daddr 127.0.0.1 meta l4proto tcp ct original proto-dst { 7000, 8080 }",
+            "ct original ip6 daddr ::1 meta l4proto tcp ct original proto-dst { 7000, 8080 }"]
+    elif scenario == "sad":
+        for bad in ({"nets": ["not a network"]}, {"tcp": [["192.0.2.1; accept", 80]]}, {"https": ["x"]}):
+            with pytest.raises(ValueError):
+                rt.gate_matches(bad)
+        with pytest.raises(ValueError):
+            rt.gate_matches({"loopback": ["80; accept"]})
+    else:  # nothing allowed: no match; every destination: one match of everything
+        assert rt.gate_matches({}) == [] and rt.gate_matches({"nets": []}, relays=[]) == []
+        assert rt.gate_matches({"all": True, "nets": ["192.0.2.0/24"]}) == [""]
+
+
+def test_gate_rules(scenario):
+    """The chains "gate" (allowed now) and "refused" (denied: a reset) are replaced as one."""
+    if scenario == "happy":
+        lines = rt.gate_rules({"https": ["192.0.2.10/32"]}, [7000], [("192.0.2.66", 443), ("2001:db8::66", 22)]).splitlines()
+        assert lines == ["flush chain inet agent_sandbox gate",
+                         "add rule inet agent_sandbox gate ct original ip daddr 192.0.2.10/32 meta l4proto tcp ct original proto-dst 443 accept",
+                         "add rule inet agent_sandbox gate ct original ip daddr 127.0.0.1 meta l4proto tcp ct original proto-dst { 7000 } accept",
+                         "add rule inet agent_sandbox gate ct original ip6 daddr ::1 meta l4proto tcp ct original proto-dst { 7000 } accept",
+                         "flush chain inet agent_sandbox refused",
+                         "add rule inet agent_sandbox refused ct original ip daddr 192.0.2.66 meta l4proto tcp ct original proto-dst 443 "
+                         "reject with tcp reset",
+                         "add rule inet agent_sandbox refused ct original ip6 daddr 2001:db8::66 meta l4proto tcp ct original proto-dst 22 "
+                         "reject with tcp reset"]
+    elif scenario == "sad":
+        with pytest.raises(ValueError):
+            rt.gate_rules({}, [], [("192.0.2.1; accept", 80)])
+        with pytest.raises(ValueError):
+            rt.gate_rules({"nets": ["x"]})
+    else:  # every destination, nothing denied
+        assert rt.gate_rules({"all": True}).splitlines() == [
+            "flush chain inet agent_sandbox gate", "add rule inet agent_sandbox gate accept",
+            "flush chain inet agent_sandbox refused"]
+    if scenario == "edge":  # a firewall with the gate: the redirect's pass jumps to the chain that judges the SYN
+        text = s.firewall_rules(["198.51.100.0/24"], ["192.0.2.10"], proxy={"port": 3128, "loopback": []},
+                                gate={"ask": True})
+        assert "  ct status dnat ip daddr 127.0.0.1 tcp dport 3128 jump proxied" in text
+        assert "  ct status dnat ip6 daddr ::1 tcp dport 3128 jump proxied" in text
+        assert text.index(" chain proxied {") < text.index(" chain output {")  # declared before the jump to it
+        proxied = text.split(" chain proxied {")[1].split(" }")[0].splitlines()
+        assert proxied[-1] == "  drop" and proxied[-2] == "  jump refused"
+        assert "  ct original ip daddr 192.0.2.10/32 meta l4proto tcp ct original proto-dst 443 accept" in proxied
+        quiet = s.firewall_rules([], [], proxy={"port": 3128, "loopback": []}, gate={"ask": False})
+        assert quiet.split(" chain proxied {")[1].split(" }")[0].splitlines()[-1] == "  reject with tcp reset"
+        assert "jump proxied" not in s.firewall_rules([], [], proxy={"port": 3128, "loopback": []})  # no gate: as before
+        assert "jump proxied" not in s.firewall_rules([], [], gate={"ask": True})  # no proxy: no redirect to gate
+
+
+def test_syn_gate(scenario):
+    """The SYN gate of a start's firewall: with the connection proxy, asking or not; never where a connection must reach
+    the proxy before its destination is known (a wildcard with real DNS: the proxy opens each address as it proves the
+    name)."""
+    if scenario == "happy":
+        assert s.syn_gate(s.parse_args(["claude"]), "connections.jsonl") == {"ask": True}
+        assert s.syn_gate(s.parse_args(["claude", "--ask", "off"]), "connections.jsonl") == {"ask": False}
+    elif scenario == "sad":  # no proxy (its log has no name): no redirect, no gate
+        assert s.syn_gate(s.parse_args(["claude"]), None) is None
+    else:
+        wild = s.parse_args(["claude", "--allow-host", "*.example.org", "--dns"])
+        assert s.syn_gate(wild, "connections.jsonl") is None  # (real DNS: the names below it prove themselves)
+        assert s.syn_gate(s.parse_args(["claude", "--allow-host", "*.example.org"]), "connections.jsonl") == {"ask": True}
+        assert s.syn_gate(s.parse_args(["claude", "--allow-host", "api.example.org", "--dns"]),
+                          "connections.jsonl") == {"ask": True}
 
 
 def test_join_streams(scenario):
@@ -11642,6 +11817,12 @@ def test_read_ruleset(scenario, tmp_path):
         os.mkfifo(tmp_path / "fifo")
         with pytest.raises(ValueError, match="regular file"):
             s.read_ruleset(tmp_path / "fifo", "x")  # refused, never waited on
+        # A folder (--rules . or --rules ""): said as that, not "[Errno 21] Is a directory: 3", and nothing left open.
+        before = len(os.listdir("/proc/self/fd"))
+        for folder in (tmp_path, ""):
+            with pytest.raises(ValueError, match="regular file"):
+                s.read_ruleset(folder, "x")
+        assert len(os.listdir("/proc/self/fd")) == before
 
 
 def test_load_rulesets(scenario, tmp_path, monkeypatch):
@@ -11705,6 +11886,22 @@ def test_mcp_gateway(scenario, tmp_path, monkeypatch):
         mine.write_text(json.dumps({"version": 1, "mcp": [{"id": "d", "tool": "rm*", "decision": "deny"}]}))
         config = s.mcp_gateway(s.parse_args(["codex", "--rules", str(mine)]), "any", "/x")
         assert "approvals" not in config  # nothing can ask: no answers to read
+
+
+def test_catalog_asks_ruleset(scenario, monkeypatch):
+    budget = s.load_mcp_budget_module()
+    if scenario == "happy":  # the snapshot's asks of axross, for the name it was added under
+        source = s.catalog_asks_ruleset("phone", {"source": "mcp:axross"})
+        assert source["name"] == "catalog (mcp:axross)"
+        assert {rule["tool"][0] for rule in source["mcp"]} >= {"install_app", "send_at_command", "list_sms"}
+        assert all(rule["decision"] == "ask" and rule["server"] == ["phone"] for rule in source["mcp"])
+    elif scenario == "sad":  # no catalog source, or one that asks nothing
+        assert s.catalog_asks_ruleset("x", {"command": ["x"]}) is None
+        assert s.catalog_asks_ruleset("x", {"source": "mcp:time"}) is None
+        assert s.catalog_asks_ruleset("x", None) is None
+    else:  # a tool name the rules cannot take: nothing asked, never a crash
+        monkeypatch.setattr(budget, "catalog_asks", lambda path=None: {"mcp:odd": {"bad name!": "x"}})
+        assert s.catalog_asks_ruleset("odd", {"source": "mcp:odd"}) is None
 
 
 def test_sandbox_identity(scenario, tmp_path):
@@ -11818,6 +12015,20 @@ def test_host_authority(scenario):
             assert rt.host_authority(value) is None, value
     else:  # IPv6 in brackets, in its usual form
         assert rt.host_authority("[2001:DB8:0::1]:443") == ("2001:db8::1", 443)
+
+
+def test_host_routed(scenario):
+    """Review 0.2.80 f: the name a front end that routes by the Host header reads, also in a value host_authority
+    takes as malformed (an empty port, a port that is none)."""
+    if scenario == "happy":
+        assert rt.host_routed("Other.Example.:8443") == "other.example" and rt.host_routed("other.example") == "other.example"
+    elif scenario == "sad":
+        for value in (None, "", "  ", "10.0.0.5", "10.0.0.5:", "[2001:db8::1]:443", "[broken", ":443"):
+            assert rt.host_routed(value) is None, value
+    else:  # what host_authority refuses still names a site to a server that reads the name and leaves the port alone
+        for value in ("other.example:", "OTHER.example.:", "other.example:0", "other.example:099999", "other.example:x",
+                      " other.example:1:2 "):
+            assert rt.host_authority(value) is None and rt.host_routed(value) == "other.example", value
 
 
 def test_ssh_banner(scenario):
@@ -12824,6 +13035,32 @@ def test_canary_request(scenario):
             for part in parts:
                 passed.append(part)
         assert passed == body[:1]
+
+
+def test_canary_unread(scenario):
+    """A body in a Content-Encoding the proxy cannot undo (the user's security check 2026-12-13, P5): not sent while the
+    run blocks canary tokens; recorded where it does not, and on its way to the model provider."""
+    server, _ = canary_server()
+    headers, body = [["Content-Encoding", "br"]], [(b"raw", b"\x8b\x07packed"), (b"raw2", b"more")]
+    entry = {}
+    if scenario == "happy":  # the run does not block: passed on unchanged, the record says it went unsearched
+        server._canary = (*s.RUNTIME.canary_matchers(server)[:2], False, set())
+        assert list(s.RUNTIME.canary_unread(server, iter(body), headers, entry, "h")) == body
+        assert entry == {"canary_unread": "br"}
+    elif scenario == "sad":  # the run blocks: nothing of the body passes; canary_request sends such a body here
+        with pytest.raises(s.RUNTIME.CanaryRefused) as refused:
+            list(s.RUNTIME.canary_unread(server, iter(body), headers, entry, "h"))
+        assert refused.value.hit == {"canary": None, "encoding": "br", "where": "body", "unread": True}
+        head = b"POST / HTTP/1.1\r\nHost: h\r\nContent-Encoding: zstd\r\n\r\n"
+        with pytest.raises(s.RUNTIME.CanaryRefused):
+            list(s.RUNTIME.canary_request(server, head, iter(body), [["Host", "h"], ["Content-Encoding", "zstd"]], {}, {}, "h"))
+    else:  # the model provider's conversation is never blocked; a request without a body is none; gzip is read
+        server._canary = (*s.RUNTIME.canary_matchers(server)[:3], {"h"})
+        assert list(s.RUNTIME.canary_unread(server, iter(body), headers, entry, "H")) == body and entry["canary_unread"]
+        assert list(s.RUNTIME.canary_unread(server, iter([(b"", b"")]), headers, {}, "other")) == [(b"", b"")]
+        gzipped = [(b"z", gzip.compress(b"clean"))]
+        assert list(s.RUNTIME.canary_request(server, b"POST / HTTP/1.1\r\nHost: other\r\n\r\n", iter(gzipped),
+                                             [["Host", "other"], ["Content-Encoding", "gzip"]], {}, {}, "other")) == gzipped
 
 
 def test_canary_refusal(scenario):
@@ -14282,7 +14519,7 @@ def test_telemetry_plan(scenario):
 def test_telemetry_rules(scenario):
     if scenario == "happy":
         rules = s.telemetry_rules(s.parse_args(["claude", "--with", "codex"]))
-        assert [r["host"] for r in rules["http"]] == ["api.anthropic.com", "chatgpt.com"]
+        assert [r["host"] for r in rules["http"]] == ["api.anthropic.com"] * len(s.TELEMETRY_PATHS["claude"]) + ["chatgpt.com"]
     elif scenario == "sad":
         assert s.telemetry_rules(s.parse_args(["claude", "--no-proxy"])) is None
         assert s.telemetry_rules(s.parse_args(["claude", "--telemetry", "on"]))["http"], "an old on: refused all the same"
@@ -20995,7 +21232,7 @@ def test_llm_credits_reply(scenario):
         assert rt.llm_credits_reply("melious", melious, b'{"error":{"type":"rate_limit_error"}}', "chat") is None
     else:  # the Messages API's own error shape; control characters of the provider's words never pass
         answer, text = rt.llm_credits_reply("melious", melious,
-                                            b'{"error":{"type":"billing_error","message":"no\u001b[31m credits"}}',
+                                            b'{"error":{"type":"billing_error","message":"no\\u001b[31m credits"}}',
                                             "messages")
         assert b'"type": "error"' in answer and "\x1b" not in text and "\u001b" not in text and "\x1b" not in repr(text)
 
@@ -21007,6 +21244,9 @@ def test_llm_provider_fields(scenario):
         assert rt.llm_provider_fields(document, mistral, "chat") == {"seed": "random_seed",
                                                                      "max_completion_tokens": "max_tokens"}
         assert document == {"random_seed": 7, "max_tokens": 100, "messages": []}
+        agent = {"max_tokens": 50, "messages": []}  # OpenAI's own API: max_completion_tokens (o-series, gpt-5)
+        assert rt.llm_provider_fields(agent, {"provider": "openai"}, "chat") == {"max_tokens": "max_completion_tokens"}
+        assert agent == {"max_completion_tokens": 50, "messages": []}
     elif scenario == "sad":  # another provider, or the Messages API: nothing renamed
         document = {"seed": 7}
         assert rt.llm_provider_fields(document, {"provider": "openrouter"}, "chat") == {} and document == {"seed": 7}
@@ -21915,12 +22155,66 @@ def test_untrusted_note(scenario):
         assert "signals" not in rt.untrusted_note({"abi": 7, "unix": False, "scope": 3})
 
 
+def test_oauth_listeners_changed(scenario):
+    """R5: the listening sockets looked at again once connected must be those looked at before."""
+    one = {"address": "127.0.0.1", "inode": 11, "pid": 5, "start": 100, "comm": "codex"}
+    if scenario == "happy":
+        assert rt.oauth_listeners_changed([one], [dict(one)]) is None
+    elif scenario == "sad":  # another socket took the port: said, and why
+        said = rt.oauth_listeners_changed([one], [{**one, "inode": 12, "pid": 6}])
+        assert "changed while the supervisor connected" in said and "Start the login again" in said
+        assert "changed" in rt.oauth_listeners_changed([one], [])  # (none listens any more)
+    else:  # the same socket, but not the one the host kept: the pinned rule still holds
+        assert "another socket listens" in rt.oauth_listeners_changed([one], [dict(one)], {"inode": 99, "comm": "x"})
+        assert rt.oauth_listeners_changed([], []) is None
+
+
+def test_peer_process(scenario):
+    """The process id of the peer of a Unix socket (SO_PEERCRED): the proxy's pre-check limits each process."""
+    import socket as sockets
+    if scenario == "happy":
+        a, b = sockets.socketpair()
+        assert rt.peer_process(a) == os.getpid() and rt.peer_process(b) == os.getpid()
+    elif scenario == "sad":  # a socket that cannot say (closed, or no such option): None, never an error
+        a, b = sockets.socketpair()
+        a.close()
+        assert rt.peer_process(a) is None
+        assert rt.peer_process(object()) is None
+    else:  # a process of another PID namespace shows as 0: unknown
+        class Other:
+            def getsockopt(self, *args):
+                import struct
+                return struct.pack("3i", 0, 0, 0)
+        assert rt.peer_process(Other()) is None
+
+
+def test_untrusted_process_isolation(scenario, tmp_path):
+    """After the restriction: which of the processes outside it (the parent, the sandbox's first) the command can still
+    read the environment of - what Landlock's ptrace scope must keep it from (security check 2026-12-13, X1)."""
+    def refuse(path, flags):
+        raise PermissionError(13, "Permission denied", path)
+    if scenario == "happy":  # every one is refused: nothing readable
+        assert rt.untrusted_process_isolation(pids=(5, 1), opener=refuse) == []
+    elif scenario == "sad":  # one opens: named, and closed again
+        closed = []
+        opened = lambda path, flags: 7 if "/5/" in path else refuse(path, flags)  # noqa: E731
+        assert rt.untrusted_process_isolation(pids=(5, 1), opener=opened, closer=closed.append) == [5]
+        assert closed == [7]
+    else:  # a process that is gone or not there: no finding; the parent and pid 1 are asked by default
+        gone = lambda path, flags: (_ for _ in ()).throw(FileNotFoundError(2, "gone"))  # noqa: E731
+        assert rt.untrusted_process_isolation(pids=(5,), opener=gone) == []
+        asked = []
+        rt.untrusted_process_isolation(opener=lambda path, flags: asked.append(path) or refuse(path, flags))
+        assert asked == [f"/proc/{os.getppid()}/environ", "/proc/1/environ"] or asked == ["/proc/1/environ"]
+
+
 def test_untrusted(scenario, tmp_path, untrusted_place, monkeypatch, capsys):
     home = untrusted_place / "home"
     (home / ".codex").mkdir(parents=True)
     executed = []
     monkeypatch.setattr(rt, "landlock_supported", lambda libc=None: {"abi": 10, "fs": 0, "unix": True, "scope": 3})
     monkeypatch.setattr(rt, "landlock_restrict", lambda read, write, support=None: executed.append("confined"))
+    monkeypatch.setattr(rt, "untrusted_process_isolation", lambda *a, **k: [])  # (nothing is confined in this test)
     environ = {"HOME": str(home), "GH_TOKEN": "t", "PLAIN": "1"}
     if scenario == "happy":  # confined first, then the command, without the secrets
         status = rt.untrusted(["--", "make", "check"], environ=environ, config=tmp_path / "none",
@@ -21943,6 +22237,23 @@ def test_untrusted(scenario, tmp_path, untrusted_place, monkeypatch, capsys):
         assert rt.untrusted(["--env", "GH_TOKEN", "no-such"], environ=environ, execute=missing,
                             config=tmp_path / "config.json") == 127
         assert executed[-1] == {"HOME": str(home), "GH_TOKEN": "t"}
+
+
+def test_untrusted_is_not_run_where_the_kernel_leaves_the_agents_processes_readable(tmp_path, untrusted_place,
+                                                                                    monkeypatch, capsys):
+    """X1: the confinement of other processes rests on the kernel's Landlock ptrace scope; where the command could read
+    the environment of the parent after the restriction, it is refused (126, never run unconfined) and the line says so."""
+    home = untrusted_place / "home"
+    home.mkdir(parents=True)
+    executed = []
+    monkeypatch.setattr(rt, "landlock_supported", lambda libc=None: {"abi": 10, "fs": 0, "unix": True, "scope": 3})
+    monkeypatch.setattr(rt, "landlock_restrict", lambda read, write, support=None: executed.append("confined"))
+    monkeypatch.setattr(rt, "untrusted_process_isolation", lambda *a, **k: [4242])
+    status = rt.untrusted(["true"], environ={"HOME": str(home)}, config=tmp_path / "none",
+                          execute=lambda *a: executed.append(a))
+    said = capsys.readouterr().err
+    assert status == 126 and executed == ["confined"]
+    assert "not run - the command cannot be confined" in said and "4242" in said and "environment" in said
 
 
 def test_oauth_who(scenario, monkeypatch):
@@ -22074,6 +22385,19 @@ def test_pin_mcp_tools_after_run(scenario, tmp_path, monkeypatch):
             "read": {"digest": "c" * 64, "definition": "{}"}}}) + "\n")
         assert s.pin_mcp_tools_after_run(a, said.append) == []
         assert s.load_mcp_pins_module().load(ws, "files") is None
+
+
+def test_pin_mcp_tools_after_run_says_what_was_pinned_while_the_run_went_on(tmp_path, monkeypatch):
+    """(report V7: mcp_pins.watch pins the first list as it comes; the end of the run says it, once)"""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    ws, control = tmp_path / "ws", tmp_path / "control"
+    ws.mkdir()
+    control.mkdir()
+    a = s.parse_args(["claude", "--workspace", str(ws)])
+    a.control_dir = control
+    a.live_pin_notes = ["MCP server files: its 1 tool definition(s) pinned for this project"]
+    said = []
+    assert s.pin_mcp_tools_after_run(a, said.append) == a.live_pin_notes and said == a.live_pin_notes
 
 
 def test_builtin_ruleset_names(scenario, monkeypatch, tmp_path):
@@ -23119,6 +23443,32 @@ def test_toolchain_mounts(scenario, tmp_path, monkeypatch):
         _toolchain_cleanup(tmp_path)
 
 
+def test_exchange_mounts(scenario, tmp_path, monkeypatch):
+    """The session's exchange folders of the MCP servers (/mcp/SERVER in the sandbox, their /work): /mcp a read-only folder
+    of mount points, each server's folder mounted on its own point (review 0.2.80 F)."""
+    session = tmp_path / "session"
+    session.mkdir()
+    a = s.parse_args(["claude", "--mcp", "r2"])
+    a.run_id = "claude-abc"
+    base = tmp_path / "host" / ".local" / "state" / "sandbox-ai" / "exchange" / "claude-abc"
+    if scenario == "happy":
+        (base / "exchange" / "r2").mkdir(parents=True)
+        found = s.exchange_mounts(a, session)
+        assert found == [(base / "points", "/mcp", "ro"), (base / "exchange" / "r2", "/mcp/r2", "rw")]
+        assert (base / "exchange").stat().st_mode & 0o777 == 0o755 and (base / "points" / "r2").is_dir()
+        assert s.exchange_mounts(a, session) == found  # (again: the same, nothing new made)
+    elif scenario == "sad":  # a probe, an MCP server's own start: no folder
+        a.probe = True
+        assert s.exchange_mounts(a, session) == [] and not base.exists()
+        a.probe, a.mcp_socket_dir = False, tmp_path / "sock"
+        assert s.exchange_mounts(a, session) == []
+    else:  # a dry run names the folder and makes none; a start with no id has no base
+        a.dry_run = True
+        assert s.exchange_mounts(a, session) == [(base / "points", "/mcp", "ro")] and not base.exists()
+        a.run_id = None
+        assert s.exchange_mounts(a, session) == []
+
+
 def test_prepare_toolchains(scenario, tmp_path, monkeypatch):
     _toolchain_store(tmp_path, monkeypatch)
     try:
@@ -23904,7 +24254,11 @@ def test_mode_rules(scenario):
     if scenario == "happy":
         lines = rt.mode_rules(rt.mode_base_within({"https": ["192.0.2.10/32"]}, start), state, start).splitlines()
         assert lines == ["flush chain inet agent_sandbox mode",
-                         chain + "ct status dnat ip daddr 127.0.0.1 tcp dport 3128 return",
+                         # (the redirect to the proxy returns only for what the mode leaves, by the destination meant)
+                         chain + "ct status dnat ip daddr 127.0.0.1 tcp dport 3128 ct original ip daddr 192.0.2.10/32 "
+                                 "meta l4proto tcp ct original proto-dst 443 return",
+                         chain + "ct status dnat ip daddr 127.0.0.1 tcp dport 3128 ct original ip daddr 203.0.113.77/32 "
+                                 "meta l4proto tcp ct original proto-dst 443 return",
                          chain + "ip daddr 203.0.113.77/32 tcp dport 443 return",
                          chain + "ip daddr 192.0.2.10/32 tcp dport 443 return", chain + "drop"]
     elif scenario == "sad":
@@ -24492,6 +24846,20 @@ def test_publish_request(scenario):
             through(publish_server(FakeTextChecker()), parts=[(b"{", b"{")])
         parts, entry = through(publish_server(FakeTextChecker()), path="/markdown", parts=[(b"{", b"{")])
         assert parts == [(b"{", b"{")] and entry["privacy"]["unchecked"].startswith("its JSON body")
+        # a name nobody proved is judged by its address (ProxyServer.proven_origin, review 0.2.80 a): the name's own
+        # decision does not cover it, the address's does - the Host header is compared with NAMED, the connection's name
+        for decided, key in (({"pushes@github.com": "allow", "pushes": "deny"}, "pushes"),
+                             ({"pushes@192.0.2.9": "allow", "pushes": "deny"}, "pushes@192.0.2.9")):
+            server, entry = publish_server(FakeTextChecker(found=[WARN_FINDING]), decisions=decided), {}
+            def sent():
+                return list(rt.publish_request(server, "/repos/a/b/issues", headers, iter(body), entry, {"connection": 1},
+                                               "192.0.2.9:443", "POST", "api.github.com", "/repos/a/b/issues",
+                                               "https://api.github.com/repos/a/b/issues", False, "api.github.com"))
+            if key == "pushes":
+                with pytest.raises(rt.PublishRefused, match="--decide pushes=deny"):
+                    sent()
+            else:
+                assert sent() == body and entry["approval"]["decide"] == key
 
 
 def test_publish_refusal(scenario):
@@ -26583,6 +26951,11 @@ def test_proxy_request_of(scenario):
         assert rt.proxy_request_of("GET", "*", "example.org") is None
     else:  # the server's own URL; a port that is none; CONNECT without a port
         assert rt.proxy_request_of("GET", "https://example.org/a", "example.org") == {"kind": "same", "path": "/a"}
+        # (the port the connection goes to, when given: the server itself is that port of it - review 0.2.80 a)
+        assert rt.proxy_request_of("GET", "https://example.org/a", "example.org", 443) == {"kind": "same", "path": "/a"}
+        assert rt.proxy_request_of("GET", "https://example.org:8443/a", "example.org", 443)["kind"] == "absolute"
+        assert rt.proxy_request_of("GET", "http://example.org/a", "example.org", 443)["port"] == 80
+        assert rt.proxy_request_of("GET", "https://u@example.org/a", "example.org", 443)["kind"] == "absolute"
         assert rt.proxy_request_of("GET", "http://x.example.net:99999/", "example.org")["host"] is None
         assert rt.proxy_request_of("CONNECT", "example.net", "example.org")["port"] is None
 
@@ -27218,6 +27591,21 @@ def test_masked_values(scenario):
         assert set(rt.masked_values(cfg, {})) >= {"canary-tok-123"} and "s3cr3tvalue1" not in rt.masked_values(cfg, {})
 
 
+def test_masked_values_reads_the_run_folder(scenario, tmp_path):
+    if scenario == "happy":  # the canary tokens of the run's folder, in every form
+        (tmp_path / "masked-values.json").write_text(json.dumps({"values": ["canary-tok-123"]}))
+        assert "canary-tok-123" in rt.masked_values({}, {}, directory=tmp_path)
+    elif scenario == "sad":  # no file, or one that is none: nothing
+        assert rt.masked_values({}, {}, directory=tmp_path) == []
+        (tmp_path / "masked-values.json").write_text("{not json")
+        assert rt.masked_values({}, {}, directory=tmp_path) == []
+    else:  # values that are no list, or no text
+        (tmp_path / "masked-values.json").write_text(json.dumps({"values": "canary-tok-123"}))
+        assert rt.masked_values({}, {}, directory=tmp_path) == []
+        (tmp_path / "masked-values.json").write_text(json.dumps({"values": [5, None, "short"]}))
+        assert rt.masked_values({}, {}, directory=tmp_path) == []
+
+
 def test_attack_why(scenario):
     item = {"category": "sqli", "label": "tautology", "where": "query", "param": "q", "encoding": "percent",
             "excerpt": "' OR 1=1", "action": "block", "decided": "sqli@example.org", "lift": "sqli"}
@@ -27450,6 +27838,30 @@ def test_canary_token_values(scenario, monkeypatch, tmp_path):
         monkeypatch.setattr(canary, "read_json",
                             lambda path: {"canaries": [{"tokens": None}, "x", {"tokens": {"a": 5}}]})
         assert s.canary_token_values(a) == []
+
+
+def test_masked_values_for_config(scenario, monkeypatch, tmp_path):
+    a = s.parse_args(["claude"])
+    canary = s.load_canary_module()
+    monkeypatch.setattr(s, "load_canary_module", lambda: canary)
+    monkeypatch.setattr(s, "canary_token_values", lambda a: ["tok-one-0001", "tok-two-0002"])
+    if scenario == "happy":  # in the run's folder (0600), none in the config the agent reads (report NV39)
+        a.control_dir = tmp_path / "control"
+        a.control_dir.mkdir()
+        assert s.masked_values_for_config(a) == []
+        written = a.control_dir / "masked-values.json"
+        assert json.loads(written.read_text()) == {"values": ["tok-one-0001", "tok-two-0002"]}
+        assert stat.S_IMODE(written.stat().st_mode) == 0o600
+        assert {"tok-one-0001", "tok-two-0002"} <= set(rt.masked_values({}, {}, directory=a.control_dir))
+    elif scenario == "sad":  # no folder (a probe, an MCP server's sandbox): they stay in the config, as before
+        a.control_dir = None
+        assert s.masked_values_for_config(a) == ["tok-one-0001", "tok-two-0002"]
+        a.control_dir = tmp_path / "missing"  # (a folder that is not there: never an error)
+        assert s.masked_values_for_config(a) == ["tok-one-0001", "tok-two-0002"]
+    else:  # no tokens: nothing is written
+        monkeypatch.setattr(s, "canary_token_values", lambda a: [])
+        a.control_dir = tmp_path
+        assert s.masked_values_for_config(a) == [] and not (tmp_path / "masked-values.json").exists()
 
 
 # -- pentest profiles (runtime.py; docs/design/test-actions.md) --
@@ -27732,7 +28144,7 @@ def pem_ca(directory):
 def test_tls_host(scenario):
     """The host of --no-inspect and --upstream-ca: a name or *.DOMAIN, lower case."""
     if scenario == "happy":
-        assert rt.tls_host("Grid-Test.Oti.run.") == "grid-test.oti.run" and rt.tls_host("*.Corp.Example") == "*.corp.example"
+        assert rt.tls_host("Lab.Example.test.") == "lab.example.test" and rt.tls_host("*.Corp.Example") == "*.corp.example"
     elif scenario == "sad":
         for bad in ("", "a b", "https://x.example", "x.example/path", "-x.example", "x" * 300, None):
             with pytest.raises(ValueError, match="expects a host name"):
@@ -28016,6 +28428,10 @@ def test_llm_xlate_path(scenario):
         assert rt.llm_xlate_path(None) is None
     else:  # the query goes (Claude Code's ?beta=true), a trailing slash too
         assert rt.llm_xlate_path("/v1/messages/?beta=true") == "/v1/chat/completions"
+        # a server whose base has no /v1 (--no-v1): Claude Code's /v1/messages is its /chat/completions
+        assert rt.llm_xlate_path("/v1beta/openai/v1/messages", {"no_v1": True}) == "/v1beta/openai/chat/completions"
+        assert rt.llm_xlate_path("/v1beta/openai/responses", {"no_v1": True}) == "/v1beta/openai/chat/completions"
+        assert rt.llm_xlate_path("/v1/messages", {"no_v1": False}) == "/v1/chat/completions"
 
 
 def test_llm_xlate_head(scenario):
@@ -28059,6 +28475,22 @@ def test_llm_xlate_json(scenario):
             rt.llm_xlate_json({"a": object()})
     else:
         assert rt.llm_xlate_json({}) == "{}" and rt.llm_xlate_json("日本") == '"日本"'
+
+
+def test_json_bytes(scenario):
+    """JSON text as the bytes that go on the wire (review 0.2.80 a): a lone surrogate is its escape, never an error."""
+    if scenario == "happy":
+        assert rt.json_bytes('{"a":"ü 😀"}') == '{"a":"ü 😀"}'.encode("utf-8")
+    elif scenario == "sad":  # a lone surrogate (JSON's "\ud83d", parsed): the escape it came as - valid JSON, the same text
+        text = json.dumps({"a": "cut \ud83d"}, ensure_ascii=False)
+        with pytest.raises(UnicodeEncodeError):
+            text.encode("utf-8")
+        made = rt.json_bytes(text)
+        assert made == b'{"a": "cut \\ud83d"}' and json.loads(made) == {"a": "cut \ud83d"}
+    else:  # nothing; a key with one; a pair written as two escapes is one character
+        assert rt.json_bytes("") == b""
+        assert json.loads(rt.json_bytes(json.dumps({"\udc00": 1}, ensure_ascii=False))) == {"\udc00": 1}
+        assert rt.json_bytes(json.dumps(json.loads('"\\ud83d\\ude00"'), ensure_ascii=False)) == '"😀"'.encode("utf-8")
 
 
 def test_llm_xlate_list(scenario):
@@ -28434,3 +28866,190 @@ def test_first_task(scenario, monkeypatch, tmp_path, capsys):
         c = s.parse_args(["claude", "--prompt", "do it"])
         s.first_task(c)
         assert c.agent_args == ["do it"] and c.prompt_task["name"] is None
+
+
+def test_check_user_homes(scenario):
+    """A path option with ~NAME for a user this host does not know is refused naming the option and the value."""
+    if scenario == "happy":  # your own home, a user that exists, a plain path, no path at all
+        s.check_user_homes(s.parse_args(["claude", "--workspace", "~/x", "--state-dir", "~root/y", "--log-dir", "/var/z"]))
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match=r"--state-dir ~nosuchuser9/x: there is no such user as 'nosuchuser9'"):
+            s.check_user_homes(s.parse_args(["claude", "--state-dir", "~nosuchuser9/x"]))
+        with pytest.raises(ValueError, match=r"--mount ~nosuchuser9/d: "):
+            s.check_user_homes(s.parse_args(["claude", "--mount", "~nosuchuser9/d:/mnt/d:ro"]))
+    else:  # a value that merely starts with a tilde further in, an empty entry, the part of --copy before its colon
+        s.check_user_homes(s.parse_args(["claude", "--copy", "/a/~b:.x"]))
+        with pytest.raises(ValueError, match="--copy ~nosuchuser9/c"):
+            s.check_user_homes(s.parse_args(["claude", "--copy", "~nosuchuser9/c:.x"]))
+
+
+def test_move_aside_files(scenario, tmp_path):
+    """A kept HOME's folder the agent replaced by a file is moved aside (never removed), and said."""
+    home = tmp_path / "home"
+    home.mkdir()
+    if scenario == "happy":
+        (home / ".claude").write_text("x")
+        (home / ".config").mkdir()
+        lines = s.move_aside_files(home)
+        assert len(lines) == 1 and ".claude.moved-1" in lines[0]
+        assert (home / ".claude.moved-1").read_text() == "x" and not (home / ".claude").exists() and (home / ".config").is_dir()
+    elif scenario == "sad":  # folders, links (check_home_path refuses those) and nothing at all stay as they are
+        (home / ".claude").mkdir()
+        (home / ".codex").symlink_to(tmp_path)
+        assert s.move_aside_files(home) == [] and (home / ".claude").is_dir() and (home / ".codex").is_symlink()
+    else:  # the new name is taken: the next number
+        (home / ".claude").write_text("new")
+        (home / ".claude.moved-1").write_text("old")
+        assert len(s.move_aside_files(home)) == 1
+        assert (home / ".claude.moved-1").read_text() == "old" and (home / ".claude.moved-2").read_text() == "new"
+
+
+def test_explain_os_error(scenario):
+    """EEXIST/ENOTDIR on a path: what is in the way and the way out; anything else is not its."""
+    if scenario == "happy":
+        text = s.explain_os_error(FileExistsError(errno.EEXIST, "File exists", "/h/.claude"))
+        assert "/h/.claude" in text and "mv /h/.claude /h/.claude.old" in text and "Errno" not in text
+    elif scenario == "sad":
+        assert s.explain_os_error(PermissionError(errno.EACCES, "denied", "/h")) is None
+        assert s.explain_os_error(ValueError("x")) is None
+    else:  # no path named; a path with a space (quoted); a control character (escaped)
+        assert s.explain_os_error(FileExistsError(errno.EEXIST, "File exists")) is None
+        assert "'/h/a b'" in s.explain_os_error(NotADirectoryError(errno.ENOTDIR, "Not a directory", "/h/a b"))
+        assert "\\x1b" in s.explain_os_error(FileExistsError(errno.EEXIST, "File exists", "/h/\x1b"))
+
+
+def test_not_dumpable(scenario):
+    """PR_SET_DUMPABLE 0 through the libc given (a fake: the test process itself stays dumpable)."""
+    rt = s.RUNTIME
+    calls = []
+    if scenario == "happy":
+        assert rt.not_dumpable(SimpleNamespace(prctl=lambda *a: calls.append(a) or 0)) is True and calls == [(4, 0, 0, 0, 0)]
+    elif scenario == "sad":
+        assert rt.not_dumpable(SimpleNamespace(prctl=lambda *a: -1)) is False
+    else:  # a libc without prctl
+        assert rt.not_dumpable(SimpleNamespace()) is False
+
+
+def test_exclusive_tty(scenario, tmp_path):
+    """TIOCEXCL on a pty slave: a second open of it fails (EBUSY) for a process without CAP_SYS_ADMIN."""
+    rt = s.RUNTIME
+    if scenario == "happy":
+        master, slave = os.openpty()
+        calls = []
+        assert rt.exclusive_tty(slave, lambda fd, op: calls.append((fd, op))) is True and calls == [(slave, rt.termios.TIOCEXCL)]
+        assert rt.exclusive_tty(slave) is True
+        os.close(master)
+        os.close(slave)
+    elif scenario == "sad":  # a file is no terminal
+        with open(tmp_path / "f", "w") as plain:
+            assert rt.exclusive_tty(plain.fileno()) is False
+    else:  # a closed descriptor
+        assert rt.exclusive_tty(987654) is False
+
+
+def test_shells_exclusive(scenario):
+    rt = s.RUNTIME
+    if scenario == "happy":
+        assert rt.shells_exclusive({rt.EXCLUSIVE_SHELL_ENV: "1"}) is True
+    elif scenario == "sad":
+        assert rt.shells_exclusive({}) is False and rt.shells_exclusive({rt.EXCLUSIVE_SHELL_ENV: "0"}) is False
+    else:  # only a plain 1 counts
+        assert rt.shells_exclusive({rt.EXCLUSIVE_SHELL_ENV: "true"}) is False and rt.shells_exclusive({rt.EXCLUSIVE_SHELL_ENV: " 1"}) is False
+
+
+def test_exclusive_shell(scenario):
+    """The window's command line: bash behind the exclusive entry."""
+    rt = s.RUNTIME
+    line = shlex.split(rt.exclusive_shell())
+    if scenario == "happy":
+        assert line[-4:] == ["/sandbox/runtime.py", rt.EXCLUSIVE_TTY, "--", "bash"] and line[0] == "/usr/bin/python3"
+    elif scenario == "sad":  # the interpreter of the sandbox's own processes: isolated, without site
+        assert line[1:3] == ["-I", "-S"]
+    else:  # one string a tmux window takes as its command
+        assert isinstance(rt.exclusive_shell(), str) and "\n" not in rt.exclusive_shell()
+
+
+def test_exclusive_window(scenario):
+    rt = s.RUNTIME
+    ran = []
+    if scenario == "happy":
+        assert rt.exclusive_window(["--", "bash", "-l"], execute=lambda program, argv: ran.append((program, argv)),
+                                   ioctl=lambda fd, op: None, out=io.StringIO()) == 0 and ran == [("bash", ["bash", "-l"])]
+    elif scenario == "sad":  # no command; a command that is not there
+        out = io.StringIO()
+        assert rt.exclusive_window(["--"], out=out) == 2 and "no command" in out.getvalue()
+        assert rt.exclusive_window(["/nonexistent/program"], out=io.StringIO()) == 127
+    else:  # a terminal that cannot be made exclusive still runs the command, and says so (here: standard input is a pty)
+        master, slave = os.openpty()
+        saved = os.dup(0)
+        os.dup2(slave, 0)
+        try:
+            out = io.StringIO()
+            assert rt.exclusive_window(["bash"], execute=lambda *a: None, ioctl=lambda fd, op: (_ for _ in ()).throw(OSError(25, "x")),
+                                       out=out) == 0
+            assert "could not be made exclusive" in out.getvalue()
+        finally:
+            os.dup2(saved, 0)
+            os.close(saved)
+            os.close(master)
+            os.close(slave)
+
+
+def test_read_agent_exit(scenario, tmp_path):
+    rt = s.RUNTIME
+    path = tmp_path / "agent-exit"
+    if scenario == "happy":
+        path.write_text("3 1797000000")
+        assert rt.read_agent_exit(str(path)) == (3, 1797000000)
+    elif scenario == "sad":
+        for text in ("", "x y", "3", "3 4 5"):
+            path.write_text(text)
+            assert rt.read_agent_exit(str(path)) is None
+    else:  # a named pipe is not waited for, a link not followed
+        os.mkfifo(tmp_path / "fifo")
+        assert rt.read_agent_exit(str(tmp_path / "fifo")) is None
+        path.write_text("3 1")
+        os.symlink(path, tmp_path / "link")
+        assert rt.read_agent_exit(str(tmp_path / "link")) is None
+
+
+def test_replace_file(scenario, tmp_path):
+    rt = s.RUNTIME
+    target = tmp_path / "ended"
+    if scenario == "happy":
+        assert rt.replace_file(str(target), "x") is True and target.read_text() == "x" and oct(target.stat().st_mode & 0o777) == "0o600"
+    elif scenario == "sad":  # a folder in its place, a folder that is not there
+        target.mkdir()
+        assert rt.replace_file(str(target), "x") is False and rt.replace_file(str(tmp_path / "no/such/ended"), "x") is False
+    else:  # a named pipe in its place is replaced, never opened
+        os.mkfifo(target)
+        assert rt.replace_file(str(target), "y") is True and target.read_text() == "y" and stat.S_ISREG(target.lstat().st_mode)
+
+
+def test_write_agent_exit(scenario, tmp_path):
+    rt = s.RUNTIME
+    path = tmp_path / "agent-exit"
+    if scenario == "happy":
+        assert rt.write_agent_exit("3", "1797000000", str(path)) == 0 and path.read_text() == "3 1797000000"
+    elif scenario == "sad":  # not numbers: nothing written
+        assert rt.write_agent_exit("3;", "1", str(path)) == 2 and not path.exists()
+    else:  # over a named pipe
+        os.mkfifo(path)
+        assert rt.write_agent_exit("0", "5", str(path)) == 0 and path.read_text() == "0 5"
+
+
+def test_record_end(scenario, tmp_path):
+    rt = s.RUNTIME
+    exit_file, ended, out = tmp_path / "agent-exit", tmp_path / "ended", io.StringIO()
+    if scenario == "happy":
+        exit_file.write_text("3 1000100")
+        assert rt.record_end("1000000", str(exit_file), str(ended), out) == 0
+        assert out.getvalue() == "3 100\n" and json.loads(ended.read_text()) == {"status": 3, "seconds": 100}
+    elif scenario == "sad":  # no exit file: no status, and the record says so
+        assert rt.record_end("1000000", str(exit_file), str(ended), out) == 0
+        assert out.getvalue() == "null null\n" and json.loads(ended.read_text()) == {"status": None, "seconds": None}
+    else:  # an exit before the begin, a begin that is no number
+        exit_file.write_text("3 10")
+        rt.record_end("1000000", str(exit_file), str(ended), out)
+        rt.record_end("soon", str(exit_file), str(ended), out)
+        assert out.getvalue() == "null null\nnull null\n"

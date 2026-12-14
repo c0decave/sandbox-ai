@@ -338,7 +338,7 @@ def test_the_launchers_firewall_has_the_cut_chain_first():
     # Only the VPN container's own checks come before it; the VPN's rules, loopback and established ones after it.
     assert output[1:4] == ["  meta mark 0xca6d accept", "  jump cut", "  ip daddr 127.0.53.1 drop"]
     assert output.index("  jump cut") < output.index('  oifname "lo" accept') < \
-        output.index("  ct state established,related accept")
+        output.index("  ct state established meta l4proto tcp accept")
 
 
 # --- the supervisor: its state, firewall, allow-list, relays, DNS stub and questions --------------------------------

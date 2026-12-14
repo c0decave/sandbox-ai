@@ -26,7 +26,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
-    QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar,
+    QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QMessageBox, QPlainTextEdit,
+    QProgressBar,
     QPushButton, QScrollArea, QSizePolicy, QSpacerItem, QStyle, QStyledItemDelegate, QTabBar,
     QTableView, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget, QWidgetItem,
 )
@@ -644,6 +645,24 @@ class MessageText(QPlainTextEdit):
         self.fit()
 
 
+def fit_text(field, text, owner, room_beside=160):
+    """FIELD (wrapping_text) showing TEXT given its room in a dialog: as wide as its longest line (at most MESSAGE_SIZE
+    and the screen of OWNER less a margin), as high as it needs there (at most MESSAGE_SIZE); beyond that it
+    scrolls. Its minimum too: a dialog sized down (by the human, a window manager, a size kept from before) still
+    shows the whole text. ROOM_BESIDE: what the dialog takes beside the text (an icon, its margins)."""
+    area = screen_area(owner)
+    room = area.size() if area is not None else QSize(*MESSAGE_SIZE) * 2
+    metrics = field.fontMetrics()
+    widest = max((metrics.horizontalAdvance(line) for line in str(text).split("\n")), default=0) + 8
+    # (the icon and the margins beside the text: about 80 px; a phone's screen leaves the text the rest)
+    width = max(min(widest, MESSAGE_SIZE[0], room.width() - room_beside), min(320, room.width() - 100), 120)
+    # (measured a scroll bar narrower, with a line to spare: QPlainTextEdit lays out a little differently)
+    height = min(text_height(text, field.font(), width - 24) + metrics.lineSpacing(), MESSAGE_SIZE[1],
+                 max(120, room.height() // 2))
+    field.setMinimumSize(width, max(height, metrics.lineSpacing()))
+    field.hint = QSize(width, max(height, metrics.lineSpacing()))
+
+
 class MessageDialog(QDialog):
     """A message box for a long message (long_message): its icon, the text in wrapping_text (wrapped inside a URL
     too, selectable, scrolling beyond MESSAGE_SIZE), the details behind a button, the buttons below. It offers
@@ -687,19 +706,7 @@ class MessageDialog(QDialog):
             self.setDetailedText(details)
 
     def _fit(self, text):
-        """The text's room: as wide as its longest line (at most MESSAGE_SIZE and the screen less a margin), as
-        high as it needs there (at most MESSAGE_SIZE); beyond that it scrolls."""
-        area = screen_area(self.parentWidget() or self)
-        room = area.size() if area is not None else QSize(*MESSAGE_SIZE) * 2
-        metrics = self.text.fontMetrics()
-        widest = max((metrics.horizontalAdvance(line) for line in text.split("\n")), default=0) + 8
-        # (the icon and the margins beside the text: about 80 px; a phone's screen leaves the text the rest)
-        width = max(min(widest, MESSAGE_SIZE[0], room.width() - 160), min(320, room.width() - 100), 120)
-        # (measured a scroll bar narrower, with a line to spare: QPlainTextEdit lays out a little differently)
-        height = min(text_height(text, self.text.font(), width - 24) + metrics.lineSpacing(), MESSAGE_SIZE[1],
-                     max(120, room.height() // 2))
-        self.text.setMinimumSize(width, max(height, metrics.lineSpacing()))
-        self.text.hint = QSize(width, max(height, metrics.lineSpacing()))
+        fit_text(self.text, text, self.parentWidget() or self)
 
     def addButton(self, text, role):  # noqa: N802
         accepting = role == QMessageBox.ButtonRole.AcceptRole
@@ -851,14 +858,17 @@ def log_answer(parent, title_text, text, answer):
                f"{said(answer, 200)}")
 
 
-def inform(parent, title_text, text, details=None, warning=False, modal=True, details_shown=False, wait=False):
+def inform(parent, title_text, text, details=None, warning=False, modal=True, details_shown=False, wait=False,
+           unlock=None, unlock_host=None):
     """A message with OK; inform() returns at once - no one waits for an OK (an event loop waiting for it would hold
     back every answer given meanwhile: nested loops return last-in, first-out). MODAL: the page PARENT is on waits
     behind a veil until OK (show_veiled); not MODAL (the outcome of a finished background job): nothing is veiled,
     the Approvals page stays usable while it is open. DETAILS_SHOWN: the details are what the human has to read or
     pass on (the words for a team's lead, a command line), open when the dialog comes up - not behind Show details….
     WAIT: it returns once OK is pressed - only where nothing else runs yet (the app's start, before its window: it
-    would end at once otherwise)."""
+    would end at once otherwise). UNLOCK: what to run once the secrets are unlocked (the failure was a locked store: a
+    warning that says so has an Unlock… button, whatever UNLOCK is; unlock_offer). UNLOCK_HOST: the host the command
+    that failed ran on, where that is not the page's (a command of this machine on a page of another host)."""
     from .files import printable_text
     # (what sandbox-ai, an agent or a host wrote is in many messages: its control characters shown escaped, whoever
     # put the text together - its line breaks and tabs kept)
@@ -872,6 +882,8 @@ def inform(parent, title_text, text, details=None, warning=False, modal=True, de
         return
     box = _box(parent, QMessageBox.Icon.Warning if warning else QMessageBox.Icon.Information, title_text, text, details)
     box.addButton(tr("OK"), QMessageBox.ButtonRole.AcceptRole)
+    if warning:
+        offer_unlock(box, parent, text, unlock, unlock_host)
     if wait:
         if details and details_shown and isinstance(box, MessageDialog):
             box.show_details()
@@ -882,8 +894,31 @@ def inform(parent, title_text, text, details=None, warning=False, modal=True, de
         box.show_details()
 
 
-def warn(parent, title_text, text, details=None, modal=True, details_shown=False, wait=False):
-    inform(parent, title_text, text, details, warning=True, modal=modal, details_shown=details_shown, wait=wait)
+def warn(parent, title_text, text, details=None, modal=True, details_shown=False, wait=False, unlock=None,
+         unlock_host=None):
+    inform(parent, title_text, text, details, warning=True, modal=modal, details_shown=details_shown, wait=wait,
+           unlock=unlock, unlock_host=unlock_host)
+
+
+def offer_unlock(box, parent, text, then=None, ran_on=None):
+    """The Unlock… button of a message BOX whose TEXT says the secrets are locked (any warning, wherever it comes from):
+    the primary password is asked after the message is closed, the secrets unlocked on the host whose store TEXT is
+    about - the one its command ran on (RAN_ON; None: the host PARENT's page works on) unless it names another
+    (unlock_offer.store_host) -, and THEN runs (what failed, once; None: the human is told to do it again). Returns
+    the button, or None."""
+    from . import unlock_offer
+    if not unlock_offer.locked(text):
+        return None
+    sai = unlock_offer.sai_of(parent)
+    if sai is None:
+        return None
+    host = unlock_offer.store_host(text, ran_on or unlock_offer.host_of(parent))
+    button = box.addButton(tr("Unlock…"), QMessageBox.ButtonRole.AcceptRole)
+    button.setObjectName("unlock_button")
+    button.setToolTip(tr("Type the primary password: the secrets stay unlocked for 8 hours, or until Lock "
+                         "(sandbox-ai secrets unlock)"))
+    button.clicked.connect(lambda *_: QTimer.singleShot(0, lambda: unlock_offer.offer(parent, sai, host, then)))
+    return button
 
 
 def question_box(parent, title_text, text, accept, destructive=False, reject=None):
@@ -2594,6 +2629,7 @@ class SecretValueDialog(QDialog):
         layout = QVBoxLayout(self)
         label = wrapping_text(text)
         label.setObjectName("secret_value_text")
+        fit_text(label, text, parent or self, room_beside=80)  # (user 2026-12-14: the primary password's was too small)
         layout.addWidget(label)
         self.edit = QLineEdit()
         self.edit.setEchoMode(QLineEdit.EchoMode.Password)
@@ -2723,6 +2759,7 @@ class DropdownChoice(QDialog):
         layout = QVBoxLayout(self)
         label = wrapping_text(text)
         label.setObjectName("dropdown_choice_text")
+        fit_text(label, text, parent or self, room_beside=80)
         layout.addWidget(label)
         self.combo = QComboBox()
         self.combo.setAccessibleName(tr("Where"))
@@ -5188,6 +5225,30 @@ def keep_room(widget):
     policy.setRetainSizeWhenHidden(True)
     widget.setSizePolicy(policy)
     return widget
+
+
+class WrappedRows:
+    """For a container of rows that wrap (FlowLayout rows, texts that wrap) that stands where only its least size is
+    asked for - a splitter's part: its least height is what its rows need at the width it has now (a box layout of
+    wrapping rows names one row each, whatever the width), so that the page scrolls up and down instead of laying the
+    rows over each other. Mixed in before the widget's class (WrappedBox; hosts_page.WrappedColumn)."""
+
+    def minimumSizeHint(self):  # noqa: N802
+        hint = super().minimumSizeHint()
+        layout = self.layout()
+        if layout is not None and layout.hasHeightForWidth() and self.width() > 0:
+            hint.setHeight(max(hint.height(), layout.totalMinimumHeightForWidth(self.width())))
+        return hint
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.updateGeometry()  # (the rows wrap at the new width: the height they need is another)
+
+
+class WrappedBox(WrappedRows, QGroupBox):
+    """A group box of rows that wrap, as a part of a splitter (WrappedRows): the Images page's list with its two rows
+    of buttons and its status line, which stood on the list in a window narrower than their one row."""
 
 
 def flow(*widgets):

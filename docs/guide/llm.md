@@ -134,7 +134,8 @@ For such a server the connection proxy translates, both ways, so every agent wor
   found (`llm show`: "APIs its last check found"), so `auto` uses the server's own API where it has it.
 - **Force it:** `llm add NAME --translate always|never|auto` (or `llm set NAME --translate ...`), or per start
   `--llm-translate always|never|auto`. `always`: also where the server has the API (its own works badly); `never`:
-  the agent speaks the server's own API only (Claude Code is then refused where there is none).
+  the agent speaks the server's own API only (Claude Code and Codex then meet the server's own refusal where it lacks
+  their API: the start says so in one line and goes on).
 - **What is translated:** system prompts, text, images, tool calls and their results (parallel calls too),
   `tool_choice`, `max_tokens`, sampling, stop sequences, a thinking budget (to a model whose listing says it reasons),
   freeform tools of Codex (`apply_patch`), `previous_response_id` (the last conversations are kept for the run); the
@@ -151,6 +152,54 @@ For such a server the connection proxy translates, both ways, so every agent wor
 - **The rest keeps working:** the placeholder key swap, the loop guard, the sampling parameters and spend, the limits
   headers, the Response pane; the LLM traffic log records the agent's request and the Chat Completions request that
   went out (`upstream`), and the server's answer beside the agent's.
+
+**Which agent works with which server.** The matrix below is generated from the code (`llm.agent_matrix`; a test keeps
+this table and the code the same). *works*: the server has the agent's API itself and the agent talks to it directly
+(through the connection proxy); *translated*: it has not, and the proxy translates (above: `auto`; `llm check NAME --agent
+AGENT` says which). Every other agent speaks Chat Completions, which every server here has.
+
+<!-- llm-matrix:start -->
+| Agent | Speaks | Ollama | LM Studio | llama.cpp | vLLM | OpenAI-compatible | + --anthropic | OpenAI | OpenRouter | Mistral | Melious |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Claude Code | Messages | works | works | works | works | translated | works | translated | works (a) | translated | works |
+| Codex | Responses | works | works | works | works | translated | translated | works | works (b) | translated | translated |
+| OpenCode | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| OpenCode 2 | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| Hermes | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| DeepSeek Harness | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| Qwen Code | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| Goose | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| OpenHands | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| nanobot | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| Letta Code | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| Pi | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| oh-my-pi | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| Mistral Vibe | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+
+(a) OpenRouter's Anthropic-compatible API is documented for Anthropic's models (anthropic/...) only; a start with another model says so
+(b) OpenRouter offers the Responses API as a beta
+<!-- llm-matrix:end -->
+
+- **Keys:** with no key, with `--api-key-secret` and with `--header-secret` the same for every agent: the agent holds the
+  placeholder, the proxy swaps it for the key (Bearer, or `x-api-key` where the agent puts it there), drops it where the
+  server has no key, and adds the header secrets. A server that wants its key in a header of its own (Anthropic's own
+  API: `x-api-key`) gets it as `--header-secret x-api-key=SECRET`.
+- **OpenAI's own API** (`https://api.openai.com/v1`, an endpoint added by hand): Codex speaks its Responses API directly;
+  the agents of Chat Completions and the translation of Claude Code send `max_tokens`, which its o-series and gpt-5
+  refuse, so the proxy renames it to `max_completion_tokens` for that host (and only there).
+- **A base without `/v1`** (Gemini: `https://generativelanguage.googleapis.com/v1beta/openai`, a gateway with its own
+  path): `llm add NAME --kind openai-compatible --url URL --no-v1`; the agents then get the URL as it is, the proxy's
+  translation and `llm check` use the paths without `/v1` as well.
+- **What cannot work is said at the start, in one line, and the start goes on** (never a refusal): Claude Code or Codex
+  at a server without their API while the translation is off (`--translate never`); a model whose listing says it has no
+  tool calls, no images or no reasoning (every agent: the model only chats, or an image gets the server's error);
+  Letta Code, whose context window the server cannot tell it; and the other models of the server, which Pi, oh-my-pi,
+  Mistral Vibe, Letta Code, nanobot and OpenHands do not offer. `llm check NAME --agent AGENT`, `llm show NAME` and
+  the LLM page of the app and the web say the same.
+- **An older server:** Ollama before 0.14.0, LM Studio before 0.4.1, llama.cpp before b7187 and vLLM before 0.11.1 have no
+  Messages API (for the Responses API: Ollama 0.13.3, LM Studio 0.3.29, llama.cpp b7793, vLLM 0.10.0): `llm check NAME
+  --agent claude|codex` finds it, remembers it (`llm show`: "APIs its last check did not find") and the next start
+  translates.
 
 **URLs.** `--url` names the server's root, with a path prefix if a gateway
 puts one in front (`https://gw.example.org/ollama`); each agent adds its API

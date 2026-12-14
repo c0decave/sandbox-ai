@@ -260,3 +260,28 @@ def test_a_supervisor_that_does_not_know_the_question_keeps_the_login_working(tm
         raise ValueError("op: allow or revoke")
     assert oauth.pin_listener("1-2-3", {"port": 1455}, tmp_path, ask=ask) == ""
     assert list((tmp_path / "approvals").iterdir()) == []
+
+
+def test_a_socket_that_takes_the_port_between_the_look_and_the_connection_gets_nothing():
+    """R5 (the user's security check 2026-12-13): the supervisor looks who listens, then connects - another process
+    could take the port between the two. Looked at again once connected, before the request goes out: not the socket
+    that was looked at (and not the one the host kept) - the callback is not sent."""
+    port = free_port()
+    login = Login(port)
+    real = rt.oauth_listeners(port)
+    looks = []
+
+    def taken_meanwhile(asked):
+        looks.append(asked)
+        return real if len(looks) == 1 else [{**real[0], "inode": real[0]["inode"] + 1, "pid": real[0]["pid"] + 1}]
+    try:
+        with pytest.raises(ValueError, match="more than one process|another socket listens|changed"):
+            rt.oauth_callback(request(port), listeners=taken_meanwhile)
+        assert len(looks) == 2 and login.paths == []
+        # unchanged: both looks see the same socket - delivered, as before
+        looks.clear()
+        answer = rt.oauth_callback(request(port), listeners=lambda asked: real)
+        assert answer["status"] == 200 and login.paths
+    finally:
+        login.shutdown()
+        login.server_close()

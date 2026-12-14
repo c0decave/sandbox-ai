@@ -175,6 +175,12 @@ The questions live in the run's control directory (under `$XDG_RUNTIME_DIR`), wh
 - Names the administrator's policy does not list in `allow_hosts` are remembered as the address.
 - `sandbox-ai approvals remembered` shows for each entry whether it is a name or an address, how a name was verified, when it was added, and from which question.
 
+**A connection to an address nobody decided about (the SYN gate).** The connection waits, connecting and never established, while you are asked; Deny answers with a reset (a closed port).
+
+- The question names the address and port, and, when this run's own DNS answered for that address lately, the name it looked up as a hint: `104.18.32.7:443; from this run's DNS: api.example.com (a hint, not a proof)` (up to 3 names, then `and N more`; escaped, the agent chose them).
+- Allow opens the address and port, never the name. The name the connection really asks for (its TLS server name) is judged when it arrives: a name that is new on the address is asked about again. No hint: a fixed address, real DNS (`--dns`, `--nameserver`), DoH.
+- With a wildcard and real DNS the gate is off for the run (said once at the start): nothing is asked or refused at the handshake; the proxy decides.
+
 **Allow the name.** Where the name of a connection can be proven (by its certificate on this connection, or, for TLS left unopened and plain HTTP, by this host's resolver when you answer) the question offers the name too: *Allow the name* once, until this sandbox stops (a stopped session asks again when it is resumed) or always (`sandbox-ai approvals allow ID --name [--scope once|run|always]`; the app's Approvals page, its Questions window and notification, the web interface's Approvals page, the desktop notification's buttons until it stops and always).
 
 - Until the sandbox stops it is released as `--allow-host NAME` is (resolved here, pinned), and every other address that proves to be it passes without a question (see [Addresses of a released name](network.md#network-policy)). Always also keeps the name for the project. One answer ends the questions for that name.

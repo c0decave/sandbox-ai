@@ -679,7 +679,8 @@ class ImagesPage(QWidget):
         splitter = QSplitter(Qt.Orientation.Vertical)
         layout.addWidget(splitter)
 
-        images = QGroupBox(tr("Images and variants"))
+        # (a part of the splitter whose rows of buttons and status line wrap: its least height follows its width)
+        images = widgets.WrappedBox(tr("Images and variants"))
         images_layout = QVBoxLayout(images)
         self.images = table([tr("Image"), tr("Agent"), tr("Built"), tr("Extension"), tr("Agent version"),
                              tr("Created"), tr("Size"), tr("Name")], stretch=0, compact=(1, 2, 4, 5, 6))

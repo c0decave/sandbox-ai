@@ -1399,6 +1399,10 @@ SETTING_TIPS = _terms(
      "alone, the text on hover and in the right-click menu.",
      "An: die Symbol-Schaltflächen von Sitzungen zeigen auch ihre Texte. Aus (Standard): nur Symbole, "
      "der Text beim Zeigen und im Kontextmenü."),
+    ("project_tab_pages", "The pages that show the project tabs (by default Board, Statistics and Kits); the others "
+     "have no such row. Applied at once.",
+     "Die Seiten, die die Projekt-Tabs zeigen (vorgegeben Board, Statistik und Kits); die anderen haben keine "
+     "solche Zeile. Sofort wirksam."),
     ("storage_check", "How often the app checks what sandbox-ai keeps here: weekly (the default), daily or off; "
      "also at its start when due.",
      "Wie oft die App prüft, was sandbox-ai hier aufbewahrt: wöchentlich (Standard), täglich oder aus; auch bei "
@@ -1433,6 +1437,11 @@ SETTING_TIPS = _terms(
      "never a private address. Ask: each such address is a question.", "Eine Adresse, die niemand freigab, geht für "
      "einen freigegebenen Namen durch, sobald der Name bewiesen ist; nie eine private. Fragen: jede solche "
      "Adresse wird gefragt."),
+    ("mcp_egress_default", "Where egress-all MCP servers may go: what their session's agent may reach (the rest asked) or the whole public internet. A server's own choice comes first.",
+     'Wohin MCP-Server mit egress-all dürfen: wohin der Agent ihrer Sitzung darf (der Rest gefragt) oder ins ganze öffentliche Internet. Die eigene Wahl eines Servers geht vor.'),
+    ("mcp_tls_check", "On: an MCP server's TLS connections must name a host its session allows (SNI, or Host); other names "
+     "are refused and asked about. Nothing is decrypted.", "An: TLS-Verbindungen eines MCP-Servers müssen einen Host "
+     "nennen, den seine Sitzung erlaubt (SNI oder Host), sonst abgelehnt und gefragt. Nichts wird entschlüsselt."),
     ("redact_activity", 'On: the records are redacted. Off (default): exactly as sent and received, nothing masked - the logs then hold every credential in clear text.',
      'An: Einträge werden geschwärzt. Aus (Standard): genau wie gesendet und empfangen, nichts maskiert - die Protokolle enthalten dann alle Zugangsdaten im Klartext.'),
     ("response_body_limit", "KiB of an answer's body the connection log keeps for each request (default 512); a longer body is cut and says so.",

@@ -13,7 +13,7 @@ import tempfile
 import time
 import weakref
 
-from . import applog, board as B, preparing as P
+from . import applog, board as B, preparing as P, unlock_offer
 from .files import printable, printable_text
 from .i18n import tr
 from .widgets import accept_license, accept_terms, ask_first, background, confirm, warn
@@ -2423,8 +2423,12 @@ class Prerequisites:
                                          toast=not failed)
             if failed:
                 self.prerequisite_notice(tr("Not everything could be made for the start."), "notice-error", toast=True)
+                def again():  # (the secrets were locked: unlocked right in the message, then what is left is made)
+                    if not self.check_prerequisites(then=then, why=why) and then is not None:
+                        then()
+                locked_here = any(status != 0 and unlock_offer.locked(text) for _kind, _name, status, text in said)
                 warn(self, tr("Preparing the start"), tr("Not everything could be made (the log window has the output):") +
-                     "\n" + "\n".join(failed))
+                     "\n" + "\n".join(failed), unlock=again if locked_here else None)
                 return
             self.prerequisites_done = None  # read again: what was made is there now
             if then is None:  # (prepared for a preset or a button: nothing starts by itself - the tab said so)

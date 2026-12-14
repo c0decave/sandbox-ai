@@ -28,7 +28,10 @@ const STORE = __STORE__, HELD = __HELD__;
     if (path === "/api/hosts/ct1/starts") return [{ name: "web", id: "web-1", kind: "session", state: "running", directory: "/d" }];
     if (path === "/api/hosts/ct1/toolchains/web/remove" && busyOnce && !JSON.parse(sent || "{}").force) {
       busyOnce = false;
-      throw new Error("sandbox-ai toolchain: could not detach jdk: /opt/toolchains/jdk is in use in the sandbox: --force detaches it anyway");
+      // (as the service refuses a command that failed - Api.failed: the code command-failed, the command's words as
+      // the message; review 0.2.81 d: the page read its own words for the code, and the question never came)
+      return { __status: 502, __code: "command-failed", __params: { host: "ct1", command: "sandbox-ai toolchain", status: "1" },
+        __error: "sandbox-ai toolchain on ct1: exit status 1: sandbox-ai toolchain: could not detach jdk: /opt/toolchains/jdk is in use in the sandbox: --force detaches it anyway" };
     }
     if (method === "GET") return path.includes("/limits/") ? {} : [];
     return { output: "done" };

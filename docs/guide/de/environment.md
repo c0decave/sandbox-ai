@@ -91,6 +91,8 @@ läuft nicht als root, die Grenze ist also der Container (Chromium zeigt einen
 Hinweis zu `--no-sandbox`). Bubblewrap hat keinen Pod: `--browser` wird dort
 abgelehnt.
 
+**Ein Browser auf einem anderen Host.** Die App zeigt den Browser eines Starts auf einem [Host](hosts.md) wie einen lokalen (*Browser*, *Browser ▸* im Menü eines Terminal-Tabs): Der Socket der Anzeige liegt auf jenem Host, darum leitet die App ihn mit `ssh -N -L` (die eigenen SSH-Einstellungen des Hosts, eine eigene Verbindung, `ExitOnForwardFailure`) auf einen Socket in einem privaten Ordner von Ihnen weiter (0700, unter `$XDG_RUNTIME_DIR/sandbox-ai/fwd`, ein Pfad, kurz genug für macOS). Sie endet mit dem Tab oder Fenster des Browsers und mit der App; eine abgebrochene Weiterleitung steht im Tab, und *Neu verbinden* baut sie neu auf. Der Host braucht ein sandbox-ai, das die Anzeige seines Browsers nennt (*sandbox-ai aktualisieren*); die Weboberfläche zeigt keine Anzeige eines Browsers.
+
 **Die Steuerung durch den Agenten.** Mit `agent` oder `both` lauschen
 Chromiums DevTools auf `127.0.0.1:9222` des Pods, und der Agent erfährt es
 (`SANDBOX_AI_BROWSER_CDP=http://127.0.0.1:9222`; der sandbox-ai-Skill erklärt

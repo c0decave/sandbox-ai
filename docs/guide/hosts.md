@@ -159,11 +159,24 @@ on the folder there); `--replace` replaces a stopped session of that name;
 **A duplicate here.** `sandbox-ai session duplicate NAME NEW` makes a second
 session of this machine from the state of NAME, through the same export and
 import: its own HOME (a copy, with the agent's session files: it continues the
-same conversation) and name, its memory and checkpoints; both can run. The
-workspace is shared, or copied with `--with-workspace` (beside it as
-`WORKSPACE-NEW`, unless `--map WORKSPACE=FOLDER` says where). Not started:
-`sandbox-ai resume NEW`. Logins and approvals as above (`--include-secrets`,
-`--grant-approvals`, asked).
+same conversation) and name, its memory and checkpoints; both can run. What one
+changes, the other does not see: the HOME, the conversation, the saved options
+(`resume`, `session options`), the checkpoints and the agent's memory are each
+one's own (a duplicate that works in the original's folder keeps a memory of its
+own, copied from the project's; the original's and the project's stay as they
+are). The working folder is your choice (the dialogs and the web offer the three):
+the same folder, shared (the default; one line on standard error says that both
+agents change the same files); `--with-workspace` copies it (beside it as
+`WORKSPACE-NEW`, or `--folder DIR`); `--folder DIR` alone uses another folder,
+nothing copied. A folder that is not there is made first, before anything is
+paused, and removed again if the duplicate fails; what named the old folder
+(`--workspace`, `--mount`, `--mcp-mount`, `--preset-value`) follows. Shared, as
+long as both work in one folder, is what belongs to the *folder*: its files, its
+project file `.sandbox-ai.json` (what the Board's Apply writes), and the
+project's always-approvals and allow-lists; the start says so. The Board shows
+each of two sessions of one folder with a board of its own, made from the options
+it starts with. Not started: `sandbox-ai resume NEW`. Logins and approvals as
+above (`--include-secrets`, `--grant-approvals`, asked).
 
 The desktop app's Sessions page and Board have *Copy to host…*, *Move to
 host…* (the check box *With its state*), *Duplicate…*, *Export with state…* and *Import…*; the web
@@ -175,8 +188,10 @@ sandbox-ai session copy web ct1 --with-workspace --check      # its files along 
 sandbox-ai session copy web ct1 --config-only                 # only its configuration, a new conversation there
 sandbox-ai session export web ~/web.tar.gz --with-workspace
 sandbox-ai session import ~/web.tar.gz --as web --map /home/me/src=/srv/src --check
+sandbox-ai session import ~/web.tar.gz --as web --yes --checked SHA256   # exactly the archive the check read (its manifest_sha256)
 sandbox-ai session import ~/web.tar.gz --as web --map /home/me/src=/srv/src --grant-approvals
 sandbox-ai session duplicate web web-try --with-workspace     # a second one beside it
+sandbox-ai session duplicate web web-try --folder ~/work/web-try   # works there (made if missing), no copy
 ```
 
 <a id="a-new-sandbox-from-a-session"></a>

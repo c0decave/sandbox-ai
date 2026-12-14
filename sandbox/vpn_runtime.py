@@ -29,6 +29,7 @@ but over loopback, and a relay to the lender) - see "the start's tunnel, lent" b
 import base64
 import contextlib
 import hmac
+import importlib.util
 import http.client
 import ipaddress
 import json
@@ -1996,9 +1997,14 @@ def mcp_dns_rules(resolver, interface, mark=CHECK_MARK, source=None):
 # "mcp_egress"): before the VPN's own redirects (its lookups to the tunnel's resolver, Tor's TransPort), so that the
 # original destination is judged; the VPN's own packets (marked; tor's user) pass it.
 EGRESS_TABLE = "sandbox_ai_mcp_egress"
-EGRESS_KINDS = ("internet", "hosts", "lan", "targets")
+EGRESS_KINDS = ("internet", "hosts", "lan", "targets", "session")
 # Kinds with no DNS of their own and their names pinned in /etc/hosts; "targets" pins answers in your network too.
 EGRESS_PINNED_KINDS = ("hosts", "targets")
+# "session": what the agent of the server's start may reach (its allow-list, what is released while it runs) and
+# nothing else until you answer a question (mcp_session_egress.py). Closed like the pinned kinds (the pins are the
+# addresses of the names it may reach, opened while it runs), but its names are not in /etc/hosts: its lookups go to
+# a stub in its namespace (EGRESS_DNS_GATE) that asks the launcher, so no lookup leaves it either.
+EGRESS_CLOSED_KINDS = (*EGRESS_PINNED_KINDS, "session")
 EGRESS_REFUSED_SETS = ("refused4", "refused6")
 EGRESS_REFUSED_SIZE = 4096  # destinations a connection's sets keep (a full set refuses on, unrecorded)
 EGRESS_RELEASED_CHAIN = "released"
@@ -2056,14 +2062,17 @@ def egress_set(networks):
     return "{ " + ", ".join(shown) + " }"
 
 
-def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tcp=(), dns="direct", exempt_uids=()):
+def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tcp=(), dns="direct", exempt_uids=(),
+                 relay_mark=None):
     """The table EGRESS_TABLE for an MCP server of KIND (EGRESS_KINDS) - see above. OWN: this host's own addresses
     (refused unless "lan"). RESOLVERS: the namespace's resolvers, reached on port 53 alone where they lie in a refused
     network (DNS "direct"); DNS "redirected" (behind a VPN: every lookup goes to the tunnel's resolver or Tor, whatever
     address it was sent to) lets port 53 pass to wherever (the redirect follows), never for "hosts". PINS: [(address,
     port)] a "hosts" server reaches (TCP). ALLOW_PRIVATE: networks, ALLOW_TCP: [(address, port)] of your network opened
     on purpose. EXEMPT_UIDS: users whose packets pass (tor's own, behind a Tor profile); marked packets pass too - only
-    a process with CAP_NET_ADMIN marks one (a VPN's own, its runtime's checks), and an MCP server has none."""
+    a process with CAP_NET_ADMIN marks one (a VPN's own, its runtime's checks), and an MCP server has none. RELAY_MARK
+    (the TLS name check, EGRESS_RELAY_MARK): the packets of its relay are no exception - they meet every rule here, the
+    pins, the released chain, the kill switch - and only the nat table skips them (egress_relay_rules)."""
     if kind not in EGRESS_KINDS:
         raise ValueError(f"not a kind of MCP egress: {kind!r}")
     if dns not in ("direct", "redirected"):
@@ -2075,7 +2084,9 @@ def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tc
              # refusal, never before it.
              f" chain {EGRESS_RELEASED_CHAIN} {{", " }",
              f" chain output {{ type filter hook output priority {EGRESS_PRIORITY}; policy accept;",
-             '  oifname "lo" accept', "  meta mark != 0x0 accept", f"  {EGRESS_ND}"]
+             '  oifname "lo" accept',
+             "  meta mark != 0x0 accept" if relay_mark is None else f"  meta mark != 0x0 meta mark != {int(relay_mark):#x} accept",
+             f"  {EGRESS_ND}"]
     lines += [f"  meta skuid {int(uid)} accept" for uid in exempt_uids]
     # The clouds' metadata services first: whatever is opened after this (a network of yours, an address, a release)
     # never reaches them.
@@ -2090,10 +2101,10 @@ def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tc
     for raw in sorted({str(ipaddress.ip_network(str(value), strict=False)) for value in allow_private}):
         net = ipaddress.ip_network(raw)
         lines.append(f"  {egress_family(net)} daddr {egress_set([net])} accept")
-    if kind in EGRESS_PINNED_KINDS:
+    if kind in EGRESS_CLOSED_KINDS:
         for address, port in sorted({egress_endpoint(value) for value in pins}):
             ip = ipaddress.ip_address(address)
-            if kind == "hosts" and egress_refused(ip):
+            if kind in ("hosts", "session") and egress_refused(ip):
                 raise ValueError(f"{ip} is no public address: a server's host is never pinned to it")
             if egress_metadata(ip):
                 raise ValueError(f"{ip} is a cloud's metadata service: a server's target is never pinned to it")
@@ -2148,9 +2159,10 @@ def egress_problem(listing, kind=None):
         return f"the MCP server's egress rules (nft table inet {EGRESS_TABLE}) are not loaded"
     if not re.search(rf"type filter hook output priority (?:{EGRESS_PRIORITY}|mangle); policy accept;", listing):
         return "the egress rules' output chain is not the one loaded"
-    if kind in EGRESS_PINNED_KINDS and \
+    if kind in EGRESS_CLOSED_KINDS and \
             not re.search(r"\n\s*reject with icmpx (?:type )?admin-prohibited\s*\n\s*}", listing):
-        return ("the egress rules do not refuse what is not one of the server's hosts" if kind == "hosts" else
+        return ("the egress rules do not refuse what is not one of the server's hosts" if kind in ("hosts", "session")
+                else
                 "the egress rules do not refuse what you did not release for the server")
     if kind == "internet" and not re.search(r"ip daddr \{[^}]*10\.0\.0\.0/8[^}]*\} reject", listing):
         return "the egress rules do not refuse your local network"
@@ -2280,12 +2292,488 @@ def egress_release_rules(release):
     return "\n".join(lines) + ("\n" if lines else "")
 
 
-def egress_watch_command(stdin, out, run=None, every=1.0, receive=None):
+EGRESS_BLOCKS = ("all", "public", "local")
+
+
+def egress_flush_rules(flush):
+    """The nft commands of FLUSH ({"block": None | "all" | "public" | "local", "own": [ADDRESS]}): the chain
+    EGRESS_RELEASED_CHAIN emptied - every address the server was opened (pins, releases), and with it the connections
+    those carried: the table judges each packet -, the sets of what it refused emptied, and, for BLOCK, one rule at its head that rejects (recording what it
+    refuses, as the table's own refusal) what the human's kill switch (sandbox-ai net cut) cuts: "all" every
+    destination, "public" every address that is not a private one (the internet is cut, your local network is not),
+    "local" the private and reserved ones and OWN, this host's addresses (your local network is cut, the internet is
+    not). The chain is jumped to before every rule that opens something, so what comes after it is behind the block."""
+    if not isinstance(flush, dict) or flush.get("block") not in (None, *EGRESS_BLOCKS):
+        raise ValueError("a flush names block all, public, local or none")
+    chain = f"inet {EGRESS_TABLE} {EGRESS_RELEASED_CHAIN}"
+    # (and what the table refused so far forgotten: what was opened when it was refused is refused again now, and the
+    # watch says a refusal once - watch_loop forgets with it)
+    lines = [f"flush chain {chain}", *[f"flush set inet {EGRESS_TABLE} {name}" for name in EGRESS_REFUSED_SETS]]
+    block = flush.get("block")
+    if block:
+        own = [ipaddress.ip_network(str(value), strict=False) for value in flush.get("own") or []]
+        for version in (4, 6):
+            nets = [net for net in (*EGRESS_REFUSED, *own) if net.version == version]
+            family = "ip" if version == 4 else "ip6"
+            match = {"all": "", "public": f"{family} daddr != {egress_set(nets)}",
+                     "local": f"{family} daddr {egress_set(nets)}"}[block]
+            lines += [f"add rule {chain} {rule.strip()}" for rule in egress_log_rules(match, version)]
+            lines.append(f"add rule {chain} meta nfproto ipv{version} {match + ' ' if match else ''}{EGRESS_REJECT}")
+    return "\n".join(lines) + "\n"
+
+
+# --- the DNS stub of a "session" server -----------------------------------------------------------------------------
+#
+# A "session" server has no resolver: its resolv.conf names this stub (127.0.0.1), which the launcher's watch starts in
+# the server's namespace before the server runs. It answers nothing itself: every question for an address (A, AAAA) goes
+# to the launcher ({"query": N, "name", "type"} on the watch's output; the answer {"answer": N, "rcode", "addresses"}
+# on its input), which looks up only a name the server's session may reach (this host's resolver, public addresses
+# only) and asks you about any other, which does not exist for the server meanwhile (mcp_session_egress.Gate). Any other
+# type (TXT, MX, HTTPS ...) is answered empty: a lookup is no channel out of the namespace.
+DNS_TTL = 30
+DNS_ADDRESSES = 8  # addresses in one answer (it must fit the 512 bytes of a UDP answer)
+DNS_WAIT = 90  # seconds a question waits for the launcher's answer (a question to you may be in it)
+DNS_INFLIGHT = 64  # questions (and TCP connections) the stub holds at a time, each a thread; more are dropped
+DNS_RCODES = {"noerror": 0, "servfail": 2, "nxdomain": 3, "refused": 5}
+DNS_TYPES = (1, 28)  # A, AAAA
+
+
+def dns_question(data):
+    """(id, name, type, class, question bytes, flags) of the one question in the packet DATA, or None for anything else
+    (a response, another opcode, no or several questions, a compressed name)."""
+    if len(data) < 17:
+        return None
+    ident, flags, questions = struct.unpack("!HHH", data[:6])
+    if flags & 0x8000 or (flags >> 11) & 0xF or questions != 1:
+        return None
+    labels, at = [], 12
+    while True:
+        if at >= len(data):
+            return None
+        length = data[at]
+        if length == 0:
+            at += 1
+            break
+        if length & 0xC0 or at + 1 + length > len(data):
+            return None
+        labels.append(data[at + 1:at + 1 + length])
+        at += 1 + length
+    if at + 4 > len(data):
+        return None
+    qtype, qclass = struct.unpack("!HH", data[at:at + 4])
+    try:
+        name = ".".join(label.decode("ascii") for label in labels).lower()
+    except UnicodeDecodeError:
+        return None
+    if not name or len(name) > 253:
+        return None
+    return ident, name, qtype, qclass, data[12:at + 4], flags
+
+
+def dns_response(query, rcode=0, addresses=()):
+    """The answer packet to QUERY (dns_question) with RCODE and the ADDRESSES of the family its type asks for."""
+    ident, _name, qtype, _class, question, flags = query
+    body, count = b"", 0
+    for address in addresses:
+        ip = ipaddress.ip_address(str(address))
+        if (qtype == 1 and ip.version == 4 or qtype == 28 and ip.version == 6) and count < DNS_ADDRESSES:
+            body += b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, DNS_TTL, len(ip.packed)) + ip.packed
+            count += 1
+    head = struct.pack("!HHHHHH", ident, 0x8000 | (flags & 0x0100) | 0x0080 | (rcode & 0xF), 1, count, 0, 0)
+    return head + question + body
+
+
+class DnsStub:
+    """The stub: ASK(name, type) -> (rcode, [addresses]) decides every question for an address; UDP and TCP on port 53
+    of every address of the namespace (nothing outside it reaches them)."""
+
+    def __init__(self, ask, port=53, bind=("0.0.0.0", "::")):
+        self.ask, self.port, self.bind, self.sockets = ask, port, bind, []
+        self.stop = threading.Event()
+        # The server sends as many questions as it likes, and the stub is a process of this host outside the server's
+        # limits: no thread for each (a resolver asks a dropped question again).
+        self.slots = threading.BoundedSemaphore(DNS_INFLIGHT)
+
+    def packet(self, data):
+        """The answer to the packet DATA, or None (dropped: not a plain question)."""
+        query = dns_question(data)
+        if query is None:
+            return None
+        if query[3] != 1:
+            return dns_response(query, DNS_RCODES["refused"])
+        if query[2] not in DNS_TYPES:
+            return dns_response(query)  # (no data: nothing but addresses is answered)
+        try:
+            rcode, addresses = self.ask(query[1], query[2])
+        except Exception:  # noqa: BLE001 - one question's failure never ends the stub
+            rcode, addresses = DNS_RCODES["servfail"], []
+        return dns_response(query, rcode, addresses)
+
+    def open(self):
+        """Listen (UDP and TCP, each address family where the namespace has it); the number of sockets opened. Several
+        families may fail (no IPv6); none is an OSError."""
+        last = None
+        for address in self.bind:
+            for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+                try:
+                    sock = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET, kind)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    if ":" in address:
+                        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    sock.bind((address, self.port))
+                    if kind == socket.SOCK_STREAM:
+                        sock.listen(16)
+                    self.sockets.append(sock)
+                except OSError as exc:
+                    last = exc
+                    with contextlib.suppress(OSError, UnboundLocalError):
+                        sock.close()
+        if not self.sockets:
+            raise last or OSError("no socket")
+        return len(self.sockets)
+
+    def serve(self):
+        for sock in self.sockets:
+            threading.Thread(target=self.loop, args=(sock,), name="egress-dns", daemon=True).start()
+
+    def loop(self, sock):
+        while not self.stop.is_set():
+            try:
+                if sock.type == socket.SOCK_DGRAM:
+                    data, peer = sock.recvfrom(4096)
+                    self.held(self.reply_udp, sock, data, peer)
+                else:
+                    connection, _peer = sock.accept()
+                    if not self.held(self.reply_tcp, connection):
+                        connection.close()
+            except OSError:
+                return
+
+    def held(self, reply, *arguments):
+        """REPLY(*ARGUMENTS) in a thread of its own while fewer than DNS_INFLIGHT run; False: dropped."""
+        if not self.slots.acquire(blocking=False):
+            return False
+
+        def run():
+            try:
+                reply(*arguments)
+            finally:
+                self.slots.release()
+        try:
+            threading.Thread(target=run, name="egress-dns-reply", daemon=True).start()
+        except RuntimeError:  # (no thread to be had)
+            self.slots.release()
+            return False
+        return True
+
+    def reply_udp(self, sock, data, peer):
+        answer = self.packet(data)
+        if answer is not None:
+            with contextlib.suppress(OSError):
+                sock.sendto(answer, peer)
+
+    def reply_tcp(self, connection):
+        with contextlib.closing(connection):
+            connection.settimeout(DNS_WAIT + 5)
+            with contextlib.suppress(OSError):
+                while True:
+                    head = connection.recv(2, socket.MSG_WAITALL)
+                    if len(head) < 2:
+                        return
+                    data = connection.recv(struct.unpack("!H", head)[0], socket.MSG_WAITALL)
+                    answer = self.packet(data)
+                    if answer is None:
+                        return
+                    connection.sendall(struct.pack("!H", len(answer)) + answer)
+
+    def close(self):
+        self.stop.set()
+        for sock in self.sockets:
+            with contextlib.suppress(OSError):
+                sock.close()
+
+
+# --- the TLS name check of a "session" server (sandbox-ai defaults mcp_tls_check, mcp set NAME --tls-check) ----------
+#
+# Pins are addresses, not names: a server that connects to an address pinned for one name and sends another name in its
+# TLS ClientHello reaches whatever that address serves (a CDN). With the check on, every connection of the server that
+# its table lets through (a pinned address: the filter chain, priority EGRESS_PRIORITY, has judged the original
+# destination) is redirected by a nat rule (priority -100) to a relay in the egress-watch process of this connection, in
+# the server's namespace. The relay reads the server's first bytes - the ClientHello's server name (SNI, the parser of
+# runtime.py's proxy), a plain HTTP request's Host header - and asks the launcher whether the session allows that name
+# (mcp_session_egress.Gate.check: the same names, the same questions, the same answers as a lookup of it). Only then it
+# connects to the original destination and copies both ways: nothing is decrypted, no CA is in the server's container,
+# the relay never reads past the first request. A connection that names another name, no name, or nothing within
+# RELAY_HELLO_WAIT seconds is closed with a reset (the late ClientHello is judged whenever it comes, never waved
+# through), and asked about like a new host. The relay's own connections carry EGRESS_RELAY_MARK: the nat rule skips
+# them and the filter judges them like any other packet (the kill switch ends them; egress_rules(relay_mark=)).
+# Fail closed: the rules are loaded only with the relay listening and listed back; a relay that ends leaves the
+# redirect, which refuses every connection (nothing listens there).
+EGRESS_NAT_TABLE = "sandbox_ai_mcp_tls"
+EGRESS_RELAY_MARK = 0x5a17
+RELAY_HELLO_WAIT = 10.0  # seconds a connection has to say what it speaks (a server that speaks first is asked by address)
+RELAY_HELLO_LIMIT = 16384 + 5 + 16  # bytes of a ClientHello: one TLS record at most
+RELAY_HTTP_LIMIT = 16384  # bytes of a request's head
+RELAY_INFLIGHT = 128  # connections the relay holds at a time (more are closed unread)
+RELAY_CONNECT = 15.0
+RELAY_VERDICT_WAIT = 25.0  # seconds the launcher's verdict is waited for (it never waits for an answer of yours)
+HTTP_METHOD = re.compile(rb"[A-Z]{3,10} ")
+HTTP_VERSION = re.compile(rb"HTTP/1\.[01]")
+
+
+def egress_relay_rules(port4, port6=None, mark=EGRESS_RELAY_MARK):
+    """The nat table that sends every TCP connection of the namespace that its egress table let through to the relay
+    (127.0.0.1:PORT4, ::1:PORT6), the relay's own (MARK) and loopback's excepted. Without a PORT6 an IPv6 connection
+    is dropped: never passed unchecked."""
+    lines = [f"table inet {EGRESS_NAT_TABLE} {{",
+             " chain output { type nat hook output priority -100; policy accept;",
+             '  oifname "lo" accept', f"  meta mark {int(mark):#x} accept",
+             f"  meta nfproto ipv4 tcp dport != 0 redirect to :{int(port4)}"]
+    lines.append(f"  meta nfproto ipv6 tcp dport != 0 redirect to :{int(port6)}" if port6 else
+                 "  meta nfproto ipv6 meta l4proto tcp drop")
+    return "\n".join([*lines, " }", "}", ""])
+
+
+def egress_relay_problem(listing, port4):
+    """None when LISTING (`nft list table inet EGRESS_NAT_TABLE`) shows the redirect to the relay in place, else what is
+    missing."""
+    if not isinstance(listing, str) or f"table inet {EGRESS_NAT_TABLE}" not in listing:
+        return f"the TLS name check's rules (nft table inet {EGRESS_NAT_TABLE}) are not loaded"
+    if not re.search(rf"redirect to :{int(port4)}\b", listing) or "hook output priority" not in listing:
+        return "the TLS name check's redirect is not the one loaded"
+    return None
+
+
+def http_request_host(head):
+    """The host name of the plain HTTP request whose head is HEAD (bytes up to its empty line), lower case without port
+    or trailing dot; None for none, several Host headers, a folded header or a name that is no host name - and for a
+    head that another parser could read differently (review 0.2.81 a): a line with a bare line feed, carriage return
+    or NUL in it (a server that ends lines at a line feed alone reads a request, or a Host header, this split never
+    saw), and a request line that is not "METHOD /path HTTP/1.x" (a target that names its own host - absolute form,
+    CONNECT's - is what a server serves, whatever the Host header says: RFC 9112 3.2.2)."""
+    lines = head.split(b"\r\n\r\n", 1)[0].split(b"\r\n")
+    if any(b"\n" in line or b"\r" in line or b"\0" in line for line in lines):
+        return None
+    request, lines = lines[0].split(b" "), lines[1:]
+    if len(request) != 3 or not HTTP_VERSION.fullmatch(request[2]) or not (
+            request[1] == b"*" or request[1].startswith(b"/") and not request[1].startswith(b"//")):
+        return None
+    hosts = []
+    for line in lines:
+        if line[:1] in (b" ", b"\t"):
+            return None  # (obsolete line folding: parsers differ on what it continues)
+        name, colon, value = line.partition(b":")
+        if colon and name.strip().lower() == b"host":
+            if name != name.strip():
+                return None
+            hosts.append(value.strip())
+    if len(hosts) != 1:
+        return None
+    value = hosts[0].decode("ascii", "replace")
+    if value.startswith("["):
+        return None  # (an IPv6 literal names no host)
+    host = value.rsplit(":", 1)[0] if value.count(":") == 1 else value
+    host = host.rstrip(".").lower()
+    return host if re.fullmatch(r"[a-z0-9_](?:[a-z0-9_.-]{0,251}[a-z0-9_])?", host) else None
+
+
+def proxy_parser():
+    """The runtime.py beside this file, loaded for its ClientHello parser (client_hello_sni) and the original destination
+    of a redirected connection (original_destination): the ones the agent's connection proxy has."""
+    spec = importlib.util.spec_from_file_location("sandbox_ai_runtime_for_tls_check",
+                                                  Path(__file__).resolve().with_name("runtime.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("sandbox_ai_runtime_for_tls_check", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TlsRelay:
+    """The relay of the TLS name check: DECIDE(address, port, kind, name) -> bool, asked (the watch's launcher) for each
+    redirected connection, first by address alone (kind "address": an address you released passes unread, as a server
+    that speaks first needs), then with what the connection says it is for - kind "tls" (NAME its SNI), "http" (NAME its
+    Host), "other" (no name: not TLS, not HTTP, a ClientHello without a name, or silence) - and a False closes it.
+    PARSER: the module with client_hello_sni and original_destination; CONNECT(address, port, family) the way to the
+    destination (marked sockets: tests give their own)."""
+
+    def __init__(self, decide, parser=None, connect=None, bind=("127.0.0.1", "::1"), port=0, mark=EGRESS_RELAY_MARK,
+                 hello_wait=RELAY_HELLO_WAIT, limit=RELAY_INFLIGHT):
+        self.decide, self.parser, self.mark = decide, parser, mark
+        self.connect, self.bind, self.port, self.hello_wait = connect or self.connected, bind, port, hello_wait
+        self.slots = threading.BoundedSemaphore(limit)
+        self.sockets, self.ports, self.stop = [], {}, threading.Event()
+
+    def open(self):
+        """Listen on each address of BIND (the first one's port, then the others on the same where free); {4: port,
+        6: port or absent}. OSError when not even IPv4 listens."""
+        self.parser = self.parser or proxy_parser()
+        for address in self.bind:
+            version = 6 if ":" in address else 4
+            try:
+                sock = socket.socket(socket.AF_INET6 if version == 6 else socket.AF_INET, socket.SOCK_STREAM)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if version == 6:
+                    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                sock.bind((address, self.ports.get(4, self.port) if version == 6 else self.port))
+                sock.listen(64)
+            except OSError:
+                with contextlib.suppress(OSError, UnboundLocalError):
+                    sock.close()
+                if version == 4:
+                    self.close()
+                    raise
+                continue
+            self.sockets.append(sock)
+            self.ports[version] = sock.getsockname()[1]
+        return dict(self.ports)
+
+    def serve(self):
+        for sock in self.sockets:
+            threading.Thread(target=self.accept, args=(sock,), name="egress-tls-relay", daemon=True).start()
+
+    def accept(self, server):
+        while not self.stop.is_set():
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                if accepting_ended(server):
+                    return
+                time.sleep(ACCEPT_PAUSE)
+                continue
+            if not self.slots.acquire(blocking=False):
+                self.refuse(conn)
+                continue
+            try:
+                threading.Thread(target=self.run, args=(conn,), name="egress-tls-conn", daemon=True).start()
+            except RuntimeError:
+                self.slots.release()
+                self.refuse(conn)
+
+    def run(self, conn):
+        try:
+            self.handle(conn)
+        except Exception:  # noqa: BLE001 - whatever goes wrong, the connection is closed, never passed on unchecked
+            self.refuse(conn)
+        finally:
+            self.slots.release()
+
+    @staticmethod
+    def refuse(conn):
+        """CONN closed with a reset: the server's connect succeeded (the redirect), its first read fails at once."""
+        with contextlib.suppress(OSError):
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        with contextlib.suppress(OSError):
+            conn.close()
+
+    def classify(self, data):
+        """(kind, name) of what the first bytes DATA say, ("more", None) while they are only the start of something."""
+        if data[0] == 0x16:
+            kind, name = self.parser.client_hello_sni(data)
+            return ("more", None) if kind == "partial" else ("tls", name) if kind == "tls" else ("other", None)
+        if HTTP_METHOD.match(data):
+            if b"\r\n\r\n" in data:
+                return "http", http_request_host(data)
+            return ("other", None) if len(data) >= RELAY_HTTP_LIMIT else ("more", None)
+        if len(data) < 12 and any(method.startswith(data) or data.startswith(method)
+                                  for method in (b"GET ", b"HEAD ", b"POST ", b"PUT ", b"DELETE ", b"OPTIONS ",
+                                                 b"PATCH ", b"CONNECT ", b"TRACE ")):
+            return "more", None
+        return "other", None
+
+    def first_bytes(self, conn):
+        """(kind, name, data) of the connection's first bytes, waited for hello_wait seconds from the first look; what
+        came by then judged as it is: a client that sends its ClientHello late is judged when it does."""
+        deadline, data = time.monotonic() + self.hello_wait, b""
+        waiting = select.poll()
+        waiting.register(conn, select.POLLIN)
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return "other", None, data
+            if not waiting.poll(min(1000, max(10, int(left * 1000)))):
+                continue
+            chunk = conn.recv(16384)
+            if not chunk:
+                return "closed", None, data
+            data += chunk
+            kind, name = self.classify(data)
+            if kind != "more":
+                return kind, name, data
+            if len(data) >= RELAY_HELLO_LIMIT:
+                return "other", None, data
+
+    def handle(self, conn):
+        address, port = self.parser.original_destination(conn)
+        if (address, port) == conn.getsockname()[:2]:
+            # Not redirected: the server connected to the relay's own port (loopback never is). Nothing to ask about,
+            # and nothing to connect to - the relay itself, a loop of its own connections (review 0.2.81 a).
+            self.refuse(conn)
+            return
+        if not self.decide(address, port, "address", None):
+            kind, name, data = self.first_bytes(conn)
+            if kind == "closed" or not self.decide(address, port, kind, name):
+                self.refuse(conn)
+                return
+        else:
+            data = b""
+        upstream = self.connect(address, port, socket.AF_INET6 if ":" in address else socket.AF_INET)
+        try:
+            if data:
+                upstream.sendall(data)
+        except OSError:
+            with contextlib.suppress(OSError):
+                upstream.close()
+            raise
+        upstream.settimeout(None)
+        splice(conn, upstream)
+
+    def connected(self, address, port, family):
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, self.mark)
+            sock.settimeout(RELAY_CONNECT)
+            sock.connect((address, port))
+        except OSError:
+            sock.close()
+            raise
+        return sock
+
+    def close(self):
+        self.stop.set()
+        for sock in self.sockets:
+            with contextlib.suppress(OSError):
+                sock.close()
+
+
+def open_relay(relay, converse, run):
+    """The TLS name check's relay listening in this namespace with its nat rules loaded and listed back (the ports it
+    got in them), or None: the launcher then starts no server (fail closed). RELAY: one made (tests)."""
+    relay = relay or TlsRelay(lambda address, port, kind, name: converse(address=address, port=port, kind=kind, name=name))
+    try:
+        ports = relay.open()
+        done = run(["nft", "-f", "-"], egress_relay_rules(ports[4], ports.get(6)))
+        if done.returncode != 0:
+            raise OSError((done.stderr or "nft refused the rules").strip()[-300:])
+        listing = run(["nft", "list", "table", "inet", EGRESS_NAT_TABLE])
+        if listing.returncode != 0 or egress_relay_problem(listing.stdout, ports[4]) is not None:
+            raise OSError("the redirect to the relay is not in place")
+        relay.serve()
+    except (OSError, ValueError, ImportError, SyntaxError):
+        relay.close()
+        return None
+    return relay
+
+
+def egress_watch_command(stdin, out, run=None, every=1.0, receive=None, dns=False, stub_port=53, tls=False, relay=None):
     """`vpn_runtime.py egress-watch`, run in an MCP server's network namespace with CAP_NET_ADMIN there (the launcher's
     side: mcp_egress.Watch) for as long as STDIN stays open: first {"watching": true}; then every EVERY seconds each
     destination its egress rules refused that is new, {"refused": [address, protocol, port]}; a line {"release": {...}}
-    on STDIN (egress_release_rules) opens what it names, answered {"released": ...} or {"problem": ...}. RECEIVE(seconds)
-    (tests): the lines that came within that time, None once STDIN ended. Returns 0."""
+    on STDIN (egress_release_rules) opens what it names, answered {"released": ...} or {"problem": ...} - with the
+    request's "id" where it has one (a number). RECEIVE(seconds)
+    (tests): the lines that came within that time, None once STDIN ended. TLS (the check of server names, TlsRelay):
+    the relay listens in this namespace, its nat rules are loaded and listed back, and {"watching": true, "tls": true}
+    says so; each connection it holds asks {"check": N, "address", "port", "kind", "name"} and waits for {"answer": N,
+    "allow": true} (no answer within RELAY_VERDICT_WAIT: closed). RELAY (tests): the relay to use. Returns 0."""
     run = run or (lambda command, data=None: subprocess.run(command, input=data, capture_output=True, text=True,
                                                             timeout=30))
     if receive is None:
@@ -2309,11 +2797,66 @@ def egress_watch_command(stdin, out, run=None, every=1.0, receive=None):
                     documents.append(json.loads(done.stdout))
         return egress_refused_elements(documents)
 
+    speaking = threading.Lock()
+
     def say(**fields):
-        out.write(json.dumps(fields) + "\n")
-        out.flush()
+        with speaking:
+            out.write(json.dumps(fields) + "\n")
+            out.flush()
+    waiting, numbers = {}, [0]
+
+    def ask(name, qtype):
+        """The launcher's answer to a question for an address: (rcode, [addresses]); SERVFAIL when none comes."""
+        with speaking:
+            numbers[0] += 1
+            number = numbers[0]
+            waiting[number] = slot = {"event": threading.Event(), "answer": None}
+        say(query=number, name=name, type=qtype)
+        slot["event"].wait(DNS_WAIT)
+        with speaking:
+            waiting.pop(number, None)
+        found = slot["answer"]
+        if not isinstance(found, dict):
+            return DNS_RCODES["servfail"], []
+        addresses = [a for a in found.get("addresses") or [] if isinstance(a, str)]
+        rcode = found.get("rcode")
+        return (rcode if isinstance(rcode, int) and 0 <= rcode < 16 else DNS_RCODES["servfail"]), addresses
+    def converse(**fields):
+        """The launcher's answer to a question of the relay (a "check" line): True only when it says allow."""
+        with speaking:
+            numbers[0] += 1
+            number = numbers[0]
+            waiting[number] = slot = {"event": threading.Event(), "answer": None}
+        say(check=number, **fields)
+        slot["event"].wait(RELAY_VERDICT_WAIT)
+        with speaking:
+            waiting.pop(number, None)
+        return isinstance(slot["answer"], dict) and slot["answer"].get("allow") is True
     seen = set()
-    say(watching=True)
+    stub = None
+    if dns:
+        stub = DnsStub(ask, port=stub_port)
+        try:
+            stub.open()
+            stub.serve()
+        except OSError:
+            stub.close()
+            stub = None
+    relaying = None
+    if tls:
+        relaying = open_relay(relay, converse, run)
+    say(watching=True, **({"dns": stub is not None} if dns else {}), **({"tls": relaying is not None} if tls else {}))
+    try:
+        return watch_loop(listed, receive, every, seen, say, run, waiting, speaking)
+    finally:
+        if stub is not None:
+            stub.close()
+        if relaying is not None:
+            relaying.close()
+
+
+def watch_loop(listed, receive, every, seen, say, run, waiting, speaking):
+    """The loop of egress_watch_command: what the rules refused, the releases, the launcher's answers to the stub."""
     while True:
         for element in sorted(listed() - seen):
             seen.add(element)
@@ -2326,16 +2869,34 @@ def egress_watch_command(stdin, out, run=None, every=1.0, receive=None):
         for line in lines:
             if not line.strip():
                 continue
+            ident = {}  # (a request's "id", repeated in its answer: the launcher takes no late answer for the next's)
             try:
                 request = json.loads(line)
+                if isinstance(request, dict) and isinstance(request.get("id"), int) and \
+                        not isinstance(request["id"], bool):
+                    ident = {"id": request["id"]}
+                if isinstance(request, dict) and "answer" in request:  # (to a question of the DNS stub)
+                    with speaking:
+                        slot = waiting.get(request["answer"])
+                    if slot is not None:
+                        slot["answer"] = request
+                        slot["event"].set()
+                    continue
+                if isinstance(request, dict) and "flush" in request:  # (the kill switch: mcp_egress.Watch.apply_cut)
+                    done = run(["nft", "-f", "-"], egress_flush_rules(request["flush"]))
+                    if done.returncode != 0:
+                        raise ValueError(f"nft refused the flush: {(done.stderr or '').strip()[-300:]}")
+                    seen.clear()  # (the sets are empty: the next refusal of a destination is said, and judged, anew)
+                    say(flushed=request["flush"], **ident)
+                    continue
                 rules = egress_release_rules(request.get("release") if isinstance(request, dict) else None)
                 if rules:
                     done = run(["nft", "-f", "-"], rules)
                     if done.returncode != 0:
                         raise ValueError(f"nft refused the release: {(done.stderr or '').strip()[-300:]}")
-                say(released=request["release"])
+                say(released=request["release"], **ident)
             except (ValueError, TypeError, KeyError, RecursionError) as exc:
-                say(problem=str(exc)[:500])
+                say(problem=str(exc)[:500], **ident)
 
 
 # --- the start's tunnel, lent to its own MCP servers ------------------------------------------------------------
@@ -3639,7 +4200,7 @@ def main(argv, stdin=sys.stdin, out=sys.stdout, runner=None, clock=time.monotoni
     if argv[:1] == ["egress"]:
         return egress_command(out, argv[1] if len(argv) > 1 and argv[1] in EGRESS_KINDS else None)
     if argv[:1] == ["egress-watch"]:
-        return egress_watch_command(stdin, out)
+        return egress_watch_command(stdin, out, dns="--dns-gate" in argv[1:], tls="--tls-check" in argv[1:])
     if argv[:1] not in (["serve"], ["check"]):
         print("sandbox-ai vpn runtime: internal entry point; use sandbox-ai vpn", file=sys.stderr)
         return 2

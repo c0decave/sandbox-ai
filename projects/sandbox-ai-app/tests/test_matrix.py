@@ -930,7 +930,7 @@ def changed_settings(env):
             "guide_tour": False, "intro": False, "debug": True, "help_buttons": False, "web_without_sandbox": True,
             "show_flags": True, "login_links": "system", "copy_on_select": True, "paste_warn": False,
             "terminal_osc52": "off", "short_notices": False, "explanations": True,
-            "button_texts": True, "device_signin": "app", "intro_animation": "vault", "policy_source": "local"}
+            "button_texts": True, "project_tab_pages": ["sandboxes", "team"], "device_signin": "app", "intro_animation": "vault", "policy_source": "local"}
 
 
 def field_value(widget):
@@ -940,6 +940,8 @@ def field_value(widget):
         return widget.isChecked()
     if isinstance(widget, QtWidgets.QSpinBox):
         return widget.value()
+    if hasattr(widget, "boxes"):  # a group of check boxes: the keys ticked
+        return [key for key, box in widget.boxes.items() if box.isChecked()]
     return widget.edit.text()  # PathEdit
 
 
@@ -952,6 +954,9 @@ def set_field(widget, value):
         widget.setChecked(value)
     elif isinstance(widget, QtWidgets.QSpinBox):
         widget.setValue(value)
+    elif hasattr(widget, "boxes"):
+        for key, box in widget.boxes.items():
+            box.setChecked(key in value)
     else:
         widget.edit.setText(value)
         widget.edit.editingFinished.emit()  # typed, then Enter or the next field

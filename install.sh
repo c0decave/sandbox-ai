@@ -62,6 +62,20 @@ Installs the newest sandbox-ai release, or updates an existing installation.
                     release source if it publishes one, else OSV's dumps - a download of some
                     hundred MB that is deleted after; offline: one line, and the daily update
                     does it; also SANDBOX_AI_NO_PACKAGES=1, or packages_sync off)
+  --full[=GROUPS]   After the installation, install the rest as well: the agents' images, the MCP
+                    servers of the signed catalog, the toolchains (GROUPS: images,mcp,toolchains,data;
+                    default the first three). First it shows what that downloads and takes on disk
+                    and the free room (sandbox-ai install --plan); run on a terminal it asks once
+                    (--yes: not), otherwise it just does it. It builds the images as you (not in a
+                    --system installation), takes the newest toolchain of each name, and leaves out
+                    what needs a decision of yours: Tor Browser's image, MCP servers that need a
+                    secret, anything under a license (CodeQL, the Android SDK). What fails is listed
+                    at the end; sandbox-ai install --all does what is left. Every sandbox-ai host:
+                    sandbox-ai hosts run HOST -- install --all
+  --yes             With --full: do not ask before it starts
+  --accept-license NAME
+                    With --full: YOU accept the license of this item (codeql, android-sdk; repeatable);
+                    nothing under a license is installed otherwise
   --force           Reinstall the same version; replace foreign files in bin directories
   --check           Show the installed and the newest version and its signature, change nothing
   --fetch DIR       Download the newest release (or --version) into DIR and check it fully - SHA256SUMS
@@ -128,6 +142,7 @@ source_url=${SANDBOX_AI_SOURCE:-$DEFAULT_SOURCE}
 want_version="" from="" fetch_dir="" mode="" prefix=/usr/local bin_override="" force=0 action=install dry_run=0
 prefix_given=0
 app=1 app_deps=auto app_terminal=1 allow_downgrade=0 allow_unsigned=0 verify=0 modify_rc=1 packages=1
+full="" full_yes=0 full_accept=()
 [[ "${SANDBOX_AI_NO_PACKAGES:-}" != 1 ]] || packages=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -148,6 +163,14 @@ while [[ $# -gt 0 ]]; do
     --dry-run) dry_run=1; shift ;;
     --no-modify-rc) modify_rc=0; shift ;;
     --no-packages) packages=0; shift ;;
+    --full) full=images,mcp,toolchains; shift ;;
+    --full=*) full=${1#--full=}; [[ "$full" =~ ^(images|mcp|toolchains|data)(,(images|mcp|toolchains|data))*$ ]] \
+                || die "--full takes groups of images, mcp, toolchains, data (comma-separated), not: $full"
+              shift ;;
+    --yes) full_yes=1; shift ;;
+    --accept-license) [[ $# -ge 2 && "$2" =~ ^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,127}$ ]] \
+                        || die "--accept-license needs the name of an item (codeql, android-sdk)"
+                      full_accept+=("$2"); shift 2 ;;
     --no-color|--color=never|--color=always|--color=auto) shift ;;  # (taken above)
     --app-deps) app_deps=yes; shift ;;
     --no-app-deps) app_deps=no; shift ;;
@@ -159,6 +182,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ $dry_run == 0 || $action == uninstall ]] || die "--dry-run goes with --uninstall"
+[[ -z "$full" || $action == install ]] || die "--full goes with an installation (not --check, --fetch or --uninstall)"
+[[ -n "$full" || ( $full_yes == 0 && ${#full_accept[@]} == 0 ) ]] || die "--yes and --accept-license go with --full"
 [[ -z "$want_version" || "$want_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+-][0-9A-Za-z.+-]+)?$ ]] \
   || die "--version expects X.Y.Z"
 
@@ -1020,6 +1045,45 @@ packages_setup() {
   return 0
 }
 
+# --full[=GROUPS]: the rest of what starts need, after the program (sandbox-ai install: the agents' images, the MCP
+# servers of the signed catalog, the toolchains). The plan comes first - what is downloaded, what it takes on disk, the
+# free room (a warning where it does not fit, never a refusal) - then, on a terminal, one question (--yes: none); not
+# on a terminal (curl | bash, a script, a log): it does what it was told. Built as the user: not in a system
+# installation. A failure is one line, never a failure of the installation (sandbox-ai install --all does what is
+# left). Licenses are never accepted here: --accept-license NAME is the human's own word.
+full_setup() {
+  local tree="$data_dir/current" args=() name answer=""
+  [[ -n "$full" ]] || return 0
+  [[ -f "$tree/sandbox/main.py" ]] || return 0
+  if [[ $mode != user ]]; then
+    note "--full builds the images and adds the MCP servers per user (Podman's store is the user's): run sandbox-ai install --all as your user"
+    return 0
+  fi
+  args=(--groups "$full")
+  for name in ${full_accept[@]+"${full_accept[@]}"}; do args+=(--accept-license "$name"); done
+  say note "--full: what the rest of the installation takes (sandbox-ai install --plan):"
+  if ! python3 -I "$tree/sandbox/main.py" install --plan ${args[@]+"${args[@]}"} </dev/null 1>&2; then
+    note "--full: the plan could not be made: nothing is installed beyond the program; sandbox-ai install --plan says why"
+    return 0
+  fi
+  if [[ $full_yes == 0 && -t 0 && -t 2 ]]; then
+    printf 'install.sh: install all of this now? [y/N] ' >&2
+    IFS= read -r answer || answer=""
+    case "$answer" in
+      y|Y|yes|YES|Yes) ;;
+      *) note "--full: not started; sandbox-ai install --all ${args[*]} does it later (it skips what is there)"; return 0 ;;
+    esac
+  fi
+  # (on a terminal the steps ask there; without one they read nothing: piped into bash - curl | bash -s -- --full -
+  # standard input is this script, and a step that read it took the lines bash had not run yet)
+  if [[ -t 0 ]]; then
+    python3 -I "$tree/sandbox/main.py" install --all ${args[@]+"${args[@]}"} 1>&2
+  else
+    python3 -I "$tree/sandbox/main.py" install --all ${args[@]+"${args[@]}"} </dev/null 1>&2
+  fi || note "--full: not everything was installed (listed above): run sandbox-ai install --all ${args[*]} again; it does what is left"
+  return 0
+}
+
 # The end of an installation: what may still keep the human on another version (2026-11-18: "I ran install.sh --from .
 # several times, but sandbox-ai-app says 0.1.97"): a command link left out for a foreign file (said again here, where
 # it is not missed), another installation that PATH finds first (a user installation: the PATH a new shell has),
@@ -1415,6 +1479,7 @@ if [[ "$current" == "$version" && $force == 0 && -z "$from" ]]; then
   shell_rc_setup  # (the block and the completion of this version again: one removed by hand, an older one)
   completion_setup
   packages_setup
+  full_setup
   end_notes
   running_shell_hint
   exit 0
@@ -1472,6 +1537,7 @@ if app_linked; then note "the app: sandbox-ai-app (in the desktop menu as \"sand
 shell_rc_setup
 completion_setup
 packages_setup
+full_setup
 end_notes
 running_shell_hint
 command -v podman >/dev/null || note "Podman not found; install it (or Bubblewrap and Firejail), then build the images: sandbox-ai build all"

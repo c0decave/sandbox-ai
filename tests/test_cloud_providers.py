@@ -735,8 +735,9 @@ def test_a_start_prints_the_provider_s_note_for_the_agent_and_says_the_translati
     assert "agent-sandbox: note: --llm mistral" not in capsys.readouterr().err
     llm.validate(launch("mistral", "claude"), True, True, ok)
     assert "mistral has no Anthropic Messages API of its own" in capsys.readouterr().err
-    with pytest.raises(ValueError, match="--llm mistral: Claude Code speaks only the Anthropic Messages API"):
-        llm.validate(launch("mistral", "claude", llm_translate="never"), True, True, ok)
+    # translation off: said, and the start goes on (the user's rule; tests/test_llm_agent_matrix.py)
+    llm.validate(launch("mistral", "claude", llm_translate="never"), True, True, ok)
+    assert "WARNING: --llm mistral: Claude Code speaks only the Anthropic Messages API" in capsys.readouterr().err
     llm.validate(launch("melious", "claude"), True, True, ok)
     assert "translat" not in capsys.readouterr().err
 

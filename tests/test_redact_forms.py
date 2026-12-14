@@ -141,7 +141,7 @@ def test_the_start_hands_the_canary_tokens_to_the_supervisor(monkeypatch):
     monkeypatch.setattr(launcher, "canary_token_values", lambda a: [CANARY])
     a = launcher.parse_args(["claude"])
     source = Path(launcher.__file__).read_text()
-    assert '"masked_values": canary_token_values(a)' in source
+    assert '"masked_values": masked_values_for_config(a)' in source  # (the tokens: the run's folder, not config.json)
     assert launcher.canary_token_values(a) == [CANARY]
 
 

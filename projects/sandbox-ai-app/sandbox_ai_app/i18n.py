@@ -757,9 +757,6 @@ TEXTS = {
     'targets (only what you release)': {
         'en': 'targets (only what you release)',
         'de': 'targets (nur, was Sie freigeben)'},
-    'egress-all: every public address, never your local network or this host; allowlist: only what its catalog entry declares{hosts}; lan: your network too (a warning); targets: only the addresses and names you release (Release a target…); offline: no network': {
-        'en': 'egress-all: every public address, never your local network or this host; allowlist: only what its catalog entry declares{hosts}; lan: your network too (a warning); targets: only the addresses and names you release (Release a target…); offline: no network',
-        'de': 'egress-all: jede öffentliche Adresse, nie Ihr lokales Netzwerk oder dieser Rechner; allowlist: nur, was sein Katalogeintrag nennt{hosts}; lan: auch Ihr Netzwerk (mit Warnung); targets: nur die Adressen und Namen, die Sie freigeben (Ziel freigeben…); offline: kein Netzwerk'},
     'A name with a dot and a TCP port, like gitea.example.org:443.': {
         'en': 'A name with a dot and a TCP port, like gitea.example.org:443.',
         'de': 'Ein Name mit Punkt und ein TCP-Port, etwa gitea.example.org:443.'},
@@ -1035,9 +1032,21 @@ TEXTS = {
         'en': 'Host sets (TCP/443)',
         'de': 'Host-Sets (TCP/443)'},
     # == MCP servers' network in the agents' words (2026-11-24) ==
-    'egress-all (the internet, not your LAN)': {
-        'en': 'egress-all (the internet, not your LAN)',
-        'de': 'egress-all (das Internet, nicht Ihr LAN)'},
+    'egress-all (what its session may reach, asks for the rest)': {
+        'en': 'egress-all (what its session may reach, asks for the rest)',
+        'de': 'egress-all (was seine Sitzung erreichen darf, fragt beim Rest)'},
+    'internet (the whole internet, not your LAN)': {
+        'en': 'internet (the whole internet, not your LAN)',
+        'de': 'internet (das ganze Internet, nicht Ihr LAN)'},
+    'MCP server connection': {
+        'en': 'MCP server connection',
+        'de': 'Verbindung eines MCP-Servers'},
+    'Let the MCP server {name} reach the whole internet, whatever the allow-list of the session that uses it says (internet)?': {
+        'en': 'Let the MCP server {name} reach the whole internet, whatever the allow-list of the session that uses it says (internet)?',
+        'de': 'Soll der MCP-Server {name} das ganze Internet erreichen, was auch immer die Allow-Liste der Sitzung sagt, die ihn nutzt (internet)?'},
+    'Allow the internet': {
+        'en': 'Allow the internet',
+        'de': 'Das Internet erlauben'},
     'allowlist (only its hosts)': {
         'en': 'allowlist (only its hosts)',
         'de': 'allowlist (nur seine Hosts)'},
@@ -1183,6 +1192,102 @@ TEXTS = {
         'en': '{total}, state not known',
         'de': '{total}, Zustand nicht bekannt'},
     # == The Install menu: what starts need, all, nothing or a part (2026-11-24) ==
+    'Install everything…': {
+        'en': 'Install everything…',
+        'de': 'Alles installieren…'},
+    'The checklist with everything ticked that is signed and not installed yet (sandbox-ai install --all): what it downloads and takes on disk is shown below; look, untick, then Install…': {
+        'en': 'The checklist with everything ticked that is signed and not installed yet (sandbox-ai install --all): what it downloads and takes on disk is shown below; look, untick, then Install…',
+        'de': 'Die Checkliste mit allem angekreuzt, was signiert und noch nicht installiert ist (sandbox-ai install --all): was es herunterlädt und auf der Platte belegt, steht darunter; ansehen, Haken entfernen, dann Installieren…'},
+    'How the installation ended': {
+        'en': 'How the installation ended',
+        'de': 'Wie die Installation endete'},
+    'What the ticked items cost, and the free room': {
+        'en': 'What the ticked items cost, and the free room',
+        'de': 'Was das Angekreuzte kostet, und der freie Platz'},
+    'In a terminal…': {
+        'en': 'In a terminal…',
+        'de': 'In einem Terminal…'},
+    '{count} to install: about {download} to download, about {disk} on disk': {
+        'en': '{count} to install: about {download} to download, about {disk} on disk',
+        'de': '{count} zu installieren: etwa {download} herunterzuladen, etwa {disk} auf der Platte'},
+    '{count} to install: {download} to download, {disk} on disk': {
+        'en': '{count} to install: {download} to download, {disk} on disk',
+        'de': '{count} zu installieren: {download} herunterzuladen, {disk} auf der Platte'},
+    ' (and {count} of unknown size)': {
+        'en': ' (and {count} of unknown size)',
+        'de': ' (und {count} von unbekannter Größe)'},
+    "Podman's image store": {
+        'en': "Podman's image store",
+        'de': 'Podmans Image-Speicher'},
+    'the toolchain store': {
+        'en': 'the toolchain store',
+        'de': 'der Toolchain-Speicher'},
+    'Install these on {host}, one after the other, in the background? The progress is shown here; Cancel ends it, and what is installed stays.\n\n{list}': {
+        'en': 'Install these on {host}, one after the other, in the background? The progress is shown here; Cancel ends it, and what is installed stays.\n\n{list}',
+        'de': 'Diese auf {host} installieren, eines nach dem anderen, im Hintergrund? Der Fortschritt wird hier gezeigt; Abbrechen beendet es, und was installiert ist, bleibt.\n\n{list}'},
+    'Installing on {host}…': {
+        'en': 'Installing on {host}…',
+        'de': 'Installation auf {host}…'},
+    'It failed (exit {status}): see what sandbox-ai said above.': {
+        'en': 'It failed (exit {status}): see what sandbox-ai said above.',
+        'de': 'Es ist fehlgeschlagen (Exit {status}): siehe oben, was sandbox-ai gesagt hat.'},
+    'Tick what to install. Each item runs its own command (build, mcp add, toolchain add) with its checks, in the background or in a terminal tab; only signed entries are offered. What is installed stays when you cancel: Install… again does the rest.': {
+        'en': 'Tick what to install. Each item runs its own command (build, mcp add, toolchain add) with its checks, in the background or in a terminal tab; only signed entries are offered. What is installed stays when you cancel: Install… again does the rest.',
+        'de': 'Kreuzen Sie an, was installiert werden soll. Jeder Eintrag führt seinen eigenen Befehl aus (build, mcp add, toolchain add) mit dessen Prüfungen, im Hintergrund oder in einem Terminal-Tab; angeboten werden nur signierte Einträge. Was installiert ist, bleibt beim Abbrechen: noch einmal Installieren… macht den Rest.'},
+    'Tick everything signed that is not installed yet (as sandbox-ai install --all: not a pending MCP server, nor one that needs a secret, nor one under a license, only the newest toolchains)': {
+        'en': 'Tick everything signed that is not installed yet (as sandbox-ai install --all: not a pending MCP server, nor one that needs a secret, nor one under a license, only the newest toolchains)',
+        'de': 'Alles Signierte ankreuzen, das noch nicht installiert ist (wie sandbox-ai install --all: kein ausstehender MCP-Server, keiner, der ein Geheimnis braucht oder unter einer Lizenz steht, und nur die neuesten Toolchains)'},
+    "The same in a terminal tab of the app: what asks a question (a pending MCP server's build, a license) is asked there": {
+        'en': "The same in a terminal tab of the app: what asks a question (a pending MCP server's build, a license) is asked there",
+        'de': 'Dasselbe in einem Terminal-Tab der App: was eine Rückfrage stellt (der Bau eines ausstehenden MCP-Servers, eine Lizenz), wird dort gefragt'},
+    'Step {step} of {steps}: {name}': {
+        'en': 'Step {step} of {steps}: {name}',
+        'de': 'Schritt {step} von {steps}: {name}'},
+    'Cancelled: {done} installed, {left} not started. What is installed stays; Install… again does the rest.': {
+        'en': 'Cancelled: {done} installed, {left} not started. What is installed stays; Install… again does the rest.',
+        'de': 'Abgebrochen: {done} installiert, {left} nicht gestartet. Was installiert ist, bleibt; noch einmal Installieren… macht den Rest.'},
+    'Done: {done} installed, {skipped} skipped.': {
+        'en': 'Done: {done} installed, {skipped} skipped.',
+        'de': 'Fertig: {done} installiert, {skipped} übersprungen.'},
+    '{done} installed, {failed} failed: {why}. Install… again does what is left.': {
+        'en': '{done} installed, {failed} failed: {why}. Install… again does what is left.',
+        'de': '{done} installiert, {failed} fehlgeschlagen: {why}. Noch einmal Installieren… macht, was übrig ist.'},
+    'Not enough room in {place} ({path}): {free} free, about {need} needed. It goes on all the same; a step that runs out of room fails and is listed.': {
+        'en': 'Not enough room in {place} ({path}): {free} free, about {need} needed. It goes on all the same; a step that runs out of room fails and is listed.',
+        'de': 'Nicht genug Platz in {place} ({path}): {free} frei, etwa {need} nötig. Es läuft trotzdem weiter; ein Schritt, dem der Platz ausgeht, schlägt fehl und wird aufgelistet.'},
+    'An installation is still running': {
+        'en': 'An installation is still running',
+        'de': 'Eine Installation läuft noch'},
+    'The installation is still running. Cancel it and close? The step that runs is ended with what it started; what is installed stays, and Install… does the rest later.': {
+        'en': 'The installation is still running. Cancel it and close? The step that runs is ended with what it started; what is installed stays, and Install… does the rest later.',
+        'de': 'Die Installation läuft noch. Abbrechen und schließen? Der laufende Schritt wird mit dem, was er gestartet hat, beendet; was installiert ist, bleibt, und Installieren… macht den Rest später.'},
+    'license: {name} ({url}); you accept it when you install it': {
+        'en': 'license: {name} ({url}); you accept it when you install it',
+        'de': 'Lizenz: {name} ({url}); Sie akzeptieren sie mit der Installation'},
+    'an older line (All takes the newest)': {
+        'en': 'an older line (All takes the newest)',
+        'de': 'eine ältere Linie (Alle nimmt die neueste)'},
+    'The free room in {place} is not known.': {
+        'en': 'The free room in {place} is not known.',
+        'de': 'Der freie Platz in {place} ist nicht bekannt.'},
+    'Free in {place}: {free}': {
+        'en': 'Free in {place}: {free}',
+        'de': 'Frei in {place}: {free}'},
+    '{count} chosen; installed in the background, with progress and Cancel': {
+        'en': '{count} chosen; installed in the background, with progress and Cancel',
+        'de': '{count} gewählt; wird im Hintergrund installiert, mit Fortschritt und Abbrechen'},
+    '{count} chosen; installed in a terminal tab': {
+        'en': '{count} chosen; installed in a terminal tab',
+        'de': '{count} gewählt; wird in einem Terminal-Tab installiert'},
+    'License': {
+        'en': 'License',
+        'de': 'Lizenz'},
+    'These are under a license you have not accepted yet. Installing them says that you accept it - read it first (the address is given):\n\n{list}': {
+        'en': 'These are under a license you have not accepted yet. Installing them says that you accept it - read it first (the address is given):\n\n{list}',
+        'de': 'Diese stehen unter einer Lizenz, die Sie noch nicht akzeptiert haben. Mit der Installation akzeptieren Sie sie - lesen Sie sie vorher (die Adresse steht dabei):\n\n{list}'},
+    'I accept': {
+        'en': 'I accept',
+        'de': 'Ich akzeptiere'},
     '&Install': {
         'en': '&Install',
         'de': '&Installieren'},
@@ -1201,9 +1306,6 @@ TEXTS = {
     'None': {
         'en': 'None',
         'de': 'Keine'},
-    'Everything signed…': {
-        'en': 'Everything signed…',
-        'de': 'Alles Signierte…'},
     'Install on {host}': {
         'en': 'Install on {host}',
         'de': 'Installieren auf {host}'},
@@ -1228,18 +1330,9 @@ TEXTS = {
     'Reading what {host} has and what the catalogs offer…': {
         'en': 'Reading what {host} has and what the catalogs offer…',
         'de': 'Es wird gelesen, was {host} hat und was die Kataloge anbieten…'},
-    'The checklist with everything ticked that is signed and not installed yet (sandbox-ai install --all): look, untick, then Install…': {
-        'en': 'The checklist with everything ticked that is signed and not installed yet (sandbox-ai install --all): look, untick, then Install…',
-        'de': 'Die Checkliste mit allem angekreuzt, was signiert und noch nicht installiert ist (sandbox-ai install --all): ansehen, Haken entfernen, dann Installieren…'},
-    'Tick everything signed that is not installed yet (as sandbox-ai install --all: not a pending MCP server, nor one that needs a secret)': {
-        'en': 'Tick everything signed that is not installed yet (as sandbox-ai install --all: not a pending MCP server, nor one that needs a secret)',
-        'de': 'Alles Signierte ankreuzen, das noch nicht installiert ist (wie sandbox-ai install --all: kein ausstehender MCP-Server und keiner, der ein Geheimnis braucht)'},
     'Tick something first': {
         'en': 'Tick something first',
         'de': 'Kreuzen Sie zuerst etwas an'},
-    'Tick what to install. Each item runs its own command (build, mcp add, toolchain add) with its checks, in a terminal tab; only signed entries are offered.': {
-        'en': 'Tick what to install. Each item runs its own command (build, mcp add, toolchain add) with its checks, in a terminal tab; only signed entries are offered.',
-        'de': 'Kreuzen Sie an, was installiert werden soll. Jeder Eintrag führt seinen eigenen Befehl aus (build, mcp add, toolchain add), mit dessen Prüfungen, in einem Terminal-Tab; angeboten werden nur signierte Einträge.'},
     'Toolchains…': {
         'en': 'Toolchains…',
         'de': 'Toolchains…'},
@@ -1264,9 +1357,6 @@ TEXTS = {
     'sandbox-ai on {host} has no install command yet: update it (Hosts page)': {
         'en': 'sandbox-ai on {host} has no install command yet: update it (Hosts page)',
         'de': 'sandbox-ai auf {host} hat noch keinen Befehl install: aktualisieren Sie es (Seite Hosts)'},
-    '{count} chosen; known sizes together: {size}': {
-        'en': '{count} chosen; known sizes together: {size}',
-        'de': '{count} gewählt; bekannte Größen zusammen: {size}'},
     '{count} installed of {total}': {
         'en': '{count} installed of {total}',
         'de': '{count} von {total} installiert'},
@@ -7127,6 +7217,15 @@ TEXTS = {
     'name lookup': {
         'en': 'name lookup',
         'de': 'Namensauflösung'},
+    'new name on an open address': {
+        'en': 'new name on an open address',
+        'de': 'neuer Name auf einer offenen Adresse'},
+    "use the name {name} at {destination} (the address is open because you opened it; the name is the agent's choice, not verified: the address may serve other sites too)": {
+        'en': "use the name {name} at {destination} (the address is open because you opened it; the name is the agent's choice, not verified: the address may serve other sites too)",
+        'de': 'den Namen {name} bei {destination} verwenden (die Adresse ist offen, weil Sie sie geöffnet haben; der Name ist die Wahl des Agenten, nicht geprüft: die Adresse kann auch andere Seiten bedienen)'},
+    'Asked because this name is new on an address you opened: one address can serve many sites, and the agent chose this one. Allow always remembers the name (not the address) for the project.': {
+        'en': 'Asked because this name is new on an address you opened: one address can serve many sites, and the agent chose this one. Allow always remembers the name (not the address) for the project.',
+        'de': 'Gefragt, weil dieser Name auf einer von Ihnen geöffneten Adresse neu ist: Eine Adresse kann viele Seiten bedienen, und der Agent hat diese gewählt. „Immer erlauben“ merkt sich den Namen (nicht die Adresse) für das Projekt.'},
     'push': {
         'en': 'push',
         'de': 'Push'},
@@ -7557,6 +7656,9 @@ TEXTS = {
     '{count} running on {host}': {
         'en': '{count} running on {host}',
         'de': '{count} laufen auf {host}'},
+    '{count} running on all hosts': {
+        'en': '{count} running on all hosts',
+        'de': '{count} laufen auf allen Hosts'},
     'could not be read: {problem}': {
         'en': 'could not be read: {problem}',
         'de': 'nicht lesbar: {problem}'},
@@ -12433,9 +12535,12 @@ TEXTS = {
     "sandbox-ai's presets (sandbox-ai presets)": {
         'en': "sandbox-ai's presets (sandbox-ai presets)",
         'de': 'Die Vorlagen von sandbox-ai (sandbox-ai presets)'},
-    '{path} is not trusted: look at the board, then Apply (it writes and trusts what you see) before you start it.': {
-        'en': '{path} is not trusted: look at the board, then Apply (it writes and trusts what you see) before you start it.',
-        'de': '{path} ist nicht vertraut: Sehen Sie sich das Board an und wählen Sie dann Übernehmen (das schreibt und vertraut, was Sie sehen), bevor Sie es starten.'},
+    "The board's settings come from {path}, which is not trusted yet (another folder is chosen now): Apply writes them into {folder} and trusts them, then the start goes on there.": {
+        'en': "The board's settings come from {path}, which is not trusted yet (another folder is chosen now): Apply writes them into {folder} and trusts them, then the start goes on there.",
+        'de': 'Die Einstellungen des Boards stammen aus {path}, dem noch nicht vertraut wird (jetzt ist ein anderer Ordner gewählt): Übernehmen schreibt sie nach {folder} und vertraut ihnen, dann geht der Start dort weiter.'},
+    '{path} is not trusted yet: the start uses what you trust now.': {
+        'en': '{path} is not trusted yet: the start uses what you trust now.',
+        'de': '{path} ist noch nicht vertraut: Der Start verwendet, was Sie jetzt vertrauen.'},
     '{name}: the copy was replaced while it was written; nothing was placed.': {
         'en': '{name}: the copy was replaced while it was written; nothing was placed.',
         'de': '{name}: Die Kopie wurde ersetzt, während sie geschrieben wurde; nichts wurde abgelegt.'},
@@ -20795,6 +20900,12 @@ TEXTS = {
     'Lock': {
         'en': 'Lock',
         'de': 'Sperren'},
+    'Unlocked: do it again.': {
+        'en': 'Unlocked: do it again.',
+        'de': 'Entsperrt: Bitte noch einmal ausführen.'},
+    'Not unlocked: {error}': {
+        'en': 'Not unlocked: {error}',
+        'de': 'Nicht entsperrt: {error}'},
     'Unlock': {
         'en': 'Unlock',
         'de': 'Entsperren'},
@@ -24816,12 +24927,6 @@ TEXTS = {
     'Name of the duplicate': {
         'en': 'Name of the duplicate',
         'de': 'Name des Duplikats'},
-    'Copy its workspace too': {
-        'en': 'Copy its workspace too',
-        'de': 'Auch ihren Arbeitsordner kopieren'},
-    "The workspace's files are copied beside it as WORKSPACE-NEW (--with-workspace); without, both work in the same folder": {
-        'en': "The workspace's files are copied beside it as WORKSPACE-NEW (--with-workspace); without, both work in the same folder",
-        'de': 'Die Dateien des Arbeitsordners werden daneben als ARBEITSORDNER-NEU kopiert (--with-workspace); ohne arbeiten beide im selben Ordner'},
     'Its logins, keys and secrets go along into the copy (asked first; --include-secrets); without, the duplicate gets the login of this machine': {
         'en': 'Its logins, keys and secrets go along into the copy (asked first; --include-secrets); without, the duplicate gets the login of this machine',
         'de': 'Ihre Anmeldungen, Schlüssel und Geheimnisse gehen mit in die Kopie (zuerst gefragt; --include-secrets); ohne bekommt das Duplikat die Anmeldung dieses Rechners'},
@@ -24903,9 +25008,6 @@ TEXTS = {
     "Kept as it is here (the project's own): {file}": {
         'en': "Kept as it is here (the project's own): {file}",
         'de': 'So behalten, wie es hier ist (das des Projekts): {file}'},
-    "A second session from this one's state: its configuration, a copy of its HOME with the conversation, its memory and checkpoints; each continues on its own. The workspace is shared unless its files are copied too. A running session pauses for the snapshot; the copy starts with Resume.": {
-        'en': "A second session from this one's state: its configuration, a copy of its HOME with the conversation, its memory and checkpoints; each continues on its own. The workspace is shared unless its files are copied too. A running session pauses for the snapshot; the copy starts with Resume.",
-        'de': 'Eine zweite Sitzung aus dem Zustand dieser: ihre Konfiguration, eine Kopie ihres HOME mit dem Gespräch, ihr Gedächtnis und ihre Sicherungspunkte; jede setzt für sich fort. Der Arbeitsordner wird geteilt, außer seine Dateien werden mitkopiert. Eine laufende Sitzung pausiert für die Aufnahme; die Kopie startet mit Fortsetzen.'},
     'Make the duplicate ({command})': {
         'en': 'Make the duplicate ({command})',
         'de': 'Das Duplikat anlegen ({command})'},
@@ -25161,12 +25263,6 @@ TEXTS = {
     "Folder on {host} for the container's {target}": {
         'en': "Folder on {host} for the container's {target}",
         'de': 'Ordner auf {host} für {target} im Container'},
-    "Each row: the server's container sees the folder of this machine in the field at the path its label names (read-only unless writable). Empty: /work is the workspace of the start that uses the server, any other path a folder of the server's own, made by sandbox-ai.": {
-        'en': "Each row: the server's container sees the folder of this machine in the field at the path its label names (read-only unless writable). Empty: /work is the workspace of the start that uses the server, any other path a folder of the server's own, made by sandbox-ai.",
-        'de': 'Jede Zeile: Der Container des Servers sieht den Ordner dieses Rechners im Feld unter dem Pfad seiner Beschriftung (schreibgeschützt, außer beschreibbar). Leer: /work ist der Arbeitsordner des Starts, der den Server nutzt, jeder andere Pfad ein eigener Ordner des Servers, von sandbox-ai angelegt.'},
-    "Each row: the server's container sees the folder of {host} in the field (… chooses one there) at the path its label names (read-only unless writable). Empty: /work is the workspace of the start that uses the server, any other path a folder of the server's own, made there.": {
-        'en': "Each row: the server's container sees the folder of {host} in the field (… chooses one there) at the path its label names (read-only unless writable). Empty: /work is the workspace of the start that uses the server, any other path a folder of the server's own, made there.",
-        'de': 'Jede Zeile: Der Container des Servers sieht den Ordner von {host} im Feld (… wählt einen dort) unter dem Pfad seiner Beschriftung (schreibgeschützt, außer beschreibbar). Leer: /work ist der Arbeitsordner des Starts, der den Server nutzt, jeder andere Pfad ein eigener Ordner des Servers, dort angelegt.'},
     'default: its own folder, made by sandbox-ai': {
         'en': 'default: its own folder, made by sandbox-ai',
         'de': 'Standard: sein eigener Ordner, von sandbox-ai angelegt'},
@@ -26957,6 +27053,13 @@ TEXTS = {
     '({name} is released for HTTPS (port 443) only: this port asks)': {
         'en': '({name} is released for HTTPS (port 443) only: this port asks)',
         'de': '({name} ist nur für HTTPS (Port 443) freigegeben: dieser Port fragt)'},
+    # a SYN gate question names what the run's own DNS answered for its address (2026-12-14)
+    "(from this run's DNS: {names}; a hint, not a proof)": {
+        'en': "(from this run's DNS: {names}; a hint, not a proof)",
+        'de': '(aus dem DNS dieses Laufs: {names}; ein Hinweis, kein Beweis)'},
+    '{names} and {count} more': {
+        'en': '{names} and {count} more',
+        'de': '{names} und {count} weitere'},
     # a resume offers what its last run released (2026-11-27)
     'Release again for this run?': {
         'en': 'Release again for this run?',
@@ -28826,18 +28929,6 @@ TEXTS = {
     'Minimized: {count}': {
         'en': 'Minimized: {count}',
         'de': 'Minimiert: {count}'},
-    'Earlier notes…': {
-        'en': 'Earlier notes…',
-        'de': 'Frühere Hinweise…'},
-    'Earlier notes': {
-        'en': 'Earlier notes',
-        'de': 'Frühere Hinweise'},
-    'The notes that were shown here and went: what was not reopened, and why (they are in the log too)': {
-        'en': 'The notes that were shown here and went: what was not reopened, and why (they are in the log too)',
-        'de': 'Die Hinweise, die hier standen und verschwunden sind: was nicht wieder geöffnet wurde und warum (sie stehen auch im Protokoll)'},
-    'Nothing yet.': {
-        'en': 'Nothing yet.',
-        'de': 'Noch nichts.'},
     '{title}: finished - open it from the indicator at the right': {
         'en': '{title}: finished - open it from the indicator at the right',
         'de': '{title}: fertig - öffnen Sie es über die Anzeige rechts'},
@@ -30251,9 +30342,9 @@ TEXTS = {
     'Untrusted certificates by host': {
         'en': 'Untrusted certificates by host',
         'de': 'Nicht vertrauenswürdige Zertifikate je Host'},
-    'Host, such as grid-test.oti.run (empty: every host of this run)': {
-        'en': 'Host, such as grid-test.oti.run (empty: every host of this run)',
-        'de': 'Host, z. B. grid-test.oti.run (leer: jeder Host dieses Laufs)'},
+    'Host, such as lab.example.test (empty: every host of this run)': {
+        'en': 'Host, such as lab.example.test (empty: every host of this run)',
+        'de': 'Host, z. B. lab.example.test (leer: jeder Host dieses Laufs)'},
     'What the proxy does': {
         'en': 'What the proxy does',
         'de': 'Was der Proxy tut'},
@@ -30624,18 +30715,6 @@ TEXTS = {
     'Your edit is trusted for the next start of this project.': {
         'en': 'Your edit is trusted for the next start of this project.',
         'de': 'Ihre Änderung gilt beim nächsten Start dieses Projekts als vertrauenswürdig.'},
-    'Allow untrusted certificates?': {
-        'en': 'Allow untrusted certificates?',
-        'de': 'Nicht vertrauenswürdige Zertifikate zulassen?'},
-    "Untrusted certificates of {what} are no longer mirrored as a failure: the program is shown a certificate of the session CA and is not warned that the server's own one is not trusted (Ask: each is asked about first).": {
-        'en': "Untrusted certificates of {what} are no longer mirrored as a failure: the program is shown a certificate of the session CA and is not warned that the server's own one is not trusted (Ask: each is asked about first).",
-        'de': 'Nicht vertrauenswürdige Zertifikate von {what} werden nicht mehr als Fehler gespiegelt: Das Programm bekommt ein Zertifikat der Sitzungs-CA gezeigt und wird nicht gewarnt, dass das eigene Zertifikat des Servers nicht vertrauenswürdig ist (bei Fragen: jedes wird vorher erfragt).'},
-    'Stop checking revocation?': {
-        'en': 'Stop checking revocation?',
-        'de': 'Sperrprüfung abschalten?'},
-    'The proxy no longer asks the certificate authorities whether the certificates of {what} were revoked: a revoked certificate passes.': {
-        'en': 'The proxy no longer asks the certificate authorities whether the certificates of {what} were revoked: a revoked certificate passes.',
-        'de': 'Der Proxy fragt die Zertifizierungsstellen nicht mehr, ob die Zertifikate von {what} widerrufen wurden: Ein widerrufenes Zertifikat kommt durch.'},
     'Trust a CA for this host?': {
         'en': 'Trust a CA for this host?',
         'de': 'Einer CA für diesen Host vertrauen?'},
@@ -30900,10 +30979,295 @@ TEXTS = {
     'API translation': {
         'en': 'API translation',
         'de': 'API-Übersetzung'},
-    "How Claude Code's Anthropic Messages API and Codex's Responses API reach this server. Automatic: the connection proxy translates them to Chat Completions where the server has no such API of its own, and passes them as they are where it has. Always: translate even then (a server whose own API works badly). Never: never (Claude Code is then refused where the server has no Messages API). A start can choose another way (--llm-translate).": {
-        'en': "How Claude Code's Anthropic Messages API and Codex's Responses API reach this server. Automatic: the connection proxy translates them to Chat Completions where the server has no such API of its own, and passes them as they are where it has. Always: translate even then (a server whose own API works badly). Never: never (Claude Code is then refused where the server has no Messages API). A start can choose another way (--llm-translate).",
-        'de': 'Wie die Anthropic-Messages-API von Claude Code und die Responses-API von Codex diesen Server erreichen. Automatisch: Der Verbindungs-Proxy übersetzt sie in Chat Completions, wo der Server keine solche API hat, und reicht sie unverändert durch, wo er sie hat. Immer: auch dann übersetzen (ein Server, dessen eigene API schlecht funktioniert). Nie: nie (Claude Code wird dann abgelehnt, wo der Server keine Messages-API hat). Ein Start kann einen anderen Weg wählen (--llm-translate).'},
+    "How Claude Code's Anthropic Messages API and Codex's Responses API reach this server. Automatic: the connection proxy translates them to Chat Completions where the server has no such API of its own, and passes them as they are where it has. Always: translate even then (a server whose own API works badly). Never: never (Claude Code and Codex then meet the server's own refusal where it lacks their API; the start says so and goes on). A start can choose another way (--llm-translate).": {
+        'en': "How Claude Code's Anthropic Messages API and Codex's Responses API reach this server. Automatic: the connection proxy translates them to Chat Completions where the server has no such API of its own, and passes them as they are where it has. Always: translate even then (a server whose own API works badly). Never: never (Claude Code and Codex then meet the server's own refusal where it lacks their API; the start says so and goes on). A start can choose another way (--llm-translate).",
+        'de': 'Wie die Anthropic-Messages-API von Claude Code und die Responses-API von Codex diesen Server erreichen. Automatisch: Der Verbindungs-Proxy übersetzt sie in Chat Completions, wo der Server keine solche API hat, und reicht sie unverändert durch, wo er sie hat. Immer: auch dann übersetzen (ein Server, dessen eigene API schlecht funktioniert). Nie: nie (Claude Code und Codex stoßen dann dort auf die Ablehnung des Servers, wo er ihre API nicht hat; der Start sagt es und läuft weiter). Ein Start kann einen anderen Weg wählen (--llm-translate).'},
     'The API translation is automatic, always or never.': {
         'en': 'The API translation is automatic, always or never.',
         'de': 'Die API-Übersetzung ist automatisch, immer oder nie.'},
+    "The browser's display cannot be forwarded from {host}: {why}": {
+        'en': "The browser's display cannot be forwarded from {host}: {why}",
+        'de': 'Die Anzeige des Browsers lässt sich von {host} nicht weiterleiten: {why}'},
+    "The connection to {host} that carries the browser's display ended": {
+        'en': "The connection to {host} that carries the browser's display ended",
+        'de': 'Die Verbindung zu {host}, die die Anzeige des Browsers trägt, ist beendet'},
+    "The connection to {host} for the browser's display could not be made": {
+        'en': "The connection to {host} for the browser's display could not be made",
+        'de': 'Die Verbindung zu {host} für die Anzeige des Browsers kam nicht zustande'},
+    "The connection to {host} for the browser's display is not there": {
+        'en': "The connection to {host} for the browser's display is not there",
+        'de': 'Die Verbindung zu {host} für die Anzeige des Browsers besteht nicht'},
+    'Reconnect makes it again.': {
+        'en': 'Reconnect makes it again.',
+        'de': 'Neu verbinden baut sie neu auf.'},
+    'ssh could not be started': {
+        'en': 'ssh could not be started',
+        'de': 'ssh ließ sich nicht starten'},
+    'Its browser is on another host: its display keeps its size there (scaled to the view).': {
+        'en': 'Its browser is on another host: its display keeps its size there (scaled to the view).',
+        'de': 'Sein Browser läuft auf einem anderen Host: Seine Anzeige behält dort ihre Größe (sie wird an die Ansicht angepasst).'},
+    'No new identity from here for a browser on another host: run it there (sandbox-ai tor new-identity).': {
+        'en': 'No new identity from here for a browser on another host: run it there (sandbox-ai tor new-identity).',
+        'de': 'Von hier gibt es keine neue Identität für einen Browser auf einem anderen Host: Führen Sie sie dort aus (sandbox-ai tor new-identity).'},
+    "The sandbox-ai on {host} does not report its browser's display (an older version): update it (Hosts › Update sandbox-ai), then try again.": {
+        'en': "The sandbox-ai on {host} does not report its browser's display (an older version): update it (Hosts › Update sandbox-ai), then try again.",
+        'de': 'Das sandbox-ai auf {host} nennt die Anzeige seines Browsers nicht (eine ältere Version): Aktualisieren Sie es (Hosts › sandbox-ai aktualisieren) und versuchen Sie es dann erneut.'},
+    "The browser's display of {host} is at a path that is not forwarded: {path}": {
+        'en': "The browser's display of {host} is at a path that is not forwarded: {path}",
+        'de': 'Die Anzeige des Browsers von {host} liegt an einem Pfad, der nicht weitergeleitet wird: {path}'},
+    'Session HOST Shell in a tab of its own': {
+        'en': 'Session HOST Shell in a tab of its own',
+        'de': 'Session HOST Shell in einem eigenen Tab'},
+    'Open as a tab of its own': {
+        'en': 'Open as a tab of its own',
+        'de': 'Als eigenen Tab öffnen'},
+    'Show the agent': {
+        'en': 'Show the agent',
+        'de': 'Den Agenten zeigen'},
+    'Show this shell': {
+        'en': 'Show this shell',
+        'de': 'Diese Shell zeigen'},
+    'Nine host shells are open in this tab: close one first.': {
+        'en': 'Nine host shells are open in this tab: close one first.',
+        'de': 'In diesem Tab sind neun Host-Shells offen: Schließen Sie zuerst eine.'},
+    'A host shell in this tab still runs. End it?': {
+        'en': 'A host shell in this tab still runs. End it?',
+        'de': 'Eine Host-Shell in diesem Tab läuft noch. Beenden?'},
+    'Open a host shell of {name} here: outside the sandbox, with all your rights ({keys}: the agent and its shells, one after the other)': {
+        'en': 'Open a host shell of {name} here: outside the sandbox, with all your rights ({keys}: the agent and its shells, one after the other)',
+        'de': 'Eine Host-Shell von {name} hier öffnen: außerhalb der Sandbox, mit allen Ihren Rechten ({keys}: der Agent und seine Shells, nacheinander)'},
+    'Host shell': {
+        'en': 'Host shell',
+        'de': 'Host-Shell'},
+    'Host shell {number} of {name} - not sandboxed: {path}': {
+        'en': 'Host shell {number} of {name} - not sandboxed: {path}',
+        'de': 'Host-Shell {number} von {name} - nicht in der Sandbox: {path}'},
+    'Click: show it. Right click: its commands. {keys}: the agent and its shells, one after the other': {
+        'en': 'Click: show it. Right click: its commands. {keys}: the agent and its shells, one after the other',
+        'de': 'Klick: zeigen. Rechtsklick: ihre Befehle. {keys}: der Agent und seine Shells, nacheinander'},
+    'Host shell {number} of {name} - not sandboxed': {
+        'en': 'Host shell {number} of {name} - not sandboxed',
+        'de': 'Host-Shell {number} von {name} - nicht in der Sandbox'},
+    'Project tabs on these pages': {
+        'en': 'Project tabs on these pages',
+        'de': 'Projekt-Tabs auf diesen Seiten'},
+    'Restore the old pages': {
+        'en': 'Restore the old pages',
+        'de': 'Die alten Seiten wiederherstellen'},
+    'Every page that had the project tabs before: Board, Sessions, Approvals, Connections, Statistics, File manager, Kits and Teams': {
+        'en': 'Every page that had the project tabs before: Board, Sessions, Approvals, Connections, Statistics, File manager, Kits and Teams',
+        'de': 'Jede Seite, die vorher die Projekt-Tabs hatte: Board, Sitzungen, Freigaben, Verbindungen, Statistik, Dateimanager, Kits & Plugins und Teams'},
+    'Show the project tabs on this page': {
+        'en': 'Show the project tabs on this page',
+        'de': 'Die Projekt-Tabs auf dieser Seite zeigen'},
+    'Hide the project tabs on this page': {
+        'en': 'Hide the project tabs on this page',
+        'de': 'Die Projekt-Tabs auf dieser Seite ausblenden'},
+    'Dock': {
+        'en': 'Dock',
+        'de': 'Andocken'},
+    'Undock': {
+        'en': 'Undock',
+        'de': 'Abdocken'},
+    'Only for a window of its own': {
+        'en': 'Only for a window of its own',
+        'de': 'Nur für ein eigenes Fenster'},
+    'Put this file into a tab of the Files page ({shortcut})': {
+        'en': 'Put this file into a tab of the Files page ({shortcut})',
+        'de': 'Diese Datei in einen Tab der Dateimanager-Seite legen ({shortcut})'},
+    'Take this file out of its tab into a window of its own ({shortcut})': {
+        'en': 'Take this file out of its tab into a window of its own ({shortcut})',
+        'de': 'Diese Datei aus ihrem Tab in ein eigenes Fenster nehmen ({shortcut})'},
+    ', {size} free on its disk': {
+        'en': ', {size} free on its disk',
+        'de': ', {size} frei auf dessen Platte'},
+    'A folder of yours: you decide - the server sees it and nothing below it that is another file system (never /proc, /sys or another disk).': {
+        'en': 'A folder of yours: you decide - the server sees it and nothing below it that is another file system (never /proc, /sys or another disk).',
+        'de': 'Ein Ordner von Ihnen: Sie entscheiden - der Server sieht ihn, aber nichts darunter, was ein anderes Dateisystem ist (nie /proc, /sys oder eine andere Platte).'},
+    'A folder...': {
+        'en': 'A folder...',
+        'de': 'Ein Ordner...'},
+    'An empty folder made for this session that only the server sees (not in your sandbox).': {
+        'en': 'An empty folder made for this session that only the server sees (not in your sandbox).',
+        'de': 'Ein leerer Ordner, nur für diese Sitzung angelegt, den nur der Server sieht (nicht in Ihrer Sandbox).'},
+    "An empty folder made for this session: the server has it as /work, you as /mcp/NAME. Copy there what the server shall work on; what it writes appears there. It sees nothing else of the project or the disk. Copies take space on the host's disk.": {
+        'en': "An empty folder made for this session: the server has it as /work, you as /mcp/NAME. Copy there what the server shall work on; what it writes appears there. It sees nothing else of the project or the disk. Copies take space on the host's disk.",
+        'de': 'Ein leerer Ordner, für diese Sitzung angelegt: Der Server hat ihn als /work, Sie als /mcp/NAME. Kopieren Sie dorthin, woran der Server arbeiten soll; was er schreibt, erscheint dort. Vom Projekt und von der Platte sieht er sonst nichts. Kopien belegen Platz auf der Platte des Hosts.'},
+    "Each row: the server's container sees the folder of this machine in the field at the path its label names (read-only unless writable). Empty: /work is an exchange folder of the session (you have it as /mcp/NAME; copies take disk space), any other path a folder of its own.": {
+        'en': "Each row: the server's container sees the folder of this machine in the field at the path its label names (read-only unless writable). Empty: /work is an exchange folder of the session (you have it as /mcp/NAME; copies take disk space), any other path a folder of its own.",
+        'de': 'Jede Zeile: Der Container des Servers sieht den Ordner dieses Rechners im Feld unter dem Pfad der Beschriftung (nur lesend, außer beschreibbar). Leer: /work ist ein Austauschordner der Sitzung (Sie haben ihn als /mcp/NAME; Kopien belegen Platz), jeder andere Pfad ein eigener Ordner.'},
+    "Each row: the server's container sees the folder of {host} in the field (… chooses one there) at the path its label names (read-only unless writable). Empty: /work is an exchange folder of the session (/mcp/NAME for the agent), any other path a folder of its own.": {
+        'en': "Each row: the server's container sees the folder of {host} in the field (… chooses one there) at the path its label names (read-only unless writable). Empty: /work is an exchange folder of the session (/mcp/NAME for the agent), any other path a folder of its own.",
+        'de': 'Jede Zeile: Der Container des Servers sieht den Ordner von {host} im Feld (… wählt dort einen) unter dem Pfad der Beschriftung (nur lesend, außer beschreibbar). Leer: /work ist ein Austauschordner der Sitzung (für den Agenten /mcp/NAME), jeder andere Pfad ein eigener Ordner.'},
+    'Empty folder': {
+        'en': 'Empty folder',
+        'de': 'Leerer Ordner'},
+    'Empty it': {
+        'en': 'Empty it',
+        'de': 'Leeren'},
+    'Empty, only for the server': {
+        'en': 'Empty, only for the server',
+        'de': 'Leer, nur für den Server'},
+    'Exchange folder': {
+        'en': 'Exchange folder',
+        'de': 'Austauschordner'},
+    'Exchange folder (default)': {
+        'en': 'Exchange folder (default)',
+        'de': 'Austauschordner (Standard)'},
+    'Folder /work for this board': {
+        'en': 'Folder /work for this board',
+        'de': 'Ordner /work für dieses Board'},
+    'Folder /work now': {
+        'en': 'Folder /work now',
+        'de': 'Ordner /work jetzt'},
+    "Folder for the server's /work": {
+        'en': "Folder for the server's /work",
+        'de': 'Ordner für das /work des Servers'},
+    'Its /work': {
+        'en': 'Its /work',
+        'de': 'Sein /work'},
+    'Opens the folder in the file manager': {
+        'en': 'Opens the folder in the file manager',
+        'de': 'Öffnet den Ordner im Dateimanager'},
+    'Remove everything in {path}? The folder stays; what the server or you put there is gone.': {
+        'en': 'Remove everything in {path}? The folder stays; what the server or you put there is gone.',
+        'de': 'Alles in {path} entfernen? Der Ordner bleibt; was der Server oder Sie dort abgelegt haben, ist weg.'},
+    "Removes what is in the folder (the server's and your copies); the folder itself stays": {
+        'en': "Removes what is in the folder (the server's and your copies); the folder itself stays",
+        'de': 'Entfernt, was im Ordner liegt (Dateien des Servers und Ihre Kopien); der Ordner selbst bleibt'},
+    'The project': {
+        'en': 'The project',
+        'de': 'Das Projekt'},
+    "The project: the start's first workspace is the server's /work.": {
+        'en': "The project: the start's first workspace is the server's /work.",
+        'de': 'Das Projekt: Der erste Arbeitsbereich des Starts ist das /work des Servers.'},
+    "The server's /work": {
+        'en': "The server's /work",
+        'de': 'Das /work des Servers'},
+    "The server's own": {
+        'en': "The server's own",
+        'de': 'Die des Servers'},
+    "What the server has as /work in this board's starts (--mcp-mount): the exchange folder (empty, made for the session; you have it as /mcp/NAME), an empty folder only it sees, or the project. A folder of yours: --mcp-mount among the Other options.": {
+        'en': "What the server has as /work in this board's starts (--mcp-mount): the exchange folder (empty, made for the session; you have it as /mcp/NAME), an empty folder only it sees, or the project. A folder of yours: --mcp-mount among the Other options.",
+        'de': 'Was der Server in den Starts dieses Boards als /work hat (--mcp-mount): der Austauschordner (leer, für die Sitzung angelegt; Sie haben ihn als /mcp/NAME), ein leerer Ordner, den nur er sieht, oder das Projekt. Ein Ordner von Ihnen: --mcp-mount unter den weiteren Optionen.'},
+    'What the server has as /work in this start: its own (by default the exchange folder: empty, you have it as /mcp/NAME in the sandbox), an empty folder only it sees, the project, or a folder of yours': {
+        'en': 'What the server has as /work in this start: its own (by default the exchange folder: empty, you have it as /mcp/NAME in the sandbox), an empty folder only it sees, the project, or a folder of yours',
+        'de': 'Was der Server in diesem Start als /work hat: sein eigenes (standardmäßig der Austauschordner: leer, Sie haben ihn als /mcp/NAME in der Sandbox), ein leerer Ordner, den nur er sieht, das Projekt oder ein Ordner von Ihnen'},
+    'a folder on the machine the start runs on': {
+        'en': 'a folder on the machine the start runs on',
+        'de': 'ein Ordner auf dem Rechner, auf dem der Start läuft'},
+    'at least ': {
+        'en': 'at least ',
+        'de': 'mindestens '},
+    'default: an exchange folder of the session (the agent has it as /mcp/{name})': {
+        'en': 'default: an exchange folder of the session (the agent has it as /mcp/{name})',
+        'de': 'Standard: ein Austauschordner der Sitzung (der Agent hat ihn als /mcp/{name})'},
+    'only the server sees it': {
+        'en': 'only the server sees it',
+        'de': 'nur der Server sieht ihn'},
+    "the agent's {path}": {
+        'en': "the agent's {path}",
+        'de': 'beim Agenten {path}'},
+    'a risky folder': {
+        'en': 'a risky folder',
+        'de': 'ein riskanter Ordner'},
+    "An MCP server of the network egress-all now reaches the whole public internet, whatever its session's allow-list says: an agent that may reach one host can make it send anything anywhere. A server set to session keeps to its session. Running servers follow at their next connection.": {
+        'en': "An MCP server of the network egress-all now reaches the whole public internet, whatever its session's allow-list says: an agent that may reach one host can make it send anything anywhere. A server set to session keeps to its session. Running servers follow at their next connection.",
+        'de': 'Ein MCP-Server mit dem Netz egress-all erreicht jetzt das ganze öffentliche Internet, was auch immer die Allow-Liste seiner Sitzung sagt: Ein Agent, der einen Host erreichen darf, kann ihn alles überallhin senden lassen. Ein Server mit `session` bleibt bei seiner Sitzung. Laufende Server folgen bei ihrer nächsten Verbindung.'},
+    'Check the names of their TLS connections': {
+        'en': 'Check the names of their TLS connections',
+        'de': 'Namen ihrer TLS-Verbindungen prüfen'},
+    'Only for a server of the network egress-all or session': {
+        'en': 'Only for a server of the network egress-all or session',
+        'de': 'Nur für einen Server mit dem Netz `egress-all` oder `session`'},
+    'TLS name check': {
+        'en': 'TLS name check',
+        'de': 'TLS-Namensprüfung'},
+    'Where egress-all MCP servers may go': {
+        'en': 'Where egress-all MCP servers may go',
+        'de': 'Wohin MCP-Server mit egress-all dürfen'},
+    'internet: the server reaches the whole public internet, whatever the allow-list of the session that uses it says - an agent that may reach one host can make it send anything anywhere. session keeps it to what the session may reach.': {
+        'en': 'internet: the server reaches the whole public internet, whatever the allow-list of the session that uses it says - an agent that may reach one host can make it send anything anywhere. session keeps it to what the session may reach.',
+        'de': 'internet: Der Server erreicht das ganze öffentliche Internet, was auch immer die Allow-Liste der Sitzung sagt, die ihn nutzt - ein Agent, der einen Host erreichen darf, kann ihn alles überallhin senden lassen. `session` hält ihn bei dem, was die Sitzung erreichen darf.'},
+    'session (what its session may reach, whatever your default says)': {
+        'en': 'session (what its session may reach, whatever your default says)',
+        'de': '`session` (was seine Sitzung erreichen darf, was auch immer Ihr Standard sagt)'},
+    'the whole public internet (a warning)': {
+        'en': 'the whole public internet (a warning)',
+        'de': 'das ganze öffentliche Internet (mit Warnung)'},
+    'what its session may reach, a question for the rest (the default)': {
+        'en': 'what its session may reach, a question for the rest (the default)',
+        'de': 'was seine Sitzung erreichen darf, für den Rest eine Frage (Standard)'},
+    'your default (Settings)': {
+        'en': 'your default (Settings)',
+        'de': 'Ihr Standard (Einstellungen)'},
+    "egress-all: what the session may reach, the rest asked - or the internet where your default says so; session: the session's, always; internet: every public address (a warning); allowlist: its entry's hosts{hosts}; lan: your network too (a warning); targets: what you release; offline: no network": {
+        'en': "egress-all: what the session may reach, the rest asked - or the internet where your default says so; session: the session's, always; internet: every public address (a warning); allowlist: its entry's hosts{hosts}; lan: your network too (a warning); targets: what you release; offline: no network",
+        'de': 'egress-all: was die Sitzung erreichen darf, der Rest wird gefragt - oder das Internet, wo Ihr Standard es sagt; `session`: das der Sitzung, immer; internet: jede öffentliche Adresse (mit Warnung); allowlist: die Hosts seines Eintrags{hosts}; lan: auch Ihr Netz (mit Warnung); targets: was Sie freigeben; offline: kein Netzwerk'},
+    'On: its TLS connections must name a host its session allows (SNI, or Host); others are refused and asked. Nothing is decrypted.': {
+        'en': 'On: its TLS connections must name a host its session allows (SNI, or Host); others are refused and asked. Nothing is decrypted.',
+        'de': 'An: Seine TLS-Verbindungen müssen einen Host nennen, den seine Sitzung erlaubt (SNI oder Host); andere werden abgelehnt und gefragt. Nichts wird entschlüsselt.'},
+    "On: an MCP server's TLS connections must name (SNI, or Host) a host its session allows, else they are refused and asked about. Nothing is decrypted. Off (the default): they may name any host of a pinned address (mcp_tls_check in {path}).": {
+        'en': "On: an MCP server's TLS connections must name (SNI, or Host) a host its session allows, else they are refused and asked about. Nothing is decrypted. Off (the default): they may name any host of a pinned address (mcp_tls_check in {path}).",
+        'de': 'An: Die TLS-Verbindungen eines MCP-Servers müssen (SNI oder Host) einen Host nennen, den seine Sitzung erlaubt, sonst werden sie abgelehnt und gefragt. Nichts wird entschlüsselt. Aus (Standard): Sie dürfen jeden Host einer festgesetzten Adresse nennen (mcp_tls_check in {path}).'},
+    'Working folder of the new session': {
+        'en': 'Working folder of the new session',
+        'de': 'Arbeitsordner der neuen Sitzung'},
+    'The same folder, shared: {path}': {
+        'en': 'The same folder, shared: {path}',
+        'de': 'Derselbe Ordner, gemeinsam: {path}'},
+    'The same folder, shared': {
+        'en': 'The same folder, shared',
+        'de': 'Derselbe Ordner, gemeinsam'},
+    "Both agents then change the same files, and the project's .sandbox-ai.json is shared.": {
+        'en': "Both agents then change the same files, and the project's .sandbox-ai.json is shared.",
+        'de': 'Beide Agenten ändern dann dieselben Dateien, und die .sandbox-ai.json des Projekts ist gemeinsam.'},
+    'A copy of its files in this folder:': {
+        'en': 'A copy of its files in this folder:',
+        'de': 'Eine Kopie ihrer Dateien in diesem Ordner:'},
+    'The files are copied into the folder, which is made if it is not there (--with-workspace --folder)': {
+        'en': 'The files are copied into the folder, which is made if it is not there (--with-workspace --folder)',
+        'de': 'Die Dateien werden in den Ordner kopiert, der angelegt wird, wenn er fehlt (--with-workspace --folder)'},
+    'Another folder, nothing is copied:': {
+        'en': 'Another folder, nothing is copied:',
+        'de': 'Ein anderer Ordner, nichts wird kopiert:'},
+    'The new session works in that folder as it is; it is made if it is not there (--folder)': {
+        'en': 'The new session works in that folder as it is; it is made if it is not there (--folder)',
+        'de': 'Die neue Sitzung arbeitet in diesem Ordner, wie er ist; er wird angelegt, wenn er fehlt (--folder)'},
+    'Folder of the copy': {
+        'en': 'Folder of the copy',
+        'de': 'Ordner der Kopie'},
+    'The other folder': {
+        'en': 'The other folder',
+        'de': 'Der andere Ordner'},
+    'This folder is not there: it is made first.': {
+        'en': 'This folder is not there: it is made first.',
+        'de': 'Dieser Ordner ist nicht da: er wird zuerst angelegt.'},
+    'Choose the folder the new session works in (an absolute path).': {
+        'en': 'Choose the folder the new session works in (an absolute path).',
+        'de': 'Wählen Sie den Ordner, in dem die neue Sitzung arbeitet (ein absoluter Pfad).'},
+    'A folder that is not there is made when it starts.': {
+        'en': 'A folder that is not there is made when it starts.',
+        'de': 'Ein Ordner, der fehlt, wird beim Start angelegt.'},
+    "It works in the same folders: their files and the project's .sandbox-ai.json are shared.": {
+        'en': "It works in the same folders: their files and the project's .sandbox-ai.json are shared.",
+        'de': 'Sie arbeitet in denselben Ordnern: ihre Dateien und die .sandbox-ai.json des Projekts sind gemeinsam.'},
+    "A second session from this one's state: its configuration and a copy of its HOME (conversation, memory, checkpoints); each goes on alone. In the same folder (below) its files, .sandbox-ai.json and the project's approvals are shared. A running session pauses for the snapshot.": {
+        'en': "A second session from this one's state: its configuration and a copy of its HOME (conversation, memory, checkpoints); each goes on alone. In the same folder (below) its files, .sandbox-ai.json and the project's approvals are shared. A running session pauses for the snapshot.",
+        'de': 'Eine zweite Sitzung aus dem Stand dieser: ihre Konfiguration und eine Kopie ihres HOME (Unterhaltung, Memory, Checkpoints); jede macht allein weiter. Im selben Ordner (unten) sind Dateien, .sandbox-ai.json und Freigaben des Projekts geteilt. Eine laufende Sitzung hält für den Schnappschuss an.'},
+    "Memory: {count} files copied as the session's own memory (the project's stays as it is)": {
+        'en': "Memory: {count} files copied as the session's own memory (the project's stays as it is)",
+        'de': 'Gedächtnis: {count} Dateien als eigenes Gedächtnis der Sitzung kopiert (das des Projekts bleibt, wie es ist)'},
+    "Board of {name}: the options this session starts with (kept in the session itself - the project's board is another one).": {
+        'en': "Board of {name}: the options this session starts with (kept in the session itself - the project's board is another one).",
+        'de': 'Board von {name}: die Optionen, mit denen diese Sitzung startet (in der Sitzung selbst gespeichert - das Board des Projekts ist ein anderes).'},
+    "A change here is the board's own until Apply writes it into the project file; the session keeps the options it has saved.": {
+        'en': "A change here is the board's own until Apply writes it into the project file; the session keeps the options it has saved.",
+        'de': 'Eine Änderung hier gehört nur diesem Board, bis Übernehmen sie in die Projektdatei schreibt; die Sitzung behält die Optionen, die sie gespeichert hat.'},
+    'The saved board of {folder}: {name} has a board of its own.': {
+        'en': 'The saved board of {folder}: {name} has a board of its own.',
+        'de': 'Das gespeicherte Board von {folder}: {name} hat ein eigenes Board.'},
+    'This is the board of {name}: Save writes it into the project file of {folder} - the saved board is replaced; every session keeps the options it has saved.': {
+        'en': 'This is the board of {name}: Save writes it into the project file of {folder} - the saved board is replaced; every session keeps the options it has saved.',
+        'de': 'Dies ist das Board von {name}: Speichern schreibt es in die Projektdatei von {folder} - das gespeicherte Board wird ersetzt; jede Sitzung behält die Optionen, die sie gespeichert hat.'},
 }

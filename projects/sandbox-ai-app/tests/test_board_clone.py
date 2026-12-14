@@ -44,9 +44,10 @@ def test_clone_refuses_this_folder_and_a_folder_with_a_project_file(page, tmp_pa
     assert page.key_of(page.directory) == page.key_of(here)
 
 
-def test_a_clone_of_an_untrusted_board_is_not_trusted_either(page, tmp_path):
+def test_a_clone_of_an_untrusted_board_is_not_trusted_either(page, tmp_path, monkeypatch):
     """Review: a clone of a board from a project file nobody trusted was marked trusted, and Start ran it - with the
-    untrusted file's keys no part of the board shows (here its security mode) - without Apply."""
+    untrusted file's keys no part of the board shows (here its security mode) - without Apply. Start asks Apply's
+    question (user 2026-12-13); the human says no: nothing starts."""
     import json
     old, new = tmp_path / "old", tmp_path / "new"
     old.mkdir()
@@ -56,9 +57,10 @@ def test_a_clone_of_an_untrusted_board_is_not_trusted_either(page, tmp_path):
     assert page.open_project(str(old))
     assert page.clone_to_project(str(new))
     started = len(page.started)
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)
     assert page.start(embedded=True) is False and len(page.started) == started
-    title, text, _ = widgets.SHOWN[-1]
-    assert title == "Not started" and "is not trusted" in text
+    title, text, details = widgets.SHOWN[-1]
+    assert title == "Write and trust" and "is not trusted yet" in text and "--egress-all-allow" in text + str(details)
 
 
 def test_clone_makes_the_first_workspace_the_new_folder(page, tmp_path):

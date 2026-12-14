@@ -47,9 +47,12 @@ screen with F11, hide to the system tray - greyed out with the reason where ther
 zoom, the panels), *Go* (the pages with Ctrl+1 … Ctrl+9, *Back* and *Forward*, next and previous tab), *Settings* (*Settings…*, Ctrl+,:
 every setting of the app in one dialog, the same as *All settings…* on the System page), *Install* (a checklist of
 what starts need on this machine or a host - the agents' images, the MCP servers of the signed catalogs, the
-toolchains, what each preset needs - with what is installed and each one's size where known; *All*, *None* and
-*Install…*, which runs `sandbox-ai install ITEM...` there in a terminal tab, each item's own command and checks one
-after the other; *Everything signed…* opens it with everything ticked that `install --all` takes), *Help* (the videos about the
+toolchains, what each preset needs - with what is installed and each one's size (`~`: an estimate); below the list
+what the ticked items download and take on disk beside the free room where they go, a warning where it does not fit;
+*All*, *None* and *Install…*, which runs `sandbox-ai install ITEM... --progress json` there in the background - a bar
+of the steps, what each says, *Cancel*, a summary; what is installed stays, a second run does the rest - and *In a
+terminal…* in a terminal tab, where a question is asked (a pending server's build); a license is accepted only by the
+question that names it; *Install everything…* opens it with everything ticked that `install --all` takes), *Help* (the videos about the
 pages - downloaded once from the release of this version, or from the newest published one when this version's is not
 published yet -, the versions of the app, sandbox-ai, PySide6, Qt and Python; this README) - and painted, theme-aware buttons in the header bar: minimize,
 maximize/restore (its icon and tooltip follow the window), full screen, to the tray, quit. Quitting asks the usual

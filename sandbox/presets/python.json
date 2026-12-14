@@ -22,7 +22,9 @@
     "--allow-pypi",
     "--allow-github",
     "--mcp",
-    "{lsp}"
+    "{lsp}",
+    "--mcp-mount",
+    "*:/work=workspace:ro"
   ],
   "values": {
     "lsp": {

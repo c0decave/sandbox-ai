@@ -1802,11 +1802,15 @@ def test_open_project_folder_reviews_before_it_trusts(window, env, monkeypatch):
     assert launch.agent.currentText() == "opencode" and launch.workspace() == str(project)
     assert "--allow-pypi" in launch.argv(), "the start names every option itself (a start passes --no-config)"
     assert widgets.SHOWN[-1][0] == "Board" and "not trusted yet" in widgets.SHOWN[-1][1]
+    # Start asks what Apply asks (user 2026-12-13: asked, never only refused "Not started"): the file as it is shown,
+    # Write and trust - the human says no: nothing is trusted, nothing starts.
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)
     assert launch.start() is False and not window.started
-    assert widgets.SHOWN[-1][0] == "Not started" and "not trusted" in widgets.SHOWN[-1][1]
+    title, text, details = widgets.SHOWN[-1]
+    assert title == "Write and trust" and "not trusted yet" in text and "--allow-pypi" in text + str(details)
+    assert window.sai.launcher.trusted_configs() == {} and not window.started
     # Review and trust… (the project's own folder again) is the Board's Apply: the file shown, then - only after a
     # yes - written and trusted exactly as shown.
-    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # the human says no
     launch.load_project(str(project))
     assert window.sai.launcher.trusted_configs() == {}
     title, text, details = widgets.SHOWN[-1]

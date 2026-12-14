@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""sandbox/mcp_catalog_tools.json: the tools each server of the MCP catalogs lists, from the catalogs' own records.
+"""sandbox/mcp_catalog_tools.json: the tools each server of the MCP catalogs lists, and the ones it asks first, from
+the catalogs' own records.
 
 The signed catalogs (sandbox-ai-mcp, axross-mcp-hub) keep each server's tools/list in servers/NAME/tools.json - what
 the signing run compared the server's answer with - but not in catalog.json, which is all a start downloads. The
 launcher counts the MCP tools a start's model would see (mcp_budget.py: a warning for a small model with many tools)
-from a server's pin first; for a catalog server that was never started in the project it takes this snapshot.
+from a server's pin first; for a catalog server that was never started in the project it takes this snapshot. The
+tools a server's record lists in "ask_tools" (a device written, a message read or sent) are the snapshot's "asks":
+the MCP gateway asks before each call of them, whatever the user's rules say.
 
   python3 scripts/catalog_tools.py [--mcp DIR] [--hub DIR]           write sandbox/mcp_catalog_tools.json
   python3 scripts/catalog_tools.py --check [--mcp DIR] [--hub DIR]   exit 1 when the snapshot differs from them
@@ -35,39 +38,51 @@ def commit(directory):
 
 
 def read_catalog(directory):
-    """({entry id: [tool names]}, commit) of the catalog checkout DIRECTORY."""
+    """({entry id: [tool names]}, {entry id: {tool: reason}}, commit) of the catalog checkout DIRECTORY: each
+    server's tools and the ones its record asks before each call ("ask_tools", only tools it has)."""
     document = json.loads((directory / "catalog.json").read_text())
-    found = {}
+    found, asks = {}, {}
     for entry in document.get("entries", []):
         name, ident = entry.get("name"), entry.get("id")
         path = directory / "servers" / str(name) / "tools.json"
         if not isinstance(name, str) or not isinstance(ident, str) or not path.is_file():
             continue
-        tools = json.loads(path.read_text()).get("tools")
+        record = json.loads(path.read_text())
+        tools = record.get("tools")
         if isinstance(tools, list) and all(isinstance(tool, str) for tool in tools):
             found[ident] = sorted(tools)
-    return found, commit(directory)
+            asked = record.get("ask_tools")
+            if isinstance(asked, dict):
+                kept = {tool: reason for tool, reason in sorted(asked.items())
+                        if tool in tools and isinstance(reason, str) and 0 < len(reason) <= 200}
+                if kept:
+                    asks[ident] = kept
+    return found, asks, commit(directory)
 
 
 def snapshot(directories, old=None):
     """The snapshot of the catalogs in DIRECTORIES ({prefix: checkout or None}); OLD's entries for one without."""
     old = old or {"servers": {}, "sources": {}}
-    servers, sources = {}, {}
+    servers, sources, asks = {}, {}, {}
     for prefix, repository in CATALOGS:
         directory = directories.get(prefix)
         if directory is not None and (directory / "catalog.json").is_file():
-            found, head = read_catalog(directory)
+            found, asked, head = read_catalog(directory)
             servers.update(found)
+            asks.update(asked)
             sources[prefix] = f"{repository} {head}" if head else repository
         else:
             servers.update({k: v for k, v in old.get("servers", {}).items() if k.startswith(prefix + ":")})
+            asks.update({k: v for k, v in old.get("asks", {}).items() if k.startswith(prefix + ":")})
             if prefix in old.get("sources", {}):
                 sources[prefix] = old["sources"][prefix]
     return {"version": 1,
             "about": "The tools each server of the MCP catalogs lists (its servers/NAME/tools.json), by catalog entry "
                      "id; made by scripts/catalog_tools.py. The launcher counts a start's MCP tools from a server's "
-                     "pin first, from this for a catalog server never started in the project.",
-            "sources": sources, "servers": dict(sorted(servers.items()))}
+                     "pin first, from this for a catalog server never started in the project. \"asks\": the tools "
+                     "a server's record names as asked before each call (tools.json \"ask_tools\"), with the reason; "
+                     "the launcher's MCP gateway asks about them without a rule of the user's.",
+            "sources": sources, "servers": dict(sorted(servers.items())), "asks": dict(sorted(asks.items()))}
 
 
 def text(document):
@@ -83,7 +98,7 @@ def main(argv=None):
     old = json.loads(TARGET.read_text()) if TARGET.is_file() else None
     new = snapshot({"mcp": a.mcp, "hub": a.hub}, old)
     if a.check:
-        same = old is not None and old["servers"] == new["servers"]
+        same = old is not None and old["servers"] == new["servers"] and old.get("asks", {}) == new["asks"]
         print("up to date" if same else f"{TARGET} differs from the catalogs: run scripts/catalog_tools.py")
         return 0 if same else 1
     TARGET.write_text(text(new))

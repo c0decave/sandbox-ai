@@ -1,0 +1,251 @@
+"""A small interpreter of the nftables tables sandbox-ai writes (agent_sandbox.firewall_rules, runtime.runtime_rules,
+cut_rules, mode_rules): the verdict of the output hook for one packet, so that a test can say "this ruleset denies
+that packet" without a kernel (no namespace, no CAP_NET_ADMIN needed).
+
+It reads only the rule forms sandbox-ai generates and REFUSES every other (NotImplementedError): a new kind of rule
+must be taught here, which is the point - a test that guards the default deny must understand every rule it judges.
+
+    table = Ruleset(firewall_rules(...) + runtime_rules(state) + ...)    # text with `add rule` lines too
+    table.verdict(Packet(dst="192.0.2.1", proto="udp", dport=53))        # "accept" or "drop"
+
+The hook order is the kernel's: base chains of one hook by priority (the connection proxy's NAT chain at -100 first,
+then the filter chain at 0), a chain's policy when no rule ends the packet. A packet the NAT chain redirects is
+judged afterwards as the kernel judges it: its destination is the proxy's loopback port, `ct status dnat`, and its
+output interface is still the one it was routed to. Standard library only."""
+import ipaddress
+import re
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Packet:
+    dst: str
+    proto: str = "tcp"              # tcp, udp, icmp, icmpv6, sctp, gre, or any other name / number as text
+    dport: int = 0
+    sport: int = 40000
+    oif: str = "eth0"               # "lo" for the sandbox's own loopback
+    state: str = "new"              # "new", "established", "related"
+    uid: int = 0                    # the agent's: the sandbox's root
+    gid: int = 0
+    mark: int = 0
+    icmpv6_type: str = ""
+    hoplimit: int = 64
+    tcp_rst: bool = False
+    dnat: bool = False
+    original: tuple = None          # (address, port) before a redirect: ct original
+    log: list = field(default_factory=list)
+
+    @property
+    def version(self):
+        return ipaddress.ip_address(self.dst).version
+
+
+class Ruleset:
+    """The tables of TEXT: `table inet NAME { ... }` blocks and `add rule`/`flush chain`/`add chain` commands."""
+
+    def __init__(self, text):
+        self.chains, self.hooks, self.policy = {}, {}, {}
+        self.parse(text)
+
+    # --- parsing ------------------------------------------------------------------------------------------------
+
+    def parse(self, text):
+        chain = None
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("table ") or line.startswith("set ") or line == "}":
+                chain = None if line == "}" or line.startswith("table ") else chain
+                continue
+            header = re.match(r"chain (\w+) \{(.*)$", line)
+            if header:
+                chain = header[1]
+                self.chains.setdefault(chain, [])
+                rest = header[2].strip()
+                hook = re.match(r"type (\w+) hook (\w+) priority (-?\d+); policy (\w+);", rest)
+                if hook:
+                    self.hooks[chain] = (hook[1], hook[2], int(hook[3]))
+                    self.policy[chain] = hook[4]
+                if rest.endswith("}"):  # (an empty chain on one line)
+                    chain = None
+                continue
+            if line.startswith("flush chain "):
+                self.chains[line.split()[-1]] = []
+                continue
+            if line.startswith("add chain "):
+                self.chains.setdefault(line.split()[-1], [])
+                continue
+            added = re.match(r"add rule inet \w+ (\w+) (.*)$", line)
+            if added:
+                self.chains.setdefault(added[1], []).append(tokens(added[2]))
+                continue
+            if chain is not None:
+                self.chains[chain].append(tokens(line))
+                continue
+            raise NotImplementedError(f"nft line not understood: {line!r}")
+
+    # --- evaluation ---------------------------------------------------------------------------------------------
+
+    def verdict(self, packet, hook="output", detail=False):
+        """"accept" or "drop" (a reject is a drop; DETAIL: "reject" for what is answered): the hook's verdict."""
+        for name in sorted((n for n, h in self.hooks.items() if h[1] == hook), key=lambda n: self.hooks[n][2]):
+            result = self.run(name, packet)
+            if result in ("drop", "reject") or (result is None and self.policy[name] == "drop"):
+                return result if detail and result else "drop"
+        return "accept"  # (a redirect or an accept ends one chain, the next hook's chain still judges the packet)
+
+    def run(self, name, packet):
+        """The verdict of chain NAME: "accept", "drop", "reject", "return" or None (fell off the end)."""
+        for rule in self.chains[name]:
+            result = self.rule(rule, packet)
+            if result is None:
+                continue
+            if result[0] == "jump":
+                inner = self.run(result[1], packet)
+                if inner in ("accept", "drop", "reject"):
+                    return inner
+                continue
+            if result[0] == "return":
+                return "return"
+            return result[0]
+        return None
+
+    def rule(self, words, packet):
+        """The verdict of one rule for PACKET: None when its matches do not hold, else (verdict[, argument])."""
+        at = 0
+        while at < len(words):
+            word = words[at]
+            kind = MATCHES.get(word)
+            if word in ("accept", "drop", "return"):
+                return (word,)
+            if word == "reject":
+                return ("reject",)
+            if word == "jump":
+                return ("jump", words[at + 1])
+            if word == "redirect":
+                packet.dnat, packet.original = True, packet.original or (packet.dst, packet.dport)
+                packet.dst = "127.0.0.1" if packet.version == 4 else "::1"
+                packet.dport = int(words[at + 2].lstrip(":"))
+                return ("accept",)
+            if word == "add":  # `add @denied4 { ... }`: a set the supervisor reads, no verdict
+                return None
+            if kind is None:
+                raise NotImplementedError(f"nft match not understood: {' '.join(words[at:at + 4])!r}")
+            held, at = kind(self, words, at, packet)
+            if not held:
+                return None
+        return None  # (matched, and nothing to decide)
+
+
+def tokens(line):
+    """The words of RULE LINE: braces and commas as words of their own, quotes kept."""
+    return re.findall(r'"[^"]*"|[{},]|[^\s{},]+', line)
+
+
+def braces(words, at):
+    """([items], next index) of the `{ a, b }` at WORDS[at], or ([word], at + 1) of a plain word."""
+    if words[at] != "{":
+        return [words[at]], at + 1
+    items, at = [], at + 1
+    while words[at] != "}":
+        if words[at] != ",":
+            items.append(words[at])
+        at += 1
+    return items, at + 1
+
+
+def net_in(address, spec):
+    ip = ipaddress.ip_address(address)
+    net = ipaddress.ip_network(spec, strict=False)
+    return ip.version == net.version and ip in net
+
+
+def number(text, base=0):
+    return int(text, base) if not isinstance(text, int) else text
+
+
+def m_meta(self, words, at, p):
+    what = words[at + 1]
+    if what == "mark":
+        if words[at + 2] == "and":  # meta mark and MASK == VALUE
+            return (p.mark & number(words[at + 3])) == number(words[at + 5]), at + 6
+        negate = words[at + 2] in ("!=", "ne")
+        values, nxt = braces(words, at + 3 if negate else at + 2)
+        found = p.mark in {number(v) for v in values}
+        return found != negate, nxt
+    if what in ("skuid", "skgid"):
+        own = p.uid if what == "skuid" else p.gid
+        negate = words[at + 2] in ("!=", "ne")
+        values, nxt = braces(words, at + 3 if negate else at + 2)
+        return (own in {int(v) for v in values}) != negate, nxt
+    if what == "nfproto":
+        return {"ipv4": 4, "ipv6": 6}[words[at + 2]] == p.version, at + 3
+    if what == "l4proto":
+        values, nxt = braces(words, at + 2)
+        return p.proto in values or (p.proto == "icmpv6" and "ipv6-icmp" in values), nxt
+    raise NotImplementedError(f"meta {what}")
+
+
+def m_ifname(self, words, at, p):
+    name = words[at + 1].strip('"')
+    return (p.oif if words[at] == "oifname" else "eth0") == name, at + 2
+
+
+def m_ct(self, words, at, p):
+    what = words[at + 1]
+    if what == "state":
+        states, nxt = [words[at + 2]], at + 3
+        while nxt + 1 < len(words) and words[nxt] == ",":
+            states.append(words[nxt + 1])
+            nxt += 2
+        return p.state in states, nxt
+    if what == "status":
+        return (p.dnat if words[at + 2] == "dnat" else False), at + 3
+    if what == "original":
+        # ct original ip daddr X | ip6 daddr X | proto-dst N
+        address, port = p.original or (p.dst, p.dport)
+        if words[at + 2] in ("ip", "ip6"):
+            version = 4 if words[at + 2] == "ip" else 6
+            negate = words[at + 4] == "!="
+            values, nxt = braces(words, at + 5 if negate else at + 4)
+            held = ipaddress.ip_address(address).version == version and any(net_in(address, v) for v in values)
+            return held != negate, nxt
+        if words[at + 2] == "proto-dst":
+            values, nxt = braces(words, at + 3)
+            return port in {int(v) for v in values}, nxt
+    raise NotImplementedError(f"ct {words[at + 1:at + 4]}")
+
+
+def m_ip(self, words, at, p):
+    family = 4 if words[at] == "ip" else 6
+    what = words[at + 1]
+    if what in ("daddr", "saddr"):
+        negate = words[at + 2] == "!="
+        values, nxt = braces(words, at + 3 if negate else at + 2)
+        if what == "saddr":  # (only the loopback-sourced Tor rules: the agent's own packets leave from its address)
+            return False, nxt
+        held = p.version == family and any(net_in(p.dst, v) for v in values)
+        return held != negate, nxt
+    if what == "hoplimit":
+        return p.version == family == 6 and p.hoplimit == int(words[at + 2]), at + 3
+    raise NotImplementedError(f"{words[at]} {what}")
+
+
+def m_icmpv6(self, words, at, p):
+    values, nxt = braces(words, at + 2)
+    return p.proto == "icmpv6" and p.icmpv6_type in values, nxt
+
+
+def m_port(self, words, at, p):
+    proto, what = words[at], words[at + 1]
+    if what == "flags":  # tcp flags & rst == rst
+        return p.proto == "tcp" and p.tcp_rst, at + 6
+    negate = words[at + 2] == "!="
+    values, nxt = braces(words, at + 3 if negate else at + 2)
+    port = p.dport if what == "dport" else p.sport
+    return p.proto == proto and (port in {int(v) for v in values}) != negate, nxt
+
+
+MATCHES = {"meta": m_meta, "oifname": m_ifname, "iifname": m_ifname, "ct": m_ct, "ip": m_ip, "ip6": m_ip,
+           "icmpv6": m_icmpv6, "tcp": m_port, "udp": m_port}

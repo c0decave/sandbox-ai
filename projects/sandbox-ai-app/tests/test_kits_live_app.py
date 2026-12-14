@@ -176,6 +176,23 @@ def test_hidden_text_is_shown_and_giving_it_anyway_is_asked(ui, sai, asked, monk
     assert "Give it anyway?" in asked[1][1]
 
 
+def test_a_long_list_of_findings_keeps_the_offer_to_give_it_anyway(sai, monkeypatch):
+    """User 2026-12-13 (the bughunter skill: dozens of findings): the refusal's FIRST line names --allow-findings, its
+    findings follow; only the last lines were kept, so the app said "Not done" and never offered to give it anyway.
+    The refusal keeps its first line and the first findings."""
+    findings = "\n".join(f"  skills/offensive-osint/references/dork-corpus.md:{n} [credential-path] a credential store "
+                         f"or command (id_rsa): \"{{target}}\" filename:id_rsa" for n in range(60))
+    err = ("sandbox-ai kits: --kit bughunter holds text an agent would read that may hide instructions from you (60 "
+           "findings: credential-path) - nothing was copied. Look at it (the escapes show what is invisible), take it "
+           "out, or repeat with --allow-findings if you trust it:\n" + findings)
+    monkeypatch.setattr(sai, "host_run", lambda host, *args, **kw: (2, "", err))
+    with pytest.raises(ValueError) as caught:
+        sai.kits_live("local", ["kits", "attach", "api", "--kit=bughunter", "--json"])
+    text = str(caught.value)
+    assert "--allow-findings" in text and "dork-corpus.md:0 " in text, text[:400]
+    assert len(text.splitlines()) <= 17 and "more" in text.splitlines()[-1]
+
+
 # --- one part of a kit kept for the later starts: only this run, or the whole kit out of them (2026-12-01) -------------------
 
 KEPT = ("sandbox-ai: the skill one is part of the kit review, which is kept for its later starts (--keep): taken out now "

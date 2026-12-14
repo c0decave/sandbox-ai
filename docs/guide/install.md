@@ -215,6 +215,11 @@ sandbox-ai uninstall            # the same from the installed command; --purge: 
   - Offline, it says so in one line and goes on.
   - It is skipped with `--no-packages`, `SANDBOX_AI_NO_PACKAGES=1`, or `packages_sync` off.
   - `sandbox-ai install` lists it as `data:malicious-packages`, the first thing `--all` builds.
+- **Everything at once:** `install.sh --full` installs the rest as well - the agents' images, the MCP servers of the signed catalog, the toolchains ([Install: all, nothing or a part](#install-all-nothing-or-a-part)).
+  - `--full=images,toolchains` takes only those groups (`images`, `mcp`, `toolchains`, `data`).
+  - It first shows what the rest downloads and takes on disk and the free room (`sandbox-ai install --plan`); on a terminal it then asks once (`--yes`: not), otherwise (`curl | bash`, a script) it does what it was told.
+  - It runs as you, so not in a `--system` installation; a failure is one line, never a failure of the installation: `sandbox-ai install --all` does what is left.
+  - It leaves out what needs a decision of yours: Tor Browser's image, MCP servers that need a secret, and anything under a license (CodeQL, the Android SDK) unless you say `--accept-license codeql`.
 
 **Uninstall.** `sandbox-ai uninstall` removes the installation it runs from (your own; a system one as root) exactly as `install.sh --uninstall` does:
 
@@ -428,7 +433,7 @@ never listed, a Tab must not unlock the keyring).
 | `sandbox-ai plugins claude\|codex\|opencode2\|all [--update] [--marketplaces-only]`, `sandbox-ai plugins --status`, `sandbox-ai plugins marketplaces [MARKETPLACE] [--agent A] [--json]`, `sandbox-ai plugins claude -- ARGS`, `sandbox-ai plugins claude\|codex\|opencode2 trust-hooks PLUGIN` | | install the plugins the kits declare for Claude, Codex or OpenCode 2 (one store) ([plugins](workspace.md#kits-project-memory-and-plugins)) |
 | `sandbox-ai kits [list\|show\|new\|add-skill\|new-skill\|add-plugin\|enable-plugin\|disable-plugin\|add-marketplace\|remove-marketplace\|import-marketplace\|remove-skill\|remove-plugin\|add-hook\|remove-hook\|trust-hooks\|host-list\|host-show\|host-import\|delete] …` | | every kit and what it brings (`--json` for programs); create kits, copy or write skills, declare, enable and disable plugins and marketplaces, add and approve hooks ([kits](workspace.md#managing-kits-sandbox-ai-kits), [hooks in kits](workspace.md#hooks-in-kits)) |
 | `sandbox-ai build [--pin V] [--extension-only] AGENT\|all\|VARIANT\|NAME@AGENT`, `sandbox-ai build --variant NAME`, `sandbox-ai build team [--with AGENT,...]\|cairn\|artex\|vpn\|tor\|browser\|torbrowser` | | build the images and their extensions ([extensions](#extensions-and-variants)), the team image for `--with` ([other agents in the same sandbox](mcp.md#other-agents-in-the-same-sandbox)), Cairn's, ARTEX's ([ARTEX](start.md#artex-an-ai-pentest-platform-beside-the-agent)), the VPN container ([VPN](network.md#vpn)), the Tor container ([Tor](network.md#tor)) or the sandbox's own browser |
-| `sandbox-ai install [--list] [--all] [--kind KIND] [ITEM...] [--dry-run] [--json]` | | agent images, MCP servers, toolchains and what a preset needs: all, nothing or a part ([install](#install-all-nothing-or-a-part)) |
+| `sandbox-ai install [--list] [--plan] [--all] [--groups G] [--only N] [--skip N] [--accept-license N] [--progress json] [ITEM...] [--dry-run] [--json]` | | agent images, MCP servers, toolchains and what a preset needs: all, nothing or a part ([install](#install-all-nothing-or-a-part)) |
 | `sandbox-ai doctor [--backend podman\|bwrap\|both] [--plain] [--no-color] [--json] [--fix]` | | a table by section (System, Engine, Agents, Project), coloured on a terminal (`--no-color` or `NO_COLOR` without; `--plain` one line per check). First sandbox-ai itself (version, where and how installed, its Python; in `--json` the first entry `"id": "sandbox-ai-version"`), then the host: user, Python, user namespaces, Podman (rootless), pasta, catatonit, subuid/subgid, images with agent versions, Bubblewrap tools, TIOCSTI, host logins (expiry only), kits, Claude plugins, project memory, Git identity, project trust, damaged settings files and kept sessions. Each problem comes with the command that fixes it, and all of them as one block to copy (a missing host package as your distribution's command, never installed for you); `--fix` (`-f`) builds the images that are not built, without asking (in `--json` such a check has a `"fix"`); exit 1 on a failure |
 | `sandbox-ai logs [DIR\|--project P] [--json]` | | summarize blocked egress and file access of a log directory (every start keeps one) and suggest the option for each blocked target (`--allow-pypi`, `--allow-host`, `--allow-tcp`, `--allow-host-port` …) |
 | `sandbox-ai logs NAME --supervisor\|--launcher\|--mcp-calls [-f\|--follow] [-n\|--lines N] [--since BYTES] [--json]`, `sandbox-ai logs [DIR] --connections [--as-sent\|--upstream\|--response\|--proxy] [-n N]`, `sandbox-ai logs NAME --list [--json]` | | one of a start's own logs: its supervisor.log, this machine's launcher.log or its MCP tool calls as rows - the newest lines of the last 8 MiB, secrets masked, control characters escaped, followed as it grows; which logs a start has and why not ([a start's own logs](observe.md#a-starts-own-logs)) |
@@ -548,19 +553,25 @@ needs (its agent's image, its MCP servers, its toolchains). Each item runs the c
 `mcp add`, `toolchain add` - with its own checks; nothing unsigned is offered.
 
 ```bash
-sandbox-ai install --list                       # every item: installed or not, its size where known
-sandbox-ai install --list --kind toolchains --json
+sandbox-ai install --list                       # every item: installed or not, its size (~: an estimate)
+sandbox-ai install --plan                       # what everything would download and take on disk, and the free room
+sandbox-ai install --all                        # say that, then install everything signed that is not installed yet
+sandbox-ai install --all --groups images,mcp    # only these groups (images, mcp, toolchains, data)
+sandbox-ai install --all --skip team,openhands  # not these (by id or name); --only NAMES: only these
 sandbox-ai install image:claude toolchain:go mcp:duckduckgo   # these, one after the other
 sandbox-ai install preset:rust                  # what the preset needs (here: an agent image and Rust)
-sandbox-ai install --all --kind mcp --dry-run   # the commands --all would run
-sandbox-ai install --all                        # everything signed that is not installed yet
+sandbox-ai install --all --dry-run              # the commands --all would run
+sandbox-ai install --all --progress json        # events on standard error, for programs (the app uses it)
 ```
 
-What is installed is skipped; one that fails stops none of the others, and the end says what was installed, skipped
-and failed. `--all` leaves out an MCP server that needs a secret of yours (set it, then name it) and a pending one
-(no signed image yet: `mcp:NAME` builds it from its reviewed source after `mcp add --build`'s own question). On a host:
-`sandbox-ai hosts run HOST -- install ...`. The app's menu *Install* is the same as a checklist, for this machine or
-a host; the web interface's Images page lists it and starts it in a terminal.
+- **The size comes first.** `--plan` (and the start of `--all`) says what is downloaded and what it takes on disk, per group, and the free room where each goes: Podman's image store (images and MCP servers; on a Mac inside the `podman machine`) and the toolchain store. Places on one disk are counted together.
+  - Toolchains: the catalog's sizes. MCP servers: the rootfs archive in the catalog, unpacked about three times that. Images: an estimate (built ones show their real size) - marked "about" and `~`.
+  - Where it does not fit there is a warning, never a refusal: you decide.
+- **Newest only.** Of the toolchains `--all` takes the newest of each name; `--all-versions` takes every line of the catalog.
+- **What `--all` leaves out**, and lists with the reason: Tor Browser's image (`image:torbrowser`, build it when you use it), an MCP server without a signed image yet (`mcp:NAME` builds it from its reviewed source after `mcp add --build`'s own question), one that needs a secret of yours (set it, then name it), and anything under a license you did not accept.
+  - A license (CodeQL, the Android SDK) is listed with its name and address and accepted by nobody but you: `--accept-license codeql,android-sdk` says that you accept it, and the command then gets its own flag.
+- **Running.** What is installed is skipped; one that fails stops none of the others, and the end says what was installed, skipped and failed (and why). A second run does what is left. Ctrl-C or a signal (the app's Cancel) ends the step that runs with what it started and says what was not run.
+- **On a host:** `sandbox-ai hosts run HOST -- install --all ...`. The app's menu *Install* is the same as a checklist - *Install everything…* ticks what `--all` takes - for this machine or a host: the sizes and the free room below the list, *Install…* in the background with a progress bar and *Cancel*, *In a terminal…* where a question must be asked. The web interface's Images page lists it and starts it in a terminal.
 
 ### Extensions and variants
 

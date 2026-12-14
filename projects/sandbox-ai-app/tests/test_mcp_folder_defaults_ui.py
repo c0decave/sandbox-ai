@@ -62,16 +62,40 @@ def test_the_add_form_shows_the_defaults_and_needs_nothing_typed(page, homes):
     shown = " ".join(labels(dialog))
     assert "Folder on this machine for the container's /work" in shown
     assert "Folder on this machine for the container's /out" in shown
-    assert work.value() == "" and "the start's workspace" in work.edit.placeholderText()
+    assert work.value() == "" and "an exchange folder of the session" in work.edit.placeholderText()
+    assert "/mcp/binwalk" in work.edit.placeholderText()
     own = homes / "data" / "sandbox-ai" / "mcp-folders" / "binwalk" / "out"
     assert str(own) in out.edit.placeholderText() and "its own folder" in out.edit.placeholderText()
-    assert not work_writable.isChecked() and out_writable.isChecked(), "the modes its entry declares"
+    assert work_writable.isChecked() and out_writable.isChecked(), "the exchange is writable; /out as its entry says"
     assert ok.isEnabled() and not dialog.mount_reasons["/work"].text(), "the required /work: its default"
     assert dialog.values("hub:binwalk")["mounts"] == [], "nothing given: sandbox-ai there makes the defaults"
     assert not [word for word in dialog.arguments("hub:binwalk") if word.startswith("--mount")]
-    work_writable.setChecked(True)
-    assert dialog.values("hub:binwalk")["mounts"] == [("/work", "default", "rw")]
-    assert "--mount=/work=default:rw" in dialog.arguments("hub:binwalk")
+    dialog.deleteLater()
+
+
+def test_the_add_form_chooses_the_server_s_work_by_start(page, homes):
+    """User 2026-12-13: exchange (default) or empty, chosen when the server is added (and per start): the chooser
+    drives the folder field."""
+    dialog = page.ui.AddServerDialog(page, dict(BINWALK), "local")
+    work, work_writable = dialog.mounts["/work"]
+    chooser = dialog.work
+    assert [chooser.itemData(i) for i in range(chooser.count())] == ["exchange", "empty", "workspace", "folder"]
+    assert chooser.currentData() == "exchange" and not work.isEnabled() and not work_writable.isEnabled()
+    chooser.setCurrentIndex(chooser.findData("empty"))
+    assert work.value() == "empty" and work_writable.isChecked() and not work_writable.isEnabled()
+    assert dialog.values("hub:binwalk")["mounts"] == [("/work", "empty", "rw")]
+    assert "--mount=/work=empty" in dialog.arguments("hub:binwalk"), "no mode: it is always writable"
+    chooser.setCurrentIndex(chooser.findData("workspace"))
+    assert work.value() == "workspace" and not work_writable.isChecked() and work_writable.isEnabled()
+    assert "--mount=/work=workspace:ro" in dialog.arguments("hub:binwalk")
+    chooser.setCurrentIndex(chooser.findData("folder"))
+    assert work.isEnabled() and work.value() == ""
+    work.edit.setText(str(homes))
+    assert chooser.currentData() == "folder"
+    assert f"--mount=/work={homes}:ro" in dialog.arguments("hub:binwalk")
+    work.edit.setText("")  # (emptied: the default again)
+    chooser.setCurrentIndex(chooser.findData("exchange"))
+    assert dialog.values("hub:binwalk")["mounts"] == []
     dialog.deleteLater()
 
 
@@ -114,15 +138,15 @@ def test_properties_show_the_defaults_and_go_back_to_them(qapp, homes):
     sai = backend.SandboxAI()
     own = str(homes / "data" / "sandbox-ai" / "mcp-folders" / "binwalk" / "out")
     definition = {"image": f"ghcr.io/x/binwalk@{DIGEST}", "network": "none",
-                  "mounts": [{"target": "/work", "host": "@workspace", "mode": "ro"},
+                  "mounts": [{"target": "/work", "host": "@exchange", "mode": "rw"},
                              {"target": "/out", "host": own, "mode": "rw"}]}
     info = {"name": "binwalk", "status": "stopped", "kind": "image", "own": True, "definition": definition,
-            "folders": [{"target": "/work", "host": "@workspace", "mode": "ro", "default": "workspace"},
+            "folders": [{"target": "/work", "host": "@exchange", "mode": "rw", "default": "exchange"},
                         {"target": "/out", "host": own, "mode": "rw", "default": "own"}]}
     dialog = MF.ServerPropertiesDialog(None, sai, info, BINWALK)
     work, _ = dialog.mounts["/work"]
     out, _ = dialog.mounts["/out"]
-    assert work.text() == "" and "the start's workspace" in work.placeholderText()
+    assert work.text() == "" and "an exchange folder of the session" in work.placeholderText()
     assert out.text() == "" and own in out.placeholderText()
     assert "Folder on this machine for the container's /work" in " ".join(labels(dialog))
     assert dialog.arguments() is None, "nothing changed: no mcp set"
@@ -132,6 +156,12 @@ def test_properties_show_the_defaults_and_go_back_to_them(qapp, homes):
     assert "--mount=/work=" + str(firmware) + ":ro" in dialog.arguments()
     assert "--mount=/out=default:rw" in dialog.arguments(), "the others stay their defaults"
     dialog.deleteLater()
+    chooser = dialog.work  # (the four ways: the exchange folder chosen now)
+    chooser.setCurrentIndex(chooser.findData("empty"))
+    assert "--mount=/work=empty" in dialog.arguments()
+    chooser.setCurrentIndex(chooser.findData("workspace"))
+    assert "--mount=/work=workspace:ro" in dialog.arguments()
+    dialog.deleteLater()
     typed = {**info, "definition": {**definition, "mounts": [{"target": "/work", "host": str(firmware), "mode": "ro"},
                                                               definition["mounts"][1]]},
              "folders": [{"target": "/work", "host": str(firmware), "mode": "ro", "default": None},
@@ -140,13 +170,18 @@ def test_properties_show_the_defaults_and_go_back_to_them(qapp, homes):
     work, _ = dialog.mounts["/work"]
     assert work.text() == str(firmware)
     work.setText("")
-    assert "--mount=/work=default:ro" in dialog.arguments(), "an emptied field: back to its default"
+    assert "--mount=/work=default" in dialog.arguments(), "an emptied field: back to its default (no mode)"
     dialog.deleteLater()
 
 
 def test_backend_takes_default_as_a_folder():
     args, writable = backend.mcp_add_args("hub:binwalk", mounts=[("/work", "default", "rw")])
-    assert "--mount=/work=default:rw" in args and writable == []
+    assert "--mount=/work=default" in args and writable == [], "the default of /work is always writable: no mode"
+    args, writable = backend.mcp_add_args("hub:binwalk", mounts=[("/work", "empty", "rw"), ("/out", "default", "rw")])
+    assert "--mount=/work=empty" in args and "--mount=/out=default:rw" in args and writable == []
+    assert "--mount=/work=workspace:ro" in backend.mcp_set_args("binwalk", mounts=[("/work", "workspace", "ro")])
+    with pytest.raises(ValueError, match="for /work only"):
+        backend.mcp_set_args("binwalk", mounts=[("/out", "exchange", "rw")])
     assert "--mount=/out=default:ro" in backend.mcp_set_args("binwalk", mounts=[("/out", "default", "ro")])
     with pytest.raises(ValueError):
         backend.mcp_add_args("hub:binwalk", mounts=[("/work", "defaults", "ro")])

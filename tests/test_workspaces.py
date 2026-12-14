@@ -1368,12 +1368,58 @@ def test_the_helper_hides_nothing_through_a_link_and_then_adds_nothing(space, tm
     assert not (mounts / "api").exists()
 
 
+class PlacedLibc(FakeLibc):
+    """FakeLibc whose umount2 also records where the kernel would find the path: the folder that holds it, links on
+    the way followed, from the working directory of the call."""
+
+    def umount2(self, path, flags):
+        self.places = getattr(self, "places", [])
+        self.places.append(os.path.join(os.path.realpath(os.path.dirname(os.path.join(os.getcwd(), os.fsdecode(path)))),
+                                        os.path.basename(os.fsdecode(path))))
+        return super().umount2(path, flags)
+
+
 def test_remove_unmounts_the_hidden_blanks_first(space, monkeypatch):
     proc, mounts, _, _ = space
-    (mounts / "api").mkdir()
+    (mounts / "api" / "sub").mkdir(parents=True)
     monkeypatch.setattr(w, "mounted", lambda base, target: True)
-    c = FakeLibc()
+    c, before = PlacedLibc(), os.getcwd()
     w.helper("remove", 100, "api", [100], proc=proc, c=c, hidden=[".env", "sub/key.pem"])
-    assert [call[1] for call in c.calls if call[0] == "umount2"] == [
-        f"{w.WORKSPACES_DIR}/api/sub/key.pem".encode(), f"{w.WORKSPACES_DIR}/api/.env".encode(),
-        f"{w.WORKSPACES_DIR}/api".encode()]
+    real = os.path.realpath(mounts)
+    assert c.places == [f"{real}/api/sub/key.pem", f"{real}/api/.env", f"{real}/api"]
+    assert [call[2] for call in c.calls if call[0] == "umount2"] == [w.UMOUNT_NOFOLLOW] * 3
+    assert os.getcwd() == before, "the helper's working directory holds no folder of the workspace afterwards"
+
+
+def test_remove_unmounts_no_blank_through_a_link_the_agent_put_above_it(space, tmp_path, monkeypatch):
+    """The agent renamed the folder above a hidden file of an added workspace and put a link to another folder of
+    the sandbox in its place (/work, where the start's --hide holds a blank over .env): the removal's unmount of
+    the blank must not follow it - it would take the blank off the file there, and the agent would read it."""
+    proc, mounts, _, _ = space
+    (mounts / "api").mkdir()
+    other = tmp_path / "work"
+    (other / "deep").mkdir(parents=True)
+    (mounts / "api" / "sub").symlink_to(other)
+    (mounts / "api" / "real").mkdir()
+    (mounts / "api" / "real" / "inner").symlink_to(other / "deep")
+    monkeypatch.setattr(w, "mounted", lambda base, target: True)
+    c, before = PlacedLibc(), os.getcwd()
+    w.helper("remove", 100, "api", [100], proc=proc, c=c, hidden=["sub/.env", "real/inner/.env", "gone/.env"])
+    assert c.places == [f"{os.path.realpath(mounts)}/api"], "only the workspace itself: nothing where a link leads"
+    assert os.getcwd() == before
+
+def test_add_remembers_what_it_hides_for_a_later_start(run):
+    """A folder added during the run: what its globs hid is remembered host side by inode (hide.py), added to what an
+    earlier start remembered - so a start that takes the folder later finds it again where the agent moved it."""
+    record, tmp = run
+    record["hide"] = [".env"]
+    folder = Path(make(tmp / "elsewhere" / "api"))
+    (folder / ".env").write_text("TOKEN=1")
+    hide = w.module("hide")
+    old = {"workspace": str(folder), "path": "gone/.env", "kind": "file", "id": [1, 2], "glob": ".env"}
+    hide.remember(hide.memory_root(), [folder], [old])
+    w.add(record, str(folder), out=lambda line: None, runner=lambda *a, **kw: (0, ""), finder=fake_found,
+          remember=lambda t: None)
+    kept = {entry["path"] for entry in hide.load_memory(folder, hide.memory_root())}
+    assert kept == {".env", "gone/.env"}
+    assert list(folder.iterdir()) == [folder / ".env"]  # nothing in the folder itself

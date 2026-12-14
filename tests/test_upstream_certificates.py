@@ -1,4 +1,4 @@
-"""A server whose certificate the system does not trust (user 2026-12-12: `curl -k https://grid-test.oti.run/hi` in a
+"""A server whose certificate the system does not trust (user 2026-12-12: `curl -k https://lab.example.test/hi` in a
 sandbox gave "Connection reset by peer" while it worked on the host): the proxy no longer resets the program. It
 completes the program's handshake with a certificate of a SECOND per-run CA that nothing trusts, carrying the server's own
 names (the program sees the ordinary "certificate verify failed"; `curl -k` works and is inspected as any request), and it
@@ -446,7 +446,7 @@ def test_real_curl_fails_without_k_and_works_with_k(world):
 
 
 def test_the_decision_kind_is_known_everywhere_the_url_guards_are():
-    assert rt.decide_split("untrusted-certs@grid-test.oti.run") == ("untrusted-certs", "grid-test.oti.run")
+    assert rt.decide_split("untrusted-certs@lab.example.test") == ("untrusted-certs", "lab.example.test")
     assert rt.GUARD_VALUES["untrusted-certs"] == ("deny", "ask", "allow") and rt.GUARD_DEFAULTS["untrusted-certs"] == "deny"
     assert rt.decide_lax("untrusted-certs", "allow") and rt.decide_lax("untrusted-certs", "ask")
     assert not rt.decide_lax("untrusted-certs", "deny")
@@ -472,7 +472,7 @@ def raw_client(port, name="example.test"):
 
 @pytest.mark.parametrize("kind", ["self-signed", "private-ca"])
 def test_no_inspect_passes_a_host_the_run_pinned_though_its_certificate_is_not_trusted(world, kind):
-    """The user's case: `--no-inspect grid-test.oti.run` for a server whose certificate the system does not trust. The
+    """The user's case: `--no-inspect lab.example.test` for a server whose certificate the system does not trust. The
     address is the one the run pinned for that name (--allow-host): nothing about the certificate is needed to know it."""
     port = untrusted_server(world, kind)
     proxy = make_proxy(world, port, {"no_inspect": ["example.test"], "pinned": {"example.test": ["127.0.0.1"]}})

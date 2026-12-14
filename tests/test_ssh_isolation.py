@@ -61,7 +61,7 @@ def test_the_podman_line_of_the_keys_container_holds_every_isolation_flag(tmp_pa
     # the workspace is the one folder, writable (a download lands there), and the pinned names of the targets (/etc/hosts,
     # read-only: no DNS of its own); nothing else of the host
     volumes = [flag for flag in command if flag.startswith("--volume=")]
-    assert volumes[0] == f"--volume={workspace}:/work:rw" and len(volumes) == 2 and volumes[1].endswith(":/etc/hosts:ro")
+    assert volumes[0] == f"--volume={workspace}:/work:rw,bind" and len(volumes) == 2 and volumes[1].endswith(":/etc/hosts:ro")
     # the key and the policy go in as variables whose NAMES are on the line (the values: the bridge's environment)
     assert "--env=SANDBOX_AI_SSH_CONFIG" not in command  # (only after run_definition: the variables it was given)
     assert not any("PRIVATE" in word or "WEB_KEY" in word for word in command)

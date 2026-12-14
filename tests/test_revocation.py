@@ -380,3 +380,33 @@ def test_the_connection_record_carries_the_servers_tls_and_what_is_weak(world):
         assert found["key"] == "EC 256 bit" and found["weak"] == []
     finally:
         proxy.close()
+
+
+# --- Python before 3.10 gives no verified chain (CI 0.2.79, 3.9): the issuer from the CAs the proxy trusts -------------
+
+def test_without_a_chain_the_issuer_is_the_trusted_ca_of_that_name(tmp_path):
+    """SSLSocket.get_verified_chain is Python 3.10+: before it, and with no CA Issuers URL in the certificate, the
+    issuer is the CA the proxy trusts whose name the certificate names as its issuer - else the status was unknown and a
+    revoked certificate passed as a soft unknown."""
+    import ssl
+    import subprocess
+    run = lambda *words: subprocess.run(words, check=True, capture_output=True, cwd=tmp_path)  # noqa: E731
+    run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "ca.key",
+        "-out", "ca.pem", "-subj", "/CN=Test Root/O=Example", "-days", "2")
+    run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "o.key",
+        "-out", "other.pem", "-subj", "/CN=Other Root", "-days", "2")
+    run("openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-keyout", "l.key", "-out",
+        "l.csr", "-subj", "/CN=leaf.example")
+    run("openssl", "x509", "-req", "-in", "l.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out",
+        "leaf.pem", "-days", "1")
+    der = {name: ssl.PEM_cert_to_DER_cert((tmp_path / f"{name}.pem").read_text()) for name in ("ca", "other", "leaf")}
+    issuer, subject = rt.RevocationCheck.names(der["leaf"])
+    assert issuer == rt.RevocationCheck.names(der["ca"])[1] and subject != issuer
+    context = ssl.create_default_context(cafile=str(tmp_path / "other.pem"))
+    context.load_verify_locations(cafile=str(tmp_path / "ca.pem"))
+    assert rt.RevocationCheck(tmp_path / "r", context=context).trusted_issuer(der["leaf"]) == der["ca"]
+    alone = ssl.create_default_context(cafile=str(tmp_path / "other.pem"))
+    assert rt.RevocationCheck(tmp_path / "r", context=alone).trusted_issuer(der["leaf"]) is None  # (not trusted: none)
+    assert rt.RevocationCheck(tmp_path / "r").trusted_issuer(der["leaf"]) is None
+    for broken in (b"", b"\x30", b"\x30\x05abc", b"\x30\x84\xff\xff\xff\xff", der["leaf"][:40]):
+        assert rt.RevocationCheck.names(broken) == (None, None)

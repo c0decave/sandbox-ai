@@ -954,7 +954,8 @@ def ended_why(ended):
     if ended.get("status") is None:
         return "its tmux session ended without the agent's exit status"
     after = f" after {ended['seconds']} s" if ended.get("seconds") is not None else ""
-    return f"its agent exited with status {ended['status']}{after}, and the shell window closed"
+    return (f"its agent exited with status {ended['status']}{after}, and the shell window closed (the sandbox's word: the "
+            "agent can write that status itself)")
 
 
 def no_agent(name, data, ended):
@@ -3347,6 +3348,7 @@ def delete_locked(name, yes):
     remove_session_dir(name)
     if not own_home(data):
         forget_canaries(home)  # (your own folder stays as it is, its canaries' record with it)
+    forget_own_memory(data)
     forget_service_volumes(name)
     starts().end_unused_servers()  # (the servers that were started for it and that nobody else uses)
     starts().record(display(name, data), "delete", name)
@@ -3368,6 +3370,23 @@ def forget_service_volumes(key):
     for volume in removed:
         print(f"agent-sandbox: removed the data volume {volume} of its services", file=sys.stderr)
     return removed
+
+
+def forget_own_memory(data):
+    """The agent memory a duplicate of its own (session.json "memory_scope": it works in its original's folder, its memory
+    is kept beside the project's) goes with the session; the project's memory stays."""
+    scope, workspace = data.get("memory_scope"), data.get("workspace")
+    if not (isinstance(scope, str) and isinstance(workspace, str) and os.path.isabs(workspace)):
+        return
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_kits_for_sessions", HERE / "kits.py")
+        kits = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kits)
+        folder = kits.memory_store(workspace, data.get("agent") or "claude", scope).parent
+        if folder.parent == kits.state_root() / "memory" and not folder.is_symlink():
+            shutil.rmtree(folder, onerror=make_writable_and_retry)
+    except (OSError, ImportError, AttributeError, ValueError):
+        pass  # nothing kept, or no such memory in this version
 
 
 def forget_canaries(home):

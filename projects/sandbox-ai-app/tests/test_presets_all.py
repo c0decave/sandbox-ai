@@ -183,6 +183,7 @@ FOLDERS = {"engram": "/data", "memory": "/data",  # catalog servers a preset giv
            "binwalk": "/work", "capa": "/work", "radare2": "/work", "floss": "/work", "yara": "/work",
            "jadx": "/work", "cfr": "/work", "smali": ("/work", "/out"), "frida": ("/work", "/out"),
            "axross": ("/work", "/axross", "/ssh"),
+           "gitleaks": "/work", "bandit": "/work", "semgrep": "/work",  # (code-audit gives them the project)
            "sleuthkit": "/work", "exiftool": "/work", "tshark": "/work", "mcpcap": "/work"}
 
 
@@ -245,7 +246,7 @@ def test_the_tor_and_raw_api_presets_are_in_the_gallery():
 @pytest.mark.parametrize("server", ["api", "api:qwen2.5-coder:7b"])
 def test_claude_with_a_raw_api_is_translated_unless_that_is_off_and_then_says_why(registered, server):
     """A server with Chat Completions only: the connection proxy translates for Claude Code by default (--llm-translate
-    auto, since 0.2.78); with --llm-translate never the start is refused and says why."""
+    auto, since 0.2.78); with --llm-translate never the start says so (a WARNING) and goes on."""
     sai, root = registered
     project = root / f"raw-{server.replace(':', '-')}"
     project.mkdir(exist_ok=True)
@@ -254,7 +255,7 @@ def test_claude_with_a_raw_api_is_translated_unless_that_is_off_and_then_says_wh
     plan, message = sai.dry_run("claude", argv)
     assert plan is not None, message
     plan, message = sai.dry_run("claude", [*argv, "--llm-translate", "never"])
-    assert plan is None and "Anthropic Messages API" in message
+    assert plan is not None, message  # (said in a WARNING, and the start goes on: the user's rule)
 
 
 # -- the Model choice beside the agent (launch page and board, without Qt) --
@@ -319,7 +320,7 @@ def test_a_model_server_chosen_on_the_board_gives_llm_and_no_model(registered, a
 def test_the_llm_presets_with_every_kind_of_server_and_model(registered, ident, server, agent):
     """The gallery's LLM presets with a server of each kind (Ollama, LM Studio, llama.cpp, vLLM, a raw
     OpenAI-compatible API, one with the Anthropic API), as NAME and as NAME:MODEL: every agent with any; Claude Code
-    with a server without the Anthropic Messages API by the proxy's translation (refused with --llm-translate never)."""
+    with a server without the Anthropic Messages API by the proxy's translation (--llm-translate never: said, and it starts)."""
     sai, root = registered
     preset = PR.BUILTIN[ident]
     marker = next(p.marker for p in preset.placeholders if p.kind == "llm")
@@ -336,4 +337,4 @@ def test_the_llm_presets_with_every_kind_of_server_and_model(registered, ident, 
         assert plan["llm"]["name"] == server
         if used == "claude" and server not in ANTHROPIC:
             plan, message = sai.dry_run(used, [*argv, "--llm-translate", "never"])
-            assert plan is None and "Anthropic Messages API" in message
+            assert plan is not None, message  # (a WARNING says it, the start goes on)

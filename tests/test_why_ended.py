@@ -43,7 +43,8 @@ def test_what_the_launcher_knows_at_the_end():
 def test_the_records_after_the_fact():
     assert E.explain({"status": 143}, stop="sandbox-ai stop q1")["ended_by"] == "stop"  # a stop first: no failure
     assert E.explain({"status": 0, "ended_by": "oom", "evidence": "x"})["ended_by"] == "oom"
-    assert E.explain({}, tmux={"status": 3, "seconds": 12})["evidence"] == "the agent exited with status 3 after 12 s"
+    assert E.explain({}, tmux={"status": 3, "seconds": 12})["evidence"] == (
+        "the agent exited with status 3 after 12 s (the sandbox's word: the agent can write that status itself)")
     gone = E.explain({}, supervisor_end={"why": "its supervisor was killed"})
     assert gone["ended_by"] == "unknown" and "ran on" in gone["evidence"]
     assert E.explain({"status": 137})["ended_by"] == "signal" and "SIGKILL" in E.explain({"status": 137})["evidence"]

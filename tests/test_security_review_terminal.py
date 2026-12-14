@@ -40,8 +40,8 @@ ESC = b"\x1b"
 ST = ESC + b"\\"
 
 
-def passed(data, strict=False):
-    screen = rt.TerminalFilter(strict=strict)
+def passed(data, strict=False, clipboard=False):
+    screen = rt.TerminalFilter(strict=strict, clipboard=clipboard)
     return screen.feed(data), dict(screen.dropped)
 
 
@@ -70,11 +70,17 @@ def test_colours_are_set_and_reset_and_a_clipboard_text_is_set():
                 b"111", b"112"):
         for end in (b"\x07", ST):
             assert passed(ESC + b"]" + osc + end, strict=True) == (ESC + b"]" + osc + ST, {})  # (one end: ST)
-    # A clipboard text set (tmux's copy mode): your terminal, or the desktop app (which asks), decides. Not in strict.
-    assert passed(ESC + b"]52;c;aGVsbG8=\x07") == (ESC + b"]52;c;aGVsbG8=" + ST, {})
-    assert passed(ESC + b"]52;;aGVsbG8=" + ST)[0] == ESC + b"]52;;aGVsbG8=" + ST
+    # A clipboard text set (tmux's copy mode): held back like the read (what the sandbox puts on your clipboard is what
+    # you paste into a shell next: security check 2026-12-13, F2) - only the "clipboard" choice (your terminal, or the
+    # desktop app which asks, decides) passes it; never in strict.
+    assert passed(ESC + b"]52;c;aGVsbG8=\x07") == (b"", {"clipboard write": 1})
+    assert passed(ESC + b"]52;;aGVsbG8=" + ST) == (b"", {"clipboard write": 1})
+    assert passed(ESC + b"]52;c;aGVsbG8=\x07", clipboard=True) == (ESC + b"]52;c;aGVsbG8=" + ST, {})
+    assert passed(ESC + b"]52;;aGVsbG8=" + ST, clipboard=True)[0] == ESC + b"]52;;aGVsbG8=" + ST
     assert passed(ESC + b"]52;c;aGVsbG8=\x07", strict=True) == (b"", {"clipboard": 1})
-    assert passed(ESC + b"]52;c;not base64!\x07") == (b"", {"clipboard": 1})
+    assert passed(ESC + b"]52;c;aGVsbG8=\x07", strict=True, clipboard=True) == (b"", {"clipboard": 1})
+    assert passed(ESC + b"]52;c;not base64!\x07", clipboard=True) == (b"", {"clipboard": 1})
+    assert passed(ESC + b"]52;c;?\x07", clipboard=True) == (b"", {"clipboard read": 1})  # a read: never
 
 
 QUERIES = [ESC + b"[6n", ESC + b"[5n", ESC + b"[?6n", ESC + b"[c", ESC + b"[0c", ESC + b"[>c", ESC + b"[>0q",
@@ -159,7 +165,7 @@ def test_sequences_are_bounded():
     assert screen.feed(b"nvisible") == b"visible" and screen.dropped["too long"] == 1
     # An OSC that may pass is kept to its end, up to the limit; a longer one is dropped whole.
     text = b"52;c;" + b"QUJD" * ((rt.FILTER_OSC_LIMIT // 4) - 10)
-    assert passed(ESC + b"]" + text + b"\x07")[0] == ESC + b"]" + text + ST
+    assert passed(ESC + b"]" + text + b"\x07", clipboard=True)[0] == ESC + b"]" + text + ST
     assert passed(ESC + b"]52;c;" + b"QUJD" * (rt.FILTER_OSC_LIMIT // 4 + 1) + b"\x07x") == (b"x", {"too long": 1})
     screen = rt.TerminalFilter()
     for _ in range(64):
@@ -283,7 +289,7 @@ def test_the_filter_is_for_terminals_and_chosen_by_the_environment():
     finally:
         for fd in (master, slave, read_end, write_end):
             os.close(fd)
-    assert rt.TERMINAL_FILTERS == ("on", "strict", "off")
+    assert rt.TERMINAL_FILTERS == ("on", "clipboard", "strict", "off")
 
 
 def test_the_note_names_clipboard_requests_only():
@@ -293,6 +299,9 @@ def test_the_note_names_clipboard_requests_only():
     screen.feed(ESC + b"]52;c;?\x07" + ESC + b"]52;p;?\x07")
     assert rt.filter_note([None, screen]) == ("agent-sandbox: the sandbox asked your terminal for the clipboard's "
                                               "text 2 times (OSC 52); the request was not passed on")
+    screen.feed(ESC + b"]52;c;aGk=\x07")
+    note = rt.filter_note([screen]).splitlines()
+    assert len(note) == 2 and note[1].startswith("agent-sandbox: the sandbox tried to put text on your clipboard 1 time")
 
 
 def test_the_macs_clients_get_the_humans_choice(monkeypatch):
@@ -406,6 +415,10 @@ def test_journey_a_shells_output_on_a_terminal_is_filtered_and_into_a_file_it_is
     # Strict: no clipboard text either; off: the bytes as they come, for a terminal you trust with them.
     (session.work / "copy.bin").write_bytes(b"a" + ESC + b"]52;c;aGk=\x07" + ESC + b"[6n" + b"b")
     status, seen = on_a_terminal(host.command("shell", "web", "--", "cat", "copy.bin"), host)
+    assert status == 0 and seen.startswith(b"a" + ESC + b"[6n" + b"b")  # (the clipboard text is held back, and said)
+    assert b"tried to put text on your clipboard 1 time (OSC 52); it was not passed on" in seen
+    status, seen = on_a_terminal(host.command("shell", "web", "--", "cat", "copy.bin"), host,
+                                 env={rt.TERMINAL_FILTER_ENV: "clipboard"})
     assert (status, seen) == (0, b"a" + ESC + b"]52;c;aGk=" + ST + ESC + b"[6n" + b"b")
     status, seen = on_a_terminal(host.command("shell", "web", "--", "cat", "copy.bin"), host,
                                  env={rt.TERMINAL_FILTER_ENV: "strict"})

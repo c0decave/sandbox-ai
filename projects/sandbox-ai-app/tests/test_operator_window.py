@@ -239,7 +239,8 @@ def test_another_host_whose_sandbox_ai_is_older_is_greyed_with_update_it(ops, qa
     assert operator.agents_note_label.isVisibleTo(operator)
     assert ("lab", ["agents", "list", "api", "--json"], None) in ops.asked, "asked on its own host"
     browser = operator.open_pane("browser").widget()
-    assert "this machine" in browser.note.text(), "a remote browser's display is not shown here: said"
+    # (2026-12-13: a remote browser is shown through an SSH forward of its display - no "only this machine" refusal)
+    assert "only a browser of this" not in browser.note.text().lower(), browser.note.text()
     monkeypatch.setattr(ops.sai.module("hosts"), "older_than", lambda host, version: "0.1.90")
     operator.close_pane("shell")  # (the first layout's: made again now)
     qapp.processEvents()

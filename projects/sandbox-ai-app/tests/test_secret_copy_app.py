@@ -445,3 +445,44 @@ def test_a_restart_of_a_session_asks_first_too(qapp, sai, world, monkeypatch, qu
     assert restart_question.restart_now(page, sai, "lab", "web") is True
     assert tabs == [(["ssh", "lab", "resume", "web", "--restart"], "restart: web")]
     assert world.sent and world.sent[0][2] == "melious_key"
+
+
+# --- a store that is locked where the start runs: unlocked first (user 2026-12-13) -----------------------------------
+
+def test_a_start_whose_secrets_are_locked_there_asks_for_the_primary_password_first(sai, world, monkeypatch):
+    """User 2026-12-13: "warum wird kein unlock in der app angeboten? warum muss ich das per hand selber in der shell
+    machen?" - a restart refused because the private files were locked. The check before the start asks for the
+    primary password (the locked question of the secret store), unlocks, and the start goes on."""
+    asked, tried = [], []
+    monkeypatch.setattr(sai, "secrets_protection", lambda host_="local": {"locked": True, "password": True})
+    monkeypatch.setattr(sai, "secrets_unlock", lambda password, host_="local": tried.append((password, host_)) or (0, "", ""))
+
+    def asker(host_, name, unlock=None):
+        asked.append((host_, name))
+        assert unlock is not None, "the locked question"
+        words, _ = unlock("pw-typed")
+        return ("unlocked", None) if words is None else ("failed", words)
+    monkeypatch.setattr(sai, "secret_asker", asker)
+    found = sai.start_secret_check("far", ["--llm", "melious"])
+    assert asked == [("far", "melious_key")] and tried == [("pw-typed", "far")]
+    assert found["unlock"] == "unlocked"
+
+
+def test_an_unlocked_store_or_secrets_kept_elsewhere_ask_nothing(sai, world, monkeypatch):
+    asked = []
+    monkeypatch.setattr(sai, "secret_asker", lambda *a, **k: asked.append(a) or None)
+    monkeypatch.setattr(sai, "secrets_protection", lambda host_="local": {"locked": False, "password": True})
+    assert "unlock" not in sai.start_secret_check("far", ["--llm", "melious"])
+    monkeypatch.setattr(sai, "secrets_protection", lambda host_="local": {"locked": True, "password": True})
+    assert "unlock" not in sai.start_secret_check("lab", ["--llm", "melious"])  # (lab keeps none of them)
+    assert asked == []
+
+
+def test_the_password_not_typed_makes_no_start(question_recorded):
+    page = Page(found={"host": "lab", "names": [("melious_key", "--llm melious")], "missing": [], "unlock": "cancelled"})
+    started = []
+    assert gate(page, lambda: started.append(1)) is True
+    assert started == [] and question_recorded == []
+    page.found = {"host": "lab", "names": [("melious_key", "--llm melious")], "missing": [], "unlock": "unlocked"}
+    gate(page, lambda: started.append(1))
+    assert started == [1]

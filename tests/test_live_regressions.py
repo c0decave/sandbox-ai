@@ -418,7 +418,7 @@ def test_second_start_attaches(starting):
 def test_exiftool_needs_folder(host):
     """User: the Board's adding exiftool ended in 'needs --mount /work=HOST'. The catalog says which folders each
     server must have (mcp catalog --json: mounts, required); since 0.1.214 (the user: "alle mcp server sollten bzgl.
-    /work pfad defaults haben") one added without it gets the default - /work the start's workspace (@workspace) -,
+    /work pfad defaults haben") one added without it gets the default - /work the exchange folder (@exchange) -,
     and a folder given wins."""
     catalog = json.loads(host.run("mcp", "catalog", "--json").stdout)
     entry = next(e for e in catalog["entries"] if e["name"] == "exiftool")
@@ -426,7 +426,7 @@ def test_exiftool_needs_folder(host):
     defaulted = host.run("mcp", "add", "hub:exiftool", "--no-pull")
     assert defaulted.returncode == 0, defaulted.stderr
     mounts = json.loads((host.home / ".config/sandbox-ai/mcp.json").read_text())["exiftool"]["mounts"]
-    assert any(m.get("target") == "/work" and m.get("host") == "@workspace" for m in mounts), mounts
+    assert any(m.get("target") == "/work" and m.get("host") == "@exchange" for m in mounts), mounts
     host.run("mcp", "remove", "exiftool")
     folder = host.directory / "case-downloads"
     folder.mkdir()

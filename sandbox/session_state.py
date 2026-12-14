@@ -73,6 +73,7 @@ says the phases and counts on standard error (transfer_progress.py).
 Standard library only.
 """
 import contextlib
+import errno
 import gzip
 import hashlib
 import importlib.util
@@ -97,6 +98,8 @@ ARCHIVE_VERSION = 2
 CHUNK = 1 << 20
 HEADER_LIMIT = 1 << 20      # bytes of one tar header record (a PAX header, a GNU long name) an import reads
 MANIFEST_LIMIT = 256 << 20  # bytes of the manifest (500 000 files and their checksums)
+MANIFEST_PARTS = 8 << 20    # ... of which what it says besides its files (the start plan, approvals, what was released)
+MANIFEST_ENTRY = 160        # ... and of one file in it besides its name (its size, its SHA-256, the JSON around them)
 RECORD_LIMIT = 4 << 20      # bytes of session.json read
 NAME_LIMIT = 4096           # characters of a member's name
 PART_LIMIT = 255            # bytes of one part of it
@@ -398,6 +401,23 @@ def thaw(s, key):
             s.resume(key)
 
 
+@contextlib.contextmanager
+def pause_marker(s, key):
+    """ON_PAUSED of a snapshot that is no copy or move (an export, a duplicate): a staging folder that says this
+    process paused the session KEY, made when it is paused and removed at the end - what a killed process leaves of it
+    gives the pause back at the next transfer or import (reap_stale), as a move's marker does."""
+    made = []
+
+    def paused():
+        made.append(transfer_dir(s))
+        module("transfer_guard").claim(made[-1], {"thaw": key})
+    try:
+        yield paused
+    finally:
+        for folder in made:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
 def unpack_packed_home(s, key, out=None):
     """The HOME of the session KEY that `sandbox-ai gc --pack` packed into an archive is unpacked first (under the
     session's lock, as a resume does): an export would find no HOME and carry only the configuration, the agent's
@@ -431,14 +451,16 @@ def export_state(s, name, out, include_secrets=False, with_workspace=False, chec
         if real == workspace or workspace in real.parents:
             raise ValueError(f"{printable(out)} lies in the workspace that is taken along: write it elsewhere")
     in_sessions = (s.root() / str(key) / "session.json").is_file()
-    context = (snapshot(s, key, keep_paused, on_paused) if in_sessions and not light
-               else contextlib.nullcontext({"state": found["state"]}))
     if progress is not None and progress.name is None and not light:
         counted = si().estimate(found, include_caches, found.get("workspace") if with_workspace else None)
         progress.phase("packing", "writing the state into an archive",
                        bytes_total=counted["bytes"] + counted["workspace_bytes"],
                        files_total=counted["files"] + counted["workspace_files"])
-    with context as state:
+    # (a copy or move has its own marker of the pause - ON_PAUSED -, an export and a duplicate get one here)
+    marker = (pause_marker(s, key) if on_paused is None and in_sessions and not light
+              else contextlib.nullcontext(on_paused))
+    with marker as paused, (snapshot(s, key, keep_paused, paused) if in_sessions and not light
+                            else contextlib.nullcontext({"state": found["state"]})) as state:
         if held is not None:
             held.update(state)
         extra = (parts_for(s, key, with_workspace and not light, checkpoints and not light, memory=not light)
@@ -486,17 +508,27 @@ def regenerable_lines(found, verb):
             "node_modules, __pycache__ ...): --include-caches takes them along"]
 
 
+def texts(value, limit=None):
+    """The strings of the list VALUE of an archive's manifest (data of another machine: another shape is no list, and
+    what is no string in it is left out), at most LIMIT of them."""
+    found = [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+    return found if limit is None else found[:limit]
+
+
 def approval_words(approvals):
-    """The network approvals of an archive as start options ("--allow-host H", "--allow-tcp T"), each once."""
+    """The network approvals of an archive as start options ("--allow-host H", "--allow-tcp T"), each once: only a
+    host name and an ADDRESS:PORT as an export writes them (approvals.HOST, valid_tcp) - an archive is data of
+    another machine, and what it names is shown to the human, asked about and handed to a start."""
     words = []
+    checks = module("approvals")
     for scope in ("run", "always"):
         part = approvals.get(scope) if isinstance(approvals, dict) else None
         part = part if isinstance(part, dict) else {}
-        for host in part.get("hosts") or []:
-            if isinstance(host, str) and f"--allow-host {host}" not in words:
+        for host in texts(part.get("hosts")):
+            if checks.HOST.fullmatch(host) and f"--allow-host {host}" not in words:
                 words.append(f"--allow-host {host}")
-        for target in part.get("tcp") or []:
-            if isinstance(target, str) and f"--allow-tcp {target}" not in words:
+        for target in texts(part.get("tcp")):
+            if checks.valid_tcp(target) and f"--allow-tcp {target}" not in words:
                 words.append(f"--allow-tcp {target}")
     return words
 
@@ -665,6 +697,13 @@ def check_manifest(staging, prefix, staged):
                             "0.1.193 or later (export it again there)")
     if path.stat().st_size > MANIFEST_LIMIT:
         raise ImportRefused("its manifest.json is too large")
+    # What lists the archive's files is as large as their names and checksums, and what the session starts with: a
+    # manifest far beyond that is no export's - and is never parsed (a quarter of a megabyte of gzip is 256 MiB of
+    # "{}," here, and gigabytes of memory once it is read).
+    room = MANIFEST_PARTS + sum(len(json.dumps("/".join(key))) + MANIFEST_ENTRY for key in staged)
+    if path.stat().st_size > room:
+        raise ImportRefused(f"its manifest.json is larger than a list of its files ({human(path.stat().st_size)} for "
+                            f"{len(staged) - 1} files): not one of a session's archive")
     try:
         manifest = json.loads(path.read_bytes())
     except (ValueError, RecursionError, UnicodeError):
@@ -679,6 +718,10 @@ def check_manifest(staging, prefix, staged):
                             f"version {version}): update this one (sandbox-ai update)")
     if manifest.get("prefix") != prefix:
         raise ImportRefused("its manifest.json names another folder")
+    if manifest.get("parts") is None:
+        manifest["parts"] = {}
+    if not isinstance(manifest["parts"], dict):
+        raise ImportRefused("its manifest.json is damaged (its parts are no object)")
     members = manifest.get("members")
     if not isinstance(members, dict):
         raise ImportRefused("its manifest.json lists no files")
@@ -717,7 +760,7 @@ def checked_start(s, manifest):
     if not isinstance(plan, dict):
         raise ImportRefused("its manifest names no configuration to start with")
     agent = plan.get("agent")
-    if agent not in s.CONTINUE_ARGS:
+    if not isinstance(agent, str) or agent not in s.CONTINUE_ARGS:
         raise ImportRefused(f"its agent {printable(agent)[:60]} is not one of this sandbox-ai's")
     options, agent_args = words(plan.get("options"), "options"), words(plan.get("agent_args") or [], "agent arguments")
     for value in options:
@@ -792,15 +835,28 @@ def mapped_path(s, path, maps):
     return s.mapped(path, maps) if isinstance(path, str) else path
 
 
-def import_memory(staged, workspace, agent):
-    """The archive's memory files into the project's memory store of WORKSPACE here: added where the store has none
-    of that path; one the store has differently stays (the store is the authority: each start puts it into the
-    HOME) and is named. {"added", "kept_here"}."""
+def here_path(path):
+    """PATH (a folder of this machine, there or still to be made) by the name the launcher gives a workspace: its
+    links resolved. A project's memory store, its checkpoints and its always-approvals are kept by that name - under
+    a name with a link in it (a HOME that is a link to another disk) a start never found what an import kept."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return path
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return path
+
+
+def import_memory(staged, workspace, agent, scope=None):
+    """The archive's memory files into the project's memory store of WORKSPACE here (SCOPE: the new session's own
+    store beside it, a duplicate in the same folder): added where the store has none of that path; one the store has
+    differently stays (the store is the authority: each start puts it into the HOME) and is named. {"added",
+    "kept_here"}."""
     kits = module("kits")
     if not staged.is_dir():
         return {"added": 0, "kept_here": []}
     files, _, _ = kits.collect(staged, agent)  # (only the memory's paths; links and others are not read)
-    store = kits.memory_store(workspace, agent)
+    store = kits.memory_store(workspace, agent, scope)
     added, kept = 0, []
     with kits.locked(store.parent):
         if store.is_symlink():
@@ -951,20 +1007,53 @@ def empty_or_missing(path):
         return False
 
 
+class NotEmpty(OSError):
+    """The folder the files were to be placed in has files of its own (they came after the look at it): nothing of it
+    is touched - the clean-up of a failed import must not remove what this import did not make."""
+
+
 def place_tree(source, target):
     """The staged tree SOURCE (folders and regular files this import wrote) moved to TARGET (missing, or an empty
     folder): renamed on the same file system (onto an empty folder too), else copied (no link followed: there is none
-    in it) - also into an empty folder that cannot be replaced (a mount point: "Device or resource busy")."""
+    in it) - also into an empty folder that cannot be replaced (a mount point: "Device or resource busy"). NotEmpty
+    where TARGET has files (never mixed into a folder that has some)."""
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_dir() and not target.is_symlink() and not empty_or_missing(target):
+        raise NotEmpty(errno.ENOTEMPTY, "the folder has files", str(target))
     try:
         os.rename(source, target)
     except OSError:
         folder = target.is_dir() and not target.is_symlink()
         if folder and not empty_or_missing(target):
-            raise  # (files came meanwhile: never mixed into a folder that has some)
+            raise NotEmpty(errno.ENOTEMPTY, "the folder has files", str(target)) from None
         shutil.copytree(source, target, symlinks=True, dirs_exist_ok=folder)
         shutil.rmtree(source, ignore_errors=True)
+
+
+def files_there(folder, workspace):
+    """What an import says of the folder FOLDER that has files already, where the archive's workspace (named WORKSPACE
+    there) was to be placed."""
+    return (f"the archive holds its workspace, and {printable(folder)} here has files already: put it elsewhere (--map "
+            f"{printable(workspace)}=/NEW/FOLDER), or start on the folder that is there (--no-workspace)")
+
+
+def clear_made(folder, existed):
+    """What a failed import made of its workspace's FOLDER removed: the folder, or - EXISTED, an empty folder of the
+    human's before - only what is in it. A FOLDER that is a link by now is not the one the import made or filled:
+    nothing of the folder it names is removed."""
+    if os.path.islink(folder):
+        return
+    if not existed:
+        shutil.rmtree(folder, ignore_errors=True)
+        return
+    with contextlib.suppress(OSError):
+        for entry in os.scandir(folder):
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path, ignore_errors=True)
+            else:
+                with contextlib.suppress(OSError):
+                    os.unlink(entry.path)
 
 
 def thaw_for(s):
@@ -991,24 +1080,40 @@ def place_problem(path, workspace, create):
     return ValueError(f"{printable(why)}: say where it lies here (--map {shown}=FOLDER)")
 
 
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def import_archive(s, source, new_name=None, maps=(), check=False, replace=False, grant=False, yes=False,
-                   no_workspace=False, ask=None, out=print, quiet=False, progress=None, expect=None):
+                   no_workspace=False, ask=None, out=print, quiet=False, progress=None, expect=None,
+                   own_memory=False, checked=None):
     """`sandbox-ai session import`: the archive SOURCE (a path, or a binary stream) as a kept, stopped session of
     this machine that `sandbox-ai resume NAME` continues (see the module's text). CHECK: everything checked and the
     launcher's dry run, nothing kept. EXPECT: {"bytes", "workspace_bytes"} of the state the archive will hold (its
     sender counted them: a check sends only a small archive): the room for them is measured here first, before
-    anything is read, and the workspace's place is checked as if its files were in the archive. PROGRESS:
+    anything is read, and the workspace's place is checked as if its files were in the archive. OWN_MEMORY: the new
+    session keeps its agent memory of its own (a duplicate in the folder of its original: record "memory_scope"), not
+    in the memory every start of the folder shares. CHECKED: the "manifest_sha256" an earlier check of the archive
+    said - the SHA-256 of its manifest, which lists every file's own and holds its configuration -: an archive that
+    is another one now is refused (the app and the web interface ask the human about what the check said, then import
+    with YES in a second command: never an archive that was rewritten in between). PROGRESS:
     transfer_progress.Progress ("unpacking", then "importing"). The result: {"name", "id", "agent", "options", "cwd",
     "workspace", "home", "memory", "checkpoints", "workspace_files", "approvals", "granted", "asked", "warnings",
     "checked", "imported"}."""
     guard = module("transfer_guard")
-    maps = s.parse_maps(maps)
+    # (where a folder lies here, by its own name: here_path)
+    maps = [(local, here_path(remote)) for local, remote in s.parse_maps(maps)]
     expect = expect if isinstance(expect, dict) else {}
     reap_stale(s)
     staging = Path(staging_root(s)) / f".import-{secrets.token_hex(6)}"
     staging.mkdir(mode=0o700)
     guard.claim(staging)
-    made_key = made_workspace = None
+    made_key = made_workspace = made_memory = None
+    workspace_existed = False
     stage = "reading the archive"
     try:
         if expect.get("bytes"):
@@ -1027,6 +1132,10 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
         stage = "checking it"
         if progress is not None:
             progress.phase("importing", "checking the archive and keeping it")
+        digest = file_sha256(top / si().MANIFEST)
+        if checked is not None and digest != checked:
+            raise ImportRefused("the archive is not the one that was checked (it changed since: its manifest's SHA-256 "
+                                f"is {digest}, the check said {printable(checked)[:64]}): check it again")
         agent, options, agent_args, cwd, workspace = checked_start(s, manifest)
         beat = (lambda: progress.advance()) if progress is not None else None  # noqa: E731 - a sign of life
         verified = verify_checkpoints(top / "checkpoints", beat)
@@ -1043,12 +1152,14 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
             raise ValueError(f"the session {printable(name)} here runs: stop it first (sandbox-ai stop "
                              f"{printable(name)}), or choose another name (--as NAME)")
         parts = manifest.get("parts") or {}
-        workspace_here = mapped_path(s, workspace, maps)
+        workspace_here = here_path(mapped_path(s, workspace, maps))
         cwd_here = mapped_path(s, cwd, maps)
         options_here = ["--no-config", *[v for v in s.map_options(options, maps) if v != "--no-config"]]
         with_files = isinstance(parts.get("workspace"), dict) and (top / "workspace").is_dir() and not no_workspace
+        if with_files and not isinstance(workspace_here, str):
+            raise ImportRefused("the archive holds a workspace's files but names no workspace to put them in")
         will_have_files = bool(with_files or (expect.get("workspace_bytes") and not no_workspace))
-        warnings = [f"cannot go along: {printable(p)}" for p in (parts.get("start") or {}).get("problems") or []]
+        warnings = [f"cannot go along: {printable(p)}" for p in texts((parts.get("start") or {}).get("problems"), 50)]
         made_for, here = manifest.get("machine"), si().processor()
         if isinstance(made_for, str) and made_for and here and made_for != here:
             # (the agent's own installs - uv's Pythons, ~/.cargo/bin, node's binaries - are programs of that processor)
@@ -1063,10 +1174,7 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
             if problem:
                 raise problem
             if not empty_or_missing(workspace_here):
-                raise ValueError(f"the archive holds its workspace, and {printable(workspace_here)} here has files "
-                                 "already: put it elsewhere (--map "
-                                 f"{printable(workspace)}=/NEW/FOLDER), or start on the folder that is there "
-                                 "(--no-workspace)")
+                raise ValueError(files_there(workspace_here, workspace))
             short = guard.room([(workspace_here, int(expect.get("workspace_bytes")
                                                      or (parts.get("workspace") or {}).get("bytes") or 0))],
                                RESERVE) if guard.device(workspace_here) != guard.device(staging) else []
@@ -1085,14 +1193,14 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
                   "workspace": workspace_here, "from": {"name": manifest.get("name"), "sandbox_ai":
                                                         manifest.get("sandbox_ai"), "created": manifest.get("created")},
                   "include_secrets": bool(manifest.get("include_secrets")), "approvals": offered,
-                  "not_carried": [printable(t) for t in approvals.get("not_carried") or []][:50], "granted": [],
+                  "not_carried": [printable(t) for t in texts(approvals.get("not_carried"), 50)], "granted": [],
                   "asked": asked, "warnings": warnings, "checked": False, "imported": False,
                   "workspace_files": bool(with_files), "replaces": existing is not None,
-                  "released": released_from(parts)}
+                  "released": released_from(parts), "manifest_sha256": digest}
         if offered and grant and not check:
             if not yes:
                 said = ask_yes("Grant these network approvals again, as options of this session? "
-                               f"{' '.join(offered)} [y/N] ", ask)
+                               f"{printable(' '.join(offered))} [y/N] ", ask)
                 if said is None:
                     raise ValueError("--grant-approvals: confirm the network approvals with --yes (nothing here can "
                                      f"ask): {' '.join(offered)}")
@@ -1108,11 +1216,14 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
         # What the archive chose of this machine is the human's to confirm before anything is written outside the
         # private staging folder (its workspace's files too).
         if asked and not check and not yes:
-            said = ask_yes("Its configuration names this of this machine:\n  " + "\n  ".join(asked)
-                           + "\nImport it with these options? [y/N] ", ask)
+            # (each as one printable line: an escape sequence in a path or a value of the archive would take the line
+            # above it - another folder of this machine - off the terminal the human reads the question on)
+            listed = "\n  ".join(printable(item) for item in asked)
+            said = ask_yes(f"Its configuration names this of this machine:\n  {listed}\nImport it with these "
+                           "options? [y/N] ", ask)
             if said is None:
                 raise ValueError("its configuration gives the sandbox secrets or folders of this machine (listed); "
-                                 "confirm with --yes, or check it first (--check):\n  " + "\n  ".join(asked))
+                                 f"confirm with --yes, or check it first (--check):\n  {listed}")
             if not said:
                 raise ValueError("not imported: its configuration was not confirmed")
         # Made here, checked, and only then kept: its folder (no session.json yet: no listing shows it), its HOME,
@@ -1130,9 +1241,12 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
         os.chmod(directory / "home", 0o700)
         if with_files and not check:
             stage = "placing the workspace's files"
-            made_workspace = workspace_here
+            made_workspace, workspace_existed = workspace_here, os.path.lexists(workspace_here)
             try:
                 place_tree(top / "workspace", workspace_here)
+            except NotEmpty:
+                made_workspace = None  # (files that are not this import's: never removed by its clean-up)
+                raise ValueError(files_there(workspace_here, workspace)) from None
             except OSError as exc:
                 if guard.no_space(exc, workspace_here, doing=stage) is not None:
                     raise guard.no_space(exc, workspace_here, doing=stage) from None
@@ -1160,12 +1274,17 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
             return result
         stage = "keeping its memory and checkpoints"
         memory = None
+        scope = key if own_memory and "--no-memory" not in options_here and workspace_here else None
         if "--no-memory" not in options_here and workspace_here:
-            memory = import_memory(top / "memory", workspace_here, agent)
+            memory = import_memory(top / "memory", workspace_here, agent, scope)
+            memory["own"] = bool(scope)
+            if scope and memory.get("store"):
+                made_memory = Path(memory["store"]).parent  # (its own: removed again with a session that fails)
         result["memory"] = memory
-        folders = {os.path.normpath(p) for p in [workspace_here, *s.option_paths(options_here)] if p}
-        result["checkpoints"] = import_checkpoints(top / "checkpoints", workspace_here, lambda p: s.mapped(p, maps),
-                                                   key, name, agent, folders, verified, beat) if workspace_here else None
+        folders = {here_path(os.path.normpath(p)) for p in [workspace_here, *s.option_paths(options_here)] if p}
+        result["checkpoints"] = import_checkpoints(top / "checkpoints", workspace_here,
+                                                   lambda p: here_path(s.mapped(p, maps)), key, name, agent, folders,
+                                                   verified, beat) if workspace_here else None
         stage = "saving the session"
         with s.names_lock():
             again = None
@@ -1175,6 +1294,8 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
                 raise ValueError(f"the name {printable(name)} was taken meanwhile; choose another (--as NAME)")
             if existing is not None:
                 s.delete(existing, yes=True)
+            if scope:
+                data["memory_scope"] = scope
             s.save(key, data)
             # What its last run released for the run: kept with the session (its own folder), so that the next resume
             # here asks about it as it would have there. Never at a check (that returned above).
@@ -1194,8 +1315,10 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
         shutil.rmtree(staging, ignore_errors=True)
         if made_key is not None:
             shutil.rmtree(s.session_dir(made_key), ignore_errors=True)
+            if made_memory is not None:
+                shutil.rmtree(made_memory, ignore_errors=True)
             if made_workspace is not None:
-                shutil.rmtree(made_workspace, ignore_errors=True)
+                clear_made(made_workspace, workspace_existed)
 
 
 
@@ -1226,10 +1349,10 @@ def import_lines(result):
     if result.get("approvals"):
         if result.get("granted"):
             lines.append(f"  network approvals granted again (options of this session): "
-                         f"{' '.join(result['approvals'])}")
+                         f"{printable(' '.join(result['approvals']))}")
         else:
             lines.append(f"  network approvals not granted (--grant-approvals grants them, asked): "
-                         f"{' '.join(result['approvals'])}")
+                         f"{printable(' '.join(result['approvals']))}")
     if result.get("released"):
         lines.append(f"  released for the run on the other machine (kept for its next resume, which asks): "
                      f"{', '.join(printable(item['id']) for item in result['released'])}")
@@ -1237,7 +1360,9 @@ def import_lines(result):
         lines.append(f"  not carried: {printable(item)}")
     memory = result.get("memory")
     if memory:
-        lines.append(f"  memory: {memory['added']} files added to the project's memory here"
+        lines.append(f"  memory: {memory['added']} files copied as the session's own memory (the project's memory, "
+                     "which the other sessions of the folder share, stays as it is)" if memory.get("own") else
+                     f"  memory: {memory['added']} files added to the project's memory here"
                      + (f"; kept as they are here (the project's own): {', '.join(map(printable, memory['kept_here']))}"
                         if memory["kept_here"] else ""))
     checkpoints = result.get("checkpoints")
@@ -1296,11 +1421,88 @@ def default_workspace_map(s, key, new_name, maps, with_workspace):
     return [*maps, f"{workspace.rstrip('/')}={workspace.rstrip('/')}-{new_name}"]
 
 
+def workspace_choice(s, key, maps, with_workspace):
+    """What a duplicate (or a copy) does with the working folder of KEY: "copy" (its files are copied, WITH_WORKSPACE:
+    beside it, or where --map says), "other" (--map puts the new session on another folder, nothing copied), "shared"
+    (the same folder: both agents change the same files), "none" (it names no folder)."""
+    workspace = s.load(key).get("workspace")
+    if not isinstance(workspace, str):
+        return "none"
+    if with_workspace:
+        return "copy"
+    # (the folder itself, not its spelling: the session's own folder named through a link is the shared one - its
+    # memory the clone's own -, never "another folder" whose project memory the two would then share)
+    return "other" if here_path(s.mapped(workspace, s.parse_maps(maps))) != here_path(workspace) else "shared"
+
+
+def shared_words(name, workspace, command="duplicate"):
+    """The one line a command says on standard error when the new session works in the same folder as the old one
+    (WORKSPACE), and how to choose another."""
+    return (f"sandbox-ai session {command}: {printable(name)} works in the same folder {printable(workspace)} as the "
+            f"new session: both agents change the same files, and what belongs to the folder is shared too (its "
+            f"project file .sandbox-ai.json, the project's always-approvals and allow-lists); the HOME, the "
+            f"conversation, the agent memory, the saved options and the checkpoints are each one's own "
+            f"(--with-workspace copies the folder, --map {printable(workspace)}=FOLDER chooses another folder)")
+
+
+def make_folder(path):
+    """The folder PATH made with the parents that are missing; the folders this made, the deepest first."""
+    made, here = [], os.path.abspath(path)
+    while not os.path.lexists(here):
+        made.append(here)
+        here = os.path.dirname(here)
+    os.makedirs(path, exist_ok=True)
+    return made
+
+
+def unmake_folders(made):
+    """What make_folder made, removed again where still empty (a failed duplicate leaves no folder of its own)."""
+    for folder in made:
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
+
+
+def precheck_duplicate(s, key, new_name, maps, with_workspace, choice=None):
+    """What an import would refuse after the whole state was read - the name taken, the folder for the workspace's copy
+    with files or one that cannot be made - said first, before the session is paused and a byte is copied (the import
+    checks again). CHOICE "other": the folder the human chose that is not there is made now (empty: the new session
+    works in it) - the folders made, for the undo (unmake_folders)."""
+    taken = None
+    with contextlib.suppress(ValueError):
+        taken = s.resolve(new_name)
+    if taken is not None:
+        raise ValueError(f"there is a session {printable(new_name)} here already: choose another name")
+    workspace = s.load(key).get("workspace")
+    if with_workspace and isinstance(workspace, str):
+        folder = mapped_path(s, workspace, s.parse_maps(maps))
+        if here_path(folder) == here_path(workspace):
+            # (its files would be placed onto themselves: an empty folder replaced under a session that works in it)
+            raise ValueError(f"{printable(folder)} is the folder {printable(s.display(key, s.load(key)))} works in: "
+                             f"choose another folder for the copy (--map {printable(workspace)}=FOLDER), or share "
+                             "it (no --with-workspace)")
+        problem = module("transfer_guard").folder_problem(folder, True) if isinstance(folder, str) else None
+        if problem:
+            raise ValueError(f"{printable(problem)}: choose another folder for the copy (--map "
+                             f"{printable(workspace)}=FOLDER)")
+        if isinstance(folder, str) and not empty_or_missing(folder):
+            raise ValueError(files_there(folder, workspace))
+    if choice == "other" and isinstance(workspace, str):
+        folder = mapped_path(s, workspace, s.parse_maps(maps))
+        problem = module("transfer_guard").folder_problem(folder, True)
+        if problem:
+            raise ValueError(f"{printable(problem)}: choose another folder (--map {printable(workspace)}=FOLDER)")
+        if not os.path.lexists(folder):
+            return make_folder(folder)
+    return []
+
+
 def duplicate(s, name, new_name, maps=(), with_workspace=False, include_secrets=False, checkpoints=True, grant=False,
-              yes=False, ask=None, out=print, include_caches=False, progress=None):
+              yes=False, ask=None, out=print, include_caches=False, progress=None, folder=None):
     """`sandbox-ai session duplicate NAME NEW`: a second session of this machine from the state of NAME (a running one
     paused for the moment): its own HOME and name, its workspace shared - or, WITH_WORKSPACE, a copy of it
     (beside it, WORKSPACE-NEW, unless --map says where). Not started: sandbox-ai resume NEW. The import's result. The
+    FOLDER: where the new session works (the workspace's place, as --map WORKSPACE=FOLDER says it; made when it is not
+    there): with WITH_WORKSPACE the copy goes there, else the new session works in that folder as it is. The
     state goes from the export into the import through a pipe (no archive is kept here); the room for it is measured
     first; what the tools fetch again (caches, downloads) is not copied unless INCLUDE_CACHES."""
     guard = module("transfer_guard")
@@ -1308,7 +1510,96 @@ def duplicate(s, name, new_name, maps=(), with_workspace=False, include_secrets=
     if not re.fullmatch(s.SESSION_NAME, str(new_name)):
         raise ValueError(f"not a session name: {printable(new_name)}")
     confirm_secrets(include_secrets, yes, ask)
+    workspace = s.load(key).get("workspace")
+    if folder:
+        if not isinstance(workspace, str):
+            raise ValueError(f"{printable(name)} names no workspace folder: --folder has nothing to put elsewhere")
+        if not os.path.isabs(str(folder)) or "\0" in str(folder) or "\n" in str(folder):
+            raise ValueError(f"--folder {printable(folder)}: an absolute path")
+        maps = [*maps, f"{workspace.rstrip('/')}={str(folder).rstrip('/') or '/'}"]
+    choice = workspace_choice(s, key, maps, with_workspace)
     maps = default_workspace_map(s, key, new_name, maps, with_workspace)
+    made = precheck_duplicate(s, key, new_name, maps, with_workspace, choice)
+    try:
+        result = duplicate_state(s, key, new_name, maps, with_workspace, include_secrets, checkpoints, grant, yes, ask,
+                                 out, include_caches, progress, choice)
+    except BaseException:
+        unmake_folders(made)
+        raise
+    if made:
+        result["created_folder"] = made[0]
+    if choice in ("copy", "other"):
+        own_project_file(s, workspace, s.load(result["id"]).get("workspace") if result.get("id") else None, result)
+    return result
+
+
+PROJECT_FILE = ".sandbox-ai.json"
+
+
+def project_bytes(l, path):
+    """(bytes, None) of the project file PATH, read once as a start reads it (a regular file, no link, no larger than
+    a start takes: read_config_bytes); (None, None) when there is none, (None, why) for anything else by that name
+    (a link, a folder, a pipe: an agent works in that folder, and a look and then a read were two questions)."""
+    try:
+        return l.read_config_bytes(path), None
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as exc:
+        return None, str(exc)
+
+
+def own_project_file(s, workspace, folder, result):
+    """A duplicate in another FOLDER than the original's WORKSPACE gets a project file of its own (user 2026-12-14: the
+    same .sandbox-ai.json only for the same folder): the original's, copied there (the copy of the folder brought it
+    already) and trusted where the original's is trusted with exactly these bytes - its own from now on, a change of
+    the one never the other's. An untrusted one is copied with the folder's files but never trusted; a project file
+    the folder has of its own is never overwritten, and neither is one it is trusted with (a start refuses a trusted
+    file that is missing or changed: the agent there took its limits away) - said in RESULT's notes. Never an error:
+    the session is made already (review 2026-12-14 c: a folder, a pipe, a file made in between by that name, a
+    folder that is not written ended the duplicate in one, or held it)."""
+    if not isinstance(workspace, str) or not isinstance(folder, str) or here_path(folder) == here_path(workspace):
+        return
+    l = s.launcher()
+    source, target = Path(workspace) / PROJECT_FILE, Path(folder) / PROJECT_FILE
+    data, _ = project_bytes(l, source)
+    if data is None:
+        return
+    digest = hashlib.sha256(data).hexdigest()
+    known = l.trusted_configs(note=lambda line: None)
+    trusted = known.get(str(l.config_key(source))) == digest
+    notes = result.setdefault("notes", [])
+    own = f"{printable(folder)} has a project file of its own: it is kept as it is (the new session starts with the " \
+        "original's settings all the same)"
+    there, other = project_bytes(l, target)
+    if other or there not in (None, data):
+        notes.append(own)
+        return
+    if not trusted:  # (nobody trusted it: never written into a folder of the human's choice)
+        return
+    if known.get(str(l.config_key(target)), digest) != digest:
+        notes.append(f"{printable(folder)} has a trusted project file of its own (not the one that is there now): the "
+                     "original's is not put in its place")
+        return
+    try:
+        if there is None:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+        l.trust_config(target, digest)
+    except FileExistsError:  # (made there between the look and the making: the folder's own)
+        notes.append(own)
+    except OSError as exc:
+        notes.append(f"{printable(str(target))}: the original's project file is not the new session's own "
+                     f"({printable(exc.strerror or exc)}): put one there and trust it (sandbox-ai wizard trust FILE)")
+    else:
+        notes.append(f"{printable(str(target))}: the original's project file, its own from now on (trusted as the "
+                     "original's)")
+
+
+def duplicate_state(s, key, new_name, maps, with_workspace, include_secrets, checkpoints, grant, yes, ask, out,
+                    include_caches, progress, choice):
+    """duplicate's work, after its checks: the state read here and kept as the new session."""
+    guard = module("transfer_guard")
     with guard.terminable(), guard.transfer_lock(s.session_dir(key), f"duplicate to {printable(new_name)}"):
         reap_stale(s)
         unpack_packed_home(s, key, lambda line: out(f"sandbox-ai session duplicate: {line}"))  # (counted, then read)
@@ -1337,7 +1628,8 @@ def duplicate(s, name, new_name, maps=(), with_workspace=False, include_secrets=
             with os.fdopen(reader, "rb") as source:
                 result = import_archive(s, source, new_name, maps, grant=granted, yes=True, ask=ask, out=out,
                                         progress=progress, expect={"bytes": total, "workspace_bytes":
-                                                                   counted["workspace_bytes"]})
+                                                                   counted["workspace_bytes"]},
+                                        own_memory=choice == "shared")
         except BaseException:
             thread.join(timeout=30)
             if failed and not isinstance(failed[0], BrokenPipeError):
@@ -1346,11 +1638,44 @@ def duplicate(s, name, new_name, maps=(), with_workspace=False, include_secrets=
         thread.join(timeout=30)
         if failed:
             raise failed[0]
+        result["workspace_choice"] = choice
+        if choice == "shared":  # (said once, by the choice: not again as "the archive names it")
+            shared = os.path.normpath(str(s.load(key).get("workspace") or ""))
+            result["asked"] = [item for item in result.get("asked") or [] if not str(item).startswith(shared + ":")]
         return result
+
+
+def remote_advice(out, there, stdout, stderr):
+    """What follows the host's refusal of a state: where an MCP server's own definition there stopped it (its folder
+    is not on that host: nothing of the session's --map changes that), how to give it a folder that every start there
+    has; else the --map hint for the session's own folders."""
+    said = " ".join(remote_text(stdout, stderr, 40))
+    found = re.search(r"MCP server ([A-Za-z0-9_-]{1,32}): --mount (/[^=\s]*)=", said)
+    if not found:
+        out("  (folders of this machine that lie elsewhere there: --map LOCAL=REMOTE)")
+        return
+    server, target = found.groups()
+    out(f"  {server} is an MCP server with its own definition on {there}, which mounts a folder that is not on "
+        f"{there}: give it a folder that is there: sandbox-ai hosts run {there} -- mcp set {server} --mount "
+        f"{target}=workspace (the project of the start that uses it; exchange: a folder of the session), or add it "
+        f"there again (a sandbox-ai there that does not know workspace or exchange as a folder is older: "
+        f"sandbox-ai hosts update {there})")
 
 
 def remote_text(stdout, stderr, limit=12):
     return [printable(line) for line in (stderr or stdout or "").strip().splitlines()[-limit:]]
+
+
+def answered(stdout):
+    """What a host's `session import --json` said that this machine says on: {"asked": [text], "warnings": [text]}.
+    A host's answer is data of another machine: JSON of another shape (a list, a number, lists of other things) says
+    nothing - it never ends a copy that was kept there in a traceback."""
+    try:
+        found = json.loads(stdout)
+    except (TypeError, ValueError, RecursionError):
+        found = None
+    found = found if isinstance(found, dict) else {}
+    return {key: texts(found.get(key), 200) for key in ("asked", "warnings")}
 
 
 def older(stdout, stderr):
@@ -1391,6 +1716,50 @@ STREAM_IDLE = 600        # seconds the host may take no byte of the state and sa
 TRANSFER_SECONDS = 7200  # the whole transfer, at most
 
 
+def spelled_maps(maps, data):
+    """MAPS (--map LOCAL=REMOTE values, as given) with each one's other spellings of the same folder of this machine:
+    its resolved path, and the spellings the session DATA itself uses (its workspace, its cwd, the folders its options
+    name) for that folder or one below it. The host compares a map with the paths the archive names as they are, and
+    cannot resolve a link of this machine: a folder reached through one (HOME a link to another disk) was mapped in
+    one spelling and looked for in the other (user 2026-12-13: the move made the old path there). A value that is no
+    LOCAL=REMOTE stays as it is (the host refuses it)."""
+    result = [str(value) for value in maps]
+    if not maps:
+        return result
+    named = [data.get("workspace"), data.get("cwd")] if isinstance(data, dict) else []
+    options = data.get("options") if isinstance(data, dict) else None
+    named += [word for word in (options if isinstance(options, list) else []) if isinstance(word, str)
+              and word.startswith("/")]
+    named = [path.rstrip("/") or "/" for path in named if isinstance(path, str) and path.startswith("/")]
+
+    def real(path):
+        try:
+            return os.path.realpath(path)
+        except (OSError, ValueError):
+            return path
+    for value in list(result):
+        local, equals, remote = value.partition("=")
+        if not equals or not local.startswith("/") or not remote.startswith("/"):
+            continue
+        local, remote = local.rstrip("/") or "/", remote.rstrip("/") or "/"
+        resolved = real(local)
+        spellings = {resolved} if resolved != local else set()
+        for path in named:
+            path_real = real(path)
+            if path_real == resolved:
+                spellings.add(path)
+            elif path_real.startswith(resolved.rstrip("/") + "/"):
+                # (a folder below LOCAL in another spelling: mapped as such, with the same tail there)
+                tail = path_real[len(resolved.rstrip("/")):]
+                if not path.startswith(local.rstrip("/") + "/"):
+                    spellings.add((path, remote.rstrip("/") + tail))
+        for spelling in spellings:
+            pair = f"{spelling[0]}={spelling[1]}" if isinstance(spelling, tuple) else f"{spelling}={remote}"
+            if pair not in result:
+                result.append(pair)
+    return result
+
+
 def transfer(s, name, host, new_name=None, maps=(), move=False, check=False, replace=False, include_secrets=False,
              with_workspace=False, checkpoints=True, grant=False, yes=False, run=None, run_file=None, ask=None,
              out=print, run_stream=None, include_caches=False, via_file=False, progress=None):
@@ -1412,6 +1781,7 @@ def transfer(s, name, host, new_name=None, maps=(), move=False, check=False, rep
     guard, tp = module("transfer_guard"), module("transfer_progress")
     key = s.resolve(name)
     data = s.load(key)
+    maps = spelled_maps(maps, data)  # (each folder in every spelling of it: the host cannot resolve our links)
     shown, there = printable(s.display(key, data)), printable(host)
     target = new_name or s.display(key, data)
     command = "move" if move else "copy"
@@ -1487,14 +1857,11 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
         out(f"sandbox-ai session {command}: {shown} cannot be imported on {there}:")
         for line in remote_text(stdout, stderr):
             out(f"  {line}")
-        out("  (folders of this machine that lie elsewhere there: --map LOCAL=REMOTE)")
+        remote_advice(out, there, stdout, stderr)
         return 1
-    try:
-        checked = json.loads(stdout)
-    except (ValueError, RecursionError):
-        checked = {}
+    checked = answered(stdout)
     said = set()
-    for item in (checked.get("asked") or []) + (checked.get("warnings") or []):
+    for item in checked["asked"] + checked["warnings"]:
         said.add(item)
         out(f"sandbox-ai session {command}: warning: {printable(item)}")
     granted = confirm_approvals(offered, grant, yes, ask) if not check else False
@@ -1563,13 +1930,10 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
             out(f"sandbox-ai session {command}: {shown} cannot be imported on {there}:")
             for line in remote_text(stdout, stderr):
                 out(f"  {line}")
-            out("  (folders of this machine that lie elsewhere there: --map LOCAL=REMOTE)")
+            remote_advice(out, there, stdout, stderr)
             return 1
-        try:
-            result = json.loads(stdout)
-        except (ValueError, RecursionError):
-            result = {}
-        for item in (result.get("asked") or []) + (result.get("warnings") or []):
+        result = answered(stdout)
+        for item in result["asked"] + result["warnings"]:
             if item not in said:
                 out(f"sandbox-ai session {command}: warning: {printable(item)}")
         if progress.name != "importing":
@@ -1678,6 +2042,9 @@ def add_parsers(commands):
     imported.add_argument("--grant-approvals", action="store_true",
                           help="grant its network approvals again, as options of this session (shown and asked first)")
     imported.add_argument("--yes", action="store_true", help="confirm what is asked without asking (for scripts)")
+    imported.add_argument("--checked", metavar="SHA256",
+                          help="import only the archive an earlier --check looked at: the manifest_sha256 its --json "
+                               "said (an archive that changed since is refused; what goes with --yes after a check)")
     imported.add_argument("--json", action="store_true", help="what was checked and kept, as JSON")
     add_progress_option(imported)
     imported.add_argument("--expect-bytes", type=int, default=None, metavar="N",
@@ -1691,12 +2058,18 @@ def add_parsers(commands):
         description="Make a second session of this machine from the state of NAME: its configuration, a copy of its "
                     "HOME with the agent's session files (the copy continues the same conversation), its memory and "
                     "checkpoints. Both can run. The workspace is shared, or copied with --with-workspace (beside it "
-                    "as WORKSPACE-NEW, unless --map says where). A running session is paused for the moment of the "
-                    "snapshot. Not started: sandbox-ai resume NEW.")
+                    "as WORKSPACE-NEW, unless --map says where), or another existing folder with --map "
+                    "WORKSPACE=FOLDER alone (nothing is copied). A running session is paused for the moment of "
+                    "the snapshot. Not started: sandbox-ai resume NEW.")
     duplicated.add_argument("name", help="a session (sandbox-ai list)")
     duplicated.add_argument("new", metavar="NEW", help="the new session's name")
+    duplicated.add_argument("--folder", metavar="DIR",
+                            help="where the new session works: with --with-workspace the folder the copy goes to "
+                                 "(made if it is not there), without it another folder (made if it is not there; "
+                                 "nothing is copied); the same as --map WORKSPACE=FOLDER")
     duplicated.add_argument("--map", action="append", default=[], metavar="LOCAL=REMOTE",
-                            help="with --with-workspace: where the workspace's copy goes (WORKSPACE=NEW_FOLDER)")
+                            help="where the new session works: with --with-workspace the folder the copy goes to, without "
+                                 "it another existing folder (nothing is copied): WORKSPACE=FOLDER")
     add_state_options(duplicated)
     duplicated.add_argument("--json", action="store_true", help="what was made, as JSON")
 
@@ -1706,12 +2079,16 @@ def run_import(s, a, out=print, ask=None):
     if source is not sys.stdin.buffer and not os.path.isfile(source):
         raise ValueError(f"no archive {printable(a.file)}")
     expect = {"bytes": a.expect_bytes or 0, "workspace_bytes": a.expect_workspace_bytes or 0}
+    if a.checked is not None and not re.fullmatch(r"[0-9a-f]{64}", a.checked):
+        raise ValueError("--checked takes the manifest_sha256 of a check (64 hexadecimal digits)")
     progress = progress_of(a)
     try:
-        result = import_archive(s, source, a.new_name, a.map, check=a.check, replace=a.replace,
-                                grant=a.grant_approvals, yes=a.yes, no_workspace=a.no_workspace, ask=ask, out=out,
-                                progress=progress, expect=expect if a.expect_bytes or a.expect_workspace_bytes
-                                else None)
+        # (ended by SIGTERM or SIGHUP - a timeout of the app, a closed terminal -: through its clean-up, as a copy is)
+        with module("transfer_guard").terminable():
+            result = import_archive(s, source, a.new_name, a.map, check=a.check, replace=a.replace,
+                                    grant=a.grant_approvals, yes=a.yes, no_workspace=a.no_workspace, ask=ask, out=out,
+                                    progress=progress, expect=expect if a.expect_bytes or a.expect_workspace_bytes
+                                    else None, checked=a.checked)
     except BaseException:
         progress.finish(False)
         raise
@@ -1729,16 +2106,20 @@ def run_duplicate(s, a, out=print, ask=None):
     try:
         result = duplicate(s, a.name, a.new, a.map, a.with_workspace, a.include_secrets, not a.no_checkpoints,
                            a.grant_approvals, a.yes, ask=ask, out=out, include_caches=a.include_caches,
-                           progress=progress)
+                           progress=progress, folder=a.folder)
     except BaseException:
         progress.finish(False)
         raise
     progress.finish(True)
+    if result.get("workspace_choice") == "shared":
+        print(shared_words(a.name, result.get("workspace"), "duplicate"), file=sys.stderr)
     if a.json:
         out(json.dumps(result, indent=2))
     else:
         for line in import_lines(result):
             out(line)
+        for note in result.get("notes") or []:  # (the project file of a clone in another folder: own_project_file)
+            out(f"sandbox-ai session duplicate: {note}")
     return 0
 
 
@@ -1757,8 +2138,10 @@ def run_export(s, a, out=print, ask=None):
     else:
         progress = progress_of(a)
         try:
-            result = export_state(s, a.name, a.out, include, a.with_workspace, not a.no_checkpoints,
-                                  include_caches=a.include_caches, progress=progress)
+            # (ended by SIGTERM or SIGHUP: the session it paused is thawed, the partial archive removed)
+            with module("transfer_guard").terminable():
+                result = export_state(s, a.name, a.out, include, a.with_workspace, not a.no_checkpoints,
+                                      include_caches=a.include_caches, progress=progress)
         except BaseException:
             progress.finish(False)
             raise
@@ -1766,6 +2149,6 @@ def run_export(s, a, out=print, ask=None):
     if a.json:
         out(json.dumps(result, indent=2))
     else:
-        for line in export_lines(result):
+        for line in si().answer_lines(a.host, "export", export_lines, result):
             out(line)
     return 0

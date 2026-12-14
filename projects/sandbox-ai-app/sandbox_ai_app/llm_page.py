@@ -64,7 +64,7 @@ from PySide6.QtWidgets import (
 from .files import printable, printable_text
 from .host_choice import follow_hosts, follow_note, on_host
 from . import applog
-from . import backend, theme, widgets
+from . import backend, theme, unlock_offer, widgets
 from . import llm_params as LP
 from . import wizard_llm as WL
 from . import model_profile as MP
@@ -759,6 +759,10 @@ class LlmPage(QWidget):
         self.server_status.setAccessibleName(tr("What the servers have loaded and use now"))
         self.server_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.server_status)
+        # A server's key is kept in the locked secrets: the status says so (what the servers have loaded cannot be read
+        # without it) and Unlock… is right here, then the status is read again.
+        self.unlock_status = unlock_offer.UnlockButton(self, lambda: self.read_status(), host=lambda: self.host())
+        layout.addWidget(self.unlock_status, 0, Qt.AlignmentFlag.AlignLeft)
         # What each server's account or key has left (the proxy read it out of the answers; an active poll you allowed):
         # one block per server, with the poll's result and its age (sandbox-ai llm limits)
         self.server_limits = plain_label(role="secondary", selectable=True)
@@ -969,6 +973,7 @@ class LlmPage(QWidget):
         if host != self.status_host:
             self.statuses, self.status_host = {}, host
             self.server_status.setText("")
+            self.unlock_status.hide()
             self.server_limits.hide()
         self.status_old.discard(host)  # Refresh asks a host that did not know llm status again (updated meanwhile?)
         self.status.setText(tr("Asking {host}…", host=self.host_label(host)))
@@ -1042,6 +1047,7 @@ class LlmPage(QWidget):
             widgets.set_notice(self.server_status, tr("What the servers have loaded now could not be read: {error}",
                                                       error=WL.status_unknown(status, out, err)), "warn")
             self.server_status.setToolTip("")
+            self.unlock_status.show_for(f"{err or ''}\n{out or ''}")
             return
         self.statuses, self.status_host = found, host
         self.show_statuses()
@@ -1052,8 +1058,9 @@ class LlmPage(QWidget):
             return
         names = [e["name"] for e in self.entries if e.get("name") in self.statuses]
         down = any(self.statuses[n] and not self.statuses[n].get("reachable") for n in names)
-        widgets.set_notice(self.server_status, "\n".join(WL.status_text(self.statuses[n], n) for n in names),
-                           "warn" if down else None)
+        shown = "\n".join(WL.status_text(self.statuses[n], n) for n in names)
+        widgets.set_notice(self.server_status, shown, "warn" if down else None)
+        self.unlock_status.show_for(shown)
         self.server_status.setToolTip(safe_tooltip("\n\n".join(
             f"{n}\n{WL.status_detail(self.statuses[n])}" for n in names)))
         blocks = [f"{n}\n" + "\n".join(WL.limits_lines(self.statuses[n].get("limits"))) for n in names
@@ -1240,7 +1247,7 @@ class LlmPage(QWidget):
                 kept = self.sai.set_secret(secret, value, host=host)
                 if kept[0] != 0:
                     return None, (kept[2] or kept[1]).strip() or "?", None
-            status, out, err = self.sai.host_run(host, *args, timeout=ADD_SECONDS)
+            status, out, err = unlock_offer.run_unlocking(self.sai, host, *args, timeout=ADD_SECONDS)
             note = None
             if status != 0 and value:
                 if exists is False:
@@ -1380,7 +1387,7 @@ class LlmPage(QWidget):
         def work():
             result = (0, "", "")
             for argv in argvs:
-                result = self.sai.host_run(host, *argv, timeout=ADD_SECONDS)
+                result = unlock_offer.run_unlocking(self.sai, host, *argv, timeout=ADD_SECONDS)
                 if result[0] != 0:
                     break
             return result
@@ -1428,7 +1435,7 @@ class LlmPage(QWidget):
     def run_check(self, host, name, agent):
         args = ["llm", "check", name] + (["--agent", agent] if agent in AGENTS else [])
         self.status.setText(tr("Checking {name}…", name=name))
-        background(lambda: self.sai.host_run(host, *args, timeout=CHECK_SECONDS), owner=self, work=True,
+        background(lambda: unlock_offer.run_unlocking(self.sai, host, *args, timeout=CHECK_SECONDS), owner=self, work=True,
                    source=self.check_button, timeout=CHECK_SECONDS + 30,
                    done=lambda result, error: self.checked(host, name, result, error))
 
@@ -1447,8 +1454,8 @@ class LlmPage(QWidget):
             return
         self.status.setText(tr("Asking {host}…", host=self.host_label(host)))
         sort = self.sort.currentData() if self.sort.currentData() in dict(SORTS) else "loaded"
-        background(lambda: self.sai.host_run(host, "llm", "models", name, "--sort", sort, "--json",
-                                             timeout=MODELS_SECONDS),
+        background(lambda: unlock_offer.run_unlocking(self.sai, host, "llm", "models", name, "--sort", sort, "--json",
+                                                      timeout=MODELS_SECONDS),
                    owner=self, source=self.models_button, timeout=MODELS_SECONDS + 30,
                    done=lambda result, error: self.listed_models(host, name, result, error))
 
@@ -1606,7 +1613,7 @@ class LlmPage(QWidget):
             self.status.setText(tr("Not changed."))
             return
         self.status.setText(tr("Changing {name}…", name=name))
-        background(lambda: self.sai.host_run(host, *args, timeout=ADD_SECONDS), owner=self, work=True,
+        background(lambda: unlock_offer.run_unlocking(self.sai, host, *args, timeout=ADD_SECONDS), owner=self, work=True,
                    source=[self.default_button, self.edit_button], timeout=ADD_SECONDS + 15,
                    done=lambda result, error: self.default_set(host, name, model, result, error))
 
@@ -1823,7 +1830,7 @@ class LlmPage(QWidget):
             return
         self.status.setText(tr("Sharing {name} with the hosts…", name=name) if wanted else
                             tr("Taking {name} away from the hosts…", name=name))
-        background(lambda: self.sai.host_run(host, *argv, timeout=SHARE_SECONDS), owner=self, work=True,
+        background(lambda: unlock_offer.run_unlocking(self.sai, host, *argv, timeout=SHARE_SECONDS), owner=self, work=True,
                    source=self.share_button, timeout=SHARE_SECONDS + 15,
                    done=lambda result, error: self.shared(host, name, result, error))
 

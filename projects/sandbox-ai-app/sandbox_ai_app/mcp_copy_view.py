@@ -23,7 +23,7 @@ import json
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
                                QLineEdit, QPushButton, QWidget)
 
-from . import backend, widgets
+from . import backend, unlock_offer, widgets
 from .files import printable, printable_text
 from .i18n import N_, tr
 from .widgets import ask_first, background, explanation, plain_label, safe_tooltip
@@ -213,6 +213,11 @@ class McpCopyDialog(QDialog):
                                      tr("Check says what is copied, what changes, and what the host chosen cannot "
                                         "take as it is."))
         form.addRow(self.plan)
+        # The copy reads the secrets of the server's variables on the source host and they are locked: Unlock… there,
+        # then the check runs again.
+        self.unlock_button = unlock_offer.UnlockButton(
+            self, lambda: self.check(), host=lambda: (self.chosen() or (LOCAL, ""))[0])
+        form.addRow(self.unlock_button)
         self.check_button = QPushButton(tr("Check"))
         self.check_button.setToolTip(tr("Check what the copy would do; nothing is copied (sandbox-ai mcp copy "
                                         "--dry-run)"))
@@ -340,6 +345,7 @@ class McpCopyDialog(QDialog):
         self.serial += 1
         serial, self.accepting = self.serial, then_accept
         self.plan.setPlainText(tr("Checking…"))
+        self.unlock_button.hide()
         background(lambda: self.sai.host_mcp_copy_check(source, target, [name], **choices), owner=self,
                    source=[self.check_button, self.buttons.button(QDialogButtonBox.StandardButton.Ok)], timeout=330,
                    done=lambda result, error: alive(self) and self.checked(key, result, error, serial))
@@ -354,6 +360,7 @@ class McpCopyDialog(QDialog):
         accepting, self.accepting = self.accepting, False
         if error is not None:
             self.plan.setPlainText(tr("Not checked: {reason}", reason=printable_text(error)[:1500]))
+            self.unlock_button.show_for(error)
             self.checked_with = self.blocked_with = None
             self.update_state()
             return
@@ -361,6 +368,7 @@ class McpCopyDialog(QDialog):
         self.show_folders(result)
         self.show_secrets(result)
         self.plan.setPlainText("\n".join(plan_lines(result)))
+        self.unlock_button.show_for(self.plan.toPlainText())
         clean = not blocked(result) and key == self.key()
         self.checked_with = key if clean else None
         self.blocked_with = None if clean else key

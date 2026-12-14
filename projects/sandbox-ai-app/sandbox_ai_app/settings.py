@@ -478,6 +478,7 @@ class SettingsDialog(QDialog):
         self.autostart.setChecked(backend.autostart_enabled())
         self.autostart.toggled.connect(self.choose_autostart)
         form.addRow("", self.autostart)
+        self.project_tab_choice(form, current)
         self.combo(form, "terminal", tr("Commands such as builds and logins run"),
                    (("app", tr("in a tab of the app (when available)")), ("window", tr("in a terminal window"))), current)
         # Chromium's sandbox for the terminal tabs' web view: yours to switch off (off by default), with the risk said.
@@ -851,6 +852,38 @@ class SettingsDialog(QDialog):
                                    "question (address_by_name in {path}; --address-by-name wins).",
                                    path=breakable(printable(str(sai.sandbox_defaults_file()))))))
 
+        # Where an MCP server of the network egress-all may go (sandbox-ai's defaults: mcp_egress_default; a server set
+        # to session or internet keeps its own): what its session's agent may reach (the default) or the internet.
+        self.mcp_egress_default = QComboBox()
+        for value, text in (("session", tr("what its session may reach, a question for the rest (the default)")),
+                            ("internet", tr("the whole public internet (a warning)"))):
+            self.mcp_egress_default.addItem(text, value)
+        self.mcp_egress_default.setCurrentIndex(max(0, self.mcp_egress_default.findData(
+            defaults.get("mcp_egress_default", "session"))))
+        self.mcp_egress_default.setEnabled(not problem and "mcp_egress_default" in getattr(
+            sai.launcher, "DEFAULTS_KEYS", ()))
+        self.mcp_egress_default.setAccessibleName(tr("Where egress-all MCP servers may go"))
+        self.mcp_egress_default.currentIndexChanged.connect(
+            lambda _: self.save_mcp_egress_default(self.mcp_egress_default.currentData()))
+        self.fields["mcp_egress_default"] = self.mcp_egress_default
+        form.addRow(tr("Where egress-all MCP servers may go"), self.mcp_egress_default)
+        self.mcp_egress_warning = plain_label(tr(
+            "An MCP server of the network egress-all now reaches the whole public internet, whatever its session's "
+            "allow-list says: an agent that may reach one host can make it send anything anywhere. A server set to "
+            "session keeps to its session. Running servers follow at their next connection."), role="notice-warn")
+        form.addRow("", self.mcp_egress_warning)  # (in its place first: shown before, it would flash as a window)
+        self.mcp_egress_warning.setVisible(self.mcp_egress_default.currentData() == "internet")
+        self.mcp_tls_check = WrapCheckBox(tr("Check the names of their TLS connections"))  # (wraps: Finnish is long)
+        self.mcp_tls_check.setChecked(defaults.get("mcp_tls_check") is True)
+        self.mcp_tls_check.setEnabled(not problem and "mcp_tls_check" in getattr(sai.launcher, "DEFAULTS_KEYS", ()))
+        self.mcp_tls_check.toggled.connect(self.save_mcp_tls_check)
+        self.fields["mcp_tls_check"] = self.mcp_tls_check
+        form.addRow("", self.mcp_tls_check)
+        form.addRow(explanation(tr("On: an MCP server's TLS connections must name (SNI, or Host) a host its session "
+                                   "allows, else they are refused and asked about. Nothing is decrypted. Off (the "
+                                   "default): they may name any host of a pinned address (mcp_tls_check in {path}).",
+                                   path=breakable(printable(str(sai.sandbox_defaults_file()))))))
+
         self.build_certificates(form, defaults, problem)
 
         # storage: the storage check (sandbox-ai gc --check) and its automatic rules - sandbox-ai's own defaults, also
@@ -1115,6 +1148,43 @@ class SettingsDialog(QDialog):
         self.fields[key] = widget
         return widget
 
+    def project_tab_choice(self, form, current):
+        """"Project tabs on these pages": one check box for each page that can carry the strip of project tabs (the
+        window's, under the header), applied at once; Restore the old pages ticks them all (where they were before
+        2026-12-13: nothing of the strip is gone, any page can have it again)."""
+        from .ui import PAGES, VIEW_TITLES
+        titles = {key: (VIEW_TITLES.get(key) or title) for key, title in PAGES}
+        chosen = backend.setting("project_tab_pages", current)
+        self.project_tab_boxes = {}
+        holder = QWidget()
+        column = QVBoxLayout(holder)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(2)
+        for key in backend.PROJECT_TAB_PAGES:
+            box = WrapCheckBox(tr(titles.get(key, key)))
+            box.setChecked(key in chosen)
+            box.toggled.connect(lambda _on: self.save_project_tabs())
+            column.addWidget(box)
+            self.project_tab_boxes[key] = box
+        holder.boxes = self.project_tab_boxes
+        form.addRow(tr("Project tabs on these pages"), holder)
+        self.fields["project_tab_pages"] = holder
+        self.restore_tabs = QPushButton(tr("Restore the old pages"))
+        self.restore_tabs.setToolTip(tr("Every page that had the project tabs before: Board, Sessions, Approvals, "
+                                        "Connections, Statistics, File manager, Kits and Teams"))
+        self.restore_tabs.clicked.connect(lambda _checked=False: self.restore_project_tabs())
+        form.addRow("", self.restore_tabs)
+
+    def save_project_tabs(self):
+        self.save("project_tab_pages", [key for key, box in self.project_tab_boxes.items() if box.isChecked()])
+
+    def restore_project_tabs(self):
+        for box in self.project_tab_boxes.values():
+            box.blockSignals(True)
+            box.setChecked(True)
+            box.blockSignals(False)
+        self.save_project_tabs()
+
     def spin(self, form, key, label, low, high, current):
         widget = QSpinBox()
         widget.setRange(low, high)
@@ -1160,6 +1230,35 @@ class SettingsDialog(QDialog):
             warn(self, tr("Addresses of released names"), printable_text(exc))
             return
         self.changed.emit("address_by_name")
+
+    def save_mcp_egress_default(self, value):
+        """mcp_egress_default into sandbox-ai's defaults (session: the default, removed; internet: said with its warning,
+        not asked - your own choice; running servers follow at their next connection)."""
+        try:
+            self.sai.save_sandbox_default("mcp_egress_default", None if value == "session" else value)
+        except (OSError, ValueError) as exc:
+            # (not saved: the choice shows what still holds - never internet while the servers keep to their session,
+            # nor session with the internet still open)
+            holds = "internet" if not self.mcp_egress_warning.isHidden() else "session"
+            self.mcp_egress_default.blockSignals(True)
+            self.mcp_egress_default.setCurrentIndex(max(0, self.mcp_egress_default.findData(holds)))
+            self.mcp_egress_default.blockSignals(False)
+            warn(self, tr("Where egress-all MCP servers may go"), printable_text(exc))
+            return
+        self.mcp_egress_warning.setVisible(value == "internet")
+        self.changed.emit("mcp_egress_default")
+
+    def save_mcp_tls_check(self, on):
+        """mcp_tls_check into sandbox-ai's defaults (true when ticked; unticked: removed, off is the default)."""
+        try:
+            self.sai.save_sandbox_default("mcp_tls_check", True if on else None)
+        except (OSError, ValueError) as exc:
+            self.mcp_tls_check.blockSignals(True)  # (not saved: the box shows what still holds)
+            self.mcp_tls_check.setChecked(not on)
+            self.mcp_tls_check.blockSignals(False)
+            warn(self, tr("Check the names of their TLS connections"), printable_text(exc))
+            return
+        self.changed.emit("mcp_tls_check")
 
     def save_keep_at_stop(self, value):
         """keep_at_stop into sandbox-ai's defaults (ask: the default, removed); save asked first (defaults-lower:

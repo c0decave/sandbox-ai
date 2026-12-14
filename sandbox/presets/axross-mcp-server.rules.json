@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "axross-mcp-server: the MCP server axross reads without asking; every tool that writes, deletes, renames, copies, uploads or changes a file's mode or links - on the folder or on an SFTP connection - is asked first; everything it returns is untrusted.",
+  "description": "axross-mcp-server: the MCP server axross reads without asking; opening a saved connection and every tool that writes, deletes, renames, copies, uploads or changes a file's mode or links - on the folder or on an SFTP connection - is asked first; everything it returns is untrusted.",
   "mcp": [
     {
       "id": "axross-reads",
@@ -17,12 +17,20 @@
         "list_versions",
         "open_version_read",
         "remote_profiles",
-        "remote_open",
         "remote_close",
         "list_backends",
         "mkdir"
       ],
       "decision": "allow"
+    },
+    {
+      "id": "axross-remote-open",
+      "server": "axross",
+      "tool": [
+        "remote_open"
+      ],
+      "decision": "ask",
+      "reason": "opens a saved connection (a profile) to another server with the credentials axross keeps for it: the agent reaches that server as you, with nothing else asked"
     },
     {
       "id": "axross-overwrites",

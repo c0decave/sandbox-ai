@@ -15,6 +15,10 @@ each class of model the tools it copes with; this module counts what a start bri
 
 The launcher says it as a WARNING line (warning_lines) and puts the report in the dry run ("mcp_tools"); the app's
 Board makes a finding of it, its Expert view a note below the model. The human decides: nothing is refused.
+
+The same snapshot keeps the tools each catalog server's record names as asked before each call ("asks", from its
+tools.json "ask_tools": the ones that change a device or reach someone): catalog_asks gives them to the launcher's
+MCP gateway (agent_sandbox.mcp_gateway), which asks about them without a rule of the user's.
 Standard library only; Python 3.9.
 """
 import importlib.util
@@ -36,8 +40,13 @@ _loaded = {}
 _pins = None
 
 
-def catalog_tools(path=None):
-    """{catalog entry id: [tool names]} of the snapshot (mcp_catalog_tools.json); {} when it cannot be read."""
+#: An asked tool's reason, at most (what the question shows).
+ASK_REASON_LIMIT = 200
+
+
+def _snapshot(path=None):
+    """{"servers": {entry id: [tool names]}, "asks": {entry id: {tool: reason}}} of the snapshot, each part checked
+    (a part that is not what it should be is empty); both empty when the file cannot be read."""
     path = Path(path or CATALOG_TOOLS)
     try:
         stat = path.stat()
@@ -49,14 +58,34 @@ def catalog_tools(path=None):
             data = handle.read(FILE_LIMIT + 1)
         document = json.loads(data.decode("utf-8")) if len(data) <= FILE_LIMIT else None
     except (OSError, UnicodeDecodeError, ValueError, RecursionError):
-        return {}
+        return {"servers": {}, "asks": {}}
     servers = document.get("servers") if isinstance(document, dict) else None
     found = {ident: tools for ident, tools in (servers.items() if isinstance(servers, dict) else [])
              if isinstance(ident, str) and isinstance(tools, list) and all(isinstance(t, str) for t in tools)}
+    asks = document.get("asks") if isinstance(document, dict) else None
+    asked = {}
+    if isinstance(asks, dict) and all(
+            isinstance(ident, str) and isinstance(tools, dict) and tools and all(
+                isinstance(tool, str) and tool and isinstance(reason, str) and 0 < len(reason) <= ASK_REASON_LIMIT
+                for tool, reason in tools.items())
+            for ident, tools in asks.items()):
+        asked = {ident: dict(tools) for ident, tools in asks.items()}
+    snapshot = {"servers": found, "asks": asked}
     with LOCK:
         _loaded.clear()
-        _loaded[key] = found
-    return found
+        _loaded[key] = snapshot
+    return snapshot
+
+
+def catalog_tools(path=None):
+    """{catalog entry id: [tool names]} of the snapshot (mcp_catalog_tools.json); {} when it cannot be read."""
+    return _snapshot(path)["servers"]
+
+
+def catalog_asks(path=None):
+    """{catalog entry id: {tool: reason}}: the tools of each catalog server that are asked before each call (the
+    snapshot's "asks"); {} when it cannot be read or any of it is not what it should be (no half a list)."""
+    return _snapshot(path)["asks"]
 
 
 def pins_module():

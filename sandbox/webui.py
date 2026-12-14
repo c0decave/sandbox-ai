@@ -127,6 +127,18 @@ USER_NAME = re.compile(r"[a-z][a-z0-9_.-]{0,31}")
 START_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}")  # a start's name or id (START_ID)
 NEW_START_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")  # a name given to a start (SESSION_NAME)
 MCP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+# The words for an MCP server's /work (sandbox-ai's mcp_exchange.WORDS): exchange (the default), empty (only the server's),
+# workspace (the project); the first two are always writable and take no mode.
+MCP_WORK_WORDS = ("exchange", "empty", "workspace")
+MCP_SESSION_WORDS = ("exchange", "empty")
+
+
+def mcp_mount_word(target, source, mode):
+    """TARGET=SOURCE[:MODE] of a --mount: no mode for the folders that are always writable (exchange, empty, and the
+    default of /work, which is the exchange folder)."""
+    if source in MCP_SESSION_WORDS or (source == "default" and target == "/work"):
+        return f"{target}={source}"
+    return f"{target}={source}:{mode}"
 APPROVAL_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}")  # never a leading "-": read as an option there
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
 # The agents of the commands that take fewer: sandbox-ai login (login.AGENTS) and plugins (plugins.py); a terminal
@@ -484,7 +496,11 @@ class Sessions:
 ERROR_CODES = ("no-host", "confirm-needed", "bad-path", "bad-name", "host-unreachable", "timeout", "command-failed",
                "unknown-preset-value", "no-preset", "login-needed", "page-outdated", "too-many-logins", "busy",
                "changed-meanwhile", "nothing-checked", "host-too-old", "mcp-unsigned-catalog",
-               "shared-wildcard", "mcp-unpublished", "mcp-build-asked", "mcp-unpublished-start")
+               "shared-wildcard", "mcp-unpublished", "mcp-build-asked", "mcp-unpublished-start", "secrets-locked")
+
+# What a command says when the encrypted secrets are locked (secret_store.locked_text, the LLM endpoint's and the SSH
+# key's words): a refusal that carries it gets the code secrets-locked, and the page offers Unlock… right there.
+LOCKED_WORDS = re.compile(r"the secrets are locked|\blocked\b[^\n]{0,200}sandbox-ai secrets unlock")
 
 # What the page sends that only newer sandbox-ai versions know: (since, what, test of the argv). A host whose last
 # status (hosts list, kept; never asked for this) names an older version is told so before anything runs there
@@ -522,6 +538,7 @@ def with_beyond_the_trio(args):
 # The release `sandbox-ai browser start` and `service add` ship in (browser_live.py, service_live.py).
 LIVE_COMPONENTS_SINCE = (0, 2, 26)  # (the release browser start and service add came with)
 ADDRESS_BY_NAME_SINCE = (0, 2, 29)  # (the release address_by_name came with)
+MCP_NET_SETTINGS_SINCE = (0, 2, 81)  # (the release mcp_egress_default, mcp_tls_check, --network session, --tls-check came with)
 REDACT_ACTIVITY_SINCE = (0, 2, 76)  # (the release the default redact_activity and the start option came with)
 USAGE_LIMITS_SINCE = (0, 2, 77)  # (the release the default usage_limits and sandbox-ai llm limits came with)
 PENTEST_PROFILES_SINCE = (0, 2, 77)  # (the release the pentest profiles and the default pentest_profile came with)
@@ -640,6 +657,11 @@ NEWER = (
                           "default packages_sync)",
      lambda a: a[:2] == ["packages", "update"]
      or (a[:1] == ["defaults"] and a[1:3] in (["set", "packages_sync"], ["unset", "packages_sync"]))),
+    (MCP_NET_SETTINGS_SINCE, "the way out of egress-all MCP servers (the defaults mcp_egress_default and mcp_tls_check, "
+                             "mcp add|set --network session, --tls-check)",
+     lambda a: (a[:1] == ["defaults"] and a[1:3] in (["set", "mcp_egress_default"], ["unset", "mcp_egress_default"],
+                                                    ["set", "mcp_tls_check"], ["unset", "mcp_tls_check"]))
+     or (a[:2] == ["mcp", "add"] and ("--network=session" in a or any(x.startswith("--tls-check") for x in a)))),
     (ADDRESS_BY_NAME_SINCE, "an address released because its name is (approvals allow --name, the default "
                             "address_by_name)",
      lambda a: (a[:1] == ["approvals"] and a[1:2] == ["allow"] and "--name" in a)
@@ -813,6 +835,8 @@ class Refused(Exception):
         super().__init__(message)
         if code is not None and code not in ERROR_CODES:
             raise KeyError(code)  # a refusal naming a code the page cannot know: a bug, never a pass
+        if code in (None, "command-failed") and LOCKED_WORDS.search(str(message)):
+            code = "secrets-locked"
         self.status, self.confirm, self.code = status, confirm, code
         self.params = {key: printable(str(value))[:300] for key, value in (params or {}).items()}
 
@@ -1213,7 +1237,7 @@ PUBLISH_KINDS = ("crates", "github", "gitlab", "npm", "pypi", "testpypi")
 PUBLISH_URL = re.compile(r"https://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})/?")  # publish_logins: https://HOST, no path
 MCP_ENTRY = re.compile(r"(?:[a-z0-9][a-z0-9-]{0,31}:)?[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")  # duckduckgo, hub:binwalk
 # An MCP server's network in the agents' words (mcp.NETWORK_WORDS), and back to what every sandbox-ai takes.
-MCP_NETWORK_WORDS = {"none": "offline", "full": "egress-all"}
+MCP_NETWORK_WORDS = {"none": "offline", "full": "egress-all", "internet": "internet"}
 # A target of `mcp allow` (its form; sandbox-ai checks the rest): IP:PORT, [IPV6]:PORT, NAME:PORT or a network.
 MCP_TARGET = re.compile(r"[0-9.]{7,15}:[0-9]{1,5}|\[[0-9A-Fa-f:.]{2,45}\]:[0-9]{1,5}|[A-Za-z0-9.-]{1,253}:[0-9]{1,5}|"
                         r"[0-9.]{7,15}/[0-9]{1,2}|[0-9A-Fa-f:.]{2,45}/[0-9]{1,3}")
@@ -1545,6 +1569,8 @@ NEEDS_CONFIRM = {
                  "and source archive shown, and added unsigned: nobody signed the image built",
     "mcp-writable-mount": "a writable mount lets the MCP server change that directory on the host",
     "mcp-lan": "network lan lets the MCP server reach your local network and that host, not only the internet",
+    "mcp-internet": "network internet lets the MCP server reach the whole internet, whatever the allow-list of the "
+                    "session that uses it says",
     "git-login-add": "a Git login is used by the connection proxy of every sandbox that reaches that server",
     "login-replace": "a login for that server or kind exists: its token is replaced by this secret's for every later "
                      "start that uses it",
@@ -1634,6 +1660,8 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 "loop_guard", "mode", "monitor_interval", "name_style", "preset_dirs", "safeguard_mute", "subnet",
                 "dns_lists",
                 "subnet6", "telemetry", "hide_secrets", "redact_activity",
+                # the way out of egress-all MCP servers (session or internet) and the TLS name check of their connections
+                "mcp_egress_default", "mcp_tls_check",
                 # the limits an account or key has left: what is read, the threshold, the polls (limits.py checks it)
                 "usage_limits",
                 # the connection log's answers: the KiB of a body kept, media stored or not, the TLS proxy's debug record
@@ -1675,6 +1703,7 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
 FIX_QUESTIONS = ("all", "each")  # fixes.QUESTIONS: fix_questions' values
 PRIVACY_WRITES = ("every", "publish")  # agent_sandbox.PRIVACY_WRITES: privacy_writes' values, the default first
 ADDRESS_BY_NAME = ("verified", "ask")  # agent_sandbox.ADDRESS_BY_NAME: address_by_name's values, the default first
+MCP_EGRESS_DEFAULTS = ("session", "internet")  # agent_sandbox.MCP_EGRESS_DEFAULTS: mcp_egress_default's values
 PACKAGES_SYNC = ("daily", "off")  # agent_sandbox.PACKAGES_SYNC: packages_sync's values, the default first
 KEEP_AT_STOP = ("ask", "save", "off")  # agent_sandbox.KEEP_AT_STOP: keep_at_stop's values, the default first
 AGAIN_AT_RESUME = ("ask", "yes", "off")  # agent_sandbox.AGAIN_AT_RESUME: again_at_resume's values, the default first
@@ -2192,7 +2221,7 @@ class Api:
             # MCP servers (sandbox-ai mcp)
             ("GET", H + r"/mcp", self.mcp_list, ()),
             ("POST", H + r"/mcp", self.mcp_add, ("mcp-unsigned", "mcp-writable-mount", "mcp-replace", "mcp-lan",
-                                                 "mcp-build")),
+                                                 "mcp-internet", "mcp-build")),
             ("POST", H + r"/mcp-catalog", self.mcp_catalog, ()),
             # MCP servers of another host copied to this one (sandbox-ai mcp copy, run here: it reaches both)
             ("POST", H + r"/mcp-copy", self.mcp_copy, ("mcp-copy",)),
@@ -3105,22 +3134,31 @@ class Api:
             raise Refused(400, "the new session's name is 1-40 letters, digits, '_', '.' or '-'", code="bad-name",
                           params={"what": "session"})
         include, grant, files = flag(body, "include_secrets"), flag(body, "grant_approvals"), flag(body, "with_workspace")
+        folder = body.get("folder")  # where it works: the copy goes there, or it works in that folder as it is
+        if folder is not None and folder != "":
+            folder = clean_path(folder, "the folder")
         if include:
             confirmed(body, "session-export-secrets", f"duplicate {name} as {new} with its logins and keys")
         if grant:
             confirmed(body, "session-grant-approvals", f"duplicate {name} as {new} with its network approvals")
         return self.json_of(params["host"], ["session", "duplicate", name, new, "--json",
                                              *(["--with-workspace"] if files else []),
+                                             *(["--folder", folder] if folder else []),
                                              *(["--include-secrets"] if include else []),
                                              *(["--grant-approvals"] if grant else []),
                                              *(["--yes"] if include or grant else [])], 7200, ok=(0,))
 
     def session_import(self, params, body):
         """sandbox-ai session import PATH --json [--as NAME] [--map=THERE=HERE]... [--check] [--replace]
-        [--no-workspace] [--grant-approvals] [--yes]: an archive of session export on that host (a path there) as a
-        session of it. With check: what it starts with and what it asks (nothing kept); else confirmed
-        (session-import: what it asks was shown by its check; session-grant-approvals with grant_approvals)."""
+        [--no-workspace] [--grant-approvals] [--yes] [--checked=SHA256]: an archive of session export on that host (a
+        path there) as a session of it. With check: what it starts with and what it asks (nothing kept); else confirmed
+        (session-import: what it asks was shown by its check; session-grant-approvals with grant_approvals), and with
+        "checked" (the check's manifest_sha256) only the archive that check looked at (review 0.2.81 c: it is read
+        again for the import, and one rewritten since was imported with the --yes of the other's question)."""
         path = clean_path(body.get("path"), "the archive")
+        checked = body.get("checked")
+        if checked is not None and not (isinstance(checked, str) and re.fullmatch(r"[0-9a-f]{64}", checked)):
+            raise Refused(400, "checked is the manifest_sha256 of the archive's check (64 hexadecimal digits)")
         check, replace, grant, no_workspace = (flag(body, key) for key in ("check", "replace", "grant_approvals",
                                                                             "no_workspace"))
         name = body.get("as")
@@ -3146,7 +3184,9 @@ class Api:
                                              *(["--check"] if check else []), *(["--replace"] if replace else []),
                                              *(["--no-workspace"] if no_workspace else []),
                                              *(["--grant-approvals"] if grant and not check else []),
-                                             *([] if check else ["--yes"]), "--", path], 7200, ok=(0,))
+                                             *([] if check else ["--yes"]),
+                                             *([f"--checked={checked}"] if checked and not check else []), "--", path],
+                            7200, ok=(0,))
 
     @staticmethod
     def gc_days(value):
@@ -3253,6 +3293,26 @@ class Api:
                                "digit")
         return [server], server
 
+    @staticmethod
+    def live_folder(body):
+        """["--mount", "/work=WHAT"] for the server's /work BODY names ({"folder": "exchange" | "empty" | "workspace" |
+        "workspace:ro" | "/folder:rw" ...}: mcp attach --live --mount), [] for none."""
+        folder = body.get("folder")
+        if folder in (None, ""):
+            return []
+        if not isinstance(folder, str):
+            raise Refused(400, "folder is exchange, empty, workspace[:ro|rw] or an absolute folder[:ro|rw]")
+        head, _, mode = folder.rpartition(":")
+        word, mode = (head, mode) if mode in ("ro", "rw") else (folder, "ro")
+        if word in MCP_SESSION_WORDS:
+            if folder != word:
+                raise Refused(400, f"{word} takes no :ro or :rw")
+        elif word != "workspace":
+            word = clean_path(word, "folder")
+            if ":" in word or "=" in word:
+                raise Refused(400, "a folder is an absolute path (no '=' or ':')")
+        return ["--mount", mcp_mount_word("/work", word, mode)]
+
     def mcp_live_attach(self, params, body):
         """sandbox-ai mcp attach NAME START --live --json (or --helper AGENT START): the server reached by the running
         start now, without a restart (kept for its later starts; asked first: mcp-attach). Its JSON says whether the
@@ -3260,7 +3320,8 @@ class Api:
         start = start_name(params["name"])
         server, shown = self.live_server(body)
         confirmed(body, "mcp-attach", f"{shown} to {start}, now while it runs")
-        return self.json_of(params["host"], ["mcp", "attach", *server, start, "--live", "--json"], timeout=300)
+        folder = self.live_folder(body) if body.get("server") is not None else []
+        return self.json_of(params["host"], ["mcp", "attach", *server, start, "--live", *folder, "--json"], timeout=300)
 
     def mcp_live_detach(self, params, body):
         """sandbox-ai mcp detach NAME START --live --json (or --helper AGENT START): its relay in the running start
@@ -4240,7 +4301,18 @@ class Api:
         if flag(body, "replace"):
             confirmed(body, "secret-replace", f"{name} on {target}")
             args.append("--replace")
-        return self.done(params["host"], args, 180)
+        try:
+            return self.done(params["host"], args, 180)
+        except Refused as exc:
+            # "TARGET did not keep it: ... the secrets are locked ...": the store that is locked is TARGET's, not the
+            # one the secret was just read from. Sent from this machine, TARGET is a host of this service: Unlock…
+            # there. Sent from another host, it is a name of that host's list: no unlock this service can do.
+            if exc.code == "secrets-locked" and f"{target} did not keep it: " in str(exc):
+                if params["host"] == module("hosts").LOCAL:
+                    exc.params["host"] = target
+                else:
+                    exc.code = "command-failed"
+            raise
 
     # The primary password of a host's private files (docs/SECRETS_DESIGN.md): what protects its secrets, and the
     # unlock step. The password is sent once, as {"password": TEXT} (a field the audit log leaves out), over this
@@ -4934,6 +5006,11 @@ class Api:
             raise Refused(400, f"privacy_writes is {' or '.join(PRIVACY_WRITES)}")
         if key == "address_by_name" and value is not None and value not in ADDRESS_BY_NAME:
             raise Refused(400, f"address_by_name is {' or '.join(ADDRESS_BY_NAME)}")
+        if key == "mcp_egress_default" and value is not None and value not in MCP_EGRESS_DEFAULTS:
+            raise Refused(400, f"mcp_egress_default is {' or '.join(MCP_EGRESS_DEFAULTS)}")
+        if key == "mcp_tls_check" and value is not None and not isinstance(value, bool):
+            raise Refused(400, "mcp_tls_check is true or false (true: an egress-all MCP server's TLS connections must "
+                               "name a host its session allows)")
         if key == "packages_sync" and value is not None and value not in PACKAGES_SYNC:
             raise Refused(400, f"packages_sync is {' or '.join(PACKAGES_SYNC)}")
         if key == "keep_at_stop" and value is not None and value not in KEEP_AT_STOP:
@@ -4987,7 +5064,8 @@ class Api:
                                                            "hide_secrets", "agent_intro", "prune_caches",
                                                            "redact_activity", "usage_limits",
                                                            "response_body_limit", "response_media",
-                                                           "tls_debug", "pentest_profile", "instructions", "decide") \
+                                                           "tls_debug", "pentest_profile", "instructions", "decide",
+                                                           "mcp_egress_default", "mcp_tls_check") \
                 and not key.startswith("storage_"):
             weakest = {"mode": MODE_ORDER[0]}.get(key)
             if weakest is not None and value == weakest or key == "canaries" and no_canaries(value):
@@ -4995,7 +5073,9 @@ class Api:
             lowered = self.lowered_default(params["host"], key, value)
             if lowered:
                 confirmed(body, "defaults-lower", lowered)
-        loosens = self.lowered_default(params["host"], key, value) if key == "decide" else None
+        # (mcp_egress_default internet: your own choice, said with its warning and not asked - no nanny; the check:
+        # nothing to say either way)
+        loosens = self.lowered_default(params["host"], key, value) if key in ("decide", "mcp_egress_default") else None
         if value is None:
             result = self.done(params["host"], ["defaults", "unset", key], 30)
         else:
@@ -5087,6 +5167,13 @@ class Api:
             if value in (None, "verified") and before == "ask":
                 return ("address_by_name verified: an address nobody released passes for a released name once the "
                         "name is proven there, without a question")
+            return None
+        if key == "mcp_egress_default":
+            # internet: an egress-all MCP server reaches the whole public internet, not only what its session may reach
+            if value == "internet" and before != "internet":
+                return ("mcp_egress_default internet: an MCP server of the network egress-all reaches the whole public "
+                        "internet, whatever its session's allow-list says (a server set to session keeps to its "
+                        "session); running ones follow at their next connection")
             return None
         if key == "privacy_writes":
             # publish: warnings in the agents' other writes are only logged, no more asked about
@@ -5473,8 +5560,9 @@ class Api:
 
     def mcp_add(self, params, body):
         """sandbox-ai mcp add ENTRY with --as, --mount, --env, --network (offline, egress-all: the internet without your
-        local network, allowlist: only the entry's hosts, lan: your network too - asked first: mcp-lan; none and full
-        taken as offline and egress-all), --memory, --pids,
+        local network, allowlist: only the entry's hosts, lan: your network too - asked first: mcp-lan; internet - asked
+        first: mcp-internet; session: egress-all kept to its session; none and full taken as offline and egress-all),
+        --tls-check (on, off, default), --memory, --pids,
         --catalog, --no-pull, --backend, --unsigned (asked: mcp-unsigned) and --vpn; a writable mount is asked first
         (mcp-writable-mount)."""
         entry = body.get("entry")
@@ -5489,15 +5577,18 @@ class Api:
         for mount in mounts:
             if not isinstance(mount, dict) or set(mount) - {"target", "host", "mode"}:
                 raise Refused(400, "a mount is {target, host, mode: ro or rw}")
-            # HOST default: the folder's default there (/work the start's workspace, else a folder of the server's
-            # own, made by sandbox-ai there) - no folder of yours, so none that is asked about as writable.
-            default = mount.get("host") == "default"
+            # HOST default: the folder's default there (/work the exchange folder of the session, else a folder of the
+            # server's own, made by sandbox-ai there); for /work also exchange, empty (a folder of the session) and
+            # workspace (the project) - no folder of yours, so none that is asked about as writable.
+            default = mount.get("host") in MCP_WORK_WORDS + ("default",)
             target = clean_path(mount.get("target"), "a mount's target")
-            source = "default" if default else clean_path(mount.get("host"), "a mount's host directory")
+            source = mount["host"] if default else clean_path(mount.get("host"), "a mount's host directory")
             mode = mount.get("mode") or "ro"
             if mode not in ("ro", "rw") or "=" in target + source or ":" in target + source:
                 raise Refused(400, "a mount is TARGET=HOST with ro or rw (no '=' or ':' in the paths)")
-            args.append(f"--mount={target}={source}:{mode}")
+            if source in MCP_WORK_WORDS and target != "/work":
+                raise Refused(400, f"{source} is a folder of the session for /work only")
+            args.append("--mount=" + mcp_mount_word(target, source, mode))
             if mode == "rw" and not default:
                 writable.append(source)
         for value in strings(body.get("env", []), "env", 64):
@@ -5506,11 +5597,15 @@ class Api:
             # Either words: sent as every sandbox-ai takes them (none, full), the host may be an older one.
             network = MCP_NETWORK_ALIASES.get(body["network"], body["network"]) if isinstance(body["network"], str) \
                 else body["network"]
-            if network not in ("none", "full", "allowlist", "lan", "targets"):
-                raise Refused(400, "network is offline, egress-all, allowlist, lan or targets")
-            if network == "lan":
-                confirmed(body, "mcp-lan", entry)
+            if network not in ("none", "full", "session", "internet", "allowlist", "lan", "targets"):
+                raise Refused(400, "network is offline, egress-all, session, internet, allowlist, lan or targets")
+            if network in ("lan", "internet"):
+                confirmed(body, "mcp-" + network, entry)
             args.append(f"--network={network}")
+        if body.get("tls_check") not in (None, ""):
+            if body["tls_check"] not in ("on", "off", "default"):
+                raise Refused(400, "tls_check is on, off or default (your default mcp_tls_check)")
+            args.append(f"--tls-check={body['tls_check']}")
         if body.get("memory") not in (None, ""):
             if not (isinstance(body["memory"], str) and SIZE_VALUE.fullmatch(body["memory"])):
                 raise Refused(400, "memory is a size: 512m, 2g")
@@ -7234,7 +7329,11 @@ class Service:
                     f"({exc.status}): {printable(exc)[:300]}")
             if method != "GET" and session is not None:
                 audit("refused", user=session["user"], address=address, method=method, path=path, why=str(exc))
-            return self.error(exc.status, str(exc), confirm=exc.confirm, code=exc.code, params=exc.params)
+            params = exc.params
+            if exc.code == "secrets-locked" and "host" not in params:  # (the host the request was for: Unlock… there)
+                found = re.match(r"/api/hosts/([^/?]+)/", path)
+                params = {**params, "host": printable(found.group(1))[:64] if found else "local"}
+            return self.error(exc.status, str(exc), confirm=exc.confirm, code=exc.code, params=params)
         # What no route turned into a Refused: an answer all the same.
         except (OSError, ValueError, RecursionError) as exc:
             why = printable(f"{type(exc).__name__}: {exc}")[:600]

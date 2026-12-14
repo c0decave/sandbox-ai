@@ -110,7 +110,7 @@ class World:
         self.vpn.lent_tunnel_problem = lambda run, machine=False: None if run == RUN else "it has ended"
         monkeypatch.setattr(l, "load_vpn_module", lambda: self.vpn)
         monkeypatch.setattr(m, "definitions", lambda project=None: servers)
-        monkeypatch.setattr(l, "mcp_gateway", lambda a, name, directory: None)
+        monkeypatch.setattr(l, "mcp_gateway", lambda a, name, directory, definition=None: None)
         monkeypatch.setattr(l, "remove_stale_pod", lambda a, pod, owner: False)
         monkeypatch.setattr(m, "check_image_policy", lambda name, definition: None)
         monkeypatch.setattr(m, "check_image_mounts", lambda name, definition: None)
@@ -470,7 +470,7 @@ ENSURE_RUNNING_CALLS = {
     ("mcp.py", "attach_live", "server_vpn(a, name)"),
     ("mcp_change.py", "change", "m.server_vpn(a, name)"),  # mcp change NAME START: the instance a start would reach
     ("mcp.py", "cli", "a.vpn"),  # mcp start NAME [--vpn]: no start, only what was given
-    ("mcp.py", "check_server", "vpn"),  # mcp check [NAME...] [--vpn]: as mcp start, only what was given
+    ("mcp.py", "check_server_run", "vpn"),  # mcp check [NAME...] [--vpn]: as mcp start, only what was given
 }
 
 
@@ -637,7 +637,7 @@ def guard_world(on_start=None):
 
 
 def run_line(container="sandbox-ai-vpn-mcp-srv"):
-    plan = m.server_network("srv", {"image": IMAGE, "network": "full"}, None)
+    plan = m.server_network("srv", {"image": IMAGE, "network": "internet"}, None)
     plan = {**plan, "vpn": "wg", "vpn_container": container, "network": f"--network=container:{container}",
             "definition": {**plan["definition"], "vpn": "wg"},
             # (behind a VPN its egress rules are its VPN container's: no podman network of its own)
@@ -1210,7 +1210,7 @@ def running_runs(monkeypatch, runs):
     monkeypatch.setattr(m, "net_module", lambda: types.SimpleNamespace(running=lambda: runs))
 
 
-@pytest.mark.parametrize("definition", [{"image": IMAGE, "network": "full", "vpn": "tor"},
+@pytest.mark.parametrize("definition", [{"image": IMAGE, "network": "internet", "vpn": "tor"},
                                         {"command": ["python3", "s.py"], "options": ["--vpn", "tor"]}],
                          ids=["image", "command"])
 def test_a_server_with_its_own_tor_running_behind_another_vpn_is_not_used_by_a_tor_start(definition, monkeypatch,

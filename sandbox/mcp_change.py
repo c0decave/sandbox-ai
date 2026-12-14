@@ -269,6 +269,7 @@ def change(name, start, limits=None, mounts=(), keep=False, out=print):
         if isinstance(record.get("run"), str):
             a.run_id = record["run"]
     m.ensure_running(name, a, m.server_vpn(a, name))  # its checks, as a start's; the instance start_instance chose
+    m.mount_exchange_live(record, a, name, out)  # (a change to the exchange folder: its mount point, live)
     instance = m.instance_of(a, name)
     result["instance"] = instance
     if instance != before:
@@ -385,8 +386,9 @@ def add_arguments(p):
                         "pids=N, tmp=SIZE; KEY=default: the definition's again); those not given stay as they are")
     p.add_argument("-m", "--mount", action="append", default=[], metavar="TARGET=HOST[:ro|rw]",
                    help="a folder of its definition from another host folder for this start, as --mcp-mount "
-                        "NAME:TARGET=HOST takes it (HOST default: the definition's folder again, /work: the "
-                        "start's workspace); repeatable")
+                        "NAME:TARGET=HOST takes it (HOST default: the definition's folder again; for /work also "
+                        "exchange - a folder of the session, the agent's /mcp/NAME -, empty - only the server sees "
+                        "it - or workspace, the start's project); repeatable")
     p.add_argument("-k", "--keep", action="store_true", help="also put them into the start's options (its later "
                                                              "starts)")
     p.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")

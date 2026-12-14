@@ -121,7 +121,14 @@ def test_a_narrowed_base_is_an_allow_list_that_drops_the_rest():
     lines = rt.mode_rules(rt.mode_base_within(PROVIDER, start), state, start).splitlines()
     chain = "add rule inet agent_sandbox mode "
     assert lines[0] == "flush chain inet agent_sandbox mode"
-    assert lines[1] == chain + "ct status dnat ip daddr 127.0.0.1 tcp dport 3128 return"  # what the firewall passes
+    # the redirect to the proxy passes only for what the new mode leaves reachable, by the destination the agent meant
+    # (the SYN gate: a connection to anything else never completes its handshake with the proxy), not for every one
+    redirect = chain + "ct status dnat ip daddr 127.0.0.1 tcp dport 3128 "
+    assert lines[1] == redirect + "ct original ip daddr 192.0.2.10/32 meta l4proto tcp ct original proto-dst 443 return"
+    assert redirect + "return" not in lines
+    assert redirect + "ct original ip daddr 203.0.113.77/32 meta l4proto tcp ct original proto-dst 443 return" in lines  # allowed now
+    assert redirect + "ct original ip daddr 192.0.2.99 meta l4proto tcp ct original proto-dst 22 return" in lines
+    assert not [line for line in lines if line.startswith(redirect) and "198.51.100.7" in line]  # taken away
     assert chain + "ip daddr 203.0.113.77/32 tcp dport 443 return" in lines  # allowed during the run
     assert chain + "ip daddr 192.0.2.99 tcp dport 22 return" in lines
     assert chain + f"meta mark {rt.DNS_STUB_MARK:#x} ip daddr 9.9.9.9 udp dport 53 return" in lines
@@ -139,12 +146,12 @@ def test_the_launchers_firewall_has_the_mode_chain_before_established_flows():
     assert "chain mode {" in lines
     output = lines[lines.index("chain output { type filter hook output priority 0; policy drop;"):]
     assert output.index("jump cut") < output.index('oifname "lo" accept') < output.index("jump mode") < \
-        output.index("ct state established,related accept") < output.index("jump runtime")
+        output.index("ct state established meta l4proto tcp accept") < output.index("jump runtime")
     passes = L.firewall_passes({"port": 3128}, "meta mark 0x77", None)
     assert len(passes) == 4 and all(f"{rule} accept" in output for rule in passes)
     assert all(rt.MODE_PASS.fullmatch(rule) for rule in passes)
     # everything the output chain accepts before the run's own allowances is a pass (or comes before the mode chain)
-    between = output[output.index("ct state established,related accept") + 1:output.index("jump runtime")]
+    between = output[output.index("ct state related meta l4proto { icmp, ipv6-icmp } accept") + 1:output.index("jump runtime")]
     assert between == [f"{rule} accept" for rule in passes]
 
 

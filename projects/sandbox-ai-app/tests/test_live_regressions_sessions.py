@@ -178,7 +178,7 @@ def test_a_running_session_is_never_said_to_have_ended_when_its_tab_is_not_reope
     opened, skipped = done[0]
     assert skipped == ["stopped-one", "gone"], "only what is stopped or gone ended meanwhile"
     assert set(opened) == {"web", "old-version", "renamed"}
-    said = page.hint.text()
+    said = page.last_note or ""  # (news goes to the log only: user 2026-12-13)
     assert "stopped-one, gone" in said and "held" in said and "broken" in said
     assert "slow" not in [name for name in said.split(": ")[-1].split(", ")] or "waiting" in said.lower()
     # The one still starting is reopened once its terminal is there.

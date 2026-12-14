@@ -163,7 +163,7 @@ def hosted(values):
 
 
 EXAMPLE_CA = "=/home/me/ca.pem"
-EXAMPLE_HOST = "grid-test.oti.run"  # (a host as the field shows one: no word of a language)
+EXAMPLE_HOST = "lab.example.test"  # (a host as the field shows one: no word of a language)
 CERT_WORD = re.compile(r"untrusted-certs@([^=]+)=allow")
 CERT_TIP = N_("Hosts whose certificate the system does not trust (self-signed, expired, a private CA), one per line: "
               "their programs get a certificate of the session CA and work without -k (--decide "

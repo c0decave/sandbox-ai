@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBo
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from . import l10n
-from . import applog, backend, operator_agents as OA, stop_keep, theme, tor_view, widgets
+from . import applog, backend, browser_forward, operator_agents as OA, stop_keep, theme, tor_view, widgets
 from .files import printable, printable_text
 from .i18n import N_, tr
 from .widgets import background, flow, plain_label, set_enabled
@@ -791,7 +791,8 @@ class BrowserPane(QWidget):
         self.panel = vnc_view.BrowserPanel(tr("Browser: {name}", name=printable(instance.name)), browser["vnc"],
                                            browser.get("control") or "human", tor=vnc_view.tor_of(browser),
                                            kind=browser["kind"], name=printable(instance.name),
-                                           where=browser.get("where"))
+                                           where=browser.get("where"),
+                                           forward=browser_forward.of(self.owner.sai, instance, browser))
         self.panel.instance_key = getattr(instance, "key", None)
         tor_view.bind_panel(self.panel, self.owner.sai, instance)
         self.note.hide()

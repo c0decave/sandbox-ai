@@ -21,11 +21,15 @@ from .i18n import N_, tr
 from .widgets import background, explanation, plain_label, safe_tooltip, set_enabled
 
 # How the app names an MCP server's network (sandbox-ai mcp add|set --network; what each reaches is held in the
-# server's own network namespace, behind a VPN too): the internet without your local network, only the hosts its
-# catalog entry declares, the internet and your local network (a warning; asked first), nothing.
-# In the agents' words (offline, egress-all, allowlist, lan; 2026-11-24), each with what it means; the data: what
+# server's own network namespace, behind a VPN too): what the session of the agent that uses it may reach, with a
+# question for anything else (egress-all), the whole internet without your local network (internet: a warning), only
+# the hosts its catalog entry declares, the internet and your local network (a warning; asked first), nothing.
+# In the agents' words (offline, egress-all, internet, allowlist, lan), each with what it means; the data: what
 # --network takes on every host (backend.MCP_NETWORKS).
-NETWORK_LABELS = {"full": N_("egress-all (the internet, not your LAN)"), "allowlist": N_("allowlist (only its hosts)"),
+NETWORK_LABELS = {"full": N_("egress-all (what its session may reach, asks for the rest)"),
+                  "session": N_("session (what its session may reach, whatever your default says)"),
+                  "internet": N_("internet (the whole internet, not your LAN)"),
+                  "allowlist": N_("allowlist (only its hosts)"),
                   "lan": N_("lan (the internet and your LAN; a warning)"),
                   "targets": N_("targets (only what you release)"), "none": N_("offline")}
 
@@ -40,11 +44,37 @@ def network_choice(current, hosts=()):
             box.addItem(tr(NETWORK_LABELS[kind]), kind)
     index = box.findData(current if current in backend.MCP_NETWORKS else "none")
     box.setCurrentIndex(index if index >= 0 else box.findData("full"))
-    box.setToolTip(safe_tooltip(tr("egress-all: every public address, never your local network or this host; allowlist: "
-                                   "only what its catalog entry declares{hosts}; lan: your network too (a warning); "
-                                   "targets: only the addresses and names you release (Release a target…); "
-                                   "offline: no network", hosts=f" ({printable(', '.join(hosts))})" if hosts else "")))
+    box.setToolTip(safe_tooltip(tr("egress-all: what the session may reach, the rest asked - or the internet where "
+                                   "your default says so; session: the session's, always; internet: every public "
+                                   "address (a warning); allowlist: its entry's hosts{hosts}; lan: your network too (a "
+                                   "warning); targets: what you release; offline: no network",
+                                   hosts=f" ({printable(', '.join(hosts))})" if hosts else "")))
     box.setAccessibleName(tr("Network"))
+    return box
+
+
+TLS_CHECK_LABELS = {"default": N_("your default (Settings)"), "on": N_("on"), "off": N_("off")}
+
+
+def tls_check_choice(current="default", network=None):
+    """A combo box of the TLS name check of a server's connections (--tls-check: default, on, off; its data), CURRENT
+    chosen. NETWORK (a network_choice): the check is a choice only while that says egress-all or session - with
+    another network it is back at the default and disabled (sandbox-ai refuses --tls-check there)."""
+    box = QComboBox()
+    for kind in backend.MCP_TLS_CHECKS:
+        box.addItem(tr(TLS_CHECK_LABELS[kind]), kind)
+    box.setCurrentIndex(max(0, box.findData(current)))
+    box.setToolTip(safe_tooltip(tr("On: its TLS connections must name a host its session allows (SNI, or Host); "
+                                   "others are refused and asked. Nothing is decrypted.")))
+    box.setAccessibleName(tr("TLS name check"))
+    if network is not None:
+        def follow(_index=None):
+            checked = network.currentData() in ("full", "session")
+            if not checked:
+                box.setCurrentIndex(box.findData("default"))
+            set_enabled(box, checked, tr("Only for a server of the network egress-all or session"))
+        network.currentIndexChanged.connect(follow)
+        follow()
     return box
 
 
@@ -56,6 +86,16 @@ def lan_warning(box):
     label.setVisible(box.currentData() == "lan")
     box.currentIndexChanged.connect(lambda _index: label.setVisible(box.currentData() == "lan"))
     return label
+
+def internet_warning(box):
+    """The warning beneath a network choice BOX, shown while "internet" is chosen."""
+    label = plain_label(tr("internet: the server reaches the whole public internet, whatever the allow-list of the "
+                           "session that uses it says - an agent that may reach one host can make it send anything "
+                           "anywhere. session keeps it to what the session may reach."), role="notice-warn")
+    label.setVisible(box.currentData() == "internet")
+    box.currentIndexChanged.connect(lambda _index: label.setVisible(box.currentData() == "internet"))
+    return label
+
 
 class GivenTargets(QCheckBox):
     """"Release HOST:PORT, the address you gave it" beneath an MCP server's variables (sandbox-ai's propose_given): the
@@ -339,9 +379,10 @@ def folder_label(target, host="local"):
 
 
 def folder_defaults(mcp, entry, host="local"):
-    """{target: {"default": "workspace"|"own", "mode": "ro"|"rw"}} of catalog ENTRY's folders: on this machine as its
-    sandbox-ai (MCP module MCP) makes them, on another host as its `mcp catalog --json` said them; {} where they are
-    not known (another host older than 0.1.212, a sandbox-ai that does not load)."""
+    """{target: {"default": "exchange"|"workspace"|"own", "mode": "ro"|"rw"}} of catalog ENTRY's folders: on this machine
+    as its sandbox-ai (MCP module MCP) makes them, on another host as its `mcp catalog --json` said them; {} where they
+    are not known (another host older than 0.1.212, a sandbox-ai that does not load). /work is the exchange folder
+    (writable) since the security report M1 (2026-12-13); a host older than that says "workspace" and is shown so."""
     found = {}
     for mount in entry.get("mounts", []) if isinstance(entry.get("mounts"), list) else []:
         if not isinstance(mount, dict) or not isinstance(mount.get("target"), str):
@@ -349,11 +390,13 @@ def folder_defaults(mcp, entry, host="local"):
         target = mount["target"]
         if host == "local" and mcp is not None and hasattr(mcp, "declared_mode"):
             try:
-                found[target] = {"default": "workspace" if target == mcp.WORKSPACE_TARGET else "own",
-                                 "mode": mcp.declared_mode(entry, mount)}
+                exchange = target == mcp.WORKSPACE_TARGET and hasattr(mcp, "EXCHANGE_HOST")
+                found[target] = {"default": "exchange" if exchange else
+                                 "workspace" if target == mcp.WORKSPACE_TARGET else "own",
+                                 "mode": "rw" if exchange else mcp.declared_mode(entry, mount)}
             except Exception as _exc:  # noqa: BLE001 - an entry it cannot read: no default shown for it
                 applog.swallowed("mcp_fields", "folder_defaults", _exc)
-        elif host != "local" and mount.get("default") in ("workspace", "own"):
+        elif host != "local" and mount.get("default") in ("exchange", "workspace", "own"):
             found[target] = {"default": mount["default"], "mode": "rw" if mount.get("mode") == "rw" else "ro"}
     return found
 
@@ -363,6 +406,9 @@ def default_text(mcp, declared, name, target, host="local"):
     none."""
     if not declared:
         return ""
+    if declared.get("default") == "exchange":
+        return tr("default: an exchange folder of the session (the agent has it as /mcp/{name})",
+                  name=printable(str(name or "NAME")))
     if declared.get("default") == "workspace":
         return tr("default: the start's workspace (the first workspace of the start that uses it)")
     if host == "local" and mcp is not None and hasattr(mcp, "own_folder") and name:
@@ -375,11 +421,238 @@ def default_text(mcp, declared, name, target, host="local"):
     return tr("default: its own folder on {host}, made there by sandbox-ai", host=printable(host))
 
 
+WORK_CHOICES = (("exchange", N_("Exchange folder (default)")), ("empty", N_("Empty, only for the server")),
+                ("workspace", N_("The project")), ("folder", N_("A folder...")))
+WORK_TIPS = {
+    "exchange": N_("An empty folder made for this session: the server has it as /work, you as /mcp/NAME. Copy there "
+                   "what the server shall work on; what it writes appears there. It sees nothing else of the project "
+                   "or the disk. Copies take space on the host's disk."),
+    "empty": N_("An empty folder made for this session that only the server sees (not in your sandbox)."),
+    "workspace": N_("The project: the start's first workspace is the server's /work."),
+    "folder": N_("A folder of yours: you decide - the server sees it and nothing below it that is another file "
+                 "system (never /proc, /sys or another disk)."),
+}
+
+
+def work_word(text):
+    """The choice (WORK_CHOICES) a /work field's TEXT is: empty - the default - is the exchange folder, the words are
+    themselves, anything else a folder."""
+    text = str(text or "").strip()
+    return "exchange" if text in ("", "exchange") else text if text in ("empty", "workspace") else "folder"
+
+
+def work_chooser(edit, writable, controls=None):
+    """A combo box of the four ways to give a server its /work (WORK_CHOICES) that drives the folder field EDIT and its
+    WRITABLE box: exchange is the empty field (its default), empty and workspace their word, a folder the field opened
+    for typing; exchange and empty are always writable. CONTROLS: what is disabled while a word is chosen (default:
+    EDIT). The field changed by hand moves the choice. The choice, a QComboBox, has .apply() to bring the field to
+    it."""
+    box = QComboBox()
+    for key, text in WORK_CHOICES:
+        box.addItem(tr(text), key)
+        box.setItemData(box.count() - 1, safe_tooltip(tr(WORK_TIPS[key])), Qt.ItemDataRole.ToolTipRole)
+    box.setAccessibleName(tr("The server's /work"))
+    controls = list(controls or [edit])
+    state = {"busy": False, "before": work_word(edit.text())}
+
+    def apply(_index=0):
+        key = box.currentData()
+        if key in ("workspace", "folder") and state["before"] in ("exchange", "empty"):
+            writable.setChecked(False)  # (the session's folders are writable; the project and a folder of yours are read-only until it is ticked)
+        state["before"] = key
+        state["busy"] = True
+        try:
+            if key in ("exchange", "empty"):
+                edit.setText("" if key == "exchange" else "empty")
+                writable.setChecked(True)
+            elif key == "workspace":
+                edit.setText(key)  # (the word the launcher takes, not a text for people)
+            elif work_word(edit.text()) != "folder":
+                edit.setText("")
+        finally:
+            state["busy"] = False
+        for control in controls:
+            control.setEnabled(key == "folder")
+        writable.setEnabled(key in ("workspace", "folder"))
+        if key == "folder" and box.hasFocus():
+            edit.setFocus()
+    box.apply = apply
+
+    def follow(_text=""):
+        if state["busy"]:
+            return
+        word = work_word(edit.text())
+        if word in ("workspace", "folder") and state["before"] in ("exchange", "empty"):
+            writable.setChecked(False)  # (typed over the exchange folder: read-only until it is ticked)
+        state["before"] = word if word != "folder" or box.currentData() != "folder" else state["before"]
+        if word == "folder" or box.currentData() != "folder":
+            state["busy"] = True
+            try:
+                box.setCurrentIndex(max(0, box.findData(word)))
+            finally:
+                state["busy"] = False
+            for control in controls:
+                control.setEnabled(word == "folder")
+            writable.setEnabled(word in ("workspace", "folder"))
+    box.currentIndexChanged.connect(apply)
+    edit.textChanged.connect(follow)
+    follow()
+    return box
+
+
+class WorkFolderRow(QWidget):
+    """The server's /work for this board's starts (--mcp-mount NAME:/work=...): the server's own (what its definition says,
+    by default the exchange folder), the exchange folder, an empty one only the server sees, the project, or a folder of
+    yours (read-only unless writable). VALUE is what the part keeps: "" for the server's own, "exchange", "empty",
+    "workspace[:ro|rw]" or "/folder[:ro|rw]"; `committed` is emitted when a choice is made or a typed folder is done."""
+    committed = Signal()
+
+    def __init__(self, value="", parent=None, folders=True):
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.choice = QComboBox()
+        self.choice.setAccessibleName(tr("The server's /work"))
+        self.choice.addItem(tr("The server's own"), "")
+        for key, text in WORK_CHOICES:
+            if key == "folder" and not folders:  # (the Board keeps a folder of yours among its Other options)
+                continue
+            self.choice.addItem(tr(text), key)
+            self.choice.setItemData(self.choice.count() - 1, safe_tooltip(tr(WORK_TIPS[key])), Qt.ItemDataRole.ToolTipRole)
+        self.edit = QLineEdit()
+        self.edit.setAccessibleName(tr("Folder for the server's /work"))
+        self.edit.setPlaceholderText(tr("a folder on the machine the start runs on"))
+        self.writable = QCheckBox(tr("writable"))
+        for widget, stretch in ((self.choice, 0), (self.edit, 1), (self.writable, 0)):
+            row.addWidget(widget, stretch)
+        self.set_value(value)
+        self.choice.currentIndexChanged.connect(self.chosen)
+        self.edit.editingFinished.connect(self.committed.emit)
+        self.writable.toggled.connect(lambda _on: self.committed.emit())
+
+    def set_value(self, value):
+        value = str(value or "").strip()
+        head, _, mode = value.rpartition(":")
+        word, mode = (head, mode) if mode in ("ro", "rw") else (value, "")
+        key = "" if not value else word if word in ("exchange", "empty", "workspace") else "folder"
+        self.choice.setCurrentIndex(max(0, self.choice.findData(key)))
+        self.edit.setText(word if key == "folder" else "")
+        self.writable.setChecked(mode == "rw")
+        self.show_state()
+
+    def show_state(self):
+        key = self.choice.currentData()
+        self.edit.setEnabled(key == "folder")
+        self.edit.setVisible(key == "folder")
+        self.writable.setVisible(key in ("workspace", "folder"))
+
+    def chosen(self, _index=0):
+        self.show_state()
+        if self.choice.currentData() == "folder" and self.choice.hasFocus():
+            self.edit.setFocus()
+        if self.choice.currentData() != "folder" or self.edit.text().strip():
+            self.committed.emit()
+
+    def value(self):
+        key = self.choice.currentData()
+        if key in ("", "exchange", "empty"):
+            return key or ""
+        mode = ":rw" if self.writable.isChecked() else ":ro"
+        return key + mode if key == "workspace" else (self.edit.text().strip() + mode if self.edit.text().strip() else "")
+
+
+def open_local(path):
+    """Open the folder PATH with the program the desktop has for folders (tests replace this)."""
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
+def size_words(count):
+    """'1.5 GiB', '12 KiB' of COUNT bytes, with the language's decimal mark (l10n.size)."""
+    from . import l10n
+    return l10n.size(max(int(count or 0), 0))
+
+
+class ExchangeFolder(QWidget):
+    """The session folder of an MCP server of a running start - its exchange folder (the agent's /mcp/NAME) or the empty one
+    (only the server's): where it is, what it takes and what is free on its disk (`sandbox-ai mcp exchange`, read in the
+    background), with Open (this machine's: the file manager) and Empty it (asked first; the folder stays). Hidden
+    where the start has no such folder."""
+    changed = Signal()
+
+    def __init__(self, sai, host, start, server, parent=None, opener=None, confirm=None):
+        super().__init__(parent)
+        self.sai, self.host, self.start, self.server = sai, host, start, server
+        self.opener = opener or open_local
+        self.confirm = confirm
+        self.rows = []
+        column = QHBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        self.label = plain_label("", role="secondary", selectable=True)
+        self.label.setWordWrap(True)
+        self.open_button = QPushButton(tr("Open"))
+        self.empty_button = QPushButton(tr("Empty it"))
+        column.addWidget(self.label, 1)
+        column.addWidget(self.open_button)
+        column.addWidget(self.empty_button)
+        self.open_button.clicked.connect(self.open_it)
+        self.empty_button.clicked.connect(self.empty_it)
+        self.setVisible(False)
+        self.load()
+
+    def load(self):
+        background(lambda: self.sai.mcp_exchange(self.host, self.start), owner=self, timeout=150,
+                   done=lambda rows, error: self.loaded(rows if error is None else []))
+
+    def loaded(self, rows):
+        self.rows = [row for row in rows or [] if row.get("server") == self.server]
+        self.setVisible(bool(self.rows))
+        if not self.rows:
+            return
+        row = self.rows[0]
+        where = tr("the agent's {path}", path=row["agent"]) if row.get("agent") else tr("only the server sees it")
+        free = tr(", {size} free on its disk", size=size_words(row["free"])) if row.get("free") is not None else ""
+        size = ("" if row.get("complete") else tr("at least ")) + size_words(row.get("bytes") or 0)
+        title = tr("Exchange folder") if row["kind"] == "exchange" else tr("Empty folder")
+        self.label.setText(f"{title}: {row['path']} - {size} ({where}{free})")
+        self.open_button.setVisible(self.host == "local")
+        self.open_button.setToolTip(safe_tooltip(tr("Opens the folder in the file manager")))
+        self.empty_button.setToolTip(safe_tooltip(tr("Removes what is in the folder (the server's and your copies); the "
+                                                     "folder itself stays")))
+
+    def open_it(self):
+        if self.rows and self.host == "local":
+            self.opener(self.rows[0]["path"])
+
+    def empty_it(self):
+        if not self.rows:
+            return
+        ask = self.confirm
+        if ask is None:
+            from .widgets import confirm as ask  # noqa: F811
+        if not ask(self, tr("Empty it"), tr("Remove everything in {path}? The folder stays; what the server or you put "
+                                            "there is gone.", path=self.rows[0]["path"]), tr("Empty it"),
+                   destructive=True):
+            return
+        self.empty_button.setEnabled(False)
+
+        def done(result, error):
+            self.empty_button.setEnabled(True)
+            if error is not None:
+                from .widgets import warn
+                warn(self, tr("Empty it"), printable_text(str(error)))
+            self.load()
+            self.changed.emit()
+        background(lambda: self.sai.mcp_exchange_empty(self.host, self.start, self.server), owner=self, work=True,
+                   timeout=330, done=done)
+
+
 def mount_reason(mcp, target, host, mode):
     """Why the folder HOST (of this machine) cannot be the server's TARGET with MODE (mcp.mount_host: a read-only one
     must be there, a writable one is created at OK), or None. Nothing to check without that rule."""
     function = getattr(mcp, "mount_host", None) if mcp is not None else None
-    if not callable(function) or not host:
+    if not callable(function) or not host or host in backend.MCP_WORK_WORDS:
         return None
     try:
         function(f"{target}={host}:{mode}", host, mode, create=False)
@@ -682,9 +955,13 @@ class ServerPropertiesDialog(QDialog):
                 + tr("Fix: {fix}", fix=problem.get("fix", ""))), role="notice-error", selectable=True))
         hosts = [str(h) for h in (definition.get("hosts") or ((entry or {}).get("hosts") if (entry or {}).get(
             "network") == "allowlist" else None) or []) if isinstance(h, str)]
-        self.network = network_choice(str(definition.get("network", "none")), hosts)
+        self.network = network_choice(backend.mcp_network_of(definition), hosts)
         form.addRow(tr("Network"), self.network)
         form.addRow("", lan_warning(self.network))
+        form.addRow("", internet_warning(self.network))
+        self.tls = tls_check_choice(backend.mcp_tls_check_word(definition), self.network)
+        form.addRow(tr("TLS name check"), self.tls)
+        self.tls.currentIndexChanged.connect(lambda _index: self.update_state())
         # The target named by a variable typed here (GITEA_HOST=...): released with it, checked by default.
         if definition.get("endpoint"):  # (Burp's host mode, x64dbg: reached at its endpoint, no container here)
             set_enabled(self.network, False, tr("Reached at its endpoint: no container of it runs here, so it has no "
@@ -693,6 +970,9 @@ class ServerPropertiesDialog(QDialog):
         self.given = GivenTargets(self.mcp, str(definition.get("source") or ""), entry, released=released)
         form.addRow("", self.given)
         self.network.currentIndexChanged.connect(lambda _index: self.update_state())
+        for text in [w for w in info.get("folder_warnings") or [] if isinstance(w, str)][:5]:
+            # (what the launcher says of a folder of yours it mounts: `/`, your HOME, sandbox-ai's own folders, sockets)
+            form.addRow("", plain_label(printable_text(text), role="notice-error", selectable=True))
         if isinstance(info.get("egress_note"), str) and info["egress_note"]:
             # (sandbox-ai's own words: a full server whose entry needs only its hosts, one that reaches your network)
             form.addRow("", plain_label(printable(info["egress_note"]), role="notice-warn", selectable=True))
@@ -721,11 +1001,15 @@ class ServerPropertiesDialog(QDialog):
         # A folder that is its default (the start's workspace, the server's own folder: `mcp list --json`'s "folders")
         # is an empty field that shows it; emptied, a field goes back to its default (TARGET=default).
         defaults = {f.get("target"): f.get("default") for f in info.get("folders") or [] if isinstance(f, dict)
-                    and f.get("default") in ("workspace", "own")}
-        self.declared = {target: {"default": "workspace" if target == "/work" else "own"} for target in targets} \
+                    and f.get("default") in ("exchange", "workspace", "own", "empty")}
+        self.declared = {target: {"default": "exchange" if target == "/work" else "own"} for target in targets} \
             if "folders" in info else {}
         for target in targets:
-            edit = QLineEdit("" if target in defaults else str((given.get(target) or {}).get("host", "")))
+            # (the exchange folder and the server's own folder are the empty field; the empty one and the project's the
+            # word: what the field shows is what `mcp set --mount` takes)
+            shown = defaults.get(target)
+            edit = QLineEdit("" if shown in ("exchange", "own") else shown if shown in ("empty", "workspace") else
+                             str((given.get(target) or {}).get("host", "")))
             edit.setPlaceholderText(default_text(self.mcp, self.declared.get(target), name, target, host)
                                     or (tr("a folder on this machine") if host == "local" else
                                         tr("a folder on {host}", host=printable(host))))
@@ -735,6 +1019,9 @@ class ServerPropertiesDialog(QDialog):
             reason = plain_label(role="notice-error")
             reason.setVisible(False)
             row = QHBoxLayout()
+            if target == "/work" and "folders" in info and own:  # (the server's /work: the four ways, one chosen)
+                self.work = work_chooser(edit, writable)
+                row.addWidget(self.work)
             row.addWidget(edit, 1)
             row.addWidget(writable)
             holder = QWidget()
@@ -839,8 +1126,10 @@ class ServerPropertiesDialog(QDialog):
             if str(now if now is not None else "") != str(before if before is not None else ""):
                 changes[key] = now if now is not None else "default"
         if kind != "command":
-            if self.network.currentData() != backend.mcp_network(definition.get("network", "none")):
+            if self.network.currentData() != backend.mcp_network_of(definition):
                 changes["network"] = self.network.currentData()
+            if self.tls.currentData() != backend.mcp_tls_check_word(definition):
+                changes["tls_check"] = self.tls.currentData()
             vpn = self.vpn.text().strip()
             if vpn != (definition.get("vpn") or ""):
                 changes["vpn"] = vpn or None

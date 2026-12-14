@@ -7,6 +7,7 @@ from pathlib import Path
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -244,7 +245,7 @@ def agent_window_body(command, tmp_path):
     argv = shlex.split(first)
     words = shlex.split(argv[argv.index("/work", argv.index("-c")) + 1])
     assert words[:2] == ["bash", "-c"]
-    return words[2].replace(rt.AGENT_EXIT, str(tmp_path / "agent-exit"))
+    return words[2].replace(rt.AGENT_EXIT, str(tmp_path / "agent-exit")).replace("/sandbox/runtime.py", str(ROOT / "sandbox" / "runtime.py"))
 
 
 def test_an_agent_ended_by_ctrl_c_is_still_accounted_for(tmp_path):
@@ -291,3 +292,26 @@ def test_the_note_waits_for_enter_on_a_terminal_the_agent_left_raw(tmp_path):
         process.kill()
         os.close(master)
         os.close(slave)
+
+
+@needs_tmux
+def test_named_pipes_left_in_the_session_folder_do_not_hold_the_guard_or_the_agents_window(tmp_path):
+    """Security check 2026-12-13 (R2+X3): /sandbox/tmux is the agent's to write. A named pipe at agent-exit made the
+    window's `printf >` and the guard's `read <` wait for a writer for ever (the session and the sandbox never ended); one
+    at ended held the guard's write. Both are replaced by a rename now: the real status reaches the host."""
+    env = tmux_env(tmp_path)
+    command, tmux_dir = guard_script(tmp_path, ["sh", "-c", "sleep 1; exit 3"])
+    os.mkfifo(tmux_dir / "agent-exit")
+    os.mkfifo(tmux_dir / "ended")
+    socket_path = str(tmux_dir / "attach.sock")
+    try:
+        with open(tmp_path / "guard.log", "wb") as log:
+            guard = subprocess.run(command, env=env, stdout=log, stderr=log, timeout=60)
+        said = (tmp_path / "guard.log").read_text()
+        assert guard.returncode == 0, said
+        assert stat.S_ISREG((tmux_dir / "ended").lstat().st_mode)
+        ended = json.loads((tmux_dir / "ended").read_text())
+        assert ended["status"] == 3 and isinstance(ended["seconds"], int)
+        assert "the agent exited with status 3" in said
+    finally:
+        end_processes(socket_path)

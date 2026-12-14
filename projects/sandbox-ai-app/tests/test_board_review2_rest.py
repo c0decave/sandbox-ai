@@ -551,3 +551,21 @@ def test_the_gallery_finds_and_shows_presets_whose_cards_are_not_made_yet(qapp, 
     finally:
         gallery.close()
         gallery.deleteLater()
+
+
+def test_a_start_on_a_new_folder_says_the_boards_settings_come_from_the_old_untrusted_file(window, env, wait,  # noqa: F811
+                                                                                             answered):
+    """User 2026-12-14: "obwohl anderes directory gewählt wurde, will beim start das board NOCH immer die sandbox json
+    aus dem alten nehmen ... warum?" - the board's settings came from the old folder's file nobody trusted; the start
+    on the new folder says so (the old file, the new folder, that Apply writes them there), never only the old
+    path as if the start used it."""
+    one, two = project(env, "one"), project(env, "two")
+    (one / ".sandbox-ai.json").write_text(json.dumps({"version": 1, "agent": "claude", "mode": "low"}))
+    board = window.board
+    assert window.set_project(one)
+    change_folder(board, two, wait)
+    widgets.SHOWN.clear()
+    assert board.start() is False
+    said = " ".join(str(text) for _title, text, _d in widgets.SHOWN)
+    assert str(one / ".sandbox-ai.json") in said and str(two) in said, said
+    assert "come from" in said, said

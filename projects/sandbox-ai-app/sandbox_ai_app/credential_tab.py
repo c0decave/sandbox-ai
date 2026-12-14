@@ -12,10 +12,11 @@ VPN, and the overview), so that switching tabs moves nothing:
 The same margins and spacing in every tab; no size of a tab depends on its content."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from .i18n import N_
+from .unlock_offer import UnlockButton
 from .widgets import explanation, plain_label
 
 # The kinds of credential a running sandbox gets only with a restart (its Give to a running sandbox… asks which
@@ -42,6 +43,8 @@ MESSAGE_LINES = 2
 class MessageArea(QScrollArea):
     """A selectable, wrapping message of a fixed height (MESSAGE_LINES lines): a longer one scrolls instead of
     pushing the buttons above it; text(), setText() and clear() as a label's."""
+
+    shown = Signal(str)  # (the text just set: the tab's Unlock… button looks at it)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -71,6 +74,7 @@ class MessageArea(QScrollArea):
     def setText(self, text):  # noqa: N802
         self.label.setText(str(text))
         self.verticalScrollBar().setValue(0)
+        self.shown.emit(str(text))
 
     def clear(self):
         self.label.clear()
@@ -121,7 +125,16 @@ class CredentialTab(QWidget):
         self.button_bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         outer.addWidget(self.button_bar)
         self.message = MessageArea()
-        outer.addWidget(self.message)
+        # What a command of this tab said can be that the secrets are locked (the primary password was not typed): the
+        # message then has Unlock… beside it (unlock_offer), whatever the tab was doing; the human does it again.
+        self.unlock_button = UnlockButton(self, None)
+        self.message.shown.connect(self.unlock_button.show_for)
+        bottom = QHBoxLayout()
+        bottom.setContentsMargins(0, 0, 0, 0)
+        bottom.setSpacing(SPACING)
+        bottom.addWidget(self.message, 1)
+        bottom.addWidget(self.unlock_button, 0, Qt.AlignmentFlag.AlignTop)
+        outer.addLayout(bottom)
 
     def title(self):
         return self.title_label.text()

@@ -37,6 +37,7 @@ Linux (rootless Podman, or Bubblewrap with Firejail) or macOS (a rootless `podma
 curl -fsSL https://github.com/c0decave/sandbox-ai/releases/latest/download/install.sh | bash   # install (or the AppImage / .app)
 sandbox-ai doctor                      # what is missing on this host, with the command that fixes it
 sandbox-ai build claude                # the agent's image (or codex, opencode, ... or all)
+sandbox-ai install --plan             # or everything at once (images, MCP servers, toolchains): sizes first; install.sh --full
 sandbox-ai login claude                # once, unless you are logged in to Claude Code on this host
 sandbox-ai claude -w ~/src/myproject   # the agent in its sandbox; Ctrl-b d detaches, it keeps working
 sandbox-ai-app                         # the desktop app: Board, Sessions, Terminals, Approvals, Help

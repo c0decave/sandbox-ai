@@ -462,8 +462,9 @@ sandbox-ai claude --telemetry strict    # nothing but the model's calls
   an export to a collector the agent runs itself inside the sandbox; a DSH
   patch of your own that adds an exporter row by hand likewise.
 - **The proxy refuses it too** where it goes to a host the agent needs anyway
-  (the ruleset `telemetry`): Claude Code's event log
-  (`api.anthropic.com/api/event_logging/**`) and Codex's analytics
+  (the ruleset `telemetry`): Claude Code's event log, metrics, feedback and
+  shared transcripts (`api.anthropic.com/api/event_logging/**` and the others
+  of its reports) and Codex's analytics
   (`chatgpt.com/backend-api/codex/analytics-events/**`), even if an agent
   ignores its switches; the model's own requests pass. Other telemetry hosts
   (Datadog, Sentry, Statsig) are not among the hosts a sandbox reaches by
@@ -487,7 +488,11 @@ looks for these **before** they are published, in three places:
 - **In the sandbox**, as Git hooks for the agent: `pre-commit` warns about
   staged changes, `pre-push` to a public remote **refuses** blocking findings
   and tells the agent to remove them or ask you. Afterwards the repository's
-  own hook runs (`core.hooksPath` of the repository or `.git/hooks`).
+  own hook runs (`core.hooksPath` of the repository or `.git/hooks`). The hooks
+  are advice: the agent can skip them (`--no-verify`, its own `core.hooksPath`),
+  and they know the built-in rules and what the agent is given anyway, not
+  your home paths, e-mail or machine name. The proxy checks every push
+  with all the rules, hooks or not.
 - **By hand**: `sandbox-ai privacy-check [PATH ...]`, also for repositories
   you push from the host.
 
@@ -681,8 +686,8 @@ the privacy check". `sandbox-ai net show
 RUN` shows the pause; `sandbox-ai net resume-writes RUN` (the app's and the
 web's "Resume writes…" beside Untaint) lifts it. A "no" of yours and an
 unanswered question do not count, nor do the pre-check's findings, nor a push
-the pre-push hook stopped in the sandbox (the hook knows the built-in and
-derived rules only, never yours).
+the pre-push hook stopped in the sandbox (the hook knows the built-in rules
+and the derived ones of what the agent is given, never yours).
 
 ```text
 sandbox-ai: privacy: this issue to api.github.com was not sent and not checked: the run's writes are paused until 2026-11-27T10:15:00Z (3 writes or pushes were refused by the privacy check within 5 minutes). Do not try variants of the text; change what the refusals named, wait, or ask the user to lift the pause (sandbox-ai net resume-writes).
@@ -695,7 +700,7 @@ asks the connection proxy which rules a text meets before the agent sends it:
 one line per finding, `LINE: [RULE-ID] severity: reason`, exit 0 (clean or
 warnings only), 1 (blocking), 2 (not checked). The rules stay outside the
 sandbox. Because it tells which rules a text meets, it is limited: 64 KiB per
-text, 30 texts a minute, every call a record - Activity counts them ("the
+text, 256 KiB and 30 texts a minute in all (20 from one process), every call a record - Activity counts them ("the
 agent asked the privacy pre-check 211 more time(s) (212 in this run)"),
 Safeguards (`privacy-probe`) name the first ones and every refusal, and
 `sandbox-ai report` lists them. It never names a pattern or the matched text.

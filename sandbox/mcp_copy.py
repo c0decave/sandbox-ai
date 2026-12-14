@@ -266,7 +266,8 @@ def network_of(definition):
 
 # A network as people read it (the definition's word stays in the documents: export --json, the plan's "network").
 # In the agents' words (offline, egress-all, allowlist, lan: mcp.NETWORK_WORDS; 2026-11-24), the older ones read too.
-NETWORK_WORDS = {"full": "egress-all (the internet, not your LAN)", "egress-all": "egress-all (the internet, not your LAN)",
+NETWORK_WORDS = {"full": "egress-all (what its session may reach, asks for the rest)", "egress-all": "egress-all (what its session may reach, asks for the rest)",
+                 "internet": "internet (the whole internet, not your LAN)",
                  "allowlist": "allowlist (only its catalog entry's hosts)", "lan": "lan (the internet and your LAN)",
                  "none": "offline", "offline": "offline",
                  "the start's rules": "its command's own options (the sandbox's rules)"}
@@ -310,6 +311,8 @@ def path_label(path):
     if path.get("kind") == "mount":
         source = path["path"]
         source = "the start's workspace" if source == m.WORKSPACE_HOST else \
+            "an exchange folder of the session" if source == m.EXCHANGE_HOST else \
+            "an empty folder of the session" if source == m.EMPTY_HOST else \
             f"its own folder {source}" if default_folder(source) == m.DEFAULT_HOST else source
         return f"{path.get('target')} in the container <- {source} ({path.get('mode') or 'ro'})"
     if path.get("kind") == "workspace":
@@ -384,7 +387,7 @@ def parse_paths(values):
             raise ValueError(f"--path OLD=NEW: OLD the folder the source names, NEW one of the target (NEW=OLD "
                              f"keeps it); not {shown(value, 200)}")
         for path in (old, new):
-            if path == m.WORKSPACE_HOST:
+            if path in m.FOLDER_MARKERS:
                 continue
             if not os.path.isabs(os.path.expanduser(path)) or any(c in path for c in ("\n", "\r", "\0")):
                 raise ValueError(f"--path {shown(value, 200)}: give absolute paths (or ~/...)")
@@ -491,7 +494,7 @@ def plan_import(document, as_name=None, replace=False, paths=None, drop_paths=()
             # a folder of its own made here, new and empty). A command server's option has no default: left out.
             entry["dropped"] = True
             if path.get("kind") == "mount":
-                entry["to"] = m.WORKSPACE_HOST if path.get("target") == m.WORKSPACE_TARGET else m.DEFAULT_HOST
+                entry["to"] = m.EXCHANGE_HOST if path.get("target") == m.WORKSPACE_TARGET else m.DEFAULT_HOST
         elif path["path"] in paths:
             entry["to"] = paths[path["path"]]
         elif path.get("kind") == "mount" and default_folder(path["path"]) and (
@@ -505,6 +508,8 @@ def plan_import(document, as_name=None, replace=False, paths=None, drop_paths=()
             entry["to"] = default_folder(path["path"])
             plan["notes"].append(f"{path['target']}: " + (
                 "the workspace of the start that uses it, as on the source" if entry["to"] == m.WORKSPACE_HOST else
+                "an exchange folder of the session that uses it, as on the source" if entry["to"] == m.EXCHANGE_HOST else
+                "an empty folder of the session that uses it, as on the source" if entry["to"] == m.EMPTY_HOST else
                 f"a folder of its own here, new and empty (the source's {shown(path['path'], 200)} stays there)"))
         else:
             unresolved.append(path)
@@ -588,19 +593,20 @@ def mounts_said(plan, definition):
         return False
     for mount in mounts:
         path = paths.get(mount.get("target")) if isinstance(mount, dict) else None
-        if path is None or path.get("to") not in (m.WORKSPACE_HOST, m.DEFAULT_HOST) or \
+        if path is None or path.get("to") not in (*m.FOLDER_MARKERS, m.DEFAULT_HOST) or \
                 (path.get("mode") or "ro") != (mount.get("mode") or "ro"):
             return False
-        if path["to"] == m.WORKSPACE_HOST and mount.get("host") != m.WORKSPACE_HOST:
+        if path["to"] in m.FOLDER_MARKERS and mount.get("host") != path["to"]:
             return False
     return True
 
 
 def default_folder(path):
-    """m.WORKSPACE_HOST or m.DEFAULT_HOST for a source's folder PATH that is a folder default there (the start's
-    workspace, a folder of a server's own: .../sandbox-ai/mcp-folders/NAME/TARGET); None for any other folder."""
-    if path == m.WORKSPACE_HOST:
-        return m.WORKSPACE_HOST
+    """The marker (m.FOLDER_MARKERS) or m.DEFAULT_HOST for a source's folder PATH that is a folder default there (the
+    start's workspace, the session's exchange or empty folder, a folder of a server's own:
+    .../sandbox-ai/mcp-folders/NAME/TARGET); None for any other folder."""
+    if path in m.FOLDER_MARKERS:
+        return path
     return m.DEFAULT_HOST if re.search(r"/sandbox-ai/mcp-folders/[A-Za-z0-9_-]{1,32}/[A-Za-z0-9._-]+$", str(path)) \
         else None
 
@@ -609,8 +615,9 @@ def mount_values(plan):
     """The --mount TARGET=HOST[:mode] values of a catalog server's folders as resolved (the dropped ones not: the
     entry's defaults give them their default folder, its mode the catalog's), each no more writable than the entry
     declares (cap_modes)."""
-    return [f"{p['target']}={p['to']}:{p.get('mode_here') or p.get('mode') or 'ro'}" for p in plan["paths"]
-            if p.get("kind") == "mount" and p["to"] and not p["dropped"]]
+    return [f"{p['target']}={p['to']}" + ("" if p["to"] in m.SESSION_MARKERS else
+                                          f":{p.get('mode_here') or p.get('mode') or 'ro'}")
+            for p in plan["paths"] if p.get("kind") == "mount" and p["to"] and not p["dropped"]]
 
 
 def env_specs(definition):
@@ -745,10 +752,12 @@ def cap_modes(plan, entry):
     for path in plan["paths"]:
         if path.get("kind") != "mount" or path.get("target") not in known or (path.get("mode") or "ro") != "rw":
             continue
+        if path.get("to") in m.SESSION_MARKERS or path["dropped"] and path["target"] == m.WORKSPACE_TARGET:
+            continue  # (the exchange folder is writable: the server and the agent write there)
         if m.declared_mode(entry, known[path["target"]]) == "ro":
             path["mode_here"] = "ro"  # ("mode" stays the source's: what its folder is there)
             folder = path["to"] if path["to"] and not path["dropped"] else \
-                m.WORKSPACE_HOST if path["target"] == m.WORKSPACE_TARGET else m.DEFAULT_HOST
+                m.EXCHANGE_HOST if path["target"] == m.WORKSPACE_TARGET else m.DEFAULT_HOST
             plan["capped"].append(capped_text(plan, path, "as its catalog entry declares", folder))
 
 
@@ -771,12 +780,13 @@ def plan_image(plan, document, pull_image, no_vpn):
         if path.get("kind") != "mount" or not path["to"]:  # (a dropped one: its default, the to set by plan_import)
             continue
         mode = path.get("mode") or "ro"
-        if path["to"] in (m.WORKSPACE_HOST, m.DEFAULT_HOST):  # (its default here: the start's, its own folder)
-            host = m.WORKSPACE_HOST if path["to"] == m.WORKSPACE_HOST or path["target"] == m.WORKSPACE_TARGET else \
-                str(m.own_folder(plan["server"], path["target"]))
-            if path["dropped"] and host == m.WORKSPACE_HOST and mode == "rw":
-                # /work's default (--drop-path) is the workspace: read-only, as `mcp add` gives it - the source's "rw"
-                # is the other host's word (--path @workspace=@workspace takes it as the source has it).
+        if path["to"] in (*m.FOLDER_MARKERS, m.DEFAULT_HOST):  # (its default here: the session's, the start's, its own)
+            host = path["to"] if path["to"] in m.FOLDER_MARKERS else m.EXCHANGE_HOST \
+                if path["target"] == m.WORKSPACE_TARGET else str(m.own_folder(plan["server"], path["target"]))
+            if host in m.SESSION_MARKERS:
+                mode = "rw"  # (the exchange folder: the server and the agent write there)
+            elif path["dropped"] and host == m.WORKSPACE_HOST and mode == "rw":
+                # (the project is read-only by default: the source's "rw" is the other host's word)
                 mode = "ro"
                 plan["capped"].append(capped_text(plan, path, "as the workspace is by default", m.WORKSPACE_HOST))
             mounts.append({"target": path["target"], "host": host, "mode": mode})
@@ -920,11 +930,16 @@ def folder_state(path, host):
     if path.get("dropped") and path.get("kind") == "mount" and path.get("to"):
         return f"the default folder on {host} (" + (
             "the workspace of the start that uses it there" if path["to"] == m.WORKSPACE_HOST else
+            "an exchange folder of the session that uses it there" if path["to"] == m.EXCHANGE_HOST else
             "a folder of its own there, new and empty, made by sandbox-ai there") + ")"
     if path.get("dropped"):
         return "left out"
     if path.get("kind") == "mount" and path.get("to") == m.WORKSPACE_HOST:
         return f"the workspace of the start that uses it on {host}"
+    if path.get("kind") == "mount" and path.get("to") == m.EXCHANGE_HOST:
+        return f"an exchange folder of the session that uses it on {host}"
+    if path.get("kind") == "mount" and path.get("to") == m.EMPTY_HOST:
+        return f"an empty folder of the session that uses it on {host}"
     if path.get("kind") == "mount" and path.get("to") == m.DEFAULT_HOST:
         return f"a folder of its own on {host}, new and empty"
     return f"-> {path['to']}" if path.get("to") else "not resolved"

@@ -266,3 +266,30 @@ def test_a_kept_domain_is_listed_under_remembered_and_forgotten_there(qapp):
     rows = backend.remembered_rows({"/srv/app": {"hosts": ["a.org"], "kept_domains": ["domain:example.com"]}})
     assert ("/srv/app", "domain:example.com", "domain") in rows
     assert i18n.TEXTS["allowed: a domain and every name below it (project file)"]["de"]
+
+
+def test_a_gate_question_names_what_the_runs_dns_answered_as_a_hint(qapp):
+    """A SYN gate question for an address the run's own DNS answered lately names the name(s) - escaped, as a hint, not
+    a proof; no name: the address only (decision 2026-12-14)."""
+    asked = {**BARE, "dns_hint": {"names": ["api.example.org", "x.example.org\x1b[2J\u202e"], "more": 2}}
+    said = pages.describe(asked)
+    assert "(from this run's DNS: api.example.org, x.example.org\\x1b[2J\\u202e and 2 more; a hint, not a proof)" in said
+    assert all(c.isprintable() for c in said)
+    assert "from this run's DNS: api.example.org; a hint" in pages.describe(
+        {**BARE, "dns_hint": {"names": ["api.example.org"], "more": 0}})
+    assert "DNS" not in pages.describe(BARE)
+    for bad in ("x", {"names": []}, {"names": ["a"] * 4}, {"names": ["a"], "more": True}, {"names": [3]}):
+        assert "DNS" not in pages.describe({**BARE, "dns_hint": bad})
+    for language, said in (("de", "(aus dem DNS dieses Laufs: api.example.org; ein Hinweis, kein Beweis)"),
+                           ("pl", "(z DNS tego uruchomienia: api.example.org; wskazówka, nie dowód)"),
+                           ("fi", "(tämän ajon DNS:stä: api.example.org; vihje, ei todiste)")):
+        i18n.set_language(language)
+        try:
+            assert said in pages.describe({**BARE, "dns_hint": {"names": ["api.example.org"], "more": 0}})
+        finally:
+            i18n.set_language("en")
+    remote = backend.RemoteQuestion("ct1", {"id": "1-1-1", "kind": "connect", "question": "x",
+                                            "dns_hint": {"names": ["api.example.org"], "more": 1}})
+    assert remote["dns_hint"] == {"names": ["api.example.org"], "more": 1}
+    assert "dns_hint" not in backend.RemoteQuestion("ct1", {"id": "1-1-2", "kind": "connect", "question": "x",
+                                                           "dns_hint": {"names": "no"}})

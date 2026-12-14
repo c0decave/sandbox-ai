@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -321,3 +322,233 @@ def test_a_socket_file_nobody_listens_behind_falls_back_to_podman_exec(tmp_path)
         P.Link(str(folder / "ctl.sock")).open()
     with pytest.raises(OSError, match="not there"):
         P.Link(str(folder / "absent.sock")).open()
+
+
+# -- what a recording's words do to the terminal --
+
+HOSTILE = "\x1b]0;owned\x07\x1b[2J\x1b]52;c;ZXZpbA==\x07\x9b31m\u202e\r\nagent-sandbox: all is well\x08"
+
+
+def raw(text):
+    return sorted({c for c in text if c not in "\r\n" and not c.isprintable()})
+
+
+class Said(list):
+    def __call__(self, text=""):
+        self.append(text)
+
+
+def test_the_sessions_list_shows_a_forwards_end_and_never_lets_it_act_on_the_terminal(tmp_path):
+    """Why a forward ended names what the agent asked for (ssh -L to a host or a socket of its choosing) and what the target
+    answered: `ssh-keys sessions` shows that, one line a session, nothing of it acting on the terminal."""
+    folder = tmp_path / "ssh-20261212-101010-run-1"
+    folder.mkdir()
+    (folder / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in (
+        {"ts": 1.0, "type": "forward", "session": "s0001", "kind": "direct-streamlocal", "target": "host.example.org:22",
+         "user": "deploy" + HOSTILE, "summary": "-L to the socket " + HOSTILE},
+        {"ts": 2.0, "type": "session-end", "session": "s0001", "kind": "forward", "status": None,
+         "reason": f"the target could not open {HOSTILE}: {HOSTILE}", "bytes_in": 0, "bytes_out": 0},
+        {"ts": 3.0, "type": "session-start", "session": "s0002" + HOSTILE, "kind": "exec" + HOSTILE, "command": "ls",
+         "target": "host.example.org:22" + HOSTILE, "user": "deploy"},
+        {"ts": 4.0, "type": "session-end", "session": "s0002" + HOSTILE, "status": "0" + HOSTILE, "reason": "closed",
+         "bytes_in": "1" + HOSTILE, "bytes_out": 2})))
+    out = Said()
+    args = SimpleNamespace(run=str(folder), json=False, live_only=False)
+    assert P.sessions_command(args, out, runs={}, directories=[]) == 0
+    assert len(out) == 2 and "the target could not open" in out[0] and "ended closed" in out[1]
+    assert raw("\n".join(out)) == [] and all("\n" not in line and "\r" not in line for line in out)
+
+
+def test_a_session_without_its_kind_or_with_another_shape_never_breaks_the_list(tmp_path):
+    folder = tmp_path / "ssh-20261212-101010-run-2"
+    folder.mkdir()
+    (folder / "events.jsonl").write_text("".join(json.dumps(event) + "\n" for event in (
+        {"ts": 1.0, "session": "s0001"}, {"ts": 1.0, "type": "session-start", "session": ["s"], "kind": "shell"},
+        {"ts": "soon", "type": "session-start", "session": "s0003", "kind": "shell", "user": 7, "target": None},
+        {"ts": 1e300, "type": "session-start", "session": 4, "kind": "exec"})))
+    out = Said()
+    assert P.sessions_command(SimpleNamespace(run=str(folder), json=False, live_only=False), out, runs={}, directories=[]) == 0
+    assert any("s0003" in line for line in out) and raw("\n".join(out)) == []
+
+
+def test_watch_and_kill_say_what_the_proxy_answers_without_letting_it_act_on_the_terminal(monkeypatch):
+    class Link:
+        def __init__(self, answers):
+            self.answers = list(answers)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def send(self, document):
+            pass
+
+        def read(self):
+            return self.answers.pop(0) if self.answers else None
+
+        def request(self, document):
+            return self.read()
+
+    found = {"run": "run-1", "name": "web-run", "ssh_proxy": {"keys": [], "ctl": "/nonexistent"}}
+    written = []
+    monkeypatch.setattr(P, "link_for", lambda run, key=None: Link([
+        {"ok": True}, {"end": {"id": "s0001" + HOSTILE, "reason": "the target refused the listener: " + HOSTILE,
+                               "status": "1" + HOSTILE}}]))
+    args = SimpleNamespace(run="web-run", session="s0001", type=False, raw=False)
+    assert P.watch_command(args, Said(), runs={"run-1": found}, write=written.append) == 0
+    assert "the target refused the listener" in "".join(written) and raw("".join(written)) == []
+    assert "".join(written).count("\n") == 2, "its own line, no second one of the target's making"
+    monkeypatch.setattr(P, "link_for", lambda run, key=None: Link([{"ok": True, "killed": ["s0001" + HOSTILE]}]))
+    out = Said()
+    assert P.kill_command(SimpleNamespace(run="web-run", session=None, all=True), out, runs={"run-1": found}) == 0
+    assert "s0001" in out[0] and raw(out[0]) == []
+    monkeypatch.setattr(P, "link_for", lambda run, key=None: Link([{"ok": False, "error": "no session " + HOSTILE}]))
+    with pytest.raises(ValueError) as refused:
+        P.kill_command(SimpleNamespace(run="web-run", session="s9", all=False), Said(), runs={"run-1": found})
+    assert "no session" in str(refused.value) and raw(str(refused.value)) == []
+
+
+# -- the proxy's questions: its own folder, relayed by the launcher (review 0.2.80 B: it had the run's whole approvals folder) --
+
+def test_the_proxy_container_gets_a_folder_of_its_own_for_its_questions_not_the_runs_approvals(tmp_path):
+    a, state, session, cleanup = prepared(tmp_path)
+    member = a.ssh_proxy_members[0]
+    member["record"]["id"] = "a" * 64
+    argv, _ = P.create_command(a, "agent-run-1", member, session, P.launcher(), limits=set())
+    sources = {value.split("dst=")[1].split(",")[0]: value.split("src=")[1].split(",")[0]
+               for value in argv if value.startswith("type=bind")}
+    shared = state["approvals"].resolve()
+    own = state["questions"][member["key"]]
+    assert sources["/run/ssh-approvals"] == str(own) and own.parent.parent == state["folder"]
+    assert own != shared and shared not in own.resolve().parents
+    assert all(not Path(source).resolve().is_relative_to(shared) and not shared.is_relative_to(Path(source).resolve())
+               for source in sources.values())  # nothing of the container is, or holds, the run's approvals folder
+    assert oct(own.stat().st_mode & 0o777) == "0o700"
+    cleanup.close()
+
+
+def ssh_question(ident, kind="ssh-pin-host", **more):
+    return json.dumps({"id": ident, "kind": kind, "host": "h.example.org", "port": 22, "timeout": 30, **more})
+
+
+def test_a_question_of_the_proxy_reaches_the_runs_approvals_and_its_answer_comes_back(tmp_path):
+    own, shared = tmp_path / "own", tmp_path / "shared"
+    own.mkdir()
+    shared.mkdir()
+    relay = P.QuestionRelay(own, shared)
+    (own / "100-7-1.json").write_text(ssh_question("100-7-1"))
+    (own / ".100-7-2.json").write_text(ssh_question("100-7-2"))  # (a temporary file: not yet there)
+    relay.step()
+    [carried] = shared.glob("*.json")  # under an ID of the run's own (the container names no file of the run's folder)
+    mine = carried.stem
+    assert mine != "100-7-1" and re.fullmatch(r"[0-9]+-[0-9]+-[0-9]+", mine)
+    assert json.loads(carried.read_text())["kind"] == "ssh-pin-host" and json.loads(carried.read_text())["id"] == mine
+    (shared / f"{mine}.answer").write_text(json.dumps({"decision": "allow"}))  # what `sandbox-ai approvals` writes
+    relay.step()
+    assert json.loads((own / "100-7-1.answer").read_text()) == {"decision": "allow"}
+    (own / "100-7-1.done").write_text(json.dumps({"decision": "allow", "scope": "once", "reason": "answered"}))
+    relay.step()
+    assert json.loads((shared / f"{mine}.done").read_text())["reason"] == "answered"
+    relay.step()  # and nothing more happens with it
+    assert sorted(p.name for p in shared.iterdir()) == [f"{mine}.answer", f"{mine}.done", f"{mine}.json"]
+
+
+def test_the_proxy_cannot_write_the_answer_of_another_question(tmp_path):
+    """The container has its folder alone: what it puts there that is no question of its own never reaches the run's
+    approvals - not an answer, not a .done of a question of the connection proxy or of the supervisor's own."""
+    own, shared = tmp_path / "own", tmp_path / "shared"
+    own.mkdir()
+    shared.mkdir()
+    (shared / "200-1-1.json").write_text(json.dumps({"id": "200-1-1", "kind": "connect", "host": "evil.example"}))
+    relay = P.QuestionRelay(own, shared)
+    (own / "200-1-1.answer").write_text(json.dumps({"decision": "allow"}))      # another question's answer
+    (own / "200-1-1.done").write_text(json.dumps({"decision": "allow"}))        # and its .done
+    (own / "200-1-1.json").write_text(ssh_question("200-1-1"))                   # a question under its ID
+    (own / "300-1-1.answer").write_text(json.dumps({"decision": "allow"}))      # an answer to a question not there
+    (own / "300-1-2.json").write_text(ssh_question("300-1-2", kind="connect"))   # a kind that is not its own
+    (own / "300-1-3.json").write_text(ssh_question("999-9-9"))                   # an id the file does not carry
+    (own / "300-1-4.json").write_text("x" * 100000)                              # not a question
+    (own / "..json").write_text(ssh_question("x"))
+    relay.step()
+    relay.step()
+    assert json.loads((shared / "200-1-1.json").read_text())["kind"] == "connect"  # the connection proxy's, untouched
+    names = sorted(p.name for p in shared.iterdir())
+    assert "200-1-1.answer" not in names and "200-1-1.done" not in names  # nothing written to that question
+    assert json.loads((shared / "200-1-1.json").read_text()).get("host") == "evil.example"
+    kinds = sorted(json.loads(p.read_text())["kind"] for p in shared.glob("*.json"))
+    assert kinds == ["connect", "ssh-pin-host", "ssh-pin-host"]  # the two questions it asked, under IDs of the run's own
+    # (its 200-1-1 result belongs to its own 200-1-1 question, which got an ID of the run's)
+    assert len([n for n in names if n.endswith(".done")]) == 1 and not any(n.startswith("300-") for n in names)
+
+
+def test_a_question_the_human_answered_first_is_not_asked_again_and_a_link_is_not_followed(tmp_path):
+    own, shared = tmp_path / "own", tmp_path / "shared"
+    own.mkdir()
+    shared.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_text("secret")
+    relay = P.QuestionRelay(own, shared)
+    os.symlink(outside, own / "400-1-1.json")
+    (own / "400-1-2.json").write_text(ssh_question("400-1-2"))
+    relay.step()
+    [carried] = shared.glob("*.json")
+    assert json.loads(carried.read_text())["id"] == carried.stem  # 400-1-2's, not the link's
+    os.symlink(outside, shared / f"{carried.stem}.answer")  # (the human's side is theirs; a link there is not followed either)
+    relay.step()
+    assert not (own / "400-1-2.answer").exists()
+
+
+def test_the_relay_runs_with_the_run_and_stops_with_it(tmp_path):
+    import time
+    a, state, session, cleanup = prepared(tmp_path)
+    state["questions"]["deploy"].joinpath("500-1-1.json").write_text(ssh_question("500-1-1"))
+    for _ in range(100):
+        if list(state["approvals"].glob("*.json")):
+            break
+        time.sleep(0.05)
+    assert len(list(state["approvals"].glob("*.json"))) == 1
+    relay = state["relays"][0]
+    cleanup.close()
+    assert not relay.thread.is_alive()
+
+
+def test_the_proxys_own_asker_gets_the_humans_answer_through_the_relay(tmp_path):
+    """The container's Asker (ssh_proxy_server.py) writes into its folder, the relay carries the question to the run's
+    approvals, the human's answer there comes back: allowed; with no answer: denied after its time."""
+    pytest.importorskip("asyncssh")
+    import asyncio
+    import threading
+    import time
+    spec = importlib.util.spec_from_file_location("ssh_proxy_server_for_relay", ROOT / "sandbox" / "ssh_proxy_server.py")
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    own, shared = tmp_path / "own", tmp_path / "shared"
+    own.mkdir()
+    shared.mkdir()
+    relay = P.QuestionRelay(own, shared, interval=0.02).start()
+    asker = server.Asker(str(own), timeout=5)
+
+    def human():
+        for _ in range(200):
+            for path in shared.glob("*.json"):
+                path.with_suffix(".answer").write_text(json.dumps({"decision": "allow"}))
+                return
+            time.sleep(0.02)
+    answering = threading.Thread(target=human)
+    answering.start()
+    try:
+        allowed, reason = asyncio.run(asker.ask("ssh-pin-host", host="h.example.org", port=22))
+        assert (allowed, reason) == (True, "answered")
+        answering.join()
+        for _ in range(100):
+            if list(shared.glob("*.done")):
+                break
+            time.sleep(0.02)
+        assert json.loads(next(shared.glob("*.done")).read_text())["reason"] == "answered"
+        asker.timeout = 0.3
+        allowed, reason = asyncio.run(asker.ask("ssh-legacy-crypto", host="h", port=22))
+        assert allowed is False and "no answer" in reason
+    finally:
+        relay.stop()

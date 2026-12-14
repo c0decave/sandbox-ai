@@ -91,13 +91,13 @@ m = me.m
 
 
 def test_the_network_words_and_their_aliases():
-    assert m.NETWORK_WORDS == {"none": "offline", "full": "egress-all", "allowlist": "allowlist", "lan": "lan",
-                               "targets": "targets"}  # (0.2.25: only what you release)
+    assert m.NETWORK_WORDS == {"none": "offline", "full": "egress-all", "internet": "internet",
+                               "allowlist": "allowlist", "lan": "lan", "targets": "targets"}  # (0.2.25: only what you release)
     for word, stored in (("offline", "none"), ("egress-all", "full"), ("allowlist", "allowlist"), ("lan", "lan"),
-                         ("none", "none"), ("full", "full")):
+                         ("none", "none"), ("full", "full"), ("internet", "internet")):
         assert m.network_value(word) == stored, word
     # Stored as before (older sandbox-ai and the catalogs read them), shown in the new words.
-    assert m.network_label({"image": me.IMAGE, "network": "full"}) == "egress-all (the internet, not your LAN)"
+    assert m.network_label({"image": me.IMAGE, "network": "full"}) == "egress-all (what its session may reach, asks for the rest)"
     assert m.network_label({"image": me.IMAGE}) == "offline"
     assert m.network_label({"image": me.IMAGE, "network": "lan"}) == "lan (the internet and your LAN)"
     assert m.network_label({"image": me.IMAGE, "network": "allowlist", "hosts": ["a.example.com:443"]}) == \
@@ -116,8 +116,10 @@ def test_mcp_add_and_set_take_the_new_words_and_the_old_ones(home):
     assert new["network"] == "full" and "hosts" not in new
     _, new = m.set_definition("duckduckgo", {"network": "offline"}, entry=me.ALLOWLIST)
     assert new["network"] == "none"
-    with pytest.raises(ValueError, match="offline, egress-all, allowlist, lan or targets"):
-        m.set_definition("duckduckgo", {"network": "internet"}, entry=me.ALLOWLIST)
+    _, new = m.set_definition("duckduckgo", {"network": "internet"}, entry=me.ALLOWLIST)
+    assert new["network"] == "internet" and "hosts" not in new, "the whole internet: your explicit choice"
+    with pytest.raises(ValueError, match="offline, egress-all, session, internet, allowlist, lan or targets"):
+        m.set_definition("duckduckgo", {"network": "everything"}, entry=me.ALLOWLIST)
     # A definition written by hand in the new words.
     assert m.validated({"x": {"image": me.IMAGE, "network": "egress-all"}}, "test")["x"]["network"] == "full"
 

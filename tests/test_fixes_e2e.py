@@ -321,11 +321,11 @@ def test_a_folder_the_start_does_not_give_is_the_servers_default_and_said(build_
     (item,) = [item for item in plan["fixes"] if item["id"] == "mcp:jadx"]
     assert item["verdict"] == "offered" and item["unsigned"]
     assert item["commands"] == [["sandbox-ai", "mcp", "add", "jadx", "--build", "--yes", "--unsigned"]]
-    assert "its folders - /work: the start's workspace" in item["title"]
+    assert "its folders - /work: an exchange folder of the session" in item["title"]
     done = host.run(*START, "--fix")
-    assert "/work=FOLDER" not in done.stderr and "/work: the start's workspace" in flat(done.stderr)
+    assert "/work=FOLDER" not in done.stderr and "/work: an exchange folder of the session" in flat(done.stderr)
     mounts = host.definitions()["jadx"]["mounts"]
-    assert [(mount["target"], mount["host"]) for mount in mounts] == [("/work", "@workspace")]
+    assert [(mount["target"], mount["host"]) for mount in mounts] == [("/work", "@exchange")]
     assert host.stopped_at() is not None, done.stderr[-1500:]
     assert host.run("mcp", "stop", "jadx").returncode == 0
 

@@ -77,6 +77,7 @@ sandbox-ai ssh-keys replay brisk-otter-lantern s0001 --speed 2    # oder --text:
 
 - Der Hostschlüssel des Ziels wird mit `--known-host "HOST SCHLÜSSELTYP SCHLÜSSEL"` **festgehalten** (was `ssh-keyscan` ausgibt). Ohne ihn fragt die erste Verbindung Sie mit dem Fingerabdruck (`ssh-pin-host`; für den Lauf gemerkt): nie Vertrauen beim ersten Mal ohne Frage.
 - **Standardmäßig nur modern.** Schlüsselaustausch `mlkem768x25519-sha256`, `sntrup761x25519-sha512` (über liboqs), `curve25519-sha256`; Chiffren `chacha20-poly1305@openssh.com`, `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com`; Hostschlüssel ed25519, ecdsa, `rsa-sha2-512/256`.
+- Der Container des Proxys hat einen eigenen Ordner für seine Fragen, nicht den Freigabe-Ordner des Laufs: Der Launcher trägt seine zwei Arten (`ssh-pin-host`, `ssh-legacy-crypto`) unter IDs des Laufs hinüber und Ihre Antwort zurück, ein kompromittierter Proxy kann also die Fragen des Verbindungsproxys oder des Supervisors nicht beantworten.
 - Ein **Legacy-Ziel** (ohne curve25519-Schlüsselaustausch oder ohne AEAD-Chiffre) wird **einmal pro Lauf und Host gefragt** (Art `ssh-legacy-crypto@HOST`); erlaubt, wird nur mit SHA-2, ECDH/DH und AES-CTR gesprochen (nie SHA-1 oder CBC) und jede Verbindung mit einer Warnung protokolliert.
 - Die Seite des Agenten hat **keine Anmeldung** (der Proxy lauscht nur auf dem eigenen Loopback der Sandbox); die Anmeldung beim Ziel geschieht mit dem echten Schlüssel, wenn das ssh des Agenten sich verbindet - eine fehlgeschlagene Anmeldung ist für den Agenten eine fehlgeschlagene Verbindung.
 

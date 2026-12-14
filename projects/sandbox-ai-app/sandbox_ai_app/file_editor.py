@@ -44,7 +44,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractScrollArea, QCheckBox, QDialog, QHBoxLayout, QInputDialog, QLineEdit, QPlainTextEdit, QPushButton,
     QSplitter,
-    QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
+    QStackedWidget, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 from shiboken6 import isValid
 
@@ -58,6 +58,13 @@ from .widgets import (
 )
 
 BYTES_PER_LINE = 16
+# A window of its own of the app (user 2026-12-13: "der dateimanager scheint fenster kein maximize und minimize and
+# docking feature zu geben"): a top-level window with a minimize AND a maximize button - the hints every window manager
+# honours, tiling ones too - and DOCK_KEY puts it into a tab of the Files page (file_dock.py) and takes it out again.
+WINDOW_FLAGS = (Qt.WindowType.Window | Qt.WindowType.WindowTitleHint | Qt.WindowType.WindowSystemMenuHint
+                | Qt.WindowType.WindowMinimizeButtonHint | Qt.WindowType.WindowMaximizeButtonHint
+                | Qt.WindowType.WindowCloseButtonHint)
+DOCK_KEY = "Ctrl+Shift+D"  # (Ctrl+Shift+S is Save as)
 NOTE_ROOM = 44  # the height the editor keeps for its note (two lines) in its least size, so that it does not change
 MATCH_LIMIT = 1000  # matches the find bar counts ("1000+" beyond)
 ADDRESS_SHOWN = 1000  # characters of an address the link question shows (a longer one is cut, its length said)
@@ -790,6 +797,55 @@ class BarLayout(FlowLayout):
         return QSize(min(width, BAR_LINE_MOST), max((item.sizeHint().height() for item in shown), default=0))
 
 
+class FileHeader(QWidget):
+    """The strip above a file's view, in its window and in its tab: where the file is, and the button that docks it into
+    the Files page or takes it out again (a double click on the strip does the same; its right click has the commands:
+    Dock or Undock, Minimize, Maximize, Copy path, Close)."""
+
+    def __init__(self, window, where):
+        super().__init__()
+        self.owner = window
+        self.setObjectName("fileHeader")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        self.where = where
+        row.addWidget(where, 1)
+        self.button = QToolButton()
+        self.button.setObjectName("fileDock")
+        self.button.setAutoRaise(True)
+        self.button.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # (the text keeps the keyboard)
+        self.button.clicked.connect(lambda _checked=False: window.toggle_dock())
+        row.addWidget(self.button)
+        for widget in (self, where):
+            widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            widget.customContextMenuRequested.connect(lambda position, w=widget: window.header_menu(w, position))
+        where.installEventFilter(self)
+        self.sync()
+
+    def sync(self):
+        """The button as it is now: Dock for a window, Undock for a tab; none where the editor has no dock."""
+        owner = self.owner
+        self.button.setVisible(owner.dock is not None)
+        text = tr("Undock") if owner.docked else tr("Dock")
+        self.button.setText(text)
+        self.button.setAccessibleName(text)
+        keys = key_text(DOCK_KEY)
+        self.button.setToolTip(safe_tooltip(
+            tr("Take this file out of its tab into a window of its own ({shortcut})", shortcut=keys) if owner.docked else
+            tr("Put this file into a tab of the Files page ({shortcut})", shortcut=keys)))
+
+    def mouseDoubleClickEvent(self, event):  # noqa: N802 - Qt's name
+        self.owner.toggle_dock()
+        event.accept()
+
+    def eventFilter(self, watched, event):  # noqa: N802 - Qt's name
+        if watched is self.where and event.type() == QEvent.Type.MouseButtonDblClick and self.owner.dock is not None:
+            self.owner.toggle_dock()
+            return True
+        return super().eventFilter(watched, event)
+
+
 class EditorWindow(QDialog):
     """One file of a pane in a window of its own: text, hex or rendered Markdown (MODE "auto", "text", "hex",
     "markdown"), editable unless READ_ONLY (F3: a viewer). SAVED() after it was saved (the page lists its panes again);
@@ -799,8 +855,13 @@ class EditorWindow(QDialog):
     file opens in an editor of its own, nothing is typed into this one."""
 
     def __init__(self, parent, root, relative, shown, mode="auto", read_only=False, saved=None, open_file=None, top="",
-                 dropped=None):
+                 dropped=None, dock=None):
         super().__init__(parent)
+        # DOCK (file_dock.FileDock): where the file can be docked as a tab - None: nowhere (no Files page), no button. A
+        # docked file is this same widget in the tab (its text, its undo stack, its changes stay); FLOATING: the place and
+        # size of its window to come back to, FLOATING_MINIMUM its least size (a tab needs none).
+        self.dock, self.docked, self.floating, self.floating_minimum = dock, False, None, None
+        self.setWindowFlags(WINDOW_FLAGS)
         self.on_dropped = dropped
         self.root, self.relative, self.shown, self.mode = root, relative, shown, mode
         self.top = "/".join(part for part in top.split("/") if part)  # (images and Markdown links: below it only)
@@ -812,12 +873,13 @@ class EditorWindow(QDialog):
         self.text_bytes = None  # the bytes the text widget was given (read-only text: what it shows still)
         self.name = relative.rsplit("/", 1)[-1]
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self.resize(900, 640)
         layout = QVBoxLayout(self)
+        self.base_margins = layout.contentsMargins()  # (the window's [x] makes room above: a tab has none)
         self.where = plain_label(printable(shown), role="secondary")
         self.where.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.where)
+        self.header = FileHeader(self, self.where)
+        layout.addWidget(self.header)
         self.notice = plain_label(selectable=True, log="editor")
         self.notice.hide()
         layout.addWidget(self.notice)
@@ -912,6 +974,8 @@ class EditorWindow(QDialog):
             QShortcut(QKeySequence("Ctrl+Shift+S"), self, activated=self.save_as)
         else:
             QShortcut(QKeySequence(QKeySequence.StandardKey.SaveAs), self, activated=self.save_as)
+        if dock is not None:
+            QShortcut(QKeySequence(DOCK_KEY), self, activated=self.toggle_dock)
         QShortcut(QKeySequence(QKeySequence.StandardKey.Find), self, activated=lambda: self.find_bar.open())
         QShortcut(QKeySequence(REPLACE_KEY), self, activated=lambda: self.find_bar.open(replace=True))
         for standard, steps in ((QKeySequence.StandardKey.ZoomIn, 1), (QKeySequence.StandardKey.ZoomOut, -1)):
@@ -931,6 +995,9 @@ class EditorWindow(QDialog):
             keys.setdefault(QKeySequence(extra).toString(), QKeySequence(extra))
             for key in keys.values():
                 QShortcut(key, self, activated=lambda backward=backward: self.find_bar.search(backward=backward))
+        # The keys are the keys of THIS file: with several docked in one window, the one whose view has the focus answers
+        for shortcut in self.findChildren(QShortcut):
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         if dropped is not None:
             # (every part that may get a drag - the text, the hex view, the renderings - and the window around them: a
             # drag one of them does not take goes on to the next one out)
@@ -1526,17 +1593,82 @@ class EditorWindow(QDialog):
     def closeEvent(self, event):  # noqa: N802
         if self.may_close():
             self.dirty = False
+            if self.docked and self.dock is not None:
+                self.dock.release(self)  # (its tab goes now, not when the widget is deleted)
             event.accept()
         else:
             event.ignore()
 
     def keyPressEvent(self, event):  # noqa: N802
-        """Escape closes the find bar first; then it is Cancel (reject: asks first about changes not saved)."""
+        """Escape closes the find bar first; then it is Cancel (reject: asks first about changes not saved) - in a tab
+        it closes nothing (the tab's [x] and Ctrl+W do)."""
         if event.key() == Qt.Key.Key_Escape and not self.find_bar.isHidden():
             self.find_bar.close_bar()
             event.accept()
             return
+        if event.key() == Qt.Key.Key_Escape and self.docked:
+            event.accept()
+            return
         super().keyPressEvent(event)
+
+    # -- docking (file_dock.py) --
+
+    def toggle_dock(self):
+        """Dock the file into its tab, or - docked - take it out into a window of its own."""
+        if self.dock is None:
+            return
+        if self.docked:
+            self.dock.undock(self)
+        else:
+            self.dock.dock(self)
+
+    def set_docked(self, docked):
+        """The window's own parts follow where it is: in a tab no [x] in the corner (and no room for it above), no least
+        size (the tab gives the room); as a window they are back."""
+        self.docked = docked
+        corner = self.findChild(widgets.CloseCorner, "closeCorner", Qt.FindChildOption.FindDirectChildrenOnly)
+        if docked:
+            self.floating_minimum = self.minimumSize()
+            self.setMinimumSize(0, 0)
+            self.layout().setContentsMargins(self.base_margins)
+            if corner is not None:
+                corner.hide()
+        else:
+            if self.floating_minimum is not None:
+                self.setMinimumSize(self.floating_minimum)
+            if corner is not None:
+                corner.show()
+                widgets.make_room_for_corner(self)
+        self.header.sync()
+
+    def bring_forward(self):
+        """The file shown to the human: its tab chosen, or its window raised."""
+        if self.docked and self.dock is not None:
+            self.dock.reveal(self)
+        else:
+            self.raise_()
+            self.activateWindow()
+
+    def header_actions(self):
+        """[(text, enabled, why, callback) or None] of the right click on the file's header and on its tab."""
+        docked = self.docked
+        windowed = not docked
+        actions = []
+        if self.dock is not None:
+            actions.append((tr("Undock") if docked else tr("Dock"), True, None, self.toggle_dock))
+        actions += [(tr("Minimize"), windowed, None if windowed else tr("Only for a window of its own"),
+                     self.showMinimized),
+                    (tr("Restore") if self.isMaximized() else tr("Maximize"), windowed,
+                     None if windowed else tr("Only for a window of its own"),
+                     lambda: self.showNormal() if self.isMaximized() else self.showMaximized()),
+                    None,
+                    (tr("Copy path"), True, None, lambda: widgets.QApplication.clipboard().setText(
+                        printable(self.shown))),
+                    (tr("Close") if self.read_only else tr("Cancel"), True, None, self.cancel)]
+        return actions
+
+    def header_menu(self, widget, position):
+        widgets.exec_dropped(widgets.context_menu(self, self.header_actions()), widget.mapToGlobal(position))
 
     def cancel(self):
         """Cancel: close without saving (asks first about changes not saved, the "editor-discard" question)."""
@@ -1545,4 +1677,7 @@ class EditorWindow(QDialog):
     def reject(self):
         if self.may_close():
             self.dirty = False
-            super().reject()
+            if self.docked:  # (a widget of a tab: closed, which removes its tab)
+                self.close()
+            else:
+                super().reject()

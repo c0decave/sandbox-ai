@@ -67,6 +67,8 @@ def thread_name(target):
         return "safeguards"
     if getattr(target, "__module__", "") == "sandbox_limits":
         return "limits"
+    if getattr(target, "__module__", "").endswith("mcp_pins"):
+        return "watch_pins"  # the live pin watch of the MCP servers' first tool lists (mcp_pins.watch): asks nothing
     return getattr(target, "__name__", str(target))
 
 
@@ -651,7 +653,7 @@ APPROVALS, approvals = scenarios()
 # Threads of every start that ask nothing: the memory watch, the safeguards, the system monitor's sampler
 # (monitor.Recorder.loop), the workspaces' start checkpoint (checkpoints.Pending.checkpoint) and the watch of its
 # network helper (endcause.EndWatch.watch_end: why the run ended).
-ASKS_NOTHING = ("watch_memory", "safeguards", "loop", "checkpoint", "watch_end", "limits")
+ASKS_NOTHING = ("watch_memory", "watch_pins", "safeguards", "loop", "checkpoint", "watch_end", "limits")
 
 
 @approvals
@@ -2128,7 +2130,8 @@ def llm_claude_needs_the_anthropic_api(m):
     llm_endpoint(m, kind="openai-compatible", url="https://gw.example.org")
     if m.agent == "claude":
         # (a server without the Messages API: the connection proxy translates - unless that is switched off)
-        m.refused("--llm", "gpu", "--llm-translate", "never", match="Claude Code speaks only the Anthropic Messages API")
+        # (translation off: said in a WARNING, the start goes on, nothing is translated)
+        assert m.plan("--llm", "gpu", "--llm-translate", "never")["llm"]["translation"] is None
         assert m.plan("--llm", "gpu")["llm"]["translation"] == {"api": "anthropic-messages", "to": "openai-chat",
                                                                 "policy": "auto"}
         llm_endpoint(m, kind="openai-compatible", url="https://gw.example.org", anthropic=True)

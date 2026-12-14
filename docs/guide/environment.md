@@ -89,6 +89,8 @@ privileges, with a read-only root and `/tmp` a tmpfs; Chromium's own sandbox
 does not run as root, so the container is the boundary (Chromium shows a note
 about `--no-sandbox`). Bubblewrap has no pod: `--browser` is refused there.
 
+**A browser on another host.** The app shows the browser of a start on a [host](hosts.md) like a local one (*Browser*, a terminal tab's *Browser ▸*): the display's socket is on that host, so the app forwards it with `ssh -N -L` (the host's own SSH settings, a connection of its own, `ExitOnForwardFailure`) to a socket in a private folder of yours (0700, under `$XDG_RUNTIME_DIR/sandbox-ai/fwd`, a path short enough for macOS). It ends with the browser's tab or window and with the app; a forward that dropped is said in the tab, and *Reconnect* makes it again. The host needs a sandbox-ai that lists its browser's display (*Update sandbox-ai*); the web interface has no display of a browser.
+
 **The agent's control.** With `agent` or `both` Chromium's DevTools listen on
 `127.0.0.1:9222` of the pod and the agent is told so
 (`SANDBOX_AI_BROWSER_CDP=http://127.0.0.1:9222`; the sandbox-ai skill explains

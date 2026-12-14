@@ -412,7 +412,7 @@ def test_claude_refusal_names_the_alternatives():
     assert llm.agent_problem(llm.endpoint("gw"), "claude") is None  # (the relay translates Messages to Chat Completions)
     run("add", "gw", "--kind", "openai-compatible", "--url", "https://gw.example", "--translate", "never", "--replace")
     problem = llm.agent_problem(llm.endpoint("gw"), "claude")
-    assert "use Codex or OpenCode" in problem and "Ollama (0.14.0" in problem and "--anthropic" in problem
+    assert "use OpenCode" in problem and "Ollama (0.14.0" in problem and "--anthropic" in problem
     assert "--translate never" in problem and llm.agent_problem(llm.endpoint("gw"), "claude", "auto") is None
     run("add", "lite", "--kind", "openai-compatible", "--url", "https://lite.example", "--anthropic")
     assert llm.agent_problem(llm.endpoint("lite"), "claude") is None

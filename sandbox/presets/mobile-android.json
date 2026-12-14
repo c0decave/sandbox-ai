@@ -26,6 +26,6 @@
   "notes": [
     "Start the adb server on the host first: adb start-server. In the sandbox: adb -H 127.0.0.1 -P 5037 devices.",
     "Podman only (pasta forwards the host's port).",
-    "jadx decompiles the APKs of the folder its server was added with (sandbox-ai mcp add mcp:jadx --mount /work=APKS:ro): classes, Java source, smali, cross references, the manifest and resources; no network, 2g memory (the catalog's limits)."
+    "jadx decompiles the APKs it finds at its /work: by default an exchange folder of this session (copy the APKs into /mcp/jadx in the sandbox; what jadx writes appears there), or a folder you give the server (sandbox-ai mcp add mcp:jadx --mount /work=APKS:ro, or --mcp-mount jadx:/work=FOLDER:ro for one start): classes, Java source, smali, cross references, the manifest and resources; no network, 2g memory (the catalog's limits)."
   ]
 }

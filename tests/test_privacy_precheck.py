@@ -115,21 +115,21 @@ def test_its_limits_size_and_rate_each_refusal_said_and_logged(precheck):
         raw.shutdown(__import__("socket").SHUT_WR)
         answer = json.loads(raw.makefile("rb").readline())
     assert answer["ok"] is False and "larger than 64 KiB" in answer["refused"] and answer["findings"] == []
-    for _ in range(rt.PRECHECK_RATE[0] - 1):
+    for _ in range(rt.PRECHECK_CALLER_RATE[0] - 1):  # (the raw call above counted: one process, at most 20 a minute)
         assert precheck.ask("fine\n")[0] == 0
     status, _, err = precheck.ask("one more\n")
-    assert status == 2 and "refused: more than 30 checks in 60 s" in err
+    assert status == 2 and "refused: more than 20 checks in 60 s from one process" in err
     precheck.clock.now += 61  # a minute later
     assert precheck.ask("fine again\n")[0] == 0
     records = [r for r in precheck.records() if r.get("event") == "privacy-precheck"]
-    assert len(records) == 32 and records[-2]["refused"].startswith("more than 30 checks")  # (the client refused the first)
+    assert len(records) == 22 and records[-2]["refused"].startswith("more than 20 checks")  # (the client refused the first)
     # the human sees how often: Activity counts every call, Safeguards say the refusals and the first calls
     shown = activity.Connections(precheck.records_file.parent, precheck.records_file.name).poll([1 << 22],
                                                                                               time.time(), final=True)
     texts = [e["summary"] for e in shown]
     assert any(t.startswith("the agent asked the privacy pre-check (call 1 of the run") for t in texts), texts
-    assert any("refused: more than 30 checks in 60 s" in t for t in texts), texts
-    assert any(t.startswith("the agent asked the privacy pre-check") and "more time(s) (32 in this run)" in t
+    assert any("refused: more than 20 checks in 60 s" in t for t in texts), texts
+    assert any(t.startswith("the agent asked the privacy pre-check") and "more time(s) (22 in this run)" in t
                for t in texts), texts
     found = [safeguards.from_connection(r, "run-1", safeguards.Redactor()) for r in records]
     refusals = [f for f in found if f and f["why"].startswith("refused")]
@@ -155,3 +155,26 @@ def test_the_helper_is_in_the_session_s_bin_folder_and_on_the_path(tmp_path):
     # the folder of its socket is read-only for the agent (it cannot put another socket in its place), hidden from a
     # command run untrusted
     assert "/run/sandbox-privacy" in rt.UNTRUSTED_SYSTEM and rt.PRECHECK_DIR == Path("/run/sandbox-privacy")
+
+
+def test_one_process_cannot_use_the_runs_calls_nor_ask_a_flood_of_text(precheck):
+    """LP-8 (the user's security check 2026-12-13): the limits are the run's (30 calls, 256 KiB of text a minute) and one
+    process's (20 calls): another process still gets its answer when one has used its own up, and a text of many
+    guesses is bounded in size as well as in number."""
+    checks = precheck.checks
+    for _ in range(rt.PRECHECK_CALLER_RATE[0]):
+        assert checks.answer(b"fine\n", caller=4242)["ok"]
+    refused = checks.answer(b"fine\n", caller=4242)
+    assert not refused["ok"] and "from one process" in refused["refused"] and "other processes may still ask" in refused["refused"]
+    assert checks.answer(b"fine\n", caller=4243)["ok"]                      # another process
+    for caller in range(5000, 5000 + rt.PRECHECK_RATE[0]):
+        checks.answer(b"fine\n", caller=caller)
+    assert checks.answer(b"fine\n", caller=1)["refused"].startswith("more than 30 checks in 60 s")   # the run's
+    precheck.clock.now += 61
+    big = b"a line of a guess\n" * 3000                                       # 52 KiB
+    answers = [checks.answer(big, caller=n) for n in range(7)]
+    assert [a["ok"] for a in answers] == [True] * 4 + [False] * 3
+    assert answers[-1]["refused"].startswith("more than 256 KiB of text in 60 s")
+    assert checks.answer(big, caller=None)["ok"] is False                    # (the budget is spent: unknown callers count too)
+    precheck.clock.now += 61
+    assert checks.answer(b"fine\n", caller=None)["ok"] and checks.answer(b"fine\n", caller=None)["ok"]  # (no process: no per-process limit)

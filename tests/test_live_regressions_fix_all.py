@@ -75,9 +75,9 @@ def test_cfr_s_work_is_never_the_temporary_directory_by_default(host, tmp_path):
     assert run.returncode == 0, run.stderr
     said = flat(run.stderr)
     assert f"MCP server cfr: mount /work {temporary}" not in said, run.stderr
-    assert "MCP server cfr: its /work is the start's workspace by default" in said
-    assert "is the temporary directory, which your other programs share: it gets a folder of its own instead" in said
-    assert str(host.home / ".local/share/sandbox-ai/mcp-folders/cfr/.workspaces") in said
+    # 0.2.80 (user: exchange is the default /work of a server): cfr's /work is an exchange folder of the session, never
+    # the start's workspace - so never the temporary directory, and nothing about its /work is to be said.
+    assert "MCP server cfr: mount /work" not in said and "MCP server cfr: its /work" not in said, run.stderr
 
 
 def test_smali_s_own_out_is_not_called_sandbox_ais_own_folder_behind_a_linked_home(host, tmp_path):
@@ -114,7 +114,7 @@ def test_unknown_mcp_server_frida_and_everything_else_missing_is_one_plan(host):
     assert {"mcp:frida", f"folder:{apk}", "service:adb"} <= set(plan), sorted(plan)
     frida = plan["mcp:frida"]
     assert frida["verdict"] == "offered" and frida["commands"][0][:4] == ["sandbox-ai", "mcp", "add", "frida"]
-    assert "/work: the start's workspace" in frida["title"] and "/out: its own folder" in frida["title"]
+    assert "/work: an exchange folder of the session" in frida["title"] and "/out: its own folder" in frida["title"]
     refused = host.run(*options)
     text = flat(refused.stderr)
     assert refused.returncode != 0 and "Everything that is missing:" in text

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import applog
-from . import theme, widgets
+from . import theme, unlock_offer, widgets
 from .backend import SandboxAI, valid_run
 from .files import printable, printable_text
 from .credential_tab import NOT_WHILE_RUNNING, CredentialTab, even_out, menu_entry
@@ -818,6 +818,9 @@ class CredentialsPage(QWidget):
         # lock): one button, named by what it does now; hidden where the system's keyring keeps the secrets, and
         # for a sandbox-ai that knows none. {host: secrets_protection's answer} as last read.
         self.protections = {}
+        # The hosts whose status could not be read (a timeout, an answer that is not understood) or whose commands said
+        # the secrets are locked: Unlock… is still offered there - it is the one step that works whatever the status says.
+        self.protection_unread = set()
         protect = self.protect_button = QPushButton(tr("Unlock…"))
         protect.clicked.connect(lambda _=False: self.protect())
         # (always in its place, as wide as its longest name: a state read later moves and resizes nothing)
@@ -1168,7 +1171,9 @@ class CredentialsPage(QWidget):
         stores = {"keyring": tr("your system keyring (Secret Service)"), "keychain": tr("the macOS Keychain"),
                   "file": tr("private files (mode 0600)")}
         self.protections.pop(host, None)
+        self.protection_unread.discard(host)
         if error is not None or not isinstance(result, (str, dict)):
+            self.protection_unread.add(host)  # (not known: Unlock… is offered all the same - protection_step)
             text = tr("Secrets backend: not known ({error})", error=printable_text(error)[:200])
         elif isinstance(result, dict):
             self.protections[host] = result
@@ -1201,9 +1206,11 @@ class CredentialsPage(QWidget):
         system's keyring keeps the secrets, or what protects them is not known)."""
         info = self.protections.get(host)
         if not isinstance(info, dict):
-            return None
+            # (what protects them could not be read - the host did not answer in time, or said something else -, or a
+            # command there just said the secrets are locked: the unlock is offered, it says itself where it is no use)
+            return "unlock" if host in self.protection_unread else None
         if info.get("password"):
-            return "unlock" if info.get("locked") else "lock"
+            return "lock" if info.get("locked") is False else "unlock"
         return "new" if info.get("backend") == "file" or info.get("plain") else None
 
     def show_protection(self, host):
@@ -1348,6 +1355,7 @@ class CredentialsPage(QWidget):
         if error is not None:
             self.remote_secrets.pop(host, None)
             self.message.setText(printable_text(error))
+            self.locked_said(host, error)
             return
         rows, listed, problem, git, publish, hosts = result
         store, names = listed if listed is not None else ("?", [])
@@ -1366,11 +1374,19 @@ class CredentialsPage(QWidget):
              ["ok" if problem_ is None else "warn" for _, _, problem_, _ in rows])
         if problem is not None:
             self.message.setText(printable_text(problem))
+            self.locked_said(host, problem)
         self.show_secrets(host, store, names)
         secret_names = [name for name, _ in names]
         self.git.show_entries(git, secret_names, known=listed is not None)
         self.publish.show_entries(publish, secret_names, known=listed is not None)
         self.show_overview()
+
+    def locked_said(self, host, said):
+        """A read of HOST's credentials ended with the words of a locked store: Unlock… is the button then, also when
+        the status of the protection is not known (yet)."""
+        if unlock_offer.locked(said) and not isinstance(self.protections.get(host), dict):
+            self.protection_unread.add(host)
+            self.show_protection(host)
 
     def fill_secret_hosts(self, hosts):
         """The chooser as HOSTS (`sandbox-ai hosts` as just read) has it: a host removed leaves it, one added comes in;
@@ -1595,7 +1611,8 @@ class CredentialsPage(QWidget):
                            source=self.secret_buttons, work=True, timeout=120, done=self.secret_kept)
         value = None  # noqa: F841 - not kept here (the call lets go of it once it has reported)
         step = self.protection_step(host)
-        if step == "unlock" or (step == "new" and not (self.protections.get(host) or {}).get("plain_choice")):
+        known = isinstance(self.protections.get(host), dict)  # (not known: the store asks itself if it is locked)
+        if (step == "unlock" and known) or (step == "new" and not (self.protections.get(host) or {}).get("plain_choice")):
             # private files there, without a primary password yet or locked: that first (typed here), then the
             # secret (plain files that are the host's own choice, SANDBOX_AI_SECRETS_PLAIN=1, are kept as they are)
             self.protect(then=keep)
@@ -1740,8 +1757,10 @@ def send_then(parent, sai, secret, message, source, then):
 
     def send(host, replace):
         message.setText(tr("Sending the secret to {host}…", host=printable(host)))
-        background(sai.call, "secrets", "send", secret, host, "--yes", *(["--replace"] if replace else []),
+        # (a store that is locked - this machine's, or HOST's that "did not keep it" - is asked about where it is)
+        background(unlock_offer.send_unlocking, sai, secret, host, replace,
                    owner=parent, work=True, source=source, timeout=180,
+                   what=f"sandbox-ai secrets send {secret} {host} --yes" + (" --replace" if replace else ""),
                    done=lambda result, error: sent(host, replace, result, error))
 
     def sent(host, replaced, result, error):

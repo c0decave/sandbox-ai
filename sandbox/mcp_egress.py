@@ -67,6 +67,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import queue
 import re
 import shutil
 import signal
@@ -78,8 +79,11 @@ import time
 
 HERE = Path(__file__).resolve().parent
 EGRESS_ENV = "SANDBOX_AI_MCP_EGRESS"  # behind a VPN: the server's egress (JSON), for its wrapper and each connection
-KINDS = {"full": "internet", "allowlist": "hosts", "lan": "lan", "targets": "targets"}  # a definition's network -> kind
+# A definition's network -> kind. "full" (egress-all) is the session's: what the agent of the server's start may reach and
+# a question for the rest (mcp_session_egress.py); "internet" is the whole public internet, your explicit choice.
+KINDS = {"full": "session", "internet": "internet", "allowlist": "hosts", "lan": "lan", "targets": "targets"}
 PINNED = ("hosts", "targets")  # (vpn_runtime.EGRESS_PINNED_KINDS: names pinned in /etc/hosts, no DNS of their own)
+SESSION_DNS = "127.0.0.1"  # a "session" server's only resolver: the stub in its namespace (vpn_runtime.DnsStub)
 REFUSED_LOG = "egress-refused.jsonl"  # a server's state directory: what its rules refused, a line per destination
 RELEASED_FILE = "egress-released.json"  # what you released while it runs (sandbox-ai mcp allow)
 REFUSED_LOG_LIMIT = 8 << 20  # the log's size at most: beyond it, said once per connection and not written
@@ -97,6 +101,16 @@ NETWORK_OPTIONS = ("--network", "--net", "--pod", "--pod-id-file", "--publish", 
                    "--dns-option", "--dns-search", "--add-host", "--http-proxy", "--expose", "--network-alias",
                    "--mac-address", "--ip", "--ip6")
 CAP_NET_ADMIN = 12
+CAP_NET_BIND_SERVICE = 10  # (the watch's DNS stub of a "session" server listens on port 53)
+LOOKUPS_AT_ONCE = 32  # lookups of a "session" server this launcher answers at a time (each a thread); more fail
+CUT_LOOK_SECONDS = 3.0  # an "internet" server looks at the runs that reach it at most this often (cut_source)
+DEFAULT_EGRESS = "session"  # the default of a network egress-all server (sandbox-ai defaults mcp_egress_default)
+EGRESS_DEFAULTS = ("session", "internet")  # (agent_sandbox.MCP_EGRESS_DEFAULTS: a test keeps them alike)
+REFUSALS_WAITING = 4096  # refused connections of one that wait to be judged (the refused sets hold as many)
+# A "session" server's pins are looked at this often for what its session took back since (sandbox-ai net revoke, a
+# stricter mode: Watch.look_at_revoked) - a look is a question to the session's supervisor.
+REVOKE_LOOK_SECONDS = 3.0
+REVOKE_LOOK_SHARE = 10  # a look that took T seconds (a session slow to answer) is followed by none for 10 T
 _runtime = None
 
 
@@ -111,17 +125,63 @@ def runtime():
     return _runtime
 
 
-def egress_config(definition, hosts_file=None, network=None, server=None, state=None):
+def settings(read=None, path=None):
+    """What your defaults say of the way out of egress-all servers, read now (each connection reads them anew: a change
+    reaches a running server's next connection): {"egress": "session"|"internet" (mcp_egress_default, else the
+    session's), "tls_check": bool (mcp_tls_check, else off)}. A file that cannot be read says the defaults. READ()
+    (tests): the document. PATH: the defaults file the launcher's plan named (egress_config "defaults") - a guard's own
+    environment holds the server's variables, and one named XDG_CONFIG_HOME or HOME would say where it is."""
+    found = {"egress": DEFAULT_EGRESS, "tls_check": False}
+    try:
+        if read is None:
+            configio = sibling("configio")
+            document = json.loads(configio.read_config_bytes(Path(path) if path else configio.defaults_file()))
+        else:
+            document = read()
+    except Exception:  # noqa: BLE001 - no file, a damaged one: sandbox-ai's own defaults
+        return found
+    if isinstance(document, dict):
+        if document.get("mcp_egress_default") in EGRESS_DEFAULTS:
+            found["egress"] = document["mcp_egress_default"]
+        if document.get("mcp_tls_check") is True:
+            found["tls_check"] = True
+    return found
+
+
+def resolved(config, current=None):
+    """CONFIG of a connection as it is now: an egress-all server (kind "session" that does not keep to its session by
+    its own choice, "scope") goes out to the internet where your default says so (settings), and the TLS name check
+    is on where the server says so (its "tls_check"), else where your default does - only for a server that is the
+    session's (the internet's has no names to keep to). CURRENT (tests): the settings."""
+    config = dict(config)
+    current = current if current is not None else settings(path=config.get("defaults"))
+    if config.get("kind") == "session" and config.get("scope") != "session" and current["egress"] == "internet":
+        config["kind"] = "internet"
+        config.pop("session", None)
+    wanted = config.get("tls_check")
+    config["tls_check"] = bool(current["tls_check"] if wanted is None else wanted) and config.get("kind") == "session"
+    return config
+
+
+def egress_config(definition, hosts_file=None, network=None, server=None, state=None, session=None, vpn=False):
     """The egress of an image server DEFINITION ({"kind", "hosts": ["NAME:PORT"], "allow_private": [CIDR],
     "allow_tcp": ["IP:PORT"], "hosts_file", "network", "server", "log", "released"}), or None for one without network.
     HOSTS_FILE: where its /etc/hosts is kept (a "hosts" or "targets" server: its catalog entry's hosts, or the names you
     released with --allow-host); NETWORK: the one podman --network option its connections have (pasta). SERVER (its
     instance's name) and STATE (its state directory): where its refused connections are logged (REFUSED_LOG) and
-    what you release while it runs is read (RELEASED_FILE)."""
+    what you release while it runs is read (RELEASED_FILE). SESSION: the start whose agent the server serves (a
+    "full" server's kind "session": {"key", "kind"}; none: a server started on its own, which asks into its own
+    queue). VPN: the server runs behind a VPN container (no stub there yet: kind "hosts" with no hosts, which reaches
+    only what you release for it, mcp allow --allow-host)."""
     kind = KINDS.get(definition.get("network", "none"))
     if kind is None:
         return None
     hosts = definition.get("hosts") if kind == "hosts" else definition.get("allow_hosts") if kind == "targets" else []
+    if kind == "session" and vpn:
+        # (no stub behind a VPN: only what you release, or - where your default says internet and the server did not
+        # choose its session - the internet; read when this plan is made, a VPN's rules load with the container)
+        kind, hosts = ("internet", []) if definition.get("scope") != "session" and settings()["egress"] == "internet" \
+            else ("hosts", [])
     config = {"kind": kind, "hosts": list(hosts or []),
               "allow_private": list(definition.get("allow_private") or []),
               "allow_tcp": list(definition.get("allow_tcp") or [])}
@@ -129,6 +189,16 @@ def egress_config(definition, hosts_file=None, network=None, server=None, state=
         config["hosts_file"] = str(hosts_file)
     if network is not None:
         config["network"] = network
+    if kind == "session":
+        # (which session: its run is found when each connection begins, session_gate)
+        config["session"] = {key: (session or {}).get(key) for key in ("key", "kind") if (session or {}).get(key)}
+        if definition.get("scope") == "session":
+            config["scope"] = "session"  # (kept to its session whatever your default says: mcp set NAME --network session)
+        if isinstance(definition.get("tls_check"), bool):
+            config["tls_check"] = definition["tls_check"]  # (absent: your default mcp_tls_check, resolved)
+        with contextlib.suppress(Exception):
+            # (where your defaults are, said here by the launcher: each connection's guard reads that file, resolved)
+            config["defaults"] = str(sibling("configio").defaults_file())
     if server is not None and state is not None:
         config.update(server=str(server), log=str(Path(state) / REFUSED_LOG),
                       released=str(Path(state) / RELEASED_FILE))
@@ -165,6 +235,166 @@ def link_module():
         spec.loader.exec_module(module)
         _link = module
     return _link
+
+
+_session = None
+
+
+def session_module():
+    """mcp_session_egress.py: what a "session" server may reach, and the questions for the rest."""
+    global _session
+    if _session is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_mcp_session_egress", HERE / "mcp_session_egress.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _session = module
+    return _session
+
+
+def sibling(name):
+    """The module NAME.py beside this file (approvals, net), loaded for its functions; None when it cannot be."""
+    try:
+        spec = importlib.util.spec_from_file_location(f"sandbox_ai_{name}_for_session_egress", HERE / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:  # noqa: BLE001 - nothing known: the session allows nothing more (more questions)
+        return None
+
+
+def session_gate(config, lookup=None):
+    """The gate (mcp_session_egress.Gate) of one connection of a "session" server of CONFIG: its policy is the
+    session's (its hosts file, wildcards and what its supervisor says it allows now), its questions go to the session's
+    approvals queue - a server started on its own: its state directory's, as run mcp-NAME - and what you answered
+    "for the run" (the state directory) or "always" (the project's approved.json) is known from the start."""
+    sm = session_module()
+    session = resolve_session(config.get("session"))
+    state = Path(config["log"]).parent
+    server = str(config.get("server") or "?")
+    base = server.split(".", 1)[0]
+    decisions = sm.load_decisions(state, session.get("run"))  # (the answers of this run of the session, no other's)
+    directory = session.get("directory") or str(state)
+    if session.get("workspace"):
+        approvals = sibling("approvals")
+        for entry in (approvals.egress_for(session["workspace"], base) if approvals is not None else []):
+            name, _, port = entry.split(":", 2)[2].rpartition(":")
+            name = name[1:-1] if name.startswith("[") and name.endswith("]") else name  # (an IPv6 address: as refused)
+            decisions["allow"].setdefault(name, [])
+            if int(port) not in decisions["allow"][name]:
+                decisions["allow"][name].append(int(port))
+    if session.get("directory"):
+        net = sibling("net")
+        if net is not None:
+            session["show"] = lambda: net.ask(session["directory"], {"op": "show"}, timeout=5)
+    gate = None
+    policy = sm.Policy(sm.session_reader(session) if session.get("directory") else None,
+                       kept=lambda: gate.decisions["allow"] if gate is not None else {}, ttl=2.0)
+    questions = sm.Questions(directory, {"server": base, "instance": server, "session": session.get("label") or
+                                         session.get("run"), "run": session.get("run")})
+    gate = sm.Gate(policy, questions, lambda addresses, port: False, lambda name: lookup_names(name, lookup),
+                   decisions, lambda value: sm.save_decisions(state, value, session.get("run")),
+                   say=lambda text: print(text, file=sys.stderr, flush=True), server=server,
+                   public=lambda address: sm.Gate.is_public(address) and public_for_the_table(address),
+                   record=lambda fields: write_refusal(config["log"], fields) if config.get("log") else None)
+    with contextlib.suppress(Exception):
+        questions.sweep()  # (an earlier connection of this instance whose guard was killed left questions open)
+    return gate
+
+
+def cut_source(config, running=None):
+    """READ() -> what the human's kill switch (sandbox-ai net cut) means for this server now (mcp_session_egress.
+    cut_effect: None, "public", "local" or "all"), or None for a server no cut can reach. A "session" server: the cut
+    of the run of its session (cut.json of its directory). An "internet" server: the cuts of the runs that reach it
+    (net.running, looked at every CUT_LOOK_SECONDS: it is a look at every run), the strongest. RUNNING() (tests)."""
+    sm = session_module()
+    if config.get("kind") == "session":
+        session = resolve_session(config.get("session"))
+        directory = session.get("directory")
+        return sm.cut_reader(lambda: [directory] if directory else []) if directory else None
+    if config.get("kind") != "internet" or not config.get("server"):
+        return None
+    server = str(config["server"])
+    seen = [0.0, []]
+
+    def directories():
+        now = time.monotonic()
+        if now - seen[0] >= CUT_LOOK_SECONDS:
+            try:
+                found = running() if running is not None else (sibling("net").running() or {})
+                seen[1] = [record["directory"] for record in reaching_runs(server, found)]
+            except Exception:  # noqa: BLE001 - what was seen stays: a look that fails cuts nothing and lifts nothing
+                pass
+            seen[0] = now
+        return seen[1]
+    return sm.cut_reader(directories)
+
+
+def sweep_instance(server, state, running=None):
+    """The questions of the instance SERVER whose guard was killed (SIGKILL: nothing closed them), in its own queue
+    (STATE) and in the queue of every run that reaches it, closed. Never raises; the number closed."""
+    sm = session_module()
+    closed = 0
+    with contextlib.suppress(Exception):
+        closed += sm.sweep_questions(state, server)
+        found = running() if running is not None else (sibling("net").running() or {})
+        for record in (found or {}).values():
+            if isinstance(record, dict) and isinstance(record.get("directory"), str):
+                closed += sm.sweep_questions(record["directory"], server)
+    return closed
+
+
+def reaching_runs(server, runs):
+    """The records of RUNS (net.running) that reach the instance SERVER of an MCP server (their "mcp_servers" and the
+    instances of their --mcp-limits), never an MCP server's own run."""
+    found = []
+    for run, record in (runs or {}).items():
+        if not isinstance(record, dict) or record.get("kind") == "mcp" or str(run).startswith("mcp-") or \
+                not isinstance(record.get("directory"), str):
+            continue
+        instances = record.get("mcp_instances") if isinstance(record.get("mcp_instances"), dict) else {}
+        names = {name for name in record.get("mcp_servers") or [] if isinstance(name, str) and
+                 not isinstance(instances.get(name), str)} | {v for v in instances.values() if isinstance(v, str)}
+        if server in names:
+            found.append(record)
+    return found
+
+
+def public_for_the_table(address):
+    """Whether the egress rules call ADDRESS public (vpn_runtime.egress_refused: also NAT64 and the other prefixes that
+    embed an IPv4 address, which Python reads as global and a translator turns into an address of your network)."""
+    try:
+        return not runtime().egress_refused(address) and not runtime().egress_metadata(address)
+    except ValueError:
+        return False
+
+
+def resolve_session(held, running=None):
+    """The session HELD ({"key", "kind": "start"|"run"}: the start the server serves) as the run that carries it now:
+    {"key", "run", "label", "directory", "session_dir", "workspace"} (from net.running: the run whose "start" or "run" is
+    the key), or what is known when none runs (the server then asks into its own queue)."""
+    session = dict(held or {})
+    if not session.get("key"):
+        return {}
+    found = running
+    if found is None:
+        net = sibling("net")
+        try:
+            found = net.running() if net is not None else {}
+        except Exception:  # noqa: BLE001 - no run is known: the server's own queue
+            found = {}
+    for run, record in sorted((found or {}).items()):
+        if isinstance(record, dict) and session["key"] in (record.get("start"), record.get("run"), run) and \
+                record.get("kind") != "mcp" and not str(run).startswith("mcp-"):
+            session.update(run=record.get("run") or run, directory=record.get("directory"),
+                           session_dir=record.get("session_dir"), workspace=record.get("workspace"),
+                           label=record.get("name") or record.get("run") or run)
+            break
+    return session
+
+
+def lookup_names(name, lookup=None):
+    """The addresses of NAME as this host's resolver gives them (LOOKUP(name, port) in tests)."""
+    return list((lookup or system_lookup)(name, 443))
 
 
 def host_addresses(fib_trie=Path("/proc/net/fib_trie"), if_inet6=Path("/proc/net/if_inet6")):
@@ -263,9 +493,10 @@ def prerequisite_problem(engine, which=shutil.which, sbin=SBIN):
             + (" and util-linux" if "nsenter" in missing else "") + "); without them it does not start")
 
 
-def run_line(command, network):
+def run_line(command, network, dns=None):
     """(podman, options, image) of a connection's podman run line COMMAND with its one network option exactly
-    --network=NETWORK and nothing else that chooses or widens a network; ValueError otherwise."""
+    --network=NETWORK and nothing else that chooses or widens a network; ValueError otherwise. DNS (a "session"
+    server): its one --dns=DNS, the stub of its namespace, is the only resolver option it has."""
     try:
         at = command.index("run")
     except ValueError:
@@ -274,16 +505,20 @@ def run_line(command, network):
     if not podman or Path(podman[0]).name != "podman" or not image or image[0].startswith("-"):
         raise ValueError("an MCP server's command must be a podman run line ending in its image")
     wanted = f"--network={network}"
-    found = 0
+    found, resolvers = 0, 0
     for token in options:
         if not token.startswith("-"):
             raise ValueError(f"an MCP server's run line takes every option as --NAME=VALUE ({token!r})")
-        if token.split("=", 1)[0] in NETWORK_OPTIONS:
+        if dns is not None and token == f"--dns={dns}":
+            resolvers += 1
+        elif token.split("=", 1)[0] in NETWORK_OPTIONS:
             if token != wanted:
                 raise ValueError(f"an MCP server with network runs with exactly {wanted}, not {token}")
             found += 1
     if found != 1:
         raise ValueError(f"an MCP server with network runs with exactly one {wanted}")
+    if dns is not None and resolvers != 1:
+        raise ValueError(f"a server of its session's network runs with exactly one --dns={dns}")
     return podman, options, image[0]
 
 
@@ -295,8 +530,22 @@ def checked(run, command, what, data=None, timeout=60):
     except OSError as exc:
         raise ValueError(f"{what}: {exc}") from None
     if done.returncode != 0:
-        raise ValueError(f"{what} failed: {(done.stderr or '').strip()[-300:] or done.returncode}")
+        said = (done.stderr or '').strip()
+        raise ValueError(f"{what} failed: {said[-300:] or done.returncode}" + broken_program(command, said))
     return done
+
+
+def broken_program(command, said):
+    """" - PROGRAM of this machine is broken: ..." when SAID (its standard error) is the dynamic linker's refusal - a
+    library of another version (a partial system update) or one that is missing - else "". The MCP server is refused
+    all the same (never without its firewall); this says why in words and what to do (user 2026-12-13: playwright and
+    duckduckgo "broken" by the host's nft)."""
+    if not ("not found (required by" in said or "error while loading shared libraries" in said):
+        return ""
+    program = os.path.basename(str(command[-3] if len(command) >= 3 and command[-2:] == ["-f", "-"] else command[0]))
+    return (f" - the program {program} of this machine is broken: a library it needs is missing or of another version "
+            "(usually a partial system update); update the system (Arch: sudo pacman -Syu; Debian/Ubuntu: sudo apt "
+            "full-upgrade; Fedora: sudo dnf upgrade), then start the MCP server again (sandbox-ai mcp restart NAME)")
 
 
 def pins_of(config, lookup=None):
@@ -315,7 +564,8 @@ def rules_for(config, resolver_text="", own=None, pins=()):
     return runtime().egress_rules(config["kind"], own=host_addresses() if own is None else own,
                                   resolvers=resolvers(resolver_text), pins=pins,
                                   allow_private=config.get("allow_private") or [],
-                                  allow_tcp=config.get("allow_tcp") or [])
+                                  allow_tcp=config.get("allow_tcp") or [],
+                                  relay_mark=runtime().EGRESS_RELAY_MARK if config.get("tls_check") else None)
 
 
 def guard(config, command, run=None, popen=None, own=None, lookup=None, read=None):
@@ -328,10 +578,14 @@ def guard(config, command, run=None, popen=None, own=None, lookup=None, read=Non
     read = read or (lambda path: Path(path).read_text())
     if not config.get("network"):
         raise ValueError("the MCP server's egress configuration names no network")
+    if config.get("tls_check") and not (config.get("kind") == "session" and config.get("log")):
+        raise ValueError("the TLS name check is for a server of its session, whose connections are watched")
     offline = config.get("kind") == "none"
     if offline and (config["network"] != "none" or not config.get("link")):
         raise ValueError("an MCP server without network is guarded only for its link to a service")
-    podman, options, image = run_line(command, config["network"])
+    session = config.get("kind") == "session"
+    tls = session and config.get("tls_check") is True  # (the check of the names its connections say: Watch, TlsRelay)
+    podman, options, image = run_line(command, config["network"], dns=SESSION_DNS if session else None)
     if config["kind"] in PINNED:
         mount = f"--volume={config.get('hosts_file')}:/etc/hosts:ro"
         if not config.get("hosts_file") or mount not in options:
@@ -384,7 +638,17 @@ def guard(config, command, run=None, popen=None, own=None, lookup=None, read=Non
             # What its rules refuse, logged; what you release while it runs, opened (in this namespace alone).
             watch = Watch.started(config, [*podman, "unshare", tool_path("nsenter") or "nsenter", f"--net={key}",
                                            sys.executable, "-I",
-                                            str(HERE / "vpn_runtime.py"), "egress-watch"], popen=popen, lookup=lookup)
+                                            str(HERE / "vpn_runtime.py"), "egress-watch",
+                                           *(["--dns-gate"] if session else []),
+                                           *(["--tls-check"] if tls else [])], popen=popen, lookup=lookup,
+                                 gate=session_gate(config, lookup) if session else None,
+                                 cut=cut_source(config))
+        if session and (watch is None or not watch.dns):
+            # Its only resolver is the stub the watch runs: without it the server could look up nothing at all
+            raise ValueError("the DNS stub of the server's namespace did not start: removed unstarted")
+        if tls and (watch is None or not watch.tls):
+            # (fail closed: with the check on, no connection passes unchecked - not one without its relay)
+            raise ValueError("the TLS name check's relay in the server's namespace did not start: removed unstarted")
         process = (popen or subprocess.Popen)([*podman, "start", "--attach", "--interactive", server])
         forward = lambda signum, _frame: process.send_signal(signum)  # noqa: E731  (podman proxies it on)
         with contextlib.suppress(ValueError):  # (not the main thread: tests)
@@ -428,12 +692,16 @@ def refusal(config, address, protocol, port, own=()):
     ip = ipaddress.ip_address(address)
     if rt.egress_metadata(ip):
         why = "a cloud's metadata service (instance credentials): never reached"
+    elif port == 53 and kind == "session":
+        why = "a DNS lookup of its own: its only resolver is the stub of its namespace"
     elif port == 53 and kind in PINNED:
         why = "a DNS lookup of its own: it has none (its names are pinned in its /etc/hosts)"
     elif str(ip) in {str(value) for value in own}:
         why = "an address of this host"
-    elif kind in ("internet", "hosts", "targets") and rt.egress_refused(ip):
+    elif kind in ("internet", "hosts", "targets", "session") and rt.egress_refused(ip):
         why = "your local network (or another private or reserved address)"
+    elif kind == "session":
+        why = "not reachable for its session (what its agent may reach): asked, see sandbox-ai approvals"
     elif kind == "hosts":
         why = "not one of its catalog entry's hosts"
     elif kind == "targets":
@@ -505,13 +773,32 @@ class Watch:
     file its container has). Started before the server, which runs only once the watch is there and what you released
     so far is open (started); its end ends nothing of the server."""
 
-    def __init__(self, config, process, lookup=None, own=None, every=1.0):
+    def __init__(self, config, process, lookup=None, own=None, every=1.0, gate=None, cut=None):
         self.config, self.process, self.lookup, self.every = config, process, lookup, every
+        # The human's kill switch (sandbox-ai net cut): CUT() is what it means for this server now (cut_source), CUT_HELD
+        # what the table has been given (apply_cut: its released chain emptied, one rule at its head that rejects).
+        self.cut, self.cut_held = cut, None
+        self.gate, self.dns, self.tls = gate, False, False  # (a "session" server's gate, mcp_session_egress; its stub
+        # is up: dns; its TLS name check's relay is: tls)
+        self.writing = threading.Lock()  # what goes to the watch's input, one line at a time
+        # A server sends lookups and connections as fast as it likes, and this is a process of yours outside its
+        # limits: its lookups are answered LOOKUPS_AT_ONCE at a time (more fail: tried again by its resolver), what
+        # its table refused is judged by one thread, in order (a "session" server's by its gate; one with pinned names:
+        # whether the address is one of a name of its now, repin).
+        self.looking = threading.BoundedSemaphore(LOOKUPS_AT_ONCE)
+        self.refusals, self.judge = queue.Queue(REFUSALS_WAITING), None
+        self.serial = 0  # the requests to the watch are numbered: an answer is its request's (send)
+        self.revoke_looked = None  # when the gate's pins were last looked at for what the session took back
+        self.revoke_pause = REVOKE_LOOK_SECONDS  # ... and how long before the next look
+        if gate is not None:
+            gate.pin = self.pin
+            gate.released = self.released_address
         self.own = host_addresses() if own is None else own
         self.applied = {"allow_tcp": set(), "allow_private": set(), "allow_hosts": set()}
         self.answers = []
         self.answered = threading.Condition()
         self.full, self.unresolved = [], set()
+        self.checks_said = set()  # (address, port, name) the TLS name check refused, said and logged once
         self.sending = threading.Lock()  # one release line at a time: its answer is the next one read
         self.hosted = set()  # (name, address) lines this watch appended to the server's /etc/hosts
         self.repinned, self.looked = set(), {}  # (address, port) re-pinned; {name: (when, addresses)}
@@ -522,7 +809,8 @@ class Watch:
         self.poller = threading.Thread(target=self.poll, name="egress-release", daemon=True)
 
     @classmethod
-    def started(cls, config, command, popen=None, lookup=None, own=None, every=1.0, timeout=WATCH_READY_SECONDS):
+    def started(cls, config, command, popen=None, lookup=None, own=None, every=1.0, timeout=WATCH_READY_SECONDS,
+                gate=None, cut=None):
         """The watch of COMMAND (egress-watch in the connection's namespace), ready and what you released so far
         opened; None when it could not start (said: the server runs with its rules, its refusals are not logged)."""
         try:
@@ -531,7 +819,7 @@ class Watch:
             print(f"sandbox-ai mcp: egress: the watch of its rules did not start ({exc}): what they refuse is not "
                   "logged for this connection", file=sys.stderr, flush=True)
             return None
-        watch = cls(config, process, lookup, own, every)
+        watch = cls(config, process, lookup, own, every, gate, cut)
         watch.reader.start()
         watch.settled.wait(timeout)
         if not watch.ready.is_set():
@@ -540,6 +828,7 @@ class Watch:
                   "logged for this connection", file=sys.stderr, flush=True)
             watch.close()
             return None
+        watch.look_at_cut(wait=timeout)  # (a server that starts while the kill switch holds starts behind it)
         watch.release(wait=timeout)
         watch.poller.start()
         return watch
@@ -562,18 +851,55 @@ class Watch:
             if not isinstance(message, dict):
                 continue
             if message.get("watching"):
+                self.dns = message.get("dns") is True
+                self.tls = message.get("tls") is True
                 self.ready.set()
                 self.settled.set()
+            elif self.gate is not None and isinstance(message.get("query"), int) and \
+                    isinstance(message.get("name"), str) and isinstance(message.get("type"), int):
+                # (in a thread: a lookup pins addresses, and the watch's answer to that is read by this reader)
+                started = self.looking.acquire(blocking=False)
+                try:
+                    if started:
+                        threading.Thread(target=self.lookup_answer, name="egress-dns", daemon=True,
+                                         args=(message["query"], message["name"], message["type"])).start()
+                except RuntimeError:  # (no thread to be had)
+                    self.looking.release()
+                    started = False
+                if not started:
+                    self.write({"answer": message["query"], "rcode": 2, "addresses": []})
+            elif self.gate is not None and isinstance(message.get("check"), int) and \
+                    isinstance(message.get("address"), str) and isinstance(message.get("port"), int) and \
+                    isinstance(message.get("kind"), str):
+                # (the TLS name check's relay asks what a connection that says this name may do; in a thread as a lookup)
+                started = self.looking.acquire(blocking=False)
+                try:
+                    if started:
+                        threading.Thread(target=self.check_answer, name="egress-tls", daemon=True,
+                                         args=(message["check"], message["address"], message["port"], message["kind"],
+                                               message.get("name") if isinstance(message.get("name"), str) else None)
+                                         ).start()
+                except RuntimeError:
+                    self.looking.release()
+                    started = False
+                if not started:
+                    self.write({"answer": message["check"], "allow": False})
             elif isinstance(message.get("refused"), list) and len(message["refused"]) == 3:
                 with contextlib.suppress(ValueError, TypeError):
                     record = refusal(self.config, *message["refused"], own=self.own)
                     print(refusal_line(record), file=sys.stderr, flush=True)
                     write_refusal(self.config["log"], record, self.full)
-                    if self.config.get("kind") in PINNED and record["protocol"] == "tcp":
-                        # (in a thread: its release waits for an answer this reader has to read)
-                        threading.Thread(target=self.repin, args=(record["address"], record["port"]),
-                                         name="egress-repin", daemon=True).start()
-            elif "released" in message or "problem" in message:
+                    if (self.gate is not None or self.config.get("kind") in PINNED) and record["protocol"] == "tcp":
+                        # (in a thread: opening it waits for an answer this reader has to read. One thread, in order -
+                        # a server refused at thousands of addresses never has a thread for each; none to be had: the
+                        # refusal waits for the next one's - the reader goes on, it answers the lookups and checks)
+                        with contextlib.suppress(queue.Full, RuntimeError):
+                            self.refusals.put_nowait((record["address"], record["port"]))
+                            if self.judge is None:
+                                judge = threading.Thread(target=self.judge_refusals, name="egress-ask", daemon=True)
+                                judge.start()
+                                self.judge = judge
+            elif "released" in message or "flushed" in message or "problem" in message:
                 with self.answered:
                     self.answers.append(message)
                     self.answered.notify_all()
@@ -601,6 +927,8 @@ class Watch:
 
     def release(self, wait=10.0):
         """What you released since the last look, opened: True when there was something and the watch opened it."""
+        if self.cut_held in ("all", "public"):
+            return False  # (the kill switch cuts the internet: opened again when it is lifted)
         new, pins, names = self.wanted()
         if not any(new.values()):
             return False
@@ -624,25 +952,217 @@ class Watch:
         with self.sending:
             for key in self.applied:
                 self.applied[key].update(new[key])
+        if self.gate is not None and callable(getattr(self.gate, "grant", None)):
+            # A "session" server: a name you released for it is one its stub answers (and pins on that port).
+            for host in new["allow_hosts"]:
+                with contextlib.suppress(ValueError):
+                    self.gate.grant(*runtime().egress_host(host))
         opened = [*new["allow_tcp"], *new["allow_private"], *new["allow_hosts"]]
         print(f"sandbox-ai mcp: egress: {self.config.get('server') or '?'} reaches {', '.join(opened)} now "
               "(released while it runs)", file=sys.stderr, flush=True)
         return True
 
-    def send(self, request, wait=10.0):
-        """REQUEST ({"allow_tcp", "allow_private", "pins"}) to the watch, its answer ({"released"} or {"problem"}); None
-        when it could not be sent."""
+    def look_at_cut(self, wait=10.0):
+        """The kill switch's state read; a change applied (apply_cut). True when it changed."""
+        if self.cut is None:
+            return False
+        try:
+            effect = self.cut()
+        except Exception:  # noqa: BLE001 - a state that cannot be read changes nothing
+            return False
+        return effect != self.cut_held and self.apply_cut(effect, wait)
+
+    def apply_cut(self, effect, wait=10.0):
+        """The table given what the kill switch EFFECT (None: lifted) means: the gate stops pinning and asking first
+        (it forgets what it pinned), the released chain of the table is emptied - which also ends the connections its
+        pins carried - and gets the rule that rejects what is cut (vpn_runtime.egress_flush_rules). What you released
+        is opened again by the next look (release) and the gate pins again from the session's policy once it is lifted:
+        a cut is temporary, it forgets nothing. False when the table did not take it (tried again at the next look)."""
+        blocked = effect in ("all", "public")
+        if self.gate is not None and blocked and callable(getattr(self.gate, "set_cut", None)):
+            self.gate.set_cut(True)
+        problem = self.flush_table(effect, wait)
+        if problem:
+            print(f"sandbox-ai mcp: egress: {self.config.get('server') or '?'}: the kill switch could not be applied "
+                  f"to its rules ({problem}); tried again", file=sys.stderr, flush=True)
+            return False
+        if self.gate is not None and not blocked and callable(getattr(self.gate, "reopen", None)):
+            # (also where the gate was not cut - "local", and its lift: the flush emptied its pins all the same, and a
+            # gate that still took them for open never pinned them again)
+            self.gate.reopen()
+        print(f"sandbox-ai mcp: egress: {self.config.get('server') or '?'}: " + (
+            {"all": "everything is cut (sandbox-ai net cut)", "public": "the internet is cut (sandbox-ai net cut)",
+             "local": "your local network and this host are cut (sandbox-ai net cut)"}[effect] if effect else
+            "the cut is lifted: what it may reach is opened again"), file=sys.stderr, flush=True)
+        return True
+
+    def flush_table(self, effect, wait=10.0):
+        """The released chain of the table emptied - which ends the connections its pins carried - with the rule at
+        its head that rejects what the kill switch EFFECT cuts (None: nothing; vpn_runtime.egress_flush_rules). As one
+        step with the gate's forgetting (Gate.table: no pin crosses a flush); what you released is opened again by the
+        next look (release). None when the table took it, else what it said (nothing is forgotten then)."""
+        table = getattr(self.gate, "table", None)
+        with table if table is not None else contextlib.nullcontext():
+            answer = self.send({"block": effect, "own": [str(a) for a in self.own] if effect == "local" else []},
+                               wait, "flush")
+            if not answer or "problem" in answer:
+                return str((answer or {}).get("problem", "no answer"))
+            with self.sending:
+                self.cut_held = effect
+                for key in self.applied:
+                    self.applied[key].clear()
+            if callable(getattr(self.gate, "forget", None)):
+                self.gate.forget()
+        return None
+
+    def look_at_revoked(self, wait=10.0, now=None, clock=time.monotonic):
+        """What the session of a "session" server took back since its pins were opened (sandbox-ai net revoke, a
+        wildcard, a stricter mode: Gate.stale, looked at every REVOKE_LOOK_SECONDS - less often where the look is slow:
+        REVOKE_LOOK_SHARE), closed: the table knows no way to take one pin back, so its released chain is emptied as the
+        kill switch empties it - with the block that holds now - and the gate pins again what the session still allows,
+        your answers and, at the next look, what you released. True when the table was flushed. Nothing while the kill
+        switch cuts the internet (nothing is open)."""
+        stale = getattr(self.gate, "stale", None)
+        if not callable(stale) or self.cut_held in ("all", "public"):
+            return False
+        now = time.monotonic() if now is None else now
+        if self.revoke_looked is not None and 0 <= now - self.revoke_looked < self.revoke_pause:
+            return False
+        self.revoke_looked, began = now, clock()
+        gone = sorted(stale())
+        # (the look asks the session's supervisor; this thread applies the kill switch and your answers too)
+        self.revoke_pause = max(REVOKE_LOOK_SECONDS, REVOKE_LOOK_SHARE * (clock() - began))
+        if not gone:
+            return False
+        server = self.config.get("server") or "?"
+        shown = ", ".join(f"[{a}]:{p}" if ":" in a else f"{a}:{p}" for a, p in gone[:8]) + (
+            f" and {len(gone) - 8} more" if len(gone) > 8 else "")
+        problem = self.flush_table(self.cut_held, wait)
+        if problem:
+            print(f"sandbox-ai mcp: egress: {server}: its session no longer allows {shown}, and its rules could not "
+                  f"be emptied ({problem}); tried again", file=sys.stderr, flush=True)
+            return False
+        print(f"sandbox-ai mcp: egress: {server}: its session no longer allows {shown}: closed, with the connections "
+              "there (what it may still reach is opened again)", file=sys.stderr, flush=True)
+        if callable(getattr(self.gate, "reopen", None)):
+            self.gate.reopen()
+        return True
+
+    def send(self, request, wait=10.0, op="release"):
+        """REQUEST ({"allow_tcp", "allow_private", "pins"}; OP "flush": {"block", "own"}) to the watch, its answer
+        ({"released"}, {"flushed"} or {"problem"}); None when it could not be sent. The request carries a number and
+        its answer repeats it: one that comes after its time is not the next request's (a watch that repeats none -
+        an older vpn_runtime.py in a VPN container - answers the request in flight)."""
         with self.sending:
+            self.serial += 1
+            number = self.serial
             with self.answered:
                 self.answers.clear()
+            if not self.write({op: request, "id": number}):
+                return None
+
+            def mine():
+                return [answer for answer in self.answers if answer.get("id") in (None, number)]
+            with self.answered:
+                self.answered.wait_for(mine, timeout=wait)
+                found = mine()
+                return found[0] if found else {"problem": f"no answer within {wait} s"}
+
+    def write(self, message):
+        """MESSAGE (a dict) as one line to the watch; False when it could not be written."""
+        with self.writing:
             try:
-                self.process.stdin.write(json.dumps({"release": request}) + "\n")
+                self.process.stdin.write(json.dumps(message) + "\n")
                 self.process.stdin.flush()
             except (OSError, ValueError, AttributeError):
-                return None
-            with self.answered:
-                self.answered.wait_for(lambda: self.answers, timeout=wait)
-                return self.answers[0] if self.answers else {"problem": f"no answer within {wait} s"}
+                return False
+        return True
+
+    def lookup_answer(self, number, name, qtype):
+        """The gate's answer to the stub's question NUMBER (a lookup of NAME), written to the watch."""
+        try:
+            try:
+                rcode, addresses = self.gate.query(name, qtype)
+            except Exception:  # noqa: BLE001 - a lookup that fails fails for the server only
+                rcode, addresses = 2, []
+            self.write({"answer": number, "rcode": rcode, "addresses": addresses})
+        finally:
+            self.looking.release()
+
+    def check_answer(self, number, address, port, kind, name):
+        """The gate's verdict on a connection of the server that the TLS name check's relay holds (ADDRESS:PORT, KIND and
+        NAME as it said them), written to the watch. A connection refused for what it said is logged and said."""
+        try:
+            try:
+                allow = self.gate.check(address, port, kind, name)
+            except Exception:  # noqa: BLE001 - a verdict that fails closes the connection
+                allow = False
+            if not allow and kind != "address":
+                with contextlib.suppress(ValueError, TypeError, KeyError):
+                    # (the name is the server's bytes - an SNI is any ASCII, escapes and line ends too: said and
+                    # logged as the host name the gate read, never as it came; review 0.2.81 a)
+                    shown = session_module().clean_name(name) if name else None
+                    with self.answered:  # (once for what it said: a server repeats a connection as fast as it likes)
+                        told = (str(address), int(port), shown)
+                        if told in self.checks_said or len(self.checks_said) >= REFUSALS_WAITING:
+                            raise KeyError(told)
+                        self.checks_said.add(told)
+                    record = refusal(self.config, address, "tcp", port, own=self.own)
+                    record["why"] = ("TLS name check: the connection says " + (f"the name {shown}" if shown else
+                                                                               "no host name")
+                                     + ", which its session does not allow (asked, see sandbox-ai approvals)")
+                    record["name"] = shown
+                    print(refusal_line(record), file=sys.stderr, flush=True)
+                    write_refusal(self.config["log"], record, self.full)
+            self.write({"answer": number, "allow": allow})
+        finally:
+            self.looking.release()
+
+    def released_address(self, address, port):
+        """Whether you released ADDRESS:PORT for the server by address (mcp allow --allow-tcp, --allow-private, or its
+        start's own options): such a connection passes the TLS name check unread."""
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            return False
+        with self.sending:
+            tcp, nets = set(self.applied["allow_tcp"]), set(self.applied["allow_private"])
+        tcp |= set(self.config.get("allow_tcp") or [])
+        nets |= set(self.config.get("allow_private") or [])
+        rt = runtime()
+        with contextlib.suppress(ValueError, TypeError):
+            if any(rt.egress_endpoint(value) == (str(ip), int(port)) for value in tcp):
+                return True
+            return any(ip in ipaddress.ip_network(str(net), strict=False) for net in nets
+                       if ipaddress.ip_network(str(net), strict=False).version == ip.version)
+        return False
+
+    def judge_refusals(self):
+        """What the table refused, one after the other, until the watch ends: opened where the session allows it, else
+        asked (the gate); a server with pinned names: opened where the address is one of a name of its now (repin)."""
+        while not self.stop.is_set():
+            try:
+                address, port = self.refusals.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if self.gate is not None:
+                self.gate_refused(address, port)
+            else:
+                with contextlib.suppress(Exception):  # (a lookup that fails: this refusal stays one)
+                    self.repin(address, port)
+
+    def gate_refused(self, address, port):
+        with contextlib.suppress(Exception):  # (a question that could not be filed: the connection stays refused)
+            self.gate.refused(address, "tcp", port)
+
+    def pin(self, addresses, port, wait=10.0):
+        """The gate's ADDRESSES opened for PORT (TCP) in the server's table: only public addresses, never one of this
+        host's own, never a metadata service (the watch refuses that). True when they are open."""
+        usable = [a for a in addresses if a not in {str(v) for v in self.own}]
+        if not usable:
+            return False
+        answer = self.send({"allow_tcp": [], "allow_private": [], "pins": [[a, int(port)] for a in usable]}, wait)
+        return bool(answer) and "problem" not in answer
 
     def repin(self, address, port, wait=10.0):
         """The refused ADDRESS:PORT opened when one of the server's names for PORT (its catalog entry's hosts, the names
@@ -693,8 +1213,15 @@ class Watch:
 
     def poll(self):
         while not self.stop.wait(self.every):
+            with contextlib.suppress(Exception):
+                self.look_at_cut()
+            with contextlib.suppress(Exception):  # (before the releases: its flush empties them, they follow at once)
+                self.look_at_revoked()
             with contextlib.suppress(Exception):  # (a damaged file, a lookup that fails: tried again)
                 self.release()
+            if self.gate is not None:
+                with contextlib.suppress(Exception):
+                    self.gate.poll()
 
     def close(self):
         self.stop.set()
@@ -708,6 +1235,10 @@ class Watch:
                 self.process.wait(timeout=5)
         if self.reader.is_alive():
             self.reader.join(timeout=5)
+        if self.gate is not None:
+            # Its questions end with it: an answer could open nothing for this connection any more.
+            with contextlib.suppress(Exception):
+                self.gate.close()
 
 
 # --- Bubblewrap: nft in the sandbox's namespaces --------------------------------------------------------------------
@@ -749,11 +1280,12 @@ def enter_namespaces(pid, libc=None, net_admin=True):
     data = (CapData * 2)()
     if libc.capget(ctypes.byref(header), data) != 0:
         raise OSError(ctypes.get_errno(), "capget failed")
-    data[0].inheritable |= 1 << CAP_NET_ADMIN
+    data[0].inheritable |= (1 << CAP_NET_ADMIN) | (1 << CAP_NET_BIND_SERVICE)
     if libc.capset(ctypes.byref(header), data) != 0:
         raise OSError(ctypes.get_errno(), "capset failed")
-    if libc.prctl(47, 2, CAP_NET_ADMIN, 0, 0) != 0:  # PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE
-        raise OSError(ctypes.get_errno(), "the ambient capability could not be raised")
+    for capability in (CAP_NET_ADMIN, CAP_NET_BIND_SERVICE):
+        if libc.prctl(47, 2, capability, 0, 0) != 0:  # PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE
+            raise OSError(ctypes.get_errno(), "the ambient capability could not be raised")
 
 
 def load_into_sandbox(pid, rules, kind, run=None, nft=None):
@@ -785,7 +1317,14 @@ def load_into_sandbox(pid, rules, kind, run=None, nft=None):
 def main(argv):
     if len(argv) > 3 and argv[0] == "--internal-egress-guard" and argv[2] == "--":
         try:
-            return guard(decoded(argv[1]), argv[3:])
+            planned = decoded(argv[1])
+            config, command = resolved(planned), argv[3:]
+            if planned.get("kind") == "session" and config.get("kind") != "session":
+                # Your default sends it to the internet: its run line was made for a server of its session, whose one
+                # resolver is the stub of its namespace - no stub runs now, and the guard refuses a resolver option
+                # on an internet server's line. It gets its container's own resolver, as --network internet does.
+                command = [token for token in command if token != f"--dns={SESSION_DNS}"]
+            return guard(config, command)
         except ValueError as exc:
             print(f"sandbox-ai mcp: egress: MCP server refused: {exc}", file=sys.stderr, flush=True)
             return 125

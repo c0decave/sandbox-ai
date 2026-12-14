@@ -59,22 +59,10 @@ LIST_MIN_ROWS_HEIGHT = 120  # px: the least the hosts list keeps (a few rows) wh
 TABS_MIN_HEIGHT = 240  # px: the least the host's tabs keep when they stand under the list
 
 
-class WrappedColumn(QWidget):
+class WrappedColumn(widgets.WrappedRows, QWidget):
     """A column of rows that wrap (FlowLayout): its least height is what its rows need at its width now (a splitter
     asks for the widget's minimum size, which a box layout of wrapping rows reports for one row each), so that the page
     scrolls up and down instead of laying the rows over each other."""
-
-    def minimumSizeHint(self):  # noqa: N802
-        hint = super().minimumSizeHint()
-        layout = self.layout()
-        if layout is not None and layout.hasHeightForWidth() and self.width() > 0:
-            hint.setHeight(max(hint.height(), layout.minimumHeightForWidth(self.width())))
-        return hint
-
-    def resizeEvent(self, event):  # noqa: N802
-        super().resizeEvent(event)
-        if event.size().width() != event.oldSize().width():
-            self.updateGeometry()  # (the rows wrap at the new width: the height they need is another)
 
 
 def is_remote(entry):

@@ -59,6 +59,18 @@ def test_broken_json_is_one_error_not_a_crash(text):
     assert not report["ok"] and len(report["errors"]) == 1
 
 
+@pytest.mark.parametrize("text", ["[" * 3000 + "]" * 3000, '{"a":' * 3000 + "1" + "}" * 3000,
+                                  '{"version": 1, "agent": "claude", "options": ' + "[" * 3000 + "]" * 3000 + "}",
+                                  '{"version": 1, "agent": "claude", "rules": ' + '{"a":' * 3000 + "1" + "}" * 3000 + "}"])
+def test_a_text_nested_deeper_than_the_checker_walks_is_an_error_not_a_crash(text):
+    """A project file of a repository nobody trusted yet is opened in the editors: from Python 3.12 on json.loads reads
+    thousands of levels (its C reader has a limit of its own), and the walk for the positions ended the check with a
+    RecursionError - `wizard check` with a traceback, the editor without its problems."""
+    report = pf.check(text)
+    assert not report["ok"] and report["errors"], report
+    assert "nested too deep" in report["errors"][0]["message"]
+
+
 def test_not_an_object():
     assert "one JSON object" in messages("[1]")[0]
 

@@ -474,6 +474,39 @@ def test_a_workspace_of_this_machine_refused_on_another_host_is_said_so(user, tm
 # --- "Der Launcher lehnt ab: sandbox-ai: unknown command ''" - "irgendwie wird manchmal der agent durch etwas ersetzt
 # was es nicht gibt ''" (2026-11-29) -----------------------------------------------------------------------------------
 
+def test_the_board_of_a_running_session_whose_project_names_no_agent_takes_the_sessions_agent(board_page, user,
+                                                                                                monkeypatch):
+    """User 2026-12-13: "Board zeigen" on a running session (opencode with a Melious LLM server) said "This start names
+    no agent": its project file has no "agent", and where what the session runs with could not be shown (another host,
+    an older sandbox-ai, a slow read) the project's board stayed - with no agent. The session runs an agent: the
+    board's check and its Start take that one (the project file is not changed by looking)."""
+    user.add_image("localhost/opencode-sandbox:latest")
+    ran = []
+    real = board_page.sai.command
+
+    def command(*args):
+        argv = real(*args)
+        ran.append(argv[3:])
+        return argv
+    monkeypatch.setattr(board_page.sai, "command", command)
+    board = B.from_project(board_page.sai, {"version": 1, "options": []}, user.workspace)
+    board_page.set_board(board, user.workspace)
+    board_page.running_session_agent("local", user.workspace, "opencode")
+    board_page.check()
+    assert "names no agent" not in board_page.verdict.text(), board_page.verdict.text()
+    assert any(args and args[0] == "opencode" for args in ran), ran
+    assert B.values(board_page.board)[0] == "", "looking changes nothing"
+    board_page.start(session="s6")
+    assert not [title for title, _, _ in widgets.SHOWN if title == "Choose an agent"], widgets.SHOWN
+    assert board_page.started and board_page.started[-1][3] == "opencode", (board_page.started, widgets.SHOWN)
+    # another project shown: its board's empty agent is its own again
+    other = user.workspace.parent / "other-project"
+    other.mkdir()
+    board_page.set_board(B.from_project(board_page.sai, {"version": 1, "options": []}, other), other)
+    board_page.check()
+    assert "names no agent" in board_page.verdict.text(), board_page.verdict.text()
+
+
 def test_a_board_without_an_agent_sends_no_empty_command_and_offers_the_agents(board_page, user, monkeypatch):
     """User: 'Der Launcher lehnt ab: sandbox-ai: unknown command ''' and 'irgendwie wird manchmal der agent durch etwas
     ersetzt was es nicht gibt '''. A project file without "agent" made a board whose agent was "" (its part showed the

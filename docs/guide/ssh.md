@@ -77,6 +77,7 @@ sandbox-ai ssh-keys replay brisk-otter-lantern s0001 --speed 2    # or --text: a
 
 - The target's host key is **pinned** with `--known-host "HOST KEYTYPE KEY"` (what `ssh-keyscan` prints). Without one, the first connection asks you with the fingerprint (`ssh-pin-host`; kept for the run): never trust on first use without a question.
 - **Modern only by default.** Key exchange `mlkem768x25519-sha256`, `sntrup761x25519-sha512` (via liboqs), `curve25519-sha256`; ciphers `chacha20-poly1305@openssh.com`, `aes256-gcm@openssh.com`, `aes128-gcm@openssh.com`; host keys ed25519, ecdsa, `rsa-sha2-512/256`.
+- The proxy's container has a folder of its own for its questions, not the run's approvals folder: the launcher carries its two kinds (`ssh-pin-host`, `ssh-legacy-crypto`) over under IDs of the run's own and your answer back, so a compromised proxy cannot answer the questions of the connection proxy or of the supervisor.
 - A **legacy target** (no curve25519 key exchange or no AEAD cipher) is **asked once per run and host** (kind `ssh-legacy-crypto@HOST`); allowed, it is talked to with SHA-2, ECDH/DH and AES-CTR only (never SHA-1 or CBC) and every connection is logged with a warning.
 - The agent's side has **no login** (the proxy listens on the sandbox's own loopback only); its login to the target is made with the real key when the agent's ssh connects, so a failing login is a failing connection for the agent.
 

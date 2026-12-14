@@ -401,6 +401,21 @@ def test_push_verdict_checks_only_what_the_remote_lacks(tmp_path):
                                                             "commands": [[zero, second, "refs/heads/main"]]})["ok"]
 
 
+@needs_git
+def test_a_push_that_skips_the_hooks_is_checked_with_the_hosts_own_rules(tmp_path):
+    """Security check 2026-12-13 (X4, R1): the hooks in the sandbox are advice (the agent can skip them) and no longer
+    know the host's home path; the push check of the proxy has the derived rules and refuses the push all the same."""
+    repo, (commit,) = repo_with_commits(tmp_path, ("conf.py", "ROOT = '/home/ada/work'\n"))
+    context = {"homes": ["/home/ada"], "email": "", "hostname": ""}
+    hook_rules = p.derived_rules(dict(context, homes=[]))
+    assert not [x for x in hook_rules.patterns if x.id == "host-home"]
+    config = {"mode": "public", "own_hosts": [], "workspaces": [
+        {"path": str(repo), "rules": p.rules_document(p.builtin_rules().add(p.derived_rules(context)))}]}
+    verdict = p.push_verdict(config, {"url": "https://github.com/ada/x.git",
+                                      "commands": [["0" * 40, commit, "refs/heads/main"]]})
+    assert not verdict["ok"] and "conf.py" in verdict["message"]
+
+
 def test_the_checker_takes_workspaces_added_during_the_run(tmp_path, monkeypatch):
     """push-added.json (written on the host by `sandbox-ai workspace add`) is read for every push; only
     /workspaces/NAME entries count, the start's own are never replaced, anything unreadable adds nothing."""

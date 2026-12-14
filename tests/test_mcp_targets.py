@@ -92,7 +92,7 @@ def test_a_targets_name_keeps_answers_in_your_network_never_a_metadata_service()
 @pytest.mark.parametrize("kind", rt.EGRESS_KINDS)
 def test_every_kind_records_what_it_refuses_and_nothing_it_lets_pass(kind):
     rules = rt.egress_rules(kind, own=["198.51.99.4"], resolvers=["169.254.1.1"], pins=[("93.184.216.34", 443)]
-                            if kind in rt.EGRESS_PINNED_KINDS else ())
+                            if kind in rt.EGRESS_CLOSED_KINDS else ())
     for address, proto, port in (("169.254.169.254", "tcp", 80), ("192.168.1.5", "udp", 161)):
         recorded = []
         result = verdict(rules, address, proto, port, recorded=recorded)
@@ -155,8 +155,10 @@ def test_egress_watch_says_each_refused_destination_once_and_opens_a_release():
 
 
 def test_vpn_runtime_takes_egress_watch_as_an_entry_point(monkeypatch):
-    monkeypatch.setattr(rt, "egress_watch_command", lambda stdin, out: 7)
+    monkeypatch.setattr(rt, "egress_watch_command", lambda stdin, out, dns=False, tls=False: 7 + dns + 10 * tls)
     assert rt.main(["egress-watch"]) == 7
+    assert rt.main(["egress-watch", "--dns-gate"]) == 8, "a session server's watch carries the DNS stub"
+    assert rt.main(["egress-watch", "--dns-gate", "--tls-check"]) == 18, "and the TLS name check's relay where it is on"
 
 
 # --- the launcher's watch of a connection ----------------------------------------------------------------------------
@@ -174,8 +176,10 @@ class FakeWatcher:
         self.returncode = None
 
     def write(self, text):
-        self.written.append(json.loads(text))
-        self.lines.put(json.dumps(self.answer or {"released": self.written[-1]["release"]}) + "\n")
+        message = json.loads(text)
+        ident = {"id": message.pop("id")} if "id" in message else {}  # (its answer repeats the request's number)
+        self.written.append(message)
+        self.lines.put(json.dumps({**(self.answer or {"released": message["release"]}), **ident}) + "\n")
 
     def flush(self):
         pass
@@ -640,6 +644,26 @@ def test_a_refused_address_its_name_has_now_is_repinned(tmp_path, capsys, kind, 
             time.sleep(0.3)
             assert not any(w["release"]["pins"] for w in fake.written)
         assert ("other.example", 8443) not in looked, "only the names for the refused port are looked up"
+    finally:
+        watch.close()
+
+
+def test_a_refusal_no_thread_is_to_be_had_for_does_not_end_the_watchs_reader(tmp_path, monkeypatch):
+    """A server connects to as many addresses as it likes, and each refusal's re-pin is a thread of the launcher: where
+    none could be started the reader ended with the RuntimeError - no later refusal was logged, no lookup or TLS check
+    of the server answered any more (review 0.2.81 b)."""
+    fake = FakeWatcher(refused=[("151.101.1.7", "tcp", 443), ("151.101.1.8", "tcp", 443)])
+    real = threading.Thread
+
+    def thread(*args, **kwargs):
+        if kwargs.get("name") == "egress-ask":  # (the one thread that judges refusals: re-pins too)
+            raise RuntimeError("can't start new thread")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(eg.threading, "Thread", thread)
+    watch = eg.Watch.started(config_in(tmp_path, kind="hosts", hosts=["api.cdn.example:443"]), ["egress-watch"],
+                             popen=lambda command, **o: fake, lookup=lambda name, port: [], own=[], every=3600)
+    try:
+        assert wait_for(lambda: len(logged(tmp_path / "egress-refused.jsonl")) == 2), "the reader went on"
     finally:
         watch.close()
 

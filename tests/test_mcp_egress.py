@@ -508,11 +508,16 @@ def test_the_networks_a_definition_may_name(home):
 
 
 def test_the_plan_of_a_server_with_network_carries_its_egress(home):
-    full = m.server_network("web", {"image": IMAGE, "network": "full", "allow_tcp": ["10.0.0.7:8080"]})
+    full = m.server_network("web", {"image": IMAGE, "network": "internet", "allow_tcp": ["10.0.0.7:8080"]})
     assert full["egress"] == {"kind": "internet", "hosts": [], "allow_private": [], "allow_tcp": ["10.0.0.7:8080"],
                               "network": l.POD_NETWORK, "server": "web",
                               "log": str(m.state_dir("web") / "egress-refused.jsonl"),
                               "released": str(m.state_dir("web") / "egress-released.json")}
+    # egress-all is the session's (what its agent may reach, a question for the rest): which session is in its plan
+    session = {"key": "k1", "kind": "start"}
+    own = m.server_network("web", {"image": IMAGE, "network": "full", "session": session})
+    assert own["egress"]["kind"] == "session" and own["egress"]["session"] == session
+    assert m.server_network("web", {"image": IMAGE, "network": "full"})["egress"]["session"] == {}
     hosts = m.server_network("ddg", {"image": IMAGE, "network": "allowlist", "hosts": ["html.duckduckgo.com:443"]})
     assert hosts["egress"]["kind"] == "hosts" and hosts["egress"]["hosts"] == ["html.duckduckgo.com:443"]
     assert hosts["egress"]["hosts_file"] == str(m.state_dir("ddg") / "egress-hosts")
@@ -528,7 +533,11 @@ def test_each_connection_of_a_server_with_network_runs_through_the_guard(home):
     assert eg.decoded(command[4]) == plan["egress"] and command[5] == "--"
     assert command[6:8] == ["podman", "run"] and f"--network={l.POD_NETWORK}" in command
     # The guard takes the run line as it is built (one network option, nothing that widens it).
-    assert eg.run_line(command[6:], l.POD_NETWORK)[2] == IMAGE
+    assert f"--dns={eg.SESSION_DNS}" in command, "egress-all: the session's, its only resolver is the stub"
+    assert eg.run_line(command[6:], l.POD_NETWORK, dns=eg.SESSION_DNS)[2] == IMAGE
+    internet = m.connection_command(m.server_network("web", {"image": IMAGE, "network": "internet"}))
+    assert not [token for token in internet if token.startswith("--dns")], "the whole internet: pasta's resolver"
+    assert eg.run_line(internet[6:], l.POD_NETWORK)[2] == IMAGE
     none = m.connection_command(m.server_network("bw", {"image": IMAGE, "network": "none"}))
     assert none[:2] == ["podman", "run"] and "--network=none" in none, "without network: no guard needed"
 
@@ -576,7 +585,12 @@ def test_what_add_says_of_each_network(home, monkeypatch):
     assert any("only html.duckduckgo.com:443" in line for line in said), said
     said.clear()
     m.add("web-fetch", catalogs=sources, pull=False, out=said.append, unsigned=True)
-    assert any("the internet, not your local network" in line for line in said), said
+    assert any("what the session of the agent that uses it may reach, and asks you about anything else" in line
+               for line in said), said
+    said.clear()
+    m.add("web-fetch", local="wide", network="internet", catalogs=sources, pull=False, out=said.append, unsigned=True)
+    assert any("WARNING" in line and "whole public internet" in line and "whatever its session's allow-list says"
+               in line for line in said), said
     said.clear()
     m.add("web-fetch", local="lanfetch", network="lan", catalogs=sources, pull=False, out=said.append, unsigned=True)
     assert any(line.startswith("sandbox-ai mcp: warning:") and "your local network" in line for line in said), said
@@ -609,13 +623,13 @@ def test_a_full_server_of_an_allowlist_entry_is_told_to_switch(home):
 
 
 def test_the_network_shown_for_people():
-    assert m.network_label({"image": IMAGE, "network": "full"}) == "egress-all (the internet, not your LAN)"
+    assert m.network_label({"image": IMAGE, "network": "full"}) == "egress-all (what its session may reach, asks for the rest)"
     assert m.network_label({"image": IMAGE, "network": "allowlist", "hosts": ["a.example.com:443"]}) == \
         "allowlist (only a.example.com:443)"
     assert m.network_label({"image": IMAGE, "network": "lan"}) == "lan (the internet and your LAN)"
     assert m.network_label({"image": IMAGE}) == "offline"
     assert m.network_label({"image": IMAGE, "network": "full", "allow_tcp": ["10.0.0.7:80"]}) == \
-        "egress-all (the internet, not your LAN) + 10.0.0.7:80"
+        "egress-all (what its session may reach, asks for the rest) + 10.0.0.7:80"
 
 
 # --- Bubblewrap: the sandbox waits until its rules are in place ------------------------------------------------------
@@ -623,7 +637,7 @@ def test_the_network_shown_for_people():
 rootfs = load("sandbox_mcp_rootfs_for_egress_test", "mcp_rootfs.py")
 
 
-def rootfs_definition(tmp_path, network="full", **egress):
+def rootfs_definition(tmp_path, network="internet", **egress):
     tree = tmp_path / "tree"
     tree.mkdir(exist_ok=True)
     definition = {"rootfs": {"path": str(tree), "sha256": "e" * 64, "entrypoint": ["/usr/bin/server"],
@@ -688,7 +702,7 @@ class FakeBwrap:
                 raise ValueError(fail_load)
         monkeypatch.setattr(rootfs.subprocess, "Popen", popen)
         monkeypatch.setattr(rootfs, "egress_module", lambda: types.SimpleNamespace(
-            **{name: getattr(eg, name) for name in ("pins_of", "rules_for", "write_hosts", "runtime")},
+            **{name: getattr(eg, name) for name in ("pins_of", "rules_for", "write_hosts", "runtime", "resolved")},
             load_into_sandbox=load))
 
     def close(self):
@@ -740,6 +754,73 @@ def test_a_bwrap_server_with_network_but_no_egress_never_starts(tmp_path, monkey
     definition = {**rootfs_definition(tmp_path), "egress": None}
     assert rootfs.run(definition, {}) == 125 and fake.events == []
     assert "egress" in capsys.readouterr().err
+
+
+def session_bwrap(tmp_path, monkeypatch, fakes, settings, watch, **more):
+    """A Bubblewrap server of its session started with your defaults SETTINGS; ([watch commands], fake, definition)."""
+    fake = FakeBwrap(monkeypatch)
+    fakes.append(fake)
+    commands = []
+    monkeypatch.setattr(eg, "settings", lambda read=None, path=None: settings)
+
+    class Watch:
+        @classmethod
+        def started(cls, config, command, **options):
+            commands.append((config, command, options))
+            return watch
+    module = rootfs.egress_module()
+    monkeypatch.setattr(rootfs, "egress_module", lambda: types.SimpleNamespace(
+        **vars(module), Watch=Watch, session_gate=lambda config: "the gate",
+        cut_source=lambda config: "the cut", enter_namespaces=lambda *a, **k: None))
+    definition = rootfs_definition(tmp_path, "full", **more)
+    definition["egress"] = eg.egress_config(definition, tmp_path / "egress-hosts", server="web", state=tmp_path,
+                                            session={"key": "k", "kind": "start"})
+    return commands, fake, definition
+
+
+def test_a_bwrap_server_of_its_session_gets_the_tls_name_check_your_default_asks_for(tmp_path, monkeypatch, fakes):
+    """Bubblewrap read the definition's egress as the plan made it: your default mcp_tls_check, and a server's own
+    --tls-check on, were shown (mcp list: "+ TLS name check") and no relay ran - every connection passed unchecked
+    (review 0.2.81 a)."""
+    up = types.SimpleNamespace(dns=True, tls=True, close=lambda: None)
+    commands, fake, definition = session_bwrap(tmp_path, monkeypatch, fakes, {"egress": "session", "tls_check": True}, up)
+    assert rootfs.run(definition, {}) == 0 and fake.opened()
+    config, command, options = commands[0]
+    assert command[-2:] == ["--dns-gate", "--tls-check"] and config["tls_check"] is True
+    assert options["cut"] == "the cut", "the kill switch (sandbox-ai net cut) reaches a Bubblewrap server too"
+    assert f"meta mark != {eg.runtime().EGRESS_RELAY_MARK:#x} accept" in fake.loaded[1]
+    # its own choice, whatever your default says - and off, where it says so
+    commands, fake, definition = session_bwrap(tmp_path, monkeypatch, fakes, {"egress": "session", "tls_check": False},
+                                               up, tls_check=True)
+    assert rootfs.run(definition, {}) == 0 and commands[0][1][-1] == "--tls-check"
+    commands, fake, definition = session_bwrap(tmp_path, monkeypatch, fakes, {"egress": "session", "tls_check": True},
+                                               up, tls_check=False)
+    assert rootfs.run(definition, {}) == 0 and "--tls-check" not in commands[0][1]
+    assert "  meta mark != 0x0 accept\n" in fake.loaded[1]
+
+
+def test_a_bwrap_server_whose_relay_did_not_start_never_runs(tmp_path, monkeypatch, fakes, capsys):
+    down = types.SimpleNamespace(dns=True, tls=False, close=lambda: None)
+    commands, fake, definition = session_bwrap(tmp_path, monkeypatch, fakes, {"egress": "session", "tls_check": True}, down)
+    assert rootfs.run(definition, {}) == 125 and fake.killed and not fake.opened()
+    assert "TLS name check" in capsys.readouterr().err
+
+
+def test_a_bwrap_egress_all_server_follows_your_default_to_the_internet(tmp_path, monkeypatch, fakes):
+    """mcp_egress_default internet: as the Podman guard reads it at each connection - the internet's rules, slirp4netns's
+    resolver (no stub), no gate; a server kept to its session by its own choice stays the session's."""
+    up = types.SimpleNamespace(dns=False, tls=False, close=lambda: None)
+    commands, fake, definition = session_bwrap(tmp_path, monkeypatch, fakes, {"egress": "internet", "tls_check": True}, up)
+    assert rootfs.run(definition, {}) == 0 and fake.opened()
+    assert fake.loaded[2] == "internet" and verdict(fake.loaded[1], "93.184.216.34", "tcp", 443) == "accept"
+    assert "--dns-gate" not in commands[0][1] and commands[0][2].get("gate") is None
+    resolv = fake.args[fake.args.index(b"/etc/resolv.conf") - 1].decode()
+    assert not resolv.endswith("resolv-stub.conf")
+    session = types.SimpleNamespace(dns=True, tls=True, close=lambda: None)
+    commands, fake, definition = session_bwrap(tmp_path, monkeypatch, fakes, {"egress": "internet", "tls_check": False},
+                                               session, scope="session")
+    assert rootfs.run(definition, {}) == 0 and fake.loaded[2] == "session" and "--dns-gate" in commands[0][1]
+    assert fake.args[fake.args.index(b"/etc/resolv.conf") - 1].decode().endswith("resolv-stub.conf")
 
 
 def test_a_bwrap_allowlist_server_gets_its_pinned_hosts(tmp_path, monkeypatch, fakes):
@@ -882,7 +963,7 @@ def test_mcp_list_tells_a_full_server_of_an_allowlist_entry_to_switch(home, caps
     entries, _ = m.catalog_entries([("t", str(path))])  # (read once: remembered, as mcp add or mcp catalog read it)
     m.write_definition("duckduckgo", {**m.definition_from_entry(ALLOWLIST, network="full"), "catalog": str(path)})
     found = [e for e in m.server_list() if e["name"] == "duckduckgo"][0]
-    assert found["network"] == "egress-all (the internet, not your LAN)"
+    assert found["network"] == "egress-all (what its session may reach, asks for the rest)"
     assert "sandbox-ai mcp set duckduckgo --network allowlist" in found["egress_note"]
     assert m.cli(["list"]) == 0
     assert "duckduckgo: MCP server duckduckgo reaches the whole internet" in capsys.readouterr().out
@@ -1030,3 +1111,25 @@ def test_the_anchor_gets_no_capability_beyond_the_namespaces(monkeypatch):
             assert [call[0] for call in libc.calls] == ["ioctl", "setns", "setns"]
         finally:
             os.close(owner)
+
+
+def test_a_broken_nft_of_the_host_is_said_in_words_with_the_way_out():
+    """User 2026-12-13 ("playwright und duckduckgo scheinen kaputt zu sein"): the host's nft was broken by a partial
+    system update (libnftnl of another version), so every MCP server with a network was refused - rightly, never
+    without its firewall - but the reason was a linker line deep in a log. It says what is wrong and what to do."""
+    import subprocess
+
+    def run(command, **kw):
+        return subprocess.CompletedProcess(command, 1, "", "/usr/bin/nft: /usr/lib/libnftnl.so.11: version "
+                                           "`LIBNFTNL_19' not found (required by /usr/lib/libnftables.so.1)")
+    with pytest.raises(ValueError) as caught:
+        eg.checked(run, ["nft", "-f", "-"], "loading the egress rules", data="")
+    text = str(caught.value)
+    assert "LIBNFTNL_19" in text and "nft" in text
+    assert "partial" in text and "update" in text and "pacman -Syu" in text, text
+    # another failure stays as it was
+    def other(command, **kw):
+        return subprocess.CompletedProcess(command, 1, "", "Error: syntax error, unexpected junk")
+    with pytest.raises(ValueError) as caught:
+        eg.checked(other, ["nft", "-f", "-"], "loading the egress rules", data="")
+    assert "update" not in str(caught.value)

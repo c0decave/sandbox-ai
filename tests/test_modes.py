@@ -511,6 +511,19 @@ def test_paranoid_takes_mcp_mount_default_but_refuses_a_folder_of_the_starts_own
     assert found("x:/w=/srv/a=default") and found("x:/w=/srv/a=default:rw")
 
 
+def test_paranoid_takes_the_session_s_folders_of_an_mcp_server():
+    """exchange and empty are folders of the session (removed with it), workspace the project the agent has anyway:
+    none adds a host folder an MCP server keeps beyond the run."""
+    import argparse
+    rule = next(r for r in MODES.RULES if "host folder, beyond the run" in r[2])
+
+    def found(*values):
+        return rule[1](argparse.Namespace(mcp_mount=list(values)), None)
+    for word in ("exchange", "empty", "workspace", "@exchange", "@empty", "@workspace", "workspace:rw"):
+        assert found(f"x:/work={word}") is None, word
+    assert found("x:/work=exchange", "x:/out=/srv/d")
+
+
 def test_vpn_check_warn_widens_the_strict_modes(m):
     """--vpn-check warn lets a start go on after a failed VPN check and a leak found during the run go unstopped
     (review round 2): high and paranoid refuse it as they refuse the other options that weaken a check."""

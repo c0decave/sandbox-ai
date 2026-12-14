@@ -165,3 +165,56 @@ refusal's "Inspection › Remembered › Forget") opens Inspection there; the an
 
 No rule, default, check or ceiling: `reach()` reads what the start already decided; the app and the web only show
 more. The kill switch, the taint, the policy and the mode are named as narrowing, not listed as allowances.
+
+## 7. The SYN gate: a destination that is not allowed never completes a handshake (review 2026-12-10)
+
+The firewall redirects every TCP connection of the agent to the connection proxy. Until this change the kernel therefore
+completed the handshake with the proxy for **any** destination: a connect scan saw every port open, an HTTP proxy
+inside the sandbox answered `200 Connection Established` for `1.1.1.1:443`, and only after that came silence (a question
+was open) or a reset. The user's rule: *a connection to a destination that is not allowed must never become
+established.*
+
+Now the first packet of a redirected connection (its SYN) is judged by the destination the agent meant (`ct original`),
+in the firewall's chain `proxied` (`agent_sandbox.firewall_rules(gate=...)`, `runtime.gate_matches`, `gate_rules`):
+
+| destination | what happens |
+|---|---|
+| allowed (the start's allowances, the chain `gate` with what is allowed during the run, a relayed host port, once) | the redirect is accepted: the handshake completes with the proxy, which then checks as before |
+| the human denied it for the run (chain `refused`) | `reject with tcp reset`: a closed port |
+| nobody decided, questions on | **dropped**: the client's TCP stack sends the SYN again (1, 3, 7 ... 63 s); the supervisor asks the human (`runtime.SynWatch` reads the sockets in SYN_SENT of `/proc/net/tcp`, files a `connect` question without waiting); once allowed, the next SYN goes through |
+| nobody decided, questions off (`--ask off`) | `reject with tcp reset` at once |
+
+What follows from it, for the owners of these parts:
+
+- An open connection is accepted by state (`ct state established ... tcp`) and is ended by the proxy itself when its
+  destination is taken back (`net revoke`, `mode`, the kill switch).
+- "Allow once" opens the destination for `RuntimeNetwork.ONCE_GATED_SECONDS` (70 s, was 30 s): a client's SYN comes
+  again after at most 32 s. Other connections to the same address and port may pass the gate in that window; the proxy
+  still asks for them (`once_allowed`).
+- **The proxy no longer sees a connection to an undecided destination**, so what it learned from the first bytes is
+  missing from such a question: the question names address and port only (no TLS server name, no "Allow NAME" offer),
+  and an address cannot pass **by name** (`address_by_name`: the certificate or the host's resolver proving the name)
+  - the names are opened by their pinned addresses, and a name below a wildcard when its lookup is answered by the stub.
+  The one combination that needs the handshake first - a wildcard with real DNS (`--dns`, `--nameserver`), whose
+  addresses only the connection proves - runs **without** the gate (`agent_sandbox.syn_gate`).
+- **The question's name hint (decision 2026-12-14).** The question may name what this run's own DNS answered for the
+  address: the stub (`runtime.dns_logger`: a pinned name, one below a wildcard, a forwarded lookup) notes
+  `name -> addresses` in `runtime.DnsHints` (bounded: 5 minutes, 4 names per address, 2048 addresses, a name at most
+  253 characters, one short lock - a flood of lookups costs a fixed amount of memory and never blocks a lookup);
+  `SynWatch` adds up to 3 names and the count of the rest as `dns_hint` (`approvals.dns_hint_note`: "from this run's DNS:
+  api.example.com (a hint, not a proof)"; escaped everywhere, the agent chose the name; only a plain host name is
+  named - a forwarded lookup's label is any bytes, and one with a comma read as two names). No name known (a fixed
+  address, real DNS, DoH): the address only. **A hint is never a proof**: Allow opens the ADDRESS and port, and the
+  name the connection really asks for (its TLS server name) is judged by the proxy when it arrives (`name_gate`: a
+  name that is new on an address the human opened is asked again) - `tests/test_syn_gate_hint.py` holds that a hint
+  naming one site and a connection naming another leads to that second question.
+- **A wildcard with real DNS** (decision 2026-12-14): the gate stays off for the run (`agent_sandbox.syn_gate`); the
+  start says it in one line (`wildcard_dns_note`, in the launcher's and the run's log); nothing is asked or refused at
+  the handshake.
+- A host port forwarded by pasta (`--allow-host-port`) is accepted by `oifname "lo"` before the gate (the redirected
+  packet still leaves by the loopback); the proxy checks it as before.
+- The kill switch's chain comes first; the mode chain gates the redirect by what the mode leaves reachable.
+
+Live proof (needs a namespace with CAP_NET_ADMIN, skipped here): `tests/test_syn_gate_live.py`. Without a kernel:
+`tests/test_agent_sandbox.py: EgressDefaultDenyTests` (every protocol, family and address class, through `tests/nft_sim.py`),
+`tests/test_syn_gate.py` (the supervisor's side).

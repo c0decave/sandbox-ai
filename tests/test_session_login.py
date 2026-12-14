@@ -412,26 +412,64 @@ def test_a_start_from_a_session_of_another_agent_or_without_a_home_is_refused(tm
         sl.copy_into(*start("codex", "gone", home))
 
 
-def refresh_codex(home, account="acct-codex-1"):
+def refresh_codex(home, account="acct-codex-1", issuer=None):
+    """What the agent writes into its auth.json at a refresh: new tokens (ISSUER signs them, as OpenAI does) of ACCOUNT."""
     document = json.loads((home / ".codex/auth.json").read_text())
+    if issuer is not None:
+        document["tokens"].update(issuer.tokens(account=account, exp=2000))
     document["tokens"]["refresh_token"] = f"{SECRET}-refreshed"
+    if issuer is not None:
+        issuer.accounts[f"{SECRET}-refreshed"] = (account, "user-1")  # (the issuer knows it: the host redeems it)
     document["tokens"]["account_id"] = account
     document["last_refresh"] = "2026-11-18T12:00:00Z"
     (home / ".codex/auth.json").write_text(json.dumps(document))
 
 
-def test_a_refresh_goes_back_into_the_ended_session(tmp_path):
-    source = kept(tmp_path, "src", "codex")
+@pytest.fixture
+def issuer(monkeypatch, tmp_path):
+    """The fake issuer whose signature the write-back of a refreshed Codex login checks, and a session whose Codex login it signed."""
+    import codex_jwt_rig
+    sl._redeemed.clear()  # (one redeem per refresh token and process)
+    with codex_jwt_rig.Issuer(monkeypatch, tmp_path / "issuer") as found:
+        yield found
+
+
+def signed_codex(issuer):
+    document = json.loads(codex_files()[".codex/auth.json"])
+    document["tokens"].update(issuer.tokens(account="acct-codex-1", refresh=f"{SECRET}-refresh-1", exp=1000))
+    return {".codex/auth.json": json.dumps(document)}
+
+
+def test_a_refresh_goes_back_into_the_ended_session(tmp_path, issuer):
+    source = kept(tmp_path, "src", "codex", files=signed_codex(issuer))
     home = tmp_path / "h"
     home.mkdir()
     a, home = start("codex", "src", home)
     sl.copy_into(a, home, lambda line: None)
     assert sl.write_back(a, home) is None  # nothing refreshed
-    refresh_codex(home)
+    refresh_codex(home, issuer=issuer)
     message = sl.write_back(a, home)
-    assert message == "refreshed codex login written back to the HOME of session src"
+    assert message.startswith("refreshed codex login written back to the HOME of session src")
     written = json.loads((source / ".codex/auth.json").read_text())
-    assert written["tokens"]["refresh_token"] == f"{SECRET}-refreshed" and written["last_refresh"].startswith("2026-11-18")
+    # the host redeemed the agent's refresh token: the issuer's fresh one is kept, and this run's HOME has it too
+    assert written["tokens"]["refresh_token"] == "fresh-1-acct-codex-1" and written["last_refresh"].startswith("2026-11-18")
+    assert json.loads((home / ".codex/auth.json").read_text())["tokens"] == written["tokens"]
+    assert "this run's HOME has the fresh tokens" in message
+    no_secret(message)
+
+
+def test_a_refresh_the_issuer_did_not_sign_is_not_written_back_and_says_why(tmp_path, issuer):
+    """The agent writes its own tokens under the stored account_id: the session's login stays, one line says why."""
+    source = kept(tmp_path, "src", "codex", files=signed_codex(issuer))
+    home = tmp_path / "h"
+    home.mkdir()
+    a, home = start("codex", "src", home)
+    sl.copy_into(a, home, lambda line: None)
+    refresh_codex(home)  # (tokens of its own: not signed)
+    before = (source / ".codex/auth.json").read_bytes()
+    message = sl.write_back(a, home)
+    assert "was not written back" in message and "kept the stored login" in message
+    assert (source / ".codex/auth.json").read_bytes() == before
     no_secret(message)
 
 
@@ -626,3 +664,19 @@ def test_presets_mcp_servers_and_bundles_never_carry_it(launcher):
     assert "--auth-from-session" in module("board_bundle").LOGIN_OPTIONS
     assert "--auth-from-session" in module("mcp").forbidden()
     assert "--auth-from-session" in module("modes").WEAKENING_OPTIONS
+
+
+def test_another_accounts_refresh_token_is_not_written_into_the_session(tmp_path, issuer):
+    """Review 0.2.80 F through the session write-back: a genuine refresh, then another account's refresh token."""
+    source = kept(tmp_path, "src", "codex", files=signed_codex(issuer))
+    home = tmp_path / "h"
+    home.mkdir()
+    a, home = start("codex", "src", home)
+    sl.copy_into(a, home, lambda line: None)
+    refresh_codex(home, issuer=issuer)
+    issuer.accounts[f"{SECRET}-refreshed"] = ("victim", "user-9")
+    before = (source / ".codex/auth.json").read_bytes()
+    message = sl.write_back(a, home)
+    assert "was not written back" in message and "another account" in message
+    assert (source / ".codex/auth.json").read_bytes() == before
+    no_secret(message)

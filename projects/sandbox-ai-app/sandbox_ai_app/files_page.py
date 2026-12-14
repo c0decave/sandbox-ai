@@ -2476,7 +2476,18 @@ class FilesPage(QWidget):
         splitter.setSizes([1, 1])
         self.keep_split = False  # True: a position moved by the human or kept by the app (state.splitter) wins
         splitter.splitterMoved.connect(lambda *_: setattr(self, "keep_split", True))
-        layout.addWidget(splitter, 1)
+        # Below the panes the files docked into the page (file_dock.py: Dock in a file's window), one tab each; not there
+        # while none is.
+        from .file_dock import FileDock
+        self.file_dock = FileDock(self)
+        self.dock_split = QSplitter(Qt.Orientation.Vertical)
+        self.dock_split.setChildrenCollapsible(False)
+        self.dock_split.addWidget(splitter)
+        self.dock_split.addWidget(self.file_dock)
+        self.dock_split.setStretchFactor(0, 1)
+        self.dock_split.setStretchFactor(1, 1)
+        self.file_dock.split = self.dock_split
+        layout.addWidget(self.dock_split, 1)
         self.buttons = {
             "copy": button(tr("Copy (F5)"), tr("Copy the selected items into the other pane's folder"),
                            lambda: self.copy_selected()),
@@ -3563,7 +3574,7 @@ class FilesPage(QWidget):
         window = EditorWindow(self, root, relative, shown, mode, read_only, saved=self.refresh_panes,
                               open_file=lambda other, where: self.open_editor(window.root, other, where, "markdown",
                                                                               True),
-                              top=self.markdown_top(root, relative), dropped=self.editor_drop)
+                              top=self.markdown_top(root, relative), dropped=self.editor_drop, dock=self.file_dock)
         self.keep(self.editors, window)
         window.show()
         return window
@@ -3587,9 +3598,9 @@ class FilesPage(QWidget):
         afterwards: "Keep editing" left an editor open in an app whose window had gone and whose saves never came
         back. (Their changes are dropped only when the app really quits: drop_changes.)"""
         from shiboken6 import isValid
-        for window in [window for window in self.editors if isValid(window) and window.isVisible() and window.dirty]:
-            window.raise_()
-            window.activateWindow()
+        for window in [window for window in self.editors if isValid(window) and window.dirty
+                       and (window.isVisible() or window.docked)]:  # (a docked file is shown with its page)
+            window.bring_forward()
             if not window.may_close():
                 return False
         return True

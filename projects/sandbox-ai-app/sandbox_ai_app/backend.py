@@ -866,15 +866,19 @@ class SandboxAI:
             if not isinstance(value, str) or not SESSION_NAME.fullmatch(value):
                 raise ValueError("a session's name is 1-40 letters, digits, '_', '.' or '-', beginning with a letter or "
                                  "digit")
+        folder = state.pop("folder", None)
+        if folder and not (isinstance(folder, str) and folder.startswith("/") and "\n" not in folder):
+            raise ValueError("the folder of the duplicate is an absolute path")
         return self.session_state_json("session", "duplicate", name, new_name, "--json",
-                                       *state_words(True, **state))
+                                       *(["--folder", folder] if folder else []), *state_words(True, **state))
 
     def session_import(self, path, new_name=None, maps=(), check=False, replace=False, grant=False,
-                       no_workspace=False, yes=False):
+                       no_workspace=False, yes=False, checked=None):
         """`sandbox-ai session import PATH --json ...` (session_import_args): with CHECK what it would start with -
-        {"options", "asked", "approvals", "warnings", ...} - nothing kept; else the session made. ValueError."""
+        {"options", "asked", "approvals", "warnings", "manifest_sha256", ...} - nothing kept; else the session made
+        (CHECKED: only the archive a check looked at, checked_archive of its answer). ValueError."""
         return self.session_state_json(*session_import_args(path, new_name, maps, check, replace, grant, no_workspace,
-                                                            yes))
+                                                            yes, checked))
 
     def session_new_supported(self, host="local"):
         """Whether the sandbox-ai of HOST has `session new-from` and `session preset` (0.2.73 on)."""
@@ -2824,12 +2828,20 @@ class SandboxAI:
         return status == 1 and "no primary password is set" in f"{err or ''}{out or ''}"
 
     @staticmethod
-    def secrets_locked(result):
-        """Whether RESULT ((status, out, err) of a command that keeps a secret) says the encrypted store is locked
-        (secret_store.Locked: exit status 1 and "the secrets are locked (encrypted with the primary password): ...
-        sandbox-ai secrets unlock"): the primary password has to be typed first."""
+    def locked_words(text):
+        """Whether TEXT says the encrypted secrets are locked, in any of sandbox-ai's words for it: secret_store's "the
+        secrets are locked (encrypted with the primary password): sandbox-ai secrets unlock", the LLM endpoint's "...
+        they are locked (nothing here holds the primary password's key): sandbox-ai secrets unlock", the SSH key's
+        "... the secrets are locked ...". What a refusal of a start, a dry run or a page's command carries."""
+        return bool(text) and LOCKED_WORDS.search(str(text)) is not None
+
+    @classmethod
+    def secrets_locked(cls, result):
+        """Whether RESULT ((status, out, err) of a command that keeps or reads a secret) says the encrypted store is
+        locked (secret_store.Locked: exit status 1 and "the secrets are locked (encrypted with the primary password):
+        ... sandbox-ai secrets unlock"): the primary password has to be typed first."""
         status, out, err = result
-        return status != 0 and "the secrets are locked" in f"{err or ''}{out or ''}"
+        return status != 0 and cls.locked_words(f"{err or ''}\n{out or ''}")
 
     def unlock_for_store(self, host):
         """The unlock the locked question tries with the password typed: PASSWORD -> (words of a failure or None when
@@ -2839,6 +2851,7 @@ class SandboxAI:
         def unlock(password):
             result = self.secrets_unlock(password, host)
             if result[0] == 0:
+                self.UNLOCKED_AT[host] = time.monotonic()
                 return None, False
             old = self.too_old_text(host, result, ("secrets", "unlock", "--password-stdin"))
             if old:
@@ -2848,6 +2861,35 @@ class SandboxAI:
             words = re.sub(r"^sandbox-ai secrets:\s*", "", lines[-1] if lines else "")
             return (words or f"exit status {result[0]}")[:300], False
         return unlock
+
+    # When each host's secrets were last unlocked here ({host: time.monotonic()}): a store locked again right after
+    # (a key nothing can hold) is not asked about a second time (retry_unlocked, unlock_offer.retry_if_locked).
+    UNLOCKED_AT = {}
+    UNLOCKED_RECENT = 30  # seconds
+
+    @classmethod
+    def unlocked_recently(cls, host):
+        return time.monotonic() - cls.UNLOCKED_AT.get(host or "local", -cls.UNLOCKED_RECENT) < cls.UNLOCKED_RECENT
+
+    def retry_unlocked(self, host, run):
+        """RUN() - a command of a worker thread that a human started, (status, out, err) - and, when it ended because
+        the secrets are locked, the question of the unlock (secret_asker, in the dialog that is open or one of its own:
+        the primary password typed, `secrets unlock --password-stdin` on HOST) and RUN once more. The result of the
+        last run; the question cancelled, a wrong password given up on, nothing to ask with (no window), or the secrets
+        unlocked just now and locked again: the refusal as it was. Never for a read that repeats every few seconds."""
+        result = run()
+        if not self.secrets_locked(result) or self.secret_asker is None or self.unlocked_recently(host):
+            return result
+        answer = self.secret_asker(host, "", unlock=self.unlock_for_store(host))
+        if not answer:
+            return result
+        if answer[0] == "failed":
+            return 2, "", answer[1]
+        return run()
+
+    def host_run_unlocking(self, host, *args, **kwargs):
+        """host_run() of a command a human started that may read a secret: locked, the unlock is asked (retry_unlocked)."""
+        return self.retry_unlocked(host, lambda: self.host_run(host, *args, **kwargs))
 
     def set_secret(self, name, value, host="local", plain=False, unlocked=False):
         """Keep VALUE as secret NAME with `sandbox-ai secrets set NAME` (on HOST: over SSH), the value on standard
@@ -3035,7 +3077,22 @@ class SandboxAI:
         found["names"] = names
         if not names:
             return found
-        kept = {name for name, _ in self.host_secrets(host)[1]}
+        listing = self.host_secrets(host)[1]
+        kept = {name for name, _ in listing}
+        # The private files of HOST locked (user 2026-12-13: "warum wird kein unlock in der app angeboten?"): the start
+        # would be refused for its secrets there, so the primary password is asked now - the same question that keeps
+        # a secret asks (secret_asker, locked); "unlock": "unlocked", "failed" or "cancelled" (the start is not made).
+        in_files = [name for name, what in names if (name, "file") in set(listing)]
+        if in_files and self.secret_asker is not None:
+            try:
+                protection = self.secrets_protection(host)
+            except ValueError:
+                protection = None
+            if protection and protection.get("locked") is True:
+                answer = self.secret_asker(host, in_files[0], unlock=self.unlock_for_store(host))
+                found["unlock"] = "cancelled" if not answer else "unlocked" if answer[0] == "unlocked" else "failed"
+                if answer and answer[0] == "failed":
+                    found["unlock_words"] = printable_text(str(answer[1] or ""))[:300]
         missing = [(name, what) for name, what in names if name not in kept]
         found["missing"] = missing
         if not missing:
@@ -3047,17 +3104,18 @@ class SandboxAI:
             found["elsewhere"] = self.secrets_on_hosts(rest, skip=(host,))
         return found
 
-    def send_secret(self, name, host, plain=False, unlocked=False):
+    def send_secret(self, name, host, plain=False, unlocked=False, replace=False):
         """This machine's secret NAME kept on HOST as well (`sandbox-ai secrets send NAME HOST --yes`: its value goes over
         SSH on standard input into `secrets set` there, never an argument or a log; the human said yes before this is
         called): (status, out, err). HOST's private files without a primary password, or locked: the human is asked
         as for any secret kept there (secret_asker: set one, keep it unencrypted - PLAIN -, or unlock), and it is sent
-        again, once."""
+        again, once. REPLACE: a secret of that name kept there already gets this value (--replace; asked before)."""
         if not self.valid_secret(name):
             return 2, "", "invalid name"
         if not (isinstance(host, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", host)) or host == "local":
             return 2, "", "a secret is sent to a host of sandbox-ai hosts"
-        result = self.call("secrets", "send", name, host, "--yes", *(["--plain"] if plain else []), timeout=180)
+        result = self.call("secrets", "send", name, host, "--yes", *(["--replace"] if replace else []),
+                           *(["--plain"] if plain else []), timeout=180)
         status, out, err = result
         if status == 2 and re.search(r"invalid choice|unrecognized arguments", err or ""):
             return 2, "", "this sandbox-ai cannot send a secret to a host yet (sandbox-ai secrets send): update it"
@@ -3079,7 +3137,7 @@ class SandboxAI:
                                "not sent")
             if answer[0] == "failed":
                 return 2, "", answer[1]
-            return self.send_secret(name, host, unlocked=True)
+            return self.send_secret(name, host, unlocked=True, replace=replace)
         if self.no_primary_password(result) and not plain:
             answer = self.secret_asker(host, name)
             if not answer:
@@ -3087,11 +3145,11 @@ class SandboxAI:
                                               "not sent (nothing was chosen)")
             kind, password = answer
             if kind == "plain":
-                return self.send_secret(name, host, plain=True, unlocked=True)
+                return self.send_secret(name, host, plain=True, unlocked=True, replace=replace)
             made = self.secrets_new_password(password, host)
             if made[0] != 0 and "already set" not in f"{made[2]}{made[1]}":
                 return made
-            return self.send_secret(name, host, unlocked=True)
+            return self.send_secret(name, host, unlocked=True, replace=replace)
         return result
 
     def copy_secrets(self, names, host):
@@ -3657,6 +3715,24 @@ class SandboxAI:
             return None
         return list(argv) if argv and isinstance(argv, (list, tuple)) and all(isinstance(a, str) for a in argv) \
             else None
+
+    def forward_folder(self):
+        """(folder, socket) for one forward of a socket on another host to this machine (hosts.forward_folder: a new
+        folder, 0700, this user's alone, under sandbox-ai's own private folder - never one a sandbox mounts - and a
+        socket path short enough for macOS). ValueError: no such folder, or an older sandbox-ai without forwards."""
+        hosts = self.module("hosts")
+        if not callable(getattr(hosts, "forward_folder", None)):
+            raise ValueError("this sandbox-ai cannot forward a socket of another host (update it)")
+        return hosts.forward_folder()
+
+    def forward_argv(self, host, local, remote):
+        """The ssh command line that forwards the socket REMOTE on host HOST to the socket LOCAL here (hosts.forward_argv:
+        the host's own ssh settings, as every command to it - never another trust decision). ValueError: no such host,
+        a path ssh would read differently, an older sandbox-ai."""
+        hosts = self.module("hosts")
+        if not callable(getattr(hosts, "forward_argv", None)):
+            raise ValueError("this sandbox-ai cannot forward a socket of another host (update it)")
+        return [str(word) for word in hosts.forward_argv(host, str(local), str(remote))]
 
     def host_instances(self, name, timeout=60, watch=False, wait=False):
         """The starts on host NAME (`sandbox-ai list --json` there, over SSH) as [Instance] with HOST set: what the
@@ -4705,6 +4781,18 @@ class SandboxAI:
                 raise ValueError(f"response_body_limit is a number of KiB, {low} to {high}, or unset (512: the default)")
             if key != "response_body_limit" and value is not None and value is not True:
                 raise ValueError(f"{key} is true, or unset (false: the default)")
+        elif key == "mcp_egress_default":
+            # Settings > Privacy: where an MCP server of the network egress-all may go (mcp_egress.settings reads it)
+            if "mcp_egress_default" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
+                raise ValueError("this sandbox-ai has no default mcp_egress_default yet; update it")
+            if value is not None and value not in MCP_EGRESS_DEFAULTS[1:]:
+                raise ValueError("mcp_egress_default is internet, or unset (session: what its session may reach, the default)")
+        elif key == "mcp_tls_check":
+            # Settings > Privacy: the TLS name check of an MCP server's connections (off: the default)
+            if "mcp_tls_check" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
+                raise ValueError("this sandbox-ai has no default mcp_tls_check yet; update it")
+            if value is not None and value is not True:
+                raise ValueError("mcp_tls_check is true, or unset (off: the default)")
         elif key == "hide_secrets":
             # Settings > Privacy: Hide logins and keys in file views (session_inspect.py reads it)
             if "hide_secrets" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
@@ -6338,6 +6426,45 @@ class SandboxAI:
             raise ValueError("invalid start or service")
         return self.agents_json(host, ["service", "add", "--json", "--", start, spec], timeout=900)
 
+    def mcp_exchange(self, host, start):
+        """[{"server", "kind", "path", "agent", "bytes", "complete", "free"}] of the session folders of START's MCP servers
+        on HOST (`sandbox-ai mcp exchange START --json`: the exchange folder the agent has as /mcp/NAME, the empty one);
+        [] for a start without any or a sandbox-ai there that does not know the command. Texts escaped."""
+        if not valid_run(start):
+            raise ValueError("invalid start")
+        status, out, _err = self.host_run(host, "mcp", "exchange", "--json", "--", start, timeout=120)
+        try:
+            data = json.loads(out) if status == 0 else None
+        except (ValueError, RecursionError):
+            data = None
+        rows = data.get("folders") if isinstance(data, dict) and isinstance(data.get("folders"), list) else []
+        found = []
+        for row in rows:
+            if not isinstance(row, dict) or not re.fullmatch(MCP_NAME, str(row.get("server") or "")) or \
+                    row.get("kind") not in ("exchange", "empty"):
+                continue
+            size, free = row.get("bytes"), row.get("free")
+            found.append({"server": row["server"], "kind": row["kind"], "path": printable(str(row.get("path") or "")),
+                          "agent": printable(str(row["agent"])) if row.get("agent") else None,
+                          "bytes": size if isinstance(size, int) and not isinstance(size, bool) else 0,
+                          "complete": row.get("complete") is not False,
+                          "free": free if isinstance(free, int) and not isinstance(free, bool) else None})
+        return found
+
+    def mcp_exchange_empty(self, host, start, server):
+        """`sandbox-ai mcp exchange START NAME --empty --json` on HOST: the folder of START's server NAME emptied (the
+        folder stays). {"removed": N}; ValueError with sandbox-ai's reason."""
+        if not valid_run(start) or not re.fullmatch(MCP_NAME, str(server or "")):
+            raise ValueError("invalid start or server")
+        status, out, err = self.host_run(host, "mcp", "exchange", "--empty", "--json", "--", start, server, timeout=300)
+        try:
+            data = json.loads(out) if status == 0 else None
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict):
+            raise ValueError(printable_text((err or out).strip())[-600:] or f"exit status {status}")
+        return {"removed": data.get("removed") if isinstance(data.get("removed"), int) else 0}
+
     def mcp_change(self, host, start, server, limits=None, mounts=(), keep=False):
         """`sandbox-ai mcp change NAME START [--limits L] [--mount M]... [--keep] --json` on HOST (mcp_change.py): the
         attached server's limits (LIMITS: {memory, cpus, pids, tmp} or its text KEY=VALUE,...) and folders (MOUNTS:
@@ -6753,8 +6880,13 @@ class SandboxAI:
                 # Its instances that still run the image from before its update: Restart takes the new one.
                 older = older_shown(mcp.older_instances(server, definition)) if hasattr(mcp, "older_instances") and \
                     ("image" in definition or "rootfs" in definition) else []
-                if problem or below or newer or older:
-                    found[server] = {"problem": problem, "below": below, "newer": newer_shown(newer), "older": older}
+                # The risks of a folder of yours it mounts (`/`, your HOME, sandbox-ai's own folders, sockets, /tmp): the
+                # red line of its row - said at its start too, but a log nobody read was the report M1's way
+                warnings = [printable_text(text)[:600] for text in mcp.folder_warnings(server, definition)] \
+                    if hasattr(mcp, "folder_warnings") and ("image" in definition or "rootfs" in definition) else []
+                if problem or below or newer or older or warnings:
+                    found[server] = {"problem": problem, "below": below, "newer": newer_shown(newer), "older": older,
+                                     "warnings": warnings}
             return found
         found = {}
         for entry in self.__dict__.get("_mcp_listed", {}).get(name, []):
@@ -6762,11 +6894,13 @@ class SandboxAI:
             below = entry.get("below_recommended") if isinstance(entry.get("below_recommended"), dict) else {}
             newer = newer_shown(entry.get("newer"))
             older = older_shown(entry.get("older"))
-            if problem or below or newer or older:
+            warnings = [printable_text(str(text))[:600] for text in entry.get("folder_warnings") or []
+                        if isinstance(text, str)][:10]
+            if problem or below or newer or older or warnings:
                 found[entry["name"]] = {"problem": {k: printable_text(str(problem.get(k) or ""))[:600]
                                                     for k in ("time", "what", "why", "fix", "log")} if problem else None,
                                         "below": {printable(str(k))[:20]: printable(str(v))[:20] for k, v in below.items()},
-                                        "newer": newer, "older": older}
+                                        "newer": newer, "older": older, "warnings": warnings}
         return found
 
     def host_burp_extension(self, host, name):
@@ -7078,9 +7212,11 @@ class SandboxAI:
             raise ValueError("not what sandbox-ai mcp attach says")
         return data
 
-    def host_mcp_attach_live(self, host, start, server=None, helper=None):
-        """`sandbox-ai mcp attach NAME START --live --json` (or --helper AGENT START) on HOST (mcp_live)."""
-        return self.mcp_live(host, start, server, helper)
+    def host_mcp_attach_live(self, host, start, server=None, helper=None, folder=""):
+        """`sandbox-ai mcp attach NAME START --live --json` (or --helper AGENT START) on HOST (mcp_live). FOLDER: what the
+        server's /work is for this start (mcp_work_mount: exchange, empty, workspace[:ro|rw] or a folder[:ro|rw]); empty:
+        the server's own."""
+        return self.mcp_live(host, start, server, helper, mount=folder)
 
     def host_mcp_detach_live(self, host, start, server=None, helper=None):
         """`sandbox-ai mcp detach NAME START --live --json` (or --helper AGENT START) on HOST (mcp_live)."""
@@ -7147,13 +7283,13 @@ class SandboxAI:
             thread.join(120)
         return [(host, *found.get(host, ([], "no answer"))) for host in hosts]
 
-    def mcp_live(self, host, start, server=None, helper=None, detach=False, live=True):
+    def mcp_live(self, host, start, server=None, helper=None, detach=False, live=True, mount=""):
         """`sandbox-ai mcp attach NAME START --live --json` (HELPER: --helper AGENT in place of NAME; DETACH: `mcp
         detach ... --live --json`) on HOST: the server into (or out of) the running sandbox of START now, without a
         restart. Its answer ({"server", "start", "attached" or "detached", "agent_restart", "message", ...}) with
         "notes": what it said besides on its error output. ValueError: refused, with sandbox-ai's reason."""
-        args = mcp_live_args(start, server, helper, detach, live)
-        self.require_options(host, tuple(args[:2]), [o for o in args if o in ("--live", "--helper")])
+        args = mcp_live_args(start, server, helper, detach, live, mount)
+        self.require_options(host, tuple(args[:2]), [o for o in args if o in ("--live", "--helper", "--mount")])
         status, out, err = self.host_run(host, *args, timeout=600)
         data = None
         if status == 0:
@@ -7214,6 +7350,12 @@ class SandboxAI:
             if host != "local" and status == 2 and re.search(r"invalid choice|unrecognized arguments", text):
                 raise HostTooOld(host, tuple(args[:2]), [args[1]])
             lines = [re.sub(r"^sandbox-ai(?: kits| plugins)?: ", "", line) for line in text.splitlines() if line.strip()]
+            head = next((index for index, line in enumerate(lines) if "--allow-findings" in line), None)
+            if head is not None:  # (refused for its findings: the line that names the way and the first findings -
+                shown = lines[head:head + 16]  # the offer to give it anyway rests on it; user 2026-12-13, bughunter)
+                rest = len(lines) - head - len(shown)
+                raise ValueError("\n".join(printable(line)[:400] for line in shown)
+                                 + (f"\n  ... and {rest} more" if rest > 0 else ""))
             raise ValueError("\n".join(printable(line) for line in lines[-5:])[-800:] or f"exit status {status}")
         message = data.get("message") if isinstance(data.get("message"), str) else ""
         data["message"] = printable_text(message)[:2000]
@@ -8203,6 +8345,8 @@ NEEDS_CONFIRM = {
     "mcp-build": "an MCP server its catalog has no signed image of is built on that host from its source at the commit "
                  "and source archive shown, and added unsigned: nobody signed the image built",
     'mcp-writable-mount': 'a writable mount lets the MCP server change that directory on the host',
+    "mcp-internet": "network internet lets the MCP server reach the whole internet, whatever the allow-list of the "
+                    "session that uses it says",
     "mcp-lan": "network lan lets the MCP server reach your local network and that host, not only the internet",
     'git-login-add': 'a Git login is used by the connection proxy of every sandbox that reaches that server',
     "login-replace": "a login for that server or kind exists: its token is replaced by this secret's for every later "
@@ -9097,6 +9241,12 @@ def settings_problem():
     return f"{path}: {problem} (kept as {aside.name})"
 
 
+# The pages that can carry the strip of project tabs (ui.PROJECT_TAB_PAGES: the pages the current project changes), and
+# those that do by default (user 2026-12-13: Sessions, Approvals, File manager, Teams and Connections no longer; the
+# setting project_tab_pages and Settings > Window bring any of them back).
+PROJECT_TAB_PAGES = ("launch", "board", "sandboxes", "approvals", "connections", "statistics", "files", "kits", "team")
+PROJECT_TAB_DEFAULT = ("launch", "board", "statistics", "kits")
+
 # The settings the app knows, with their defaults (the Settings dialog edits them; the file keeps them).
 SETTINGS = {"theme": "system", "ui_font": "", "mono_font": "",
             # a font that comes with the app for all its text, for reading (reading_fonts.READING): "" the theme's
@@ -9113,6 +9263,8 @@ SETTINGS = {"theme": "system", "ui_font": "", "mono_font": "",
             # the Sessions page's icon buttons (button_icons.py): their texts beside the icons; off: the icons alone,
             # the text in the tooltip
             "button_texts": False,
+            # the pages whose strip shows the project tabs (a list of page keys; one the app does not know is ignored)
+            "project_tab_pages": list(PROJECT_TAB_DEFAULT),
             "web_without_sandbox": False, "show_flags": False,
             # the terminal tabs: where sign-in links open (app, system), copy what is selected, ask before a paste of
             # several lines, a program's OSC 52 clipboard write (ask, allow, off; a read is never answered)
@@ -9134,6 +9286,8 @@ def setting(name, settings=None):
         return value if isinstance(value, bool) else default
     if isinstance(default, int):
         return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 3_600_000 else default
+    if isinstance(default, list):  # a list of texts (a damaged one: the default; entries that are no text: left out)
+        return [item for item in value if isinstance(item, str)] if isinstance(value, list) else list(default)
     return value if isinstance(value, str) else default
 
 
@@ -9373,6 +9527,10 @@ def checked_fix_plan(text):
                       "verdict": verdict, "why": why})
     return {"fixes": fixes, "questions": plan.get("questions") if plan.get("questions") in ("all", "each") else "all",
             "mode": line(plan.get("mode"), 40)}
+
+
+# The words of a locked store wherever sandbox-ai says it (SandboxAI.locked_words).
+LOCKED_WORDS = re.compile(r"the secrets are locked|\blocked\b[^\n]{0,200}sandbox-ai secrets unlock")
 
 
 class Refusal(str):
@@ -10539,6 +10697,18 @@ def again_of(question):
     return again["name"], count, bool(again.get("released"))
 
 
+def dns_hint_of(question):
+    """{"names": [...], "more": N} of a connection question for an address the run's own DNS answered for lately (the
+    names its agent looked up: a hint, no proof; sandbox-ai's "dns_hint", at most 3 names), the names escaped, or None."""
+    hint = question.get("dns_hint") if isinstance(question, dict) and question.get("kind") == "connect" else None
+    names = hint.get("names") if isinstance(hint, dict) else None
+    more = hint.get("more", 0) if isinstance(hint, dict) else 0
+    if not isinstance(names, list) or not 0 < len(names) <= 3 or not all(isinstance(n, str) and n for n in names) or \
+            not isinstance(more, int) or isinstance(more, bool) or not 0 <= more < 10 ** 6:
+        return None
+    return {"names": [printable(name)[:253] for name in names], "more": more}
+
+
 # The kinds of question one answer can cover for the whole run (sandbox-ai's approvals.DECIDE_CATEGORIES: a test keeps
 # them alike).
 KIND_CATEGORIES = ("young-packages", "new-packages", "pushes")
@@ -10614,6 +10784,8 @@ class RemoteQuestion(dict):
             self["again"] = {"name": again["name"], **{k: again[k] for k in ("count",) if isinstance(
                 again.get(k), int) and not isinstance(again.get(k), bool)}, **(
                 {"released": "yes"} if again.get("released") else {})}
+        if self.get("kind") == "connect" and dns_hint_of({"kind": "connect", "dns_hint": item.get("dns_hint")}):
+            self["dns_hint"] = item["dns_hint"]  # (checked again where it is shown: dns_hint_of)
         # Its state (sandbox-ai 0.1.98 on: list --state all), what the run decided and what may be done about it.
         if item.get("state") in QUESTION_STATES:
             self["state"] = item["state"]
@@ -11269,12 +11441,27 @@ def state_words(state=None, with_workspace=False, include_secrets=False, grant=F
             + (["--grant-approvals"] if grant else []) + (["--yes"] if include_secrets or grant else []))
 
 
+CHECKED_ARCHIVE = re.compile(r"[0-9a-f]{64}")
+
+
+def checked_archive(result):
+    """What a check of an archive (`session import --check --json`: RESULT) says the archive is - its manifest's
+    SHA-256, the CHECKED of the import that follows - or None (a sandbox-ai before 0.2.81 says none: imported as
+    before, never with a word it does not know)."""
+    digest = result.get("manifest_sha256") if isinstance(result, dict) else None
+    return digest if isinstance(digest, str) and CHECKED_ARCHIVE.fullmatch(digest) else None
+
+
 def session_import_args(path, new_name=None, maps=(), check=False, replace=False, grant=False, no_workspace=False,
-                        yes=False):
+                        yes=False, checked=None):
     """The words after `sandbox-ai` of `session import PATH --json [--as NEW] [--map=OLD=HERE]... [--check]
-    [--replace] [--grant-approvals] [--no-workspace] [--yes]`, checked: PATH an absolute file of this machine, NEW a
-    session name, MAPS [(folder of the machine it came from, where it lies here)] absolute paths. ValueError."""
+    [--replace] [--grant-approvals] [--no-workspace] [--yes] [--checked=SHA256]`, checked: PATH an absolute file of
+    this machine, NEW a session name, MAPS [(folder of the machine it came from, where it lies here)] absolute paths,
+    CHECKED the manifest_sha256 of the check whose answer the human saw (review 0.2.81 c: the archive is read a second
+    time for the import, and --yes was said for the first reading: one rewritten in between is refused). ValueError."""
     path = path_value(path, "the archive")
+    if checked is not None and not (isinstance(checked, str) and CHECKED_ARCHIVE.fullmatch(checked)):
+        raise ValueError("what an archive's check said it is: 64 hexadecimal digits")
     args = ["session", "import", "--json"]
     if new_name not in (None, ""):
         if not isinstance(new_name, str) or not SESSION_NAME.fullmatch(new_name):
@@ -11293,7 +11480,7 @@ def session_import_args(path, new_name=None, maps=(), check=False, replace=False
             args.append(f"--map={there}={here}")
     args += ((["--check"] if check else []) + (["--replace"] if replace else [])
              + (["--grant-approvals"] if grant else []) + (["--no-workspace"] if no_workspace else [])
-             + (["--yes"] if yes else []))
+             + (["--yes"] if yes else []) + ([f"--checked={checked}"] if checked else []))
     return args + ["--", path]
 
 
@@ -11367,7 +11554,21 @@ def restart_agent_args(start):
     return ["kits", "restart-agent", start, "--json"]
 
 
-def mcp_live_args(start, server=None, helper=None, detach=False, live=True):
+def mcp_work_mount(value):
+    """The TARGET=HOST[:MODE] of --mount for the server's /work as the chooser gives it - "" (the server's own), a word of
+    MCP_WORK_WORDS ("workspace:ro", "empty") or an absolute folder ("/srv/x:rw"); ValueError says what is wrong."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    head, _, mode = text.rpartition(":")
+    word, mode = (head, mode) if mode in ("ro", "rw") else (text, "ro")
+    word = mcp_folder_value(word)
+    if word in MCP_SESSION_WORDS + (MCP_DEFAULT_FOLDER,) and text != word:
+        raise ValueError(f"{word} takes no :ro or :rw")
+    return mcp_mount_word("/work", word, mode)
+
+
+def mcp_live_args(start, server=None, helper=None, detach=False, live=True, mount=""):
     """The words after `sandbox-ai` of `mcp attach NAME START --live --json` (HELPER: `--helper AGENT START`), or
     with DETACH `mcp detach ... --live --json`: a server into (out of) a running start now. Without LIVE (a detach
     only): out of a stopped or paused start's options, for its later starts. ValueError says what is wrong."""
@@ -11383,7 +11584,9 @@ def mcp_live_args(start, server=None, helper=None, detach=False, live=True):
         raise ValueError("an MCP server's name is 1-32 letters, digits, '_' or '-'")
     if not live and not detach:
         raise ValueError("an attach without --live is mcp_attach")
-    return ["mcp", "detach" if detach else "attach", *named, start, *(["--live"] if live else []), "--json"]
+    folder = mcp_work_mount(mount) if mount and not detach and not helper else ""
+    return ["mcp", "detach" if detach else "attach", *named, start, *(["--live"] if live else []),
+            *(["--mount", folder] if folder else []), "--json"]
 
 
 HOST_WORD = r"(?:local|[a-z0-9][a-z0-9_-]{0,31})"  # hosts.NAME, or this machine
@@ -11518,20 +11721,37 @@ def catalog_options(catalogs):
     return found
 
 
-# An MCP server's network (sandbox-ai mcp add|set --network) and how the app names it: the internet without your local
-# network, only the hosts its catalog entry declares, the internet and your network (asked first: mcp-lan), nothing.
-MCP_NETWORKS = ("full", "allowlist", "lan", "targets", "none")  # as mcp add/set --network takes them (targets:
+# An MCP server's network (sandbox-ai mcp add|set --network) and how the app names it: what its session's agent may
+# reach with a question for the rest (egress-all), the whole internet without your local network (internet: a warning,
+# your choice), only the hosts its catalog entry declares, the internet and your network (asked first: mcp-lan), nothing.
+MCP_NETWORKS = ("full", "session", "internet", "allowlist", "lan", "targets", "none")  # as mcp add/set --network takes them (targets:
 # sandbox-ai 0.2.25 on - an older host refuses it, saying so)
 # Shown in the agents' words (sandbox-ai 2026-11-24: offline, egress-all, allowlist, lan); a host or catalog that
 # says them so is read as the same (mcp_network), and what the app sends stays the older word every host knows.
-MCP_NETWORK_WORDS = {"none": "offline", "full": "egress-all", "allowlist": "allowlist", "lan": "lan",
-                     "targets": "targets"}
+MCP_NETWORK_WORDS = {"none": "offline", "full": "egress-all", "internet": "internet", "allowlist": "allowlist",
+                     "lan": "lan", "targets": "targets", "session": "session"}
+MCP_TLS_CHECKS = ("on", "off", "default")  # mcp add|set --tls-check (default: your mcp_tls_check)
+MCP_EGRESS_DEFAULTS = ("session", "internet")  # sandbox-ai's mcp_egress_default, the default first
 
 
 def mcp_network(value):
     """VALUE (an MCP server's network, in either words) as MCP_NETWORKS has it: offline: none, egress-all: full."""
     aliases = {word: stored for stored, word in MCP_NETWORK_WORDS.items()}
     return aliases.get(value, value) if isinstance(value, str) else value
+
+
+def mcp_network_of(definition):
+    """The network of the MCP server DEFINITION as the app's choice names it: "session" for an egress-all server that
+    keeps to its session whatever your default says (scope session), else mcp_network of its network."""
+    network = mcp_network(definition.get("network", "none")) if isinstance(definition, dict) else "none"
+    return "session" if network == "full" and isinstance(definition, dict) and definition.get("scope") == "session" \
+        else network
+
+
+def mcp_tls_check_word(definition):
+    """"on", "off" or "default" for the --tls-check of the MCP server DEFINITION (tls_check true, false, absent)."""
+    value = definition.get("tls_check") if isinstance(definition, dict) else None
+    return "on" if value is True else "off" if value is False else "default"
 
 
 def mcp_network_word(value):
@@ -11573,13 +11793,30 @@ def mcp_allow_option(kind, value):
 
 
 MCP_DEFAULT_FOLDER = "default"  # --mount TARGET=default: the folder's default (sandbox-ai's mcp.DEFAULT_HOST)
+# The words for the server's /work (sandbox-ai's mcp_exchange.WORDS): exchange (the default: an empty folder of the
+# session, the server's /work, the agent's /mcp/SERVER), empty (the same, only the server sees it), workspace (the start's
+# project). The first two are always writable and take no mode.
+MCP_WORK_WORDS = ("exchange", "empty", "workspace")
+MCP_SESSION_WORDS = ("exchange", "empty")
 
 
 def mcp_folder_value(value):
-    """The HOST of an MCP server's --mount: an absolute path (path_value), or MCP_DEFAULT_FOLDER - its default, the
-    start's workspace for /work, else a folder of the server's own, made by sandbox-ai where it is added."""
-    return MCP_DEFAULT_FOLDER if str(value or "").strip() == MCP_DEFAULT_FOLDER else \
+    """The HOST of an MCP server's --mount: an absolute path (path_value), MCP_DEFAULT_FOLDER - its default, the
+    exchange folder for /work, else a folder of the server's own, made by sandbox-ai where it is added - or one of
+    MCP_WORK_WORDS (for /work)."""
+    text = str(value or "").strip()
+    return text if text == MCP_DEFAULT_FOLDER or text in MCP_WORK_WORDS else \
         path_value(value, "a mount's host directory")
+
+
+def mcp_mount_word(target, source, mode):
+    """TARGET=SOURCE[:MODE] of a --mount: no mode for the folders that are always writable (exchange, empty, and the
+    default of /work, which is the exchange folder), else with it. ValueError for a word at another target than /work."""
+    if source in MCP_WORK_WORDS and target != "/work":
+        raise ValueError(f"{source} is a folder of the session for /work only")
+    if source in MCP_SESSION_WORDS or source == MCP_DEFAULT_FOLDER and target == "/work":
+        return f"{target}={source}"
+    return f"{target}={source}:{mode}"
 
 
 def mcp_entry_unpublished(entry):
@@ -11591,10 +11828,12 @@ def mcp_entry_unpublished(entry):
 
 
 def mcp_add_args(entry, name_as=None, mounts=(), env=(), network=None, memory=None, pids=None, catalogs=(),
-                 no_pull=False, engine=None, unsigned=False, vpn=None, cpus=None, tmp=None, allow_given=False):
+                 no_pull=False, engine=None, unsigned=False, vpn=None, cpus=None, tmp=None, allow_given=False,
+                 tls_check=None):
     """(the words after `sandbox-ai` of `mcp add ... ENTRY`, the host directories mounted writable) with --as,
     --mount TARGET=HOST:MODE, --env, --network, --memory, --cpus, --pids, --catalog, --no-pull, --backend,
-    --unsigned and --vpn, every value checked as the web interface checks it. ValueError says what is wrong."""
+    --unsigned, --vpn and --tls-check (on, off), every value checked as the web interface checks it. ValueError says
+    what is wrong."""
     if not re.fullmatch(MCP_ENTRY, str(entry or "")):
         raise ValueError("not a catalog entry (duckduckgo, hub:binwalk)")
     args, writable = ["mcp", "add"], []
@@ -11606,16 +11845,21 @@ def mcp_add_args(entry, name_as=None, mounts=(), env=(), network=None, memory=No
         target, source = path_value(target, "a mount's target"), mcp_folder_value(source)
         if mode not in ("ro", "rw") or "=" in target + source or ":" in target + source:
             raise ValueError("a mount is TARGET=HOST with ro or rw (no '=' or ':' in the paths)")
-        args.append(f"--mount={target}={source}:{mode}")
-        if mode == "rw" and source != MCP_DEFAULT_FOLDER:  # (its default: the start's workspace, its own folder)
+        args.append("--mount=" + mcp_mount_word(target, source, mode))
+        # (its default: the exchange folder, its own folder; a word: the session's or the project - nothing of yours)
+        if mode == "rw" and source != MCP_DEFAULT_FOLDER and source not in MCP_WORK_WORDS:
             writable.append(source)
     for variable in env:
         args.append(f"--env={env_spec(variable)}")  # NAME, NAME=VALUE or NAME@SECRET
     if network:
         network = mcp_network(network)
         if network not in MCP_NETWORKS:
-            raise ValueError("the network is offline, egress-all, allowlist, lan or targets")
+            raise ValueError("the network is offline, egress-all, session, internet, allowlist, lan or targets")
         args.append(f"--network={network}")
+    if tls_check and tls_check != "default":
+        if tls_check not in MCP_TLS_CHECKS:
+            raise ValueError("the TLS name check is on, off or default")
+        args.append(f"--tls-check={tls_check}")
     if memory:
         if not re.fullmatch(SIZE, str(memory)):
             raise ValueError("memory is a size: 512m, 2g")
@@ -11684,8 +11928,8 @@ def mcp_set_args(name, stop=False, **changes):
     if not re.fullmatch(MCP_NAME, str(name or "")):
         raise ValueError("a name for --mcp is 1-32 letters, digits, '_' or '-'")
     if set(changes) - {"memory", "cpus", "pids", "tmp", "network", "mounts", "env", "vpn", "recommended",
-                       "allow_given"}:
-        raise ValueError("only memory, cpus, pids, tmp, network, mounts, env and vpn can be set")
+                       "allow_given", "tls_check"}:
+        raise ValueError("only memory, cpus, pids, tmp, network, tls_check, mounts, env and vpn can be set")
     args = ["mcp", "set", str(name)]
     if changes.get("allow_given"):
         args.append("--allow-given")
@@ -11700,8 +11944,12 @@ def mcp_set_args(name, stop=False, **changes):
     if "network" in changes:
         network = mcp_network(changes["network"])
         if network not in MCP_NETWORKS:
-            raise ValueError("the network is offline, egress-all, allowlist, lan or targets")
+            raise ValueError("the network is offline, egress-all, session, internet, allowlist, lan or targets")
         args.append(f"--network={network}")
+    if "tls_check" in changes:
+        if changes["tls_check"] not in MCP_TLS_CHECKS:
+            raise ValueError("the TLS name check is on, off or default")
+        args.append(f"--tls-check={changes['tls_check']}")
     if "mounts" in changes:
         if not changes["mounts"]:
             args.append("--no-mounts")
@@ -11709,7 +11957,7 @@ def mcp_set_args(name, stop=False, **changes):
             target, source = path_value(target, "a mount's target"), mcp_folder_value(source)
             if mode not in ("ro", "rw") or "=" in target + source or ":" in target + source:
                 raise ValueError("a mount is TARGET=HOST with ro or rw (no '=' or ':' in the paths)")
-            args.append(f"--mount={target}={source}:{mode}")
+            args.append("--mount=" + mcp_mount_word(target, source, mode))
     if "env" in changes:
         if not changes["env"]:
             args.append("--no-env")

@@ -13,7 +13,8 @@ setup(VIEW, STRETCH, COMPACT) and fitted with fit_columns(VIEW) when its rows ar
   horizontal scroll bar only when even that is wider than the view. A short column is never cut for a long one;
 - no column is ever narrower than its title (with room for the sort arrow), nor than view.fit_floors[column] (px: a
   column that draws instead of showing text, a trend - widened afterwards, the fit made it as wide as its title for a
-  moment, and a scroll bar came and went with every fill).
+  moment, and a scroll bar came and went with every fill), and no column gives way below view.fit_least[column] (px:
+  a column with a button in its cells - Sessions on the Terminals page).
 
 A view with stretch_interactive True (the Files page's panes) keeps every column Interactive, the stretch column too
 (its edge can be dragged): it is given the room the others leave each time the columns are fitted (also when the
@@ -203,7 +204,8 @@ def fit_columns(view, stretch=None, compact=None, force=False):
     if model is None:
         return 0.0
     columns = [column for column in range(model.columnCount()) if not header.isSectionHidden(column)]
-    titles = {column: _title(view, header, column) for column in columns}
+    least = getattr(view, "fit_least", None) or {}  # (a column with a button in its cells: never narrower than it)
+    titles = {column: max(_title(view, header, column), least.get(column, 0)) for column in columns}
     rows = model.rowCount() > 0
     content = _measure(view, header, model, columns) if rows else {column: 0 for column in columns}
     floors = getattr(view, "fit_floors", None) or {}  # (a column of no text - a trend - has its width of its own)

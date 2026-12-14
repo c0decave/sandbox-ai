@@ -125,7 +125,7 @@ class CertificatesWindow(QDialog):
         layout.addWidget(self.cert_tree, 1)
         row = QHBoxLayout()
         self.cert_host = QLineEdit()
-        self.cert_host.setPlaceholderText(tr("Host, such as grid-test.oti.run (empty: every host of this run)"))
+        self.cert_host.setPlaceholderText(tr("Host, such as lab.example.test (empty: every host of this run)"))
         self.cert_host.setAccessibleName(tr("Host"))
         self.cert_host.textChanged.connect(lambda _=None: self.update_buttons())
         self.cert_value = QComboBox()
@@ -222,7 +222,7 @@ class CertificatesWindow(QDialog):
         layout.addWidget(self.rev_tree, 1)
         row = QHBoxLayout()
         self.rev_host = QLineEdit()
-        self.rev_host.setPlaceholderText(tr("Host, such as grid-test.oti.run (empty: every host of this run)"))
+        self.rev_host.setPlaceholderText(tr("Host, such as lab.example.test (empty: every host of this run)"))
         self.rev_host.setAccessibleName(tr("Host"))
         self.rev_host.textChanged.connect(lambda _=None: self.update_buttons())
         self.rev_value = QComboBox()
@@ -431,20 +431,9 @@ class CertificatesWindow(QDialog):
     def apply_certificate(self):
         key, value = self.cert_key(), self.cert_value.currentData()
         keep = self.cert_keep.isChecked() and self.cert_keep.isEnabled()
-        if value in LAX and not ask_first(self, "net-allow", tr("Allow untrusted certificates?"), tr(
-                "Untrusted certificates of {what} are no longer mirrored as a failure: the program is shown a certificate "
-                "of the session CA and is not warned that the server's own one is not trusted (Ask: each is asked about "
-                "first).", what=self.what_of(self.cert_host)), tr("Apply now")):
-            return  # (a loosening of the run's network, as a CA or a host passed unopened: asked first)
         self.send(["approvals", "kinds", self.run_name, f"{key}={value}", *(["--keep"] if keep else []), "--json"],
                   tr("Done: the running sandbox decides it now.") + (" " + tr("It is kept in the project file for later "
                                                                               "starts.") if keep else ""))
-
-    @staticmethod
-    def what_of(edit):
-        """The host typed in EDIT, or - empty - every host of the run, as a question names it."""
-        host = edit.text().strip().lower()
-        return printable(host) if host else tr("every host of this run")
 
     def remove_certificate(self):
         items = self.cert_tree.selectedItems()
@@ -455,10 +444,6 @@ class CertificatesWindow(QDialog):
     def apply_revocation(self):
         key, value = self.rev_key(), self.rev_value.currentData()
         keep = self.rev_keep.isChecked() and self.rev_keep.isEnabled()
-        if value in REVOCATION_LAX and not ask_first(self, "net-allow", tr("Stop checking revocation?"), tr(
-                "The proxy no longer asks the certificate authorities whether the certificates of {what} were revoked: "
-                "a revoked certificate passes.", what=self.what_of(self.rev_host)), tr("Apply now")):
-            return
         self.send(["approvals", "kinds", self.run_name, f"{key}={value}", *(["--keep"] if keep else []), "--json"],
                   tr("Done: the running sandbox decides it now.") + (" " + tr("It is kept in the project file for later "
                                                                               "starts.") if keep else ""))

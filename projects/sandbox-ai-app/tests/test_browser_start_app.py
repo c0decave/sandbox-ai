@@ -241,7 +241,8 @@ def test_another_error_says_what_failed(ui, sai, monkeypatch):
 
 def test_on_another_host_through_the_remote_path(ui, sai, monkeypatch):
     """A host's session: asked there (host_run with its name: `sandbox-ai hosts run` over SSH); its display is a socket
-    on that host, so no live view here - said in the status line."""
+    on that host: the live view opens at once, through its forward (browser_forward.py; tests/test_browser_remote.py);
+    before 2026-12-13 it said "only a browser of this machine is shown here"."""
     instance = session(host="ct1")
     page = page_on(ui, sai, monkeypatch, instance)
     shown = opened_views(page, monkeypatch)
@@ -253,7 +254,7 @@ def test_on_another_host_through_the_remote_path(ui, sai, monkeypatch):
     page.open_browser()
     assert ran(sai, "ct1", "browser", "start") == ("ct1", "browser", "start", "--control", "human", "--json",
                                                    "--", "api", "chromium"), "asked here, started there"
-    assert shown == [] and any("has its browser now" in text for text in said), said
+    assert [i.key for i in shown] == [instance.key] and any("has its browser now" in text for text in said), said
 
 
 def test_the_operator_pane_offers_it_shows_progress_then_the_live_view(ui, sai, monkeypatch, qapp):

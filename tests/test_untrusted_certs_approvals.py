@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "sandbox"))
 RUN = "codex-1234abcd"
 
 
-def certificate_question(host="grid-test.oti.run"):
+def certificate_question(host="lab.example.test"):
     return {"rule": "untrusted-certs", "ruleset": "url-guard", "method": "TLS", "host": host, "path": "/",
             "url": f"https://{host}/", "reason": f"the certificate of {host} is not trusted (self-signed)",
             "category": "untrusted-certs",
@@ -25,14 +25,14 @@ def certificate_question(host="grid-test.oti.run"):
 
 
 def test_kinds_sets_untrusted_certs_live_per_host_and_for_the_run(sandbox):
-    status, out, err = command("kinds", RUN, "untrusted-certs@grid-test.oti.run=allow", "untrusted-certs=ask")
+    status, out, err = command("kinds", RUN, "untrusted-certs@lab.example.test=allow", "untrusted-certs=ask")
     assert status == 0, err
-    assert rt.read_decisions(sandbox.proxy_run) == {"untrusted-certs@grid-test.oti.run": "allow", "untrusted-certs": "ask"}
+    assert rt.read_decisions(sandbox.proxy_run) == {"untrusted-certs@lab.example.test": "allow", "untrusted-certs": "ask"}
     status, out, err = command("kinds", RUN, "--json")
     assert json.loads(out)["decide"]["untrusted-certs"] == "ask"
-    assert json.loads(out)["decide"]["untrusted-certs@grid-test.oti.run"] == "allow"
+    assert json.loads(out)["decide"]["untrusted-certs@lab.example.test"] == "allow"
     # the default again (deny: the failure is mirrored) drops the keys
-    status, out, err = command("kinds", RUN, "untrusted-certs@grid-test.oti.run=deny", "untrusted-certs=default")
+    status, out, err = command("kinds", RUN, "untrusted-certs@lab.example.test=deny", "untrusted-certs=default")
     assert status == 0, err
     assert rt.read_decisions(sandbox.proxy_run) in (None, {})
 
@@ -55,10 +55,10 @@ def test_the_policy_forbids_loosening_it_like_the_url_guard_s_kinds(sandbox, tmp
 
 def test_the_start_takes_the_decision_and_the_policy_file_names_it():
     launcher = net.launcher()
-    assert launcher.RUNTIME.decide_known("untrusted-certs@grid-test.oti.run")
+    assert launcher.RUNTIME.decide_known("untrusted-certs@lab.example.test")
     assert "untrusted-certs" in launcher.DECIDE_FORBIDDABLE
-    args = launcher.parse_args(["claude", "--no-config", "--decide", "untrusted-certs@grid-test.oti.run=allow"])
-    assert args.decide == ["untrusted-certs@grid-test.oti.run=allow"]
+    args = launcher.parse_args(["claude", "--no-config", "--decide", "untrusted-certs@lab.example.test=allow"])
+    assert args.decide == ["untrusted-certs@lab.example.test=allow"]
     with pytest.raises(SystemExit):
         launcher.parse_args(["claude", "--no-config", "--decide", "untrusted-certs=maybe"])
 
@@ -69,10 +69,10 @@ def test_a_certificate_question_offers_its_host_for_the_run_for_the_project_and_
     assert ap.guard_question(question) and ap.question_category(question) == "untrusted-certs"
     offered = ap.kind_choices(question, {}, widest="always")
     assert [(c["decision"], c["category"], c.get("keep", False)) for c in offered] == [
-        ("allow", "untrusted-certs@grid-test.oti.run", False), ("allow", "untrusted-certs@grid-test.oti.run", True),
-        ("deny", "untrusted-certs@grid-test.oti.run", False)]
-    assert "the untrusted certificate of grid-test.oti.run" in offered[0]["label"]
-    assert "--decide untrusted-certs@grid-test.oti.run=allow" in offered[0]["why"]
+        ("allow", "untrusted-certs@lab.example.test", False), ("allow", "untrusted-certs@lab.example.test", True),
+        ("deny", "untrusted-certs@lab.example.test", False)]
+    assert "the untrusted certificate of lab.example.test" in offered[0]["label"]
+    assert "--decide untrusted-certs@lab.example.test=allow" in offered[0]["why"]
 
 
 def test_allowing_a_certificate_question_for_its_host_sets_the_decision_and_answers_it(sandbox):
@@ -80,7 +80,7 @@ def test_allowing_a_certificate_question_for_its_host_sets_the_decision_and_answ
     ident = next(iter(sorted(json.loads(p.read_text())["id"] for p in (sandbox.run / "approvals").glob("*.json"))))
     status, out, err = command("allow", ident, "--all-of-kind", "--host")
     assert status == 0, err
-    assert rt.read_decisions(sandbox.proxy_run) == {"untrusted-certs@grid-test.oti.run": "allow"}
+    assert rt.read_decisions(sandbox.proxy_run) == {"untrusted-certs@lab.example.test": "allow"}
     sandbox.asked[0][0].join(5)
     assert result.get("decision") == "allow"
 
@@ -91,9 +91,9 @@ def test_the_blocked_list_says_why_and_offers_the_lifts(tmp_path):
     log = tmp_path / "logs"
     log.mkdir()
     records = [
-        {"time": "2026-12-12T10:00:00Z", "event": "tls-upstream-failed", "host": "grid-test.oti.run",
+        {"time": "2026-12-12T10:00:00Z", "event": "tls-upstream-failed", "host": "lab.example.test",
          "destination": "203.0.113.7:443", "failure": "certificate", "mirrored": True, "why": "self-signed",
-         "certificate": {"sha256": "ab" * 32, "issuer": "CN=grid-test.oti.run", "subject": "CN=grid-test.oti.run"},
+         "certificate": {"sha256": "ab" * 32, "issuer": "CN=lab.example.test", "subject": "CN=lab.example.test"},
          "error": "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate"},
         {"time": "2026-12-12T10:00:01Z", "event": "tls-upstream-failed", "host": "api.provider.example",
          "destination": "203.0.113.8:443", "failure": "certificate", "why": "expired",
@@ -102,16 +102,16 @@ def test_the_blocked_list_says_why_and_offers_the_lifts(tmp_path):
     record = {"run": "codex-1234abcd", "log_dir": str(log), "directory": str(tmp_path / "run")}
     found = [e for e in ap.blocked_of_run("codex-1234abcd", record) if e["kind"] == "certificate"]
     assert len(found) == 2
-    mirrored = next(e for e in found if e["certificate_host"] == "grid-test.oti.run")
+    mirrored = next(e for e in found if e["certificate_host"] == "lab.example.test")
     assert mirrored["certificate_why"] == "self-signed" and mirrored["mirrored"] is True
-    assert mirrored["guard"] == {"category": "untrusted-certs", "host": "grid-test.oti.run", "value": "allow",
-                                 "key": "untrusted-certs@grid-test.oti.run",
-                                 "command": "sandbox-ai approvals kinds RUN untrusted-certs@grid-test.oti.run=allow"}
+    assert mirrored["guard"] == {"category": "untrusted-certs", "host": "lab.example.test", "value": "allow",
+                                 "key": "untrusted-certs@lab.example.test",
+                                 "command": "sandbox-ai approvals kinds RUN untrusted-certs@lab.example.test=allow"}
     actions = ap.blocked_actions(mirrored, record, widest="always")
     assert "allow-guard" in actions and "trust-ca" in actions and "pass-unopened" in actions
     why = ap.blocked_why(mirrored)
-    assert "--decide untrusted-certs@grid-test.oti.run=allow" in why and "--upstream-ca grid-test.oti.run=FILE" in why
-    assert "--no-inspect grid-test.oti.run" in why and "no -k needed" in why
+    assert "--decide untrusted-certs@lab.example.test=allow" in why and "--upstream-ca lab.example.test=FILE" in why
+    assert "--no-inspect lab.example.test" in why and "no -k needed" in why
     checked = next(e for e in found if e["certificate_host"] == "api.provider.example")
     assert not checked.get("guard") and ap.blocked_actions(checked, record, widest="always") == []
     assert "always checked" in ap.blocked_why(checked) and "--upstream-ca" in ap.blocked_why(checked)

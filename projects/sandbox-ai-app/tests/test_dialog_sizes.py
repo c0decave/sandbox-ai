@@ -1049,3 +1049,45 @@ def test_the_log_window_follows_the_rule_too(window, screens, qapp):  # noqa: F8
     assert log.pos() == moved
     log.close()
     log.deleteLater()
+
+
+PRIMARY_PASSWORD_TEXT = (
+    "The secrets{where} are kept in private files. A primary password encrypts them: without it nobody reads them "
+    "from the disk or a backup - you neither, there is no way to recover it. It is asked once per session.\n\nNew "
+    "primary password (8 characters or more):")
+
+
+@pytest.mark.parametrize("language", ["en", "de", "fi"])
+@pytest.mark.parametrize("font", FONTS)
+def test_the_primary_password_question_shows_its_whole_text(window, screens, language, font):  # noqa: F811
+    """User 2026-12-14: "hauptpasswort setzen window size passt nicht, zu klein" - the password question (and the
+    secret value's, the drop-down's: the same text field) is as wide as a readable line and as high as its text
+    there: nothing of it scrolls, its field and buttons below it."""
+    i18n.set_language(language)
+    screens.large(font == "large")
+    try:
+        screen = SCREENS["1920x1080"]
+        screens.use(screen)
+        window_on(window, screen)
+        for dialog in (widgets.SecretValueDialog(window, tr("Primary password"),
+                                                 tr(PRIMARY_PASSWORD_TEXT, where=" " + tr("(on {host})", host="lab")),
+                                                 tr("Next")),
+                       widgets.DropdownChoice(window, tr("Primary password"), tr(PRIMARY_PASSWORD_TEXT, where=""),
+                                              [("local", tr("This machine"))], tr("Next"))):
+            dialog.show()
+            QtWidgets.QApplication.processEvents()
+            text = dialog.findChild(QtWidgets.QPlainTextEdit)
+            chars = text.fontMetrics().averageCharWidth()
+            need = widgets.text_height(text.toPlainText(), text.font(), text.viewport().width())
+            assert text.width() >= 60 * chars, (language, font, text.width(), 60 * chars)
+            # (never smaller than its text: a dialog sized down - by the human, a window manager, its kept size - keeps
+            # the whole text in view)
+            assert text.minimumHeight() >= need, (language, font, text.minimumHeight(), need)
+            assert not text.verticalScrollBar().isVisible() and text.verticalScrollBar().maximum() == 0, \
+                (language, font, text.size(), text.verticalScrollBar().maximum())
+            screens.found.extend(problems(dialog, screen))
+            dialog.close()
+            dialog.deleteLater()
+    finally:
+        i18n.set_language("en")
+    assert screens.found == [], "\n".join(screens.found)

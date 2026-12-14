@@ -62,9 +62,9 @@ def catalog(tmp_path, entries):
     return str(path)
 
 
-def add(host, tmp_path, entry):
+def add(host, tmp_path, entry, *more):
     added = host.run("mcp", "add", entry["name"], "--catalog", catalog(tmp_path, [BINWALK, CFR]), "--no-pull",
-                     "--unsigned")
+                     "--unsigned", *more)
     assert added.returncode == 0, added.stderr
 
 
@@ -342,7 +342,7 @@ def own_work(host, said):
 def test_a_shared_workspace_is_never_an_mcp_servers_work_by_default(host, tmp_path, shared):
     """Der Launcher: "MCP server cfr: mount /work /tmp is or holds /tmp/sandbox-ai-1000" - cfr's /work was the start's
     workspace, and that start's was the temporary directory."""
-    add(host, tmp_path, CFR)
+    add(host, tmp_path, CFR, "--mount", "/work=workspace")  # (the project: the default is the exchange folder now)
     host.add_image(CFR_IMAGE, CODEX)
     temporary = host.directory / "tmp"
     temporary.mkdir()
@@ -366,7 +366,7 @@ def test_a_shared_workspace_is_never_an_mcp_servers_work_by_default(host, tmp_pa
 
 
 def test_a_folder_given_to_it_is_mounted_whatever_it_is_and_a_project_keeps_its_workspace(host, tmp_path):
-    add(host, tmp_path, CFR)
+    add(host, tmp_path, CFR, "--mount", "/work=workspace")
     host.add_image(CFR_IMAGE, CODEX)
     temporary = host.directory / "tmp"
     temporary.mkdir()

@@ -8,6 +8,12 @@ merge conflicts. Check: python3 scripts/i18n_coverage.py --check (docs/design/i1
 
 TEXTS = {
     # == tours-01 ==
+    'The prompt library': 'Biblioteka promptów',
+    "The built-in templates (read-only) and your own prompts, each with its kind and whether it replaces the agent's built-in prompt.": 'Wbudowane szablony (tylko do odczytu) i Twoje własne prompty, każdy z rodzajem i informacją, czy zastępuje wbudowany prompt agenta.',
+    'Select Code review and read it.': 'Wybierz Code review i przeczytaj go.',
+    'Keep your own': 'Zachowaj własny',
+    'Duplicate a template, change the text, press Save: a file of your user. Start an agent with --instructions NAME or --prompt NAME, or choose it on the Board.': 'Zduplikuj szablon, zmień tekst, naciśnij Zapisz: plik Twojego użytkownika. Uruchom agenta z --instructions NAME lub --prompt NAME albo wybierz go na Board.',
+    'Pick an agent in the preview to see where it reads the prompt.': 'Wybierz agenta w podglądzie, by zobaczyć, gdzie czyta prompt.',
     'The task board': 'Tablica zadań',
     'Start a sandbox: the Expert view': 'Uruchom piaskownicę: widok Ekspert',
     'The Board page starts one agent in one sandbox. It shows the start in two views: Board (parts and connections; the page opens with it) and Expert, this one - every option a field, and the exact command as text you can edit. Both are always the same start.': 'Strona Board uruchamia jednego agenta w jednej piaskownicy. Pokazuje uruchomienie w dwóch widokach: Board (elementy i połączenia; strona otwiera się w nim) i Ekspert, ten tutaj - każda opcja to pole, a dokładne polecenie to tekst do edycji. Oba to zawsze to samo uruchomienie.',
