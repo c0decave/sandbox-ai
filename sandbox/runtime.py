@@ -6651,6 +6651,19 @@ def denied_documents():
     return documents
 
 
+# What nft -j lists for a set's protocol where /etc/protocols is missing (the images carry none): its number.
+PROTOCOL_NAMES = {1: "icmp", 6: "tcp", 17: "udp", 58: "ipv6-icmp"}
+
+
+def protocol_name(value):
+    """VALUE as nft -j lists a set element's protocol ("tcp", or 6 where /etc/protocols is missing) by its name: what
+    egress-denied.jsonl, its readers and the process lookup (Attribution.by_remote) speak; an unknown one as listed."""
+    try:
+        return PROTOCOL_NAMES.get(int(value), value)
+    except (TypeError, ValueError):
+        return value
+
+
 def poll_denied(seen, who=None):
     """egress-denied.jsonl: each destination the firewall dropped (first time), with the process whose socket
     is connected to it (WHO, an Attribution; a TCP socket waits in SYN_SENT while it retries). A look whose nft
@@ -6668,8 +6681,9 @@ def poll_denied(seen, who=None):
                 key = tuple(elem["concat"]) if isinstance(elem, dict) and "concat" in elem else None
                 if key and key not in seen:
                     seen.add(key)
-                    found = who.by_remote(key[1], key[0], key[2]) if who is not None else {}
-                    log_event("egress-denied.jsonl", {"address": key[0], "protocol": key[1], "port": key[2], **found})
+                    protocol = protocol_name(key[1])
+                    found = who.by_remote(protocol, key[0], key[2]) if who is not None else {}
+                    log_event("egress-denied.jsonl", {"address": key[0], "protocol": protocol, "port": key[2], **found})
     return True
 
 

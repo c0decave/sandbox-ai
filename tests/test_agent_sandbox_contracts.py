@@ -9335,6 +9335,16 @@ def test_gate_record_less(scenario):
         assert rt.gate_record_less(own + f"  {record[1]}") == own
 
 
+def test_protocol_name(scenario):
+    """A set element's protocol as nft -j lists it (a number where /etc/protocols is missing) by its name."""
+    if scenario == "happy":
+        assert [rt.protocol_name(v) for v in (6, 17, 1, 58)] == ["tcp", "udp", "icmp", "ipv6-icmp"]
+    elif scenario == "sad":  # a number without a name, or no number at all: as listed
+        assert rt.protocol_name(132) == 132 and rt.protocol_name(None) is None
+    else:  # already a name (an nft that has /etc/protocols), or a number as text
+        assert rt.protocol_name("tcp") == "tcp" and rt.protocol_name("17") == "udp"
+
+
 def test_gate_rules(scenario):
     """The chains "gate" (allowed now) and "refused" (denied: a reset) are replaced as one."""
     if scenario == "happy":

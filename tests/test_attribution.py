@@ -462,6 +462,21 @@ def test_a_dropped_packet_is_logged_with_the_process(tmp_path, monkeypatch):
                       "sandbox": SANDBOX} and record["process"]["comm"] == "nc"
 
 
+@pytest.mark.parametrize("number, name", [(6, "tcp"), (17, "udp"), ("6", "tcp")])
+def test_a_dropped_packet_nft_lists_by_protocol_number_is_logged_and_looked_up_by_name(tmp_path, monkeypatch, number,
+                                                                                      name):
+    """The images carry no /etc/protocols, so nft -j lists the set's protocol as its number (6): the record says tcp and
+    the process is looked up by that name (CI 0.2.81: '"protocol": 6' and no process for the browser's refused page)."""
+    monkeypatch.setattr(rt, "LOG_DIR", tmp_path)
+    output = json.dumps({"nftables": [{"set": {"elem": [{"concat": ["198.51.100.7", number, 25]}]}}]})
+    monkeypatch.setattr(rt.subprocess, "run", lambda *a, **kw: type("R", (), {"returncode": 0, "stdout": output})())
+    who = Who()
+    rt.poll_denied(set(), who)
+    record = json.loads((tmp_path / "egress-denied.jsonl").read_text().splitlines()[0])
+    assert record["protocol"] == name and record["address"] == "198.51.100.7" and record["port"] == 25
+    assert who.calls == [("remote", name, "198.51.100.7", 25)]
+
+
 def test_the_mcp_gateway_names_the_calling_process(tmp_path):
     import tempfile
     directory = Path(tempfile.mkdtemp(prefix="gw-", dir="/tmp"))

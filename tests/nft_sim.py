@@ -180,12 +180,18 @@ class Ruleset:
             self.sets[name].append(tuple(key))
 
     def denied(self, name):
-        """What `nft -j list set inet agent_sandbox NAME` prints of the set (what runtime.poll_denied reads)."""
+        """What `nft -j list set inet agent_sandbox NAME` prints of the set (what runtime.poll_denied reads): the
+        protocol by its number, as the images' nft lists it - they carry no /etc/protocols (CI of 0.2.81:
+        '"protocol": 6')."""
         return {"nftables": [{"metainfo": {}}, {"set": {"name": name, "table": "agent_sandbox", "family": "inet",
-                                                        "elem": [{"concat": list(key)} for key in self.sets[name]]}}]}
+                                                        "elem": [{"concat": [PROTOCOL_NUMBERS.get(part, part)
+                                                                             if kind == "inet_proto" else part
+                                                                             for part, kind in zip(key, self.set_types[name])]}
+                                                                 for key in self.sets[name]]}}]}
 
 
 INVALID_TYPE = "invalid_type"
+PROTOCOL_NUMBERS = {"icmp": 1, "tcp": 6, "udp": 17, "ipv6-icmp": 58}
 TYPE_NAMES = {"ipv4_addr": "IPv4 address", "ipv6_addr": "IPv6 address", "inet_proto": "Internet protocol",
               "inet_service": "internet network service"}
 # The transport protocols nft knows the ports of (its protocol descriptions with a port field): after a rule matched
