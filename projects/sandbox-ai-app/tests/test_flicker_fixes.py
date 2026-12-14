@@ -105,6 +105,27 @@ def test_the_monitor_page_refills_nothing_for_the_runs_it_shows(qapp, page, monk
         assert page.warnings.item(0, 0) is first_warnings or page.warnings.item(0, 0).text() == first_warnings.text()
 
 
+def test_the_monitor_warnings_keep_their_order_when_the_runs_change_theirs(qapp, page, monkeypatch):  # noqa: F811
+    """The runs come sorted by their samples (CPU, memory), so the same warnings came in another order at every look
+    where two runs swapped places - the warnings table was filled again for rows it had (GitHub CI 0.2.81: its scroll
+    bar went and came back in the flicker test of the Monitor; here 16 fills in 6 s with three warnings). The table
+    lists them by their own order (since, name, kind): the order of the tree is not its."""
+    from sandbox_ai_app import monitor_page
+    warning = {"kind": "memory", "level": "warning", "since": 1_800_000_000, "values": {"used": 7, "limit": 8, "peak": 7,
+                                                                                         "high": 1}}
+    runs = [{"run": f"claude-r{number}", "name": f"r{number}", "warnings": [warning]} for number in range(3)]
+    filled = []
+    original = monitor_page.fill
+    monkeypatch.setattr(monitor_page, "fill", lambda widget, rows, **kw: filled.append([row[1] for row in rows])
+                        or original(widget, rows, **kw))
+    page.show_warnings(runs, {})
+    page.show_warnings(runs[::-1], {})
+    page.show_warnings(runs[1:] + runs[:1], {})
+    assert filled == [["r0", "r1", "r2"]], filled
+    assert [page.warnings.item(row, 1).text() for row in range(3)] == ["r0", "r1", "r2"]
+    assert [key["name"] for key in page.warning_keys] == ["r0", "r1", "r2"], "the keys follow the rows"
+
+
 def test_the_tor_indicator_paints_nothing_when_tor_says_what_it_said(qapp, env):  # noqa: F811
     """The indicator beside the browser view's address bar read tor every few seconds and set its icon and tool tip
     again with the answer: a new icon asks the button's layout (the strip around it) for a layout, at every read."""

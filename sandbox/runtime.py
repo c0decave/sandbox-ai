@@ -5420,6 +5420,10 @@ def report_given_back(found, log_dir=None):
             (Path(log_dir) / "nested-owners.json").write_text(json.dumps(found) + "\n")
 
 
+# The firewall the launcher wrote for this sandbox (inner_bootstrap loads it before anything of the agent runs).
+FIREWALL_FILE = Path("/sandbox/session/firewall.nft")
+
+
 def inner_bootstrap():
     # Firejail 0.9.80's check_kernel_procs() skips confinement when none of
     # /proc/{1..10}/comm begins with a kernel-worker name. In a fresh PID
@@ -5440,10 +5444,22 @@ def inner_bootstrap():
         print(f"agent-sandbox: {exc}", file=sys.stderr)
         return 1
     try:
-        subprocess.run(["nft", "-f", "/sandbox/session/firewall.nft"], check=True)
+        try:
+            subprocess.run(["nft", "-f", str(FIREWALL_FILE)], check=True)
+        except subprocess.CalledProcessError:
+            # The rules that only record what the SYN gate refuses without questions (gate_record_rules) add to a set and
+            # give no verdict: an nft that refuses them must not stop the sandbox - once more without them (nft -f
+            # applies all or nothing), said; only a ruleset that still fails ends here.
+            less = None
+            with contextlib.suppress(OSError):
+                less = gate_record_less(FIREWALL_FILE.read_text())
+            if less is None:
+                raise
+            subprocess.run(["nft", "-f", "-"], input=less, text=True, check=True)
+            print(GATE_RECORD_WARNING, file=sys.stderr)
     except subprocess.CalledProcessError:
         with contextlib.suppress(OSError):
-            if "type nat" in Path("/sandbox/session/firewall.nft").read_text():
+            if "type nat" in FIREWALL_FILE.read_text():
                 print("agent-sandbox: the connection proxy redirects with nftables NAT; load its modules on the "
                       "host with `sudo modprobe -a nft_chain_nat nft_redir` (or start with --no-proxy)",
                       file=sys.stderr)
@@ -25759,16 +25775,34 @@ GATE_CHAINS = ("gate", "refused")
 GATE_RESET = "reject with tcp reset"
 
 
+GATE_RECORD_WARNING = ("agent-sandbox: this nft refused the rules that record what the SYN gate refuses without questions "
+                       "(ct original proto-dst in a set key); the firewall was loaded without them - every verdict is "
+                       "the same, but those refusals are not recorded (egress-denied.jsonl) with this nftables version")
+
+
 def gate_record_rules():
     """The rules (no verdict) that put the destination a refused SYN MEANT into the sets of dropped destinations
     (denied4, denied6: keys of address, protocol and port; the launcher's firewall has them with --log-dir): in the
     chain "proxied" right before GATE_RESET, where nobody is asked and the connection proxy never sees the
     connection, so that its refusal is not lost (the sets are read into egress-denied.jsonl: poll_denied). The key
     is the connection's original destination (ct original): the packet's own, after the redirect, is the proxy's
-    loopback port. Only built-in keywords: no protocol name from /etc/protocols, which the images do not carry."""
-    return [f"meta nfproto ipv{version} add @denied{version} "
+    loopback port. Only built-in keywords: no protocol name from /etc/protocols, which the images do not carry.
+
+    Each rule names its transport protocol first (`meta l4proto tcp`): nft gives `ct original proto-dst` the type of a
+    port (inet_service) only where an earlier match of the same rule fixed ONE transport protocol; without it the key
+    in the concatenation is typeless, does not fit the set and nft refuses the whole ruleset (CI of 0.2.81: "datatype
+    mismatch"). TCP alone: the redirect to the proxy (and so everything that reaches these rules) is TCP only."""
+    return [f"meta nfproto ipv{version} meta l4proto tcp add @denied{version} "
             f"{{ ct original {'ip' if version == 4 else 'ip6'} daddr . meta l4proto . ct original proto-dst }}"
             for version in (4, 6)]
+
+
+def gate_record_less(text):
+    """TEXT (an nft script) without the lines of gate_record_rules - they only add to the denied sets and give no
+    verdict, so that the rest decides every packet as before -, or None when TEXT has none of them."""
+    lines = text.splitlines(keepends=True)
+    keep = [line for line in lines if not ("add @denied" in line and "ct original" in line)]
+    return "".join(keep) if len(keep) != len(lines) else None
 
 
 def gate_matches(allow, relays=()):
@@ -26300,8 +26334,18 @@ class RuntimeNetwork:
             # Under the lock: an nft that hangs must not hold every later change and approval. One stopped in
             # time changed nothing (nft -f applies all or nothing): the change fails as a refused one does.
             try:
-                subprocess.run(["nft", "-f", "-"], input=script, text=True, check=True, capture_output=True,
-                               timeout=NFT_SECONDS)
+                try:
+                    subprocess.run(["nft", "-f", "-"], input=script, text=True, check=True, capture_output=True,
+                                   timeout=NFT_SECONDS)
+                except subprocess.CalledProcessError:
+                    # An nft that refuses the rules that only record a refusal (gate_record_rules) must not stop the
+                    # change: once more without them (nft -f applies all or nothing; no verdict differs).
+                    less = gate_record_less(script)
+                    if less is None:
+                        raise
+                    subprocess.run(["nft", "-f", "-"], input=less, text=True, check=True, capture_output=True,
+                                   timeout=NFT_SECONDS)
+                    print(GATE_RECORD_WARNING, file=sys.stderr)
             except subprocess.TimeoutExpired:
                 raise OSError(errno.ETIMEDOUT, f"nft did not finish within {NFT_SECONDS} s; nothing was changed") from None
         self.base, self.allow_file, self.apply_rules = base_allow, allow_file, apply or nft

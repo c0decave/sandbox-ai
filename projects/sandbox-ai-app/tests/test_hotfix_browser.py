@@ -12,6 +12,7 @@ from pathlib import Path
 import random
 import signal
 import shutil
+import socket
 import subprocess
 import time
 
@@ -42,8 +43,16 @@ def sandbox_runtime():
 def free_display():
     for _ in range(200):
         number = random.randint(150, 900)
-        if not Path(f"/tmp/.X11-unix/X{number}").exists() and not Path(f"/tmp/.X{number}-lock").exists():
-            return f":{number}"
+        if Path(f"/tmp/.X11-unix/X{number}").exists() or Path(f"/tmp/.X{number}-lock").exists():
+            continue
+        # The abstract name of its X socket too (what runtime.start_gui holds for as long as its runtime lives, and
+        # refuses with DisplayTaken when it is another's): an earlier display's runtime may still hold it.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind(f"\0/tmp/.X11-unix/X{number}")
+            except OSError:
+                continue
+        return f":{number}"
     pytest.skip("no free display number")
 
 
@@ -97,6 +106,14 @@ class RealDisplay:
             if stale.exists():
                 stale.unlink()
 
+    def release(self):
+        """Ends the hold of the display's abstract X name (runtime.DISPLAY_GUARDS: bound for as long as the runtime
+        lives, and a test's runtime lives until the garbage collector gets to it - a later display of the same
+        number was refused with DisplayTaken). After stop(): a restart (stop, start) keeps the hold."""
+        guard = self.runtime.DISPLAY_GUARDS.pop(self.display, None)
+        if guard is not None:
+            guard.close()
+
     def crash(self):
         """x11vnc ends (killed): the browser's runtime starts the display again on the same socket."""
         self.processes[1].kill()
@@ -118,6 +135,7 @@ def real_display(tmp_path):
     finally:
         for display in made:
             display.stop()
+            display.release()
 
 
 def alive(pid):
@@ -140,8 +158,44 @@ def test_a_display_whose_x11vnc_ignores_sigterm_leaves_no_process_behind(tmp_pat
         os.kill(display.processes[1].pid, signal.SIGSTOP)
     finally:
         display.stop()
+        display.release()
     assert not [pid for pid in pids if alive(pid)], pids
     assert not Path(f"/tmp/.X11-unix/X{display.display[1:]}").exists()
+
+
+def test_a_display_number_whose_abstract_x_name_is_held_is_not_chosen(monkeypatch):
+    """CI 0.2.81 (app part 7): the second test with a real display failed in its first start with DisplayTaken for
+    @/tmp/.X11-unix/X452 - the name was still held by the guard of an earlier display's runtime (the guard is bound
+    for as long as its runtime lives, which a test leaves to the garbage collector). free_display only looked for the
+    X socket's file and the lock, never for that name, so it could hand out a number whose name was taken. The
+    refusal itself (runtime.hold_display_name) is the security check and stays: the test's number is chosen with it."""
+    holder = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        holder.bind("\0/tmp/.X11-unix/X452")
+        draws = iter([452, 453])
+        monkeypatch.setattr(random, "randint", lambda low, high: next(draws))
+        monkeypatch.setattr(Path, "exists", lambda self: False)  # (no file of either number)
+        assert free_display() == ":453"
+    finally:
+        holder.close()
+
+
+@needs_display
+def test_a_stopped_display_gives_its_x_name_back(tmp_path):
+    """The display's runtime holds the abstract name of its X socket for as long as it lives (runtime.start_gui); the
+    test's teardown now ends that hold with the display, so a later display of the same number (or any process) can
+    bind it again - not only when the garbage collector got to the old runtime."""
+    display = RealDisplay(tmp_path / "vnc" / "vnc.sock", tmp_path / "xev.txt")
+    try:
+        display.start()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            with pytest.raises(OSError):
+                probe.bind(display.runtime.abstract_x_name(display.display))  # (held while it runs)
+    finally:
+        display.stop()
+        display.release()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.bind(display.runtime.abstract_x_name(display.display))  # (free again: no OSError)
 
 
 def opened(window, page, session, wait):  # noqa: F811

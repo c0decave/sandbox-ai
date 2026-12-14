@@ -765,7 +765,14 @@ class MonitorPage(QWidget):
     def show_warnings(self, runs, host):
         rows, keys, fresh = [], [], []
         entries = [(row, warning) for row in runs for warning in row.get("warnings") or [] if isinstance(warning, dict)]
-        entries += [(None, warning) for warning in (host or {}).get("warnings") or [] if isinstance(warning, dict)]
+        # (Their own order, not the tree's: the runs come sorted by their samples, so two runs that swap places moved
+        # their warnings - the table was filled again for the rows it had, its scroll bar going and coming back; the
+        # oldest first, a new one at the end, the host's last.)
+        entries.sort(key=lambda entry: (number(entry[1].get("since")) or 0, str(entry[0].get("name") or ""),
+                                        str(entry[0].get("run") or ""), str(entry[1].get("kind") or "")))
+        entries += sorted(((None, warning) for warning in (host or {}).get("warnings") or []
+                           if isinstance(warning, dict)),
+                          key=lambda entry: (number(entry[1].get("since")) or 0, str(entry[1].get("kind") or "")))
         for row, warning in entries:
             name = printable(row.get("name") if row else host_label(self.host()))
             what, advice = warning_texts(warning, name)

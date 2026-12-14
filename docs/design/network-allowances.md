@@ -187,8 +187,9 @@ in the firewall's chain `proxied` (`agent_sandbox.firewall_rules(gate=...)`, `ru
 **What `--ask off` records (fix 0.2.81).** Without questions the proxy never sees the refused connection, so its
 `connections-*.jsonl` cannot hold it (it held an `event: denied` before the gate). The chain `proxied` therefore adds
 the destination the agent **meant** to the sets of dropped destinations right before the reset
-(`runtime.gate_record_rules`: `meta nfproto ipv4 add @denied4 { ct original ip daddr . meta l4proto . ct original
-proto-dst }`, the same for `ip6`/`@denied6`; the packet's own destination is the proxy's loopback port by then, so the
+(`runtime.gate_record_rules`: `meta nfproto ipv4 meta l4proto tcp add @denied4 { ct original ip daddr . meta l4proto .
+ct original proto-dst }`, the same for `ip6`/`@denied6`; nft types `ct original proto-dst` as a port only after a match
+of one transport protocol in the same rule, so each rule names `tcp` first - the redirect to the proxy is TCP only; the packet's own destination is the proxy's loopback port by then, so the
 output chain's recording would name that). The supervisor reads those sets as it reads every dropped destination
 (`runtime.poll_denied`, each destination once) into `egress-denied.jsonl` - `{"address", "protocol": "tcp", "port"}`
 and the process whose socket is still in `/proc/net/tcp`, or why none - which the activity timeline (a `denied` network
@@ -197,6 +198,9 @@ event "denied: tcp to ADDRESS:PORT", the app's Activity page), the Blocked list 
 **not** in `connections-*.jsonl`, which only holds what reached the proxy. With questions the question is the record
 (the chain only drops). A destination the human denied (chain `refused`) was recorded by its question. The mode chain
 (`sandbox-ai mode`) records what a stricter mode took away the same way: it recorded the proxy's loopback port before.
+Fail-safe: these rules only add to a set, so a firewall nft refuses with them is loaded again without them
+(`runtime.gate_record_less`: in `inner_bootstrap` and in the nft call of `RuntimeNetwork`), with a warning on standard
+error; the verdicts are the same, those refusals are then not recorded.
 
 What follows from it, for the owners of these parts:
 

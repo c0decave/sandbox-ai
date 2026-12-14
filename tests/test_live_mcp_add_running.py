@@ -165,8 +165,12 @@ def test_restart_that_fails_after_the_stop_is_said(host, session):
     happened - stopped to add the server, its start failed with Podman's own line, how to continue - and the end
     is recorded with its reason for the session's terminal (no bare 143)."""
     add_radare2(host)
-    host.add_image("ghcr.io/c0decave/axross-mcp-radare2@sha256:cfa49731fd1f5e4df31ede27d8cba8276f469660b23567350453515"
-                   "445ba13e3", "localhost/codex-sandbox:latest")
+    # (the image the catalog's entry names today - the catalog moves with each rebuild of the hub's servers, so the
+    # test takes the digest `mcp add` recorded instead of one of the day it was written)
+    config = json.loads((host.home / ".config/sandbox-ai/mcp.json").read_text())
+    image = config["radare2"]["image"]
+    assert image.startswith("ghcr.io/c0decave/axross-mcp-radare2@sha256:"), image
+    host.add_image(image, "localhost/codex-sandbox:latest")
     result = host.run("mcp", "attach", "radare2", "web", "--restart", timeout=200, env={
         "FAKE_PODMAN_RUN": "0:1", "FAKE_PODMAN_POD_CREATE_FAIL": "125:Error: creating pod: mkdir /run/user/1000/containers/x: no space left on "
                                        "device"})

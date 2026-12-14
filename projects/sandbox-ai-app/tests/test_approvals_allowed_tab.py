@@ -75,9 +75,24 @@ def shown_ids(page):
     return [pages.row_key(page.open, row)[2] for row in range(page.open.rowCount())]
 
 
-def test_the_allowed_tab_lists_the_newest_answer_first_not_the_newest_question(env, page):
+class StoppedClock:
+    """The page's `time` module with a clock that stands still: the times a test writes and the "N s ago" the page
+    says are then counted from one instant (a slow runner moved the real clock on between the two: "11 s ago")."""
+
+    def __init__(self, now):
+        self.now = now
+
+    def time(self):
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def test_the_allowed_tab_lists_the_newest_answer_first_not_the_newest_question(env, page, monkeypatch):
     directory = fake_run(env)
     now = int(time.time())
+    monkeypatch.setattr(pages, "time", StoppedClock(now))
     # asked 1, 2, 3 - answered in the order 2, 3, 1: the first one waited longest
     answer(directory, f"{BASE + 1}-7-1", now - 900, now - 10)
     answer(directory, f"{BASE + 2}-7-2", now - 800, now - 300)

@@ -10,6 +10,8 @@ The generated text; tests/nft_sim.py runs it (a refused SYN ends with the destin
 set's elements into the records the views show. The same rules in a kernel: tests/test_syn_gate_live.py (CI)."""
 import importlib.util
 import json
+import re
+import subprocess
 from pathlib import Path
 import sys
 
@@ -35,8 +37,10 @@ logs = load("sandbox_syn_record_logs", ROOT / "sandbox/logs.py")
 approvals = load("sandbox_syn_record_approvals", ROOT / "sandbox/approvals.py")
 
 PROXY = {"port": s.PROXY_PORT, "loopback": []}
-RECORD4 = "meta nfproto ipv4 add @denied4 { ct original ip daddr . meta l4proto . ct original proto-dst }"
-RECORD6 = "meta nfproto ipv6 add @denied6 { ct original ip6 daddr . meta l4proto . ct original proto-dst }"
+# (nft gives `ct original proto-dst` the type inet_service only after a match of ONE transport protocol in the same rule:
+# without it the concatenation's type does not fit the set and the whole ruleset is refused - CI of 0.2.81)
+RECORD4 = "meta nfproto ipv4 meta l4proto tcp add @denied4 { ct original ip daddr . meta l4proto . ct original proto-dst }"
+RECORD6 = "meta nfproto ipv6 meta l4proto tcp add @denied6 { ct original ip6 daddr . meta l4proto . ct original proto-dst }"
 
 
 def firewall(ask, log=True, **more):
@@ -122,6 +126,47 @@ def test_the_simulation_refuses_a_key_that_does_not_fit_its_set():
         refuse(nft_sim.Ruleset(undeclared), "2001:db8::9")
 
 
+KEY4 = "ct original ip daddr . meta l4proto . ct original proto-dst"
+
+
+def sim_set(rule, text=None):
+    """A table with the dynamic set denied4 and the one rule RULE in a chain, run for a TCP packet."""
+    table = nft_sim.Ruleset("table inet agent_sandbox {\n set denied4 { type ipv4_addr . inet_proto . inet_service; "
+                            "flags dynamic; size 65536; }\n chain output { type filter hook output priority 0; "
+                            f"policy accept;\n  {rule}\n }}\n}}\n")
+    table.verdict(nft_sim.Packet("203.0.113.9", "tcp", 8443))
+    return table
+
+
+def test_the_simulation_refuses_a_port_key_of_ct_whose_transport_protocol_nothing_in_the_rule_fixed():
+    """nft: `ct original proto-dst` is typeless until the rule matched ONE transport protocol before it; in a
+    concatenation it is then not an inet_service and the ruleset does not load (the CI of 0.2.81)."""
+    for rule in (f"add @denied4 {{ {KEY4} }}", f"meta nfproto ipv4 add @denied4 {{ {KEY4} }}",
+                 f"meta l4proto {{ tcp, udp }} add @denied4 {{ {KEY4} }}",
+                 "add @denied4 { ct original ip daddr . meta l4proto . ct proto-dst }",
+                 "add @denied4 { ct original ip daddr . meta l4proto . ct original proto-src }"):
+        with pytest.raises(ValueError, match=r"datatype mismatch: expected concatenation of \(IPv4 address, Internet "
+                                             r"protocol, internet network service\), expression has type concatenation "
+                                             r"of \(IPv4 address, Internet protocol\)"):
+            sim_set(rule)
+    for rule in (f"meta l4proto tcp add @denied4 {{ {KEY4} }}", f"meta nfproto ipv4 meta l4proto tcp add @denied4 {{ {KEY4} }}",
+                 "meta l4proto tcp add @denied4 { ct original ip daddr . meta l4proto . ct proto-dst }"):
+        assert sim_set(rule).sets["denied4"] == [("203.0.113.9", "tcp", 8443)]
+
+
+def test_every_rule_that_records_a_connections_original_port_names_its_transport_protocol_first():
+    """Over the whole generated firewall and the mode chain, whatever the packet: no `add @denied` of a ct port without
+    the protocol match before it (a text check: the simulation judges only the rules a packet reaches)."""
+    texts = [firewall(ask=False), *(stricter_mode_text(ask) for ask in (True, False))]
+    seen = 0
+    for text in texts:
+        for line in text.splitlines():
+            if "add @denied" in line and "proto-dst" in line:
+                seen += 1
+                assert re.search(r"meta l4proto (tcp|udp) add @denied", line), line
+    assert seen >= 6
+
+
 # --- (c) the readers: the set's elements become the record the views show ----------------------------------------------
 
 def test_the_supervisor_reads_the_gates_entry_into_egress_denied_and_the_views_show_it(tmp_path, monkeypatch):
@@ -158,13 +203,17 @@ def test_the_supervisor_reads_the_gates_entry_into_egress_denied_and_the_views_s
 
 # --- the mode chain (sandbox-ai mode): what a stricter mode takes away is recorded as the destination it was ------------
 
-def stricter_mode(ask):
+def stricter_mode_text(ask):
     start = rt.mode_base({"all": False, "nets": [], "https": ["192.0.2.10/32", "192.0.2.11/32"], "tcp": [], "dns": [],
                           "loopback": [], "passes": s.firewall_passes({"port": s.PROXY_PORT}), "log": True})
     narrowed = rt.mode_base_within({"https": ["192.0.2.10/32"]}, start)
     state = {"nets": set(), "https": set(), "tcp": set(), "dns": set()}
-    return nft_sim.Ruleset(s.firewall_rules([], ["192.0.2.10", "192.0.2.11"], log=True, proxy=PROXY, gate={"ask": ask})
-                           + rt.mode_rules(narrowed, state, start))
+    return (s.firewall_rules([], ["192.0.2.10", "192.0.2.11"], log=True, proxy=PROXY, gate={"ask": ask})
+            + rt.mode_rules(narrowed, state, start))
+
+
+def stricter_mode(ask):
+    return nft_sim.Ruleset(stricter_mode_text(ask))
 
 
 def test_a_destination_a_stricter_mode_took_away_is_recorded_as_the_agent_meant_it_not_as_the_proxys_port():
@@ -179,3 +228,106 @@ def test_what_the_mode_chain_drops_that_was_never_redirected_is_recorded_by_its_
     table = stricter_mode(False)
     packet = nft_sim.Packet("203.0.113.5", "udp", 53)
     assert table.verdict(packet) == "drop" and table.sets["denied4"] == [("203.0.113.5", "udp", 53)]
+
+
+# --- fail-safe: an nft that refuses the recording rules must not stop the sandbox or a change of the run ---------------
+
+class FakeNft:
+    """subprocess.run for `nft -f FILE|-`: refuses a script with a rule that records a connection's original
+    destination (what an nft that does not know the type of `ct original proto-dst` does), loads any other."""
+
+    def __init__(self, refuses_all=False, file=None):
+        self.calls, self.loaded, self.refuses_all, self.file = [], [], refuses_all, file
+
+    def __call__(self, command, **kwargs):
+        self.calls.append(command)
+        if command[:2] == ["nft", "list"]:
+            raise StopIteration("loaded")  # (inner_bootstrap's next step: the test ends here)
+        text = kwargs["input"] if command[-1] == "-" else self.file.read_text()
+        if self.refuses_all or rt.gate_record_less(text) is not None:
+            raise subprocess.CalledProcessError(1, command, stderr="Error: datatype mismatch")
+        self.loaded.append(text)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+
+def test_the_record_less_text_is_the_firewall_without_the_recording_lines_alone():
+    text = firewall(ask=False)
+    less = rt.gate_record_less(text)
+    assert RECORD4 not in less and RECORD6 not in less and rt.GATE_RESET in less
+    assert [line for line in text.splitlines() if line not in less.splitlines()] == [f"  {RECORD4}", f"  {RECORD6}"]
+    # (the output chain's own recording of what it drops, by the packet's destination, stays)
+    assert "add @denied4 { ip daddr . meta l4proto . th dport }" in less
+    assert rt.gate_record_less(firewall(ask=True)) is None and rt.gate_record_less(firewall(ask=False, log=False)) is None
+    # the verdicts do not change: the recording rules give none
+    for dst, port in (("203.0.113.9", 8443), ("192.0.2.10", 443), ("2001:db8::9", 22)):
+        assert nft_sim.Ruleset(text).verdict(nft_sim.Packet(dst, "tcp", port), detail=True) \
+            == nft_sim.Ruleset(less).verdict(nft_sim.Packet(dst, "tcp", port), detail=True)
+    # the mode chain's lines too
+    mode = stricter_mode_text(False)
+    assert "ct status dnat meta nfproto" not in rt.gate_record_less(mode).split("chain mode")[-1]
+    assert rt.gate_record_less(mode).count("ct status dnat drop") == 1
+
+
+def bootstrap(monkeypatch, tmp_path, fake):
+    monkeypatch.setattr(rt, "SESSION_CONFIG", tmp_path / "absent.json")
+    monkeypatch.setattr(rt, "LOG_DIR", tmp_path / "absent-log")
+    monkeypatch.setattr(rt, "CONTROL_DIR", tmp_path / "absent-control")
+    monkeypatch.setattr(rt, "GUI_CONFIG", tmp_path / "absent-gui.json")
+    monkeypatch.setattr(rt, "AUDIO_CONFIG", tmp_path / "absent-audio.json")
+    monkeypatch.setattr(rt.os, "getpid", lambda: 1)
+    libc = type("Libc", (), {"prctl": staticmethod(lambda *args: 0)})
+    monkeypatch.setattr(rt.ctypes, "CDLL", lambda *a, **kw: libc)
+    monkeypatch.setattr(rt, "FIREWALL_FILE", fake.file)
+    monkeypatch.setattr(rt.subprocess, "run", fake)
+
+
+def test_a_sandbox_starts_with_an_nft_that_refuses_the_recording_rules_and_says_so(tmp_path, monkeypatch, capsys):
+    file = tmp_path / "firewall.nft"
+    file.write_text(firewall(ask=False))
+    fake = FakeNft(file=file)
+    bootstrap(monkeypatch, tmp_path, fake)
+    with pytest.raises(StopIteration):  # (reached `nft list table`: the firewall is loaded)
+        rt.inner_bootstrap()
+    assert [call[:3] for call in fake.calls] == [["nft", "-f", str(file)], ["nft", "-f", "-"], ["nft", "list", "table"]]
+    assert fake.loaded == [rt.gate_record_less(file.read_text())]
+    assert rt.GATE_RECORD_WARNING in capsys.readouterr().err and "not recorded" in rt.GATE_RECORD_WARNING
+
+
+def test_a_firewall_that_fails_without_the_recording_rules_too_still_stops_the_start(tmp_path, monkeypatch, capsys):
+    file = tmp_path / "firewall.nft"
+    file.write_text(firewall(ask=False))
+    fake = FakeNft(refuses_all=True, file=file)
+    bootstrap(monkeypatch, tmp_path, fake)
+    with pytest.raises(subprocess.CalledProcessError):
+        rt.inner_bootstrap()
+    assert len(fake.calls) == 2 and rt.GATE_RECORD_WARNING not in capsys.readouterr().err
+    # and a firewall without the rules is tried once only
+    file.write_text(firewall(ask=True))
+    fake = FakeNft(refuses_all=True, file=file)
+    bootstrap(monkeypatch, tmp_path, fake)
+    with pytest.raises(subprocess.CalledProcessError):
+        rt.inner_bootstrap()
+    assert len(fake.calls) == 1
+
+
+def test_a_change_of_the_run_whose_script_has_the_recording_rules_is_applied_without_them_when_nft_refuses_them(
+        tmp_path, monkeypatch, capsys):
+    network = rt.RuntimeNetwork({"nets": [], "https": [], "tcp": [], "dns": [], "loopback": []})
+    start = rt.mode_base({"all": False, "nets": [], "https": [], "tcp": [], "dns": [], "loopback": [],
+                          "passes": s.firewall_passes({"port": s.PROXY_PORT}), "log": True})
+    state = {"nets": set(), "https": set(), "tcp": set(), "dns": set()}
+    script = rt.gate_rules({"https": ["192.0.2.10/32"]}) + rt.mode_rules(start, state, start)
+    assert rt.gate_record_less(script) is not None
+    fake = FakeNft()
+    monkeypatch.setattr(rt.subprocess, "run", fake)
+    network.apply_rules(script)
+    assert fake.loaded == [rt.gate_record_less(script)] and len(fake.calls) == 2
+    assert rt.GATE_RECORD_WARNING in capsys.readouterr().err
+    fake.calls.clear()
+    network.apply_rules(rt.runtime_rules({"nets": set(), "https": set(), "tcp": set(), "dns": set()}))
+    assert len(fake.calls) == 1  # (a script without them: one try)
+    fake = FakeNft(refuses_all=True)
+    monkeypatch.setattr(rt.subprocess, "run", fake)
+    with pytest.raises(subprocess.CalledProcessError):
+        network.apply_rules(script)
+    assert len(fake.calls) == 2

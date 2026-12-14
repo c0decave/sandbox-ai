@@ -159,12 +159,21 @@ class Ruleset:
         if name not in self.set_types:
             raise ValueError(f"nft: set {name!r} is not declared")
         key, kinds, nxt = [], [], at + 3
+        typed = transport_known(words[:at])
         while words[nxt] != "}":
-            kind, value, nxt = key_expression(words, nxt, packet)
+            kind, value, nxt = key_expression(words, nxt, packet, typed)
             key.append(value)
             kinds.append(kind)
             if words[nxt] == ".":
                 nxt += 1
+        if INVALID_TYPE in kinds:
+            # nft: a ct key of a port (proto-dst, proto-src) has no datatype until an earlier match of the rule fixed the
+            # transport protocol (`meta l4proto tcp`); inside a concatenation it is then not an inet_service, and the
+            # whole ruleset fails to load (CI of 0.2.81: "datatype mismatch ... expression has type concatenation of").
+            known = kinds[:kinds.index(INVALID_TYPE)]
+            raise ValueError("nft: Error: datatype mismatch: expected concatenation of "
+                             f"({', '.join(TYPE_NAMES[kind] for kind in self.set_types[name])}), expression has type "
+                             f"concatenation of ({', '.join(TYPE_NAMES[kind] for kind in known)})")
         if tuple(kinds) != self.set_types[name]:
             raise ValueError(f"nft: the key {kinds} does not fit the set {name!r} of {list(self.set_types[name])}")
         if tuple(key) not in self.sets[name]:
@@ -176,7 +185,25 @@ class Ruleset:
                                                         "elem": [{"concat": list(key)} for key in self.sets[name]]}}]}
 
 
-def key_expression(words, at, packet):
+INVALID_TYPE = "invalid_type"
+TYPE_NAMES = {"ipv4_addr": "IPv4 address", "ipv6_addr": "IPv6 address", "inet_proto": "Internet protocol",
+              "inet_service": "internet network service"}
+# The transport protocols nft knows the ports of (its protocol descriptions with a port field): after a rule matched
+# ONE of them (`meta l4proto tcp`, `ip protocol tcp`, `ip6 nexthdr tcp`: a match of equality with one value, not a set
+# and not "!="), a ct key of a port has the type inet_service in the rest of that rule.
+PORT_PROTOCOLS = {"tcp", "udp", "udplite", "sctp", "dccp", "6", "17", "136", "132", "33"}
+
+
+def transport_known(before):
+    """Whether the words BEFORE a statement of one rule (WORDS up to it) matched a single transport protocol with ports."""
+    for at in range(len(before) - 2):
+        if before[at:at + 2] in (["meta", "l4proto"], ["ip", "protocol"], ["ip6", "nexthdr"]) \
+                and before[at + 2] in PORT_PROTOCOLS:
+            return True
+    return False
+
+
+def key_expression(words, at, packet, typed=True):
     """(type, value, next index) of the key expression at WORDS[at] of a set element: the packet's destination and
     protocol and port as they are NOW (`ip daddr`, `th dport`: after a redirect those of the proxy), or those of the
     connection before it (`ct original ...`)."""
@@ -192,8 +219,11 @@ def key_expression(words, at, packet):
         return "inet_proto", packet.proto, at + 2
     if expression == ["th", "dport"] and not original:
         return "inet_service", packet.dport, at + 2
-    if original and words[at + 2] == "proto-dst":
-        return "inet_service", port, at + 3
+    if original and words[at + 2] in ("proto-dst", "proto-src"):
+        return ("inet_service" if typed else INVALID_TYPE), port if words[at + 2] == "proto-dst" else packet.sport, at + 3
+    if words[at] == "ct" and words[at + 1] in ("proto-dst", "proto-src"):
+        return ("inet_service" if typed else INVALID_TYPE), \
+            packet.dport if words[at + 1] == "proto-dst" else packet.sport, at + 2
     raise NotImplementedError(f"nft set key not understood: {' '.join(words[at:at + 4])!r}")
 
 

@@ -9296,6 +9296,45 @@ def test_gate_matches(scenario):
         assert rt.gate_matches({"all": True, "nets": ["192.0.2.0/24"]}) == [""]
 
 
+def test_gate_record_rules(scenario):
+    """The rules that put a refused SYN's meant destination into the denied sets: each fixes the transport protocol first
+    (nft types `ct original proto-dst` only then: without it the whole ruleset is refused, the CI of 0.2.81)."""
+    rules = rt.gate_record_rules()
+    if scenario == "happy":
+        assert rules == [
+            "meta nfproto ipv4 meta l4proto tcp add @denied4 { ct original ip daddr . meta l4proto . ct original proto-dst }",
+            "meta nfproto ipv6 meta l4proto tcp add @denied6 { ct original ip6 daddr . meta l4proto . ct original proto-dst }"]
+    elif scenario == "sad":  # a rule without the protocol match is a ruleset nft refuses: the simulation says so
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import nft_sim
+        for rule in rules:
+            table = nft_sim.Ruleset("table inet agent_sandbox {\n set denied4 { type ipv4_addr . inet_proto . "
+                                    "inet_service; flags dynamic; }\n set denied6 { type ipv6_addr . inet_proto . "
+                                    "inet_service; flags dynamic; }\n chain output { type filter hook output priority 0; "
+                                    f"policy accept;\n {rule.replace('meta l4proto tcp ', '', 1)}\n }}\n}}\n")
+            with pytest.raises(ValueError, match="datatype mismatch"):
+                table.verdict(nft_sim.Packet("203.0.113.9" if "ipv4" in rule else "2001:db8::9", "tcp", 80))
+    else:  # TCP only (the redirect to the proxy is), no name of /etc/protocols, and the sets' own names
+        assert all("udp" not in rule and "ipv6-icmp" not in rule for rule in rules)
+        assert [("@denied4" in rule, "@denied6" in rule) for rule in rules] == [(True, False), (False, True)]
+
+
+def test_gate_record_less(scenario):
+    """An nft script without the rules of gate_record_rules (the fail-safe of a ruleset nft refuses), None without any."""
+    record = rt.gate_record_rules()
+    if scenario == "happy":
+        text = "chain proxied {\n  jump refused\n" + "".join(f"  {rule}\n" for rule in record) + "  reject with tcp reset\n }\n"
+        assert rt.gate_record_less(text) == "chain proxied {\n  jump refused\n  reject with tcp reset\n }\n"
+        mode = "add rule inet agent_sandbox mode " + "ct status dnat " + record[0] + "\nadd rule inet agent_sandbox mode drop\n"
+        assert rt.gate_record_less(mode) == "add rule inet agent_sandbox mode drop\n"
+    elif scenario == "sad":  # nothing of them in it: None (a second try would change nothing), also for an empty text
+        assert rt.gate_record_less("") is None and rt.gate_record_less("flush chain inet agent_sandbox gate\n") is None
+    else:  # the output chain's own recording (the packet's destination, no ct original) stays
+        own = "  meta nfproto ipv4 meta l4proto { tcp, udp } add @denied4 { ip daddr . meta l4proto . th dport }\n"
+        assert rt.gate_record_less(own) is None
+        assert rt.gate_record_less(own + f"  {record[1]}") == own
+
+
 def test_gate_rules(scenario):
     """The chains "gate" (allowed now) and "refused" (denied: a reset) are replaced as one."""
     if scenario == "happy":

@@ -18,6 +18,7 @@ every 120 ms, so that a few seconds see twenty rounds of every poll.
 The slow parts - every dialog under three window sizes and every change - run with SANDBOX_AI_APP_FLICKER_FULL=1
 (about 25 minutes); ONLY=name restricts a run to the pages or dialogs whose name contains it."""
 import os
+import time
 
 import pytest
 
@@ -67,6 +68,15 @@ def test_every_page_of_the_window_is_still_while_it_polls(qapp, env, monkeypatch
             continue
         window.show_page(key, raise_window=False)
         settle(800)
+        if key == "launch":
+            # The answer to what the host has (its VPN profiles, identities, images: sandbox-ai subprocesses, seconds on
+            # a slow machine, GitHub CI 0.2.81) fills the four choosers once - the page's data coming, not a flicker:
+            # measured after it, as in the data tests (tests/test_flicker_data.py: measure(answered=...)).
+            end = time.monotonic() + 60
+            while not window.launch.choices_read_at and time.monotonic() < end:
+                spin(50)
+            assert window.launch.choices_read_at, "the answer to what the host has did not come in 60 s"
+            settle(400)
         with Probe() as probe, calls:
             sizes = sizes_over(window, 1300)
         for what, values in sizes.items():

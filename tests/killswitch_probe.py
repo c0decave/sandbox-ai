@@ -125,7 +125,11 @@ def tcp(family, address, port, mark=None):
         return "refused" if exc.errno in REFUSED else f"error {errno.errorcode.get(exc.errno, exc.errno)}"
     finally:
         sock.close()
-    time.sleep(0.1)
+    # The listener's accept thread notes the connection a moment after connect() returned: wait for it (a loaded CI
+    # runner may take longer than any fixed pause; a connection that was made is always accepted in the end).
+    deadline = time.monotonic() + 3
+    while len(got) <= before and time.monotonic() < deadline:
+        time.sleep(0.01)
     return got[-1][0] if len(got) > before else "connected"
 
 
@@ -158,21 +162,37 @@ def cut(mode, settings=SETTINGS, modes=None):
         sys.exit(3)
 
 
+def arrived(mine, ending, seconds):
+    """Wait up to SECONDS for the far end to have read bytes ending in ENDING from the client port MINE (at once when
+    they are there): True or False."""
+    deadline = time.monotonic() + seconds
+    while True:
+        if (received.get(mine) or [b""])[-1].endswith(ending):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
+
+
 def established(family, address, port, mode):
     """A connection to ADDRESS:PORT opened before the cut MODE (the redirect hands it to the proxy's listener): do its
     next bytes still arrive once the cut holds? The cut chain judges a packet by its connection's original
-    destination, whenever that connection was opened."""
+    destination, whenever that connection was opened. Neither answer depends on how fast the runner is: the cut waits
+    until the far end has really read the first bytes, and a later delivery is waited for (it is seen as soon as it
+    happens), while "held" is what nothing delivered for the whole wait."""
     sock = socket.socket(family, socket.SOCK_STREAM)
     sock.settimeout(2)
     sock.connect((address, port))
     mine = sock.getsockname()[1]
     sock.sendall(b"before")
-    time.sleep(0.2)
+    if not arrived(mine, b"before", 10):  # the setup itself failed: never a result about the cut
+        print(f"killswitch_probe: the far end of {address}:{port} did not read the bytes sent before the cut "
+              f"({mode})", file=sys.stderr)
+        sys.exit(3)
     cut(mode)
     try:
         sock.sendall(b"after")
-        time.sleep(0.5)
-        return "delivered" if (received.get(mine) or [b""])[-1].endswith(b"after") else "held"
+        return "delivered" if arrived(mine, b"after", 3) else "held"
     except OSError:
         return "held"
     finally:
