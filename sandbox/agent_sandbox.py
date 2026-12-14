@@ -8972,7 +8972,7 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
              # echo, SCTP ... flow: each of its packets meets the allowances again, so a revoke ends it at once
              # (it rode on `ct state established,related accept`, for every protocol: review 2026-12-10).
              "  ct state established meta l4proto tcp accept",
-             "  ct state related meta l4proto { icmp, ipv6-icmp } accept"]
+             f"  ct state related {RUNTIME.ICMP_ERRORS} accept"]
     # (the matches the mode chain lets pass too: firewall_passes)
     lines += [f"  {rule} jump proxied" if gate and proxy and rule.startswith("ct status dnat") else f"  {rule} accept"
               for rule in firewall_passes(proxy, vpn_mark, machine_host)]

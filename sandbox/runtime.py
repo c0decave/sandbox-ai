@@ -26819,6 +26819,9 @@ def api_key_addresses_only(request, key_hosts):
 # are hidden from it.
 
 CUT_MODES = ("remote", "local", "api", "all")
+# ICMP and ICMPv6 by number: nft looks protocol names up in /etc/protocols, which the images (no netbase) lack, and
+# it knows "ipv6-icmp" only from there - the firewall did not load (CI 0.2.81). tcp, udp and icmp it knows itself.
+ICMP_ERRORS = "meta l4proto { 1, 58 }"
 CUT_TEXT = {"remote": "the internet is cut: only the local network and the host's ports it may reach stay reachable",
             "local": "the local network and the host's ports are cut: only the internet it may reach stays reachable",
             "api": "only its model API stays reachable",
@@ -27317,7 +27320,7 @@ def cut_rules(cut, vpn_mark=None, lend_mark=None):
     # The rejection's own ICMP error goes back to the sandbox's socket as "related" to the connection it ends, so its
     # original destination is the forbidden one: it must pass, or connect() waits after all. (Only the kernel sends
     # such errors here: the agent has no raw sockets.)
-    lines.append("add rule inet agent_sandbox cut meta l4proto { icmp, ipv6-icmp } ct state related return")
+    lines.append(f"add rule inet agent_sandbox cut {ICMP_ERRORS} ct state related return")
     lent = cut_lend_mark({"lend_mark": lend_mark})
     for mode in modes:
         lines.append(f"add rule inet agent_sandbox cut jump cut_{mode}")

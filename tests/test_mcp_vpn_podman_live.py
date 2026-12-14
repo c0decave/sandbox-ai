@@ -125,6 +125,18 @@ def netns_of(name):
     return podman("exec", name, "readlink", "/proc/self/ns/net")
 
 
+@pytest.fixture(autouse=True)
+def internet_default(tmp_path, monkeypatch):
+    """Your default for an egress-all ("full") server says the internet, as these tests mean (and as 0.2.80 always
+    had it): since 0.2.81 the default is the session's own way out (mcp_egress_default), which needs a session -
+    behind a VPN its pinned /etc/hosts, which mcp.ensure_running hands the VPN launcher (MCP_EGRESS), not this test."""
+    config = tmp_path / "config"
+    (config / "sandbox-ai").mkdir(parents=True, exist_ok=True)
+    (config / "sandbox-ai" / "defaults.json").write_text(json.dumps({"mcp_egress_default": "internet"}))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    return config
+
+
 @pytest.fixture
 def work(tmp_path):
     work = tmp_path / "work"

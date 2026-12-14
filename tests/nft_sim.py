@@ -183,6 +183,8 @@ def m_meta(self, words, at, p):
         return {"ipv4": 4, "ipv6": 6}[words[at + 2]] == p.version, at + 3
     if what == "l4proto":
         values, nxt = braces(words, at + 2)
+        numbers = {"1": "icmp", "6": "tcp", "17": "udp", "58": "icmpv6", "132": "sctp"}
+        values = {numbers.get(v, v) for v in values}
         return p.proto in values or (p.proto == "icmpv6" and "ipv6-icmp" in values), nxt
     raise NotImplementedError(f"meta {what}")
 

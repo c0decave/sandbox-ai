@@ -258,7 +258,7 @@ def test_every_mode_lets_resets_and_neighbour_discovery_pass_first():
     for mode in rt.CUT_MODES:
         found = chains(view(mode))["cut"]
         assert found[0].startswith("ip6 hoplimit 255 icmpv6 type") and found[1] == "tcp flags & rst == rst return"
-        assert found[2] == "meta l4proto { icmp, ipv6-icmp } ct state related return"
+        assert found[2] == "meta l4proto { 1, 58 } ct state related return"
         assert found[3:] == [f"jump cut_{mode}"]
     assert chains(view("all"), vpn_mark="meta mark 0xca6c")["cut"][0] == "meta mark 0xca6c return"
 
@@ -1077,7 +1077,7 @@ def test_a_cut_rejects_what_it_forbids_and_lets_its_own_rejection_back():
         assert "drop" not in verdicts, modes
         assert any(line.endswith(rt.CUT_REJECT) for line in text.splitlines()), modes
         lines = text.splitlines()
-        related = lines.index("add rule inet agent_sandbox cut meta l4proto { icmp, ipv6-icmp } ct state related "
+        related = lines.index("add rule inet agent_sandbox cut meta l4proto { 1, 58 } ct state related "
                               "return")
         assert related < min(i for i, line in enumerate(lines) if " jump cut_" in line)
     assert rt.CUT_REJECT == "reject with icmpx type admin-prohibited"  # as Tor's kill switch refuses (its live test)

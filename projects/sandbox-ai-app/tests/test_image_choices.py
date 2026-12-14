@@ -403,3 +403,24 @@ def test_a_variants_base_is_an_editable_list_of_your_images(qapp):
     assert last.startswith("None yet") and not empty.base.model().item(empty.base.count() - 1).isEnabled()
     assert empty.base_name() == ""
     empty.deleteLater()
+
+
+@needs_sai
+def test_reading_the_same_hosts_lists_again_keeps_what_the_choosers_offer(home, monkeypatch):
+    """(CI 0.2.81, test_flicker: the launch page's chooser cleared four times while nothing happened) A read of the same
+    host's lists again ("being read") keeps each chooser's entries until the answer - only another host empties them."""
+    from sandbox_ai_app.ui import LaunchPage
+    page = LaunchPage(backend.SandboxAI(), lambda *a, **k: None)
+    monkeypatch.setattr(page, "read_host_choices", lambda keep=False: None)
+    combo = page.form.widgets["--image-variant"]
+    page.form.set_choices("local", {"--image-variant": ["py", "web"]}, {})
+    cleared = []
+    combo.model().modelReset.connect(lambda: cleared.append(True))
+    combo.model().rowsRemoved.connect(lambda *a: cleared.append(True))
+    page.form.set_choices("local", None, {})
+    page.form.set_host("local")
+    page.form.set_choices("local", {"--image-variant": ["py", "web"]}, {})
+    assert [combo.itemText(i) for i in range(combo.count())] == ["", "py", "web"] and not cleared
+    page.form.set_choices("host2", None, {})
+    assert [combo.itemText(i) for i in range(combo.count())] == [""], "another host's lists: none until read"
+    page.deleteLater()

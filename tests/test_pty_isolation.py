@@ -117,9 +117,12 @@ def test_the_attach_clients_pty_cannot_be_opened_a_second_time():
 
 @needs_no_caps
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="needs tmux")
-def test_a_real_tmux_attach_runs_on_the_exclusive_pty_and_keys_reach_its_window(tmp_path):
+def test_a_real_tmux_attach_runs_on_the_exclusive_pty_and_keys_reach_its_window(tmp_path, monkeypatch):
     """What the human's terminal does: tmux's client on the relay's pty. It works with the pty exclusive, and the slave
     is closed to a second open meanwhile."""
+    # The sandbox's environment always names a terminal (TERM, xterm-256color unless yours says another); without one
+    # (GitHub's runners) tmux's client ends at once and its pty is gone (ENOENT, not EBUSY: CI 0.2.81).
+    monkeypatch.setenv("TERM", "xterm-256color")
     socket_path = str(tmp_path / "tmux.sock")
     env = {name: value for name, value in os.environ.items() if name not in ("TMUX", "TMUX_PANE")}
     subprocess.run(["tmux", "-S", socket_path, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "80", "-y", "24",

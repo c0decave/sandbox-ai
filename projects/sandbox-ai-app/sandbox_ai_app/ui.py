@@ -715,6 +715,9 @@ class OptionsForm(QTabWidget):
                 greyed = f"{none_text(host)} - {tr(self.NONE_YET[long])}" if names == [] and long in self.NONE_YET \
                     else None  # none there: where one is added (greyed)
                 wanted = ["", *(names or []), *([greyed] if greyed else [])]
+                if names is None and long not in problems and widget.property("choices_host") == host:
+                    wanted = [widget.itemText(i) for i in range(widget.count())]  # (the same host read again: what
+                widget.setProperty("choices_host", host)                         # it offers stays until the answer)
                 if [widget.itemText(i) for i in range(widget.count())] != wanted:  # (a poll with the same lists: no
                     current = widget.currentText()                                  # clear and refill, no flicker)
                     widget.blockSignals(True)

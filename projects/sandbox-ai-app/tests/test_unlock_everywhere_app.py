@@ -9,6 +9,7 @@ password said and asked again, and what failed run once more. The commands are a
 (test_secret_ask.Cli); the last tests run the real CLI in a home of their own."""
 import os
 import re
+import socket
 import time
 
 import pytest
@@ -760,11 +761,11 @@ def test_preparing_the_start_that_failed_for_another_reason_offers_no_unlock(qap
 from test_primary_password import home  # noqa: E402,F401
 
 
-def locked_llm_home(sai):
-    """A real store with a primary password, a secret, an LLM server whose key it is - then locked."""
+def locked_llm_home(sai, url="http://10.0.0.5:1234"):
+    """A real store with a primary password, a secret, an LLM server (URL) whose key it is - then locked."""
     assert sai.secrets_new_password(PASSWORD)[0] == 0
     assert sai.set_secret("MINE_KEY", VALUE)[0] == 0
-    status, out, err = sai.call("llm", "add", "mine", "-k", "lmstudio", "-u", "http://10.0.0.5:1234", "-s", "MINE_KEY",
+    status, out, err = sai.call("llm", "add", "mine", "-k", "lmstudio", "-u", url, "-s", "MINE_KEY",
                                 "-m", "m")
     assert status == 0, err
     assert sai.secrets_lock()[0] == 0
@@ -775,7 +776,19 @@ START = ("claude", "--llm", "mine", "--dry-run")
 
 def test_the_real_launchers_refusal_of_a_locked_key_is_what_the_app_recognises(home):
     _, sai = home
-    locked_llm_home(sai)
+    # A server that answers (on loopback): `llm check` reaches the key only once the port answers - an address no one
+    # answers timed out first on GitHub's runners and the check never came to the key (CI 0.2.81).
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    try:
+        locked_llm_home(sai, f"http://127.0.0.1:{listener.getsockname()[1]}")
+        refusal_is_recognised(sai)
+    finally:
+        listener.close()
+
+
+def refusal_is_recognised(sai):
     status, out, err = sai.call(*START, timeout=120)
     assert status != 0 and sai.secrets_locked((status, out, err)), (out, err)
     assert unlock_offer.locked(backend.parse_dry_run(status, out, err)), "also as the dry run's refusal"

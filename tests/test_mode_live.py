@@ -151,7 +151,7 @@ def test_the_launchers_firewall_has_the_mode_chain_before_established_flows():
     assert len(passes) == 4 and all(f"{rule} accept" in output for rule in passes)
     assert all(rt.MODE_PASS.fullmatch(rule) for rule in passes)
     # everything the output chain accepts before the run's own allowances is a pass (or comes before the mode chain)
-    between = output[output.index("ct state related meta l4proto { icmp, ipv6-icmp } accept") + 1:output.index("jump runtime")]
+    between = output[output.index("ct state related meta l4proto { 1, 58 } accept") + 1:output.index("jump runtime")]
     assert between == [f"{rule} accept" for rule in passes]
 
 
