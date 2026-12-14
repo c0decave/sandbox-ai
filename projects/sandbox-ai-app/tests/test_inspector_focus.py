@@ -81,3 +81,26 @@ def test_a_field_typed_into_is_kept_when_another_part_is_selected(page, qapp):
         qapp.processEvents()
     assert agent.props.get("arguments") == "--verbose"
     holder.close()
+
+
+def test_the_properties_panel_fits_nothing_once_its_dock_is_gone(qapp, monkeypatch):
+    """GitHub CI 0.2.81 (test_notifications, "Internal C++ object (PanelDock) already deleted", five times): a window
+    of an earlier test was gone with its panels, the Board's properties asked in the next turn of the event loop
+    (LayoutWatch: the rows were laid out again) for the panel to be fitted - fit_inspector touched the dock whose C++
+    object was deleted. The request of a window that is gone is nothing."""
+    from shiboken6 import delete
+    from sandbox_ai_app import terminal, ui, widgets
+    monkeypatch.setattr(terminal, "available", lambda web=None: (False, "not in this test"))
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    window = ui.MainWindow(backend.SandboxAI(), check_updates=False, approvals_interval=0)
+    try:
+        window.show()
+        qapp.processEvents()
+        dock = window.docks["inspector"]
+        delete(dock)  # (its panel deleted with the window's C++ side; the Python window and its page stay)
+        window.fit_inspector()  # raised RuntimeError
+        window.fit_inspector(opened=True)
+        qapp.processEvents()
+    finally:
+        window.shutdown()
+        window.close()

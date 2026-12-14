@@ -8,7 +8,7 @@ import os
 
 import pytest
 
-from live_fakes import Host
+from live_fakes import Host, wait_kept
 
 DNS = {"kept.example.org": ["93.184.216.34"], "other.example.org": ["151.101.1.70"], "*": ["192.0.2.1"]}
 
@@ -63,7 +63,7 @@ def restart(host, env, *words, tmp_path, command=("resume", "q1", "--restart")):
             relay.close()
     config = kept / "session" / "config.json"
     if process.returncode == 0:  # (the launcher is done once the terminal is attached; the sandbox's `run` copies the
-        wait_for(lambda: read_config(config) is not None)  # session directory on its own, later on a slow runner)
+        wait_kept(kept)  # session directory on its own, later on a slow runner)
     return process.returncode, err, read_config(config)
 
 

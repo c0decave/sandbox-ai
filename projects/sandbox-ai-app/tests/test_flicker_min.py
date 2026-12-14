@@ -149,3 +149,28 @@ def test_the_chrome_and_every_page_fit_the_minimum_window(qapp, env, monkeypatch
     finally:
         i18n.set_language("en")
         theme.apply("system", qapp)
+
+
+@pytest.mark.parametrize("language, mode", [("de", "fallout"), ("fi", "fallout"), ("pl", "light")])
+def test_the_monitors_spend_line_is_as_high_as_its_text_when_it_is_set_late(qapp, env, monkeypatch, language, mode):  # noqa: F811
+    """GitHub CI 0.2.81 (de, fallout, now and then): Monitor > Model spend started empty (one line high); its text came
+    with a background read after the page was laid out and the splitter kept the line at 1.5 lines, "needs 36 px high,
+    has 27". Deterministic here: the line's text is set after the page was shown - as high as it wraps, always."""
+    i18n.set_language(language)
+    try:
+        theme.apply(mode, qapp)
+        window = made(monkeypatch)
+        window.resize(*FIXED)
+        window.show()
+        settle(300)
+        window.show_page("monitor", raise_window=False)
+        settle(80)
+        window.monitor.show_spend()  # (no run chosen: "Choose a run for what its model requests cost and its budgets.")
+        settle(80)
+        found = clipped(window.monitor)
+        window.shutdown()
+        window.close()
+        assert not found, "\n".join(found)
+    finally:
+        i18n.set_language("en")
+        theme.apply("system", qapp)

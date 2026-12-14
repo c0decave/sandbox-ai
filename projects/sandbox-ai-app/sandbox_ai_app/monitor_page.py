@@ -375,7 +375,11 @@ class MonitorPage(QWidget):
         split.addWidget(history)
         spend = QGroupBox(tr("Model spend"))
         spend_layout = QVBoxLayout(spend)
-        self.spend_line = plain_label(selectable=True)
+        # FIT: as high as its text wraps (its text comes with a background read, after the page was laid out: the
+        # splitter kept the line at 1.5 lines, "needs 36 px high, has 27" in German, GitHub CI 0.2.81); QUIET: the
+        # cost changes with every look, no line in the log for each.
+        self.spend_line = plain_label(selectable=True, log="monitor", fit=True)
+        self.spend_line.quiet = True
         self.spend_line.setAccessibleName(tr("Model spend"))
         spend_layout.addWidget(self.spend_line)
         self.spend_bars = []

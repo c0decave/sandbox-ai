@@ -18,7 +18,9 @@
           FAKE_PODMAN_KEEP=DIR (with FAKE_PODMAN_RUN): the sandbox's session directory is copied to DIR/session (the
           proxy's private directory, /sandbox/proxy, to DIR/proxy; the run's folder, /sandbox/control, to DIR/control).
           FAKE_PODMAN_KEEP_DELAY=SECONDS: the copy comes that much later (a slow runner: the launcher, done once the
-          terminal is attached, does not wait for it).
+          terminal is attached, does not wait for it). The copy is whole once DIR/kept.done is there: a test that reads
+          DIR right after a start that attaches a terminal (not one that waits for the sandbox's end) calls
+          wait_kept(DIR) first.
           FAKE_PODMAN_WIPE_WORK=1 (with FAKE_PODMAN_RUN): the sandbox deletes everything in /work (its bind source),
           as an agent's rm -rf would. FAKE_PODMAN_WRITE_WORK={"RELATIVE": "TEXT"} (with FAKE_PODMAN_RUN): it writes
           those files in /work, as an agent would.
@@ -82,6 +84,19 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def wait_kept(directory, seconds=60.0):
+    """DIRECTORY (a FAKE_PODMAN_KEEP) once the fake sandbox's `run` copied into it: the launcher is done as soon as the
+    terminal is attached, the sandbox's `run` copies the session directory on its own, later on a slow runner (GitHub
+    lost to that twice: config.json read too early). Fails after SECONDS."""
+    import time
+    directory = Path(directory)
+    deadline = time.monotonic() + seconds
+    while not (directory / "kept.done").exists():
+        assert time.monotonic() < deadline, f"nothing was kept in {directory} within {seconds:.0f} s"
+        time.sleep(0.05)
+    return directory
 
 PODMAN = r'''#!PYTHON
 import json, os, stat, sys, time
@@ -430,6 +445,8 @@ if os.environ.get("FAKE_PODMAN_RUN") is not None and (args[:2] == ["pod", "creat
                                     ignore=lambda directory, names: [n for n in names if os.path.exists(
                                         os.path.join(directory, n)) and stat.S_ISSOCK(os.lstat(
                                             os.path.join(directory, n)).st_mode)])
+        Path(keep).mkdir(parents=True, exist_ok=True)
+        (Path(keep) / "kept.done").write_text("")  # (the copy is whole: wait_kept)
     if os.environ.get("FAKE_PODMAN_WIPE_WORK"):  # an agent that deletes everything in /work (its bind source)
         import shutil
         for arg in args:

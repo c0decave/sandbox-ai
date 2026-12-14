@@ -13,7 +13,7 @@ import os
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
-from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from sandbox_ai_app import backend, presets as PR, widgets  # noqa: E402
@@ -219,7 +219,9 @@ def test_clicking_along_a_row_moves_nothing_on_the_right(sai, monkeypatch):
     for row in [row for row in rows.values() if len(row) >= 3][1:8]:
         top = row[0].mapTo(holder, QPoint(0, 0)).y()
         bar.setValue(max(0, top - gallery.scroll.viewport().height() + 60))  # the row cut at the bottom
-        QtWidgets.QApplication.processEvents()
+        for _ in range(5):  # (what the cards' layouts still have to do - a card measured anew - is done: the places are final)
+            QtWidgets.QApplication.processEvents()
+            QtWidgets.QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
         before = bar.value()
         places = [QRect(c.mapTo(holder, QPoint(0, 0)), c.size()) for c in gallery.cards]
         for card_ in row + row[-2::-1]:  # (never one card twice in a row: a double click creates)
@@ -281,3 +283,37 @@ def test_the_start_page_starts_a_preset_of_another_host_from_its_definition(sai,
     here = catalogue.find("mini-ctf")
     assert page.apply_preset(here, {})
     assert page.form.values().get("--preset") == "mini-ctf"
+
+
+def test_a_section_is_as_high_as_its_rows_when_a_card_changes_its_size_after_it_was_measured(sai, monkeypatch):
+    """GitHub CI 0.2.81 (test_clicking_along_a_row_moves_nothing_on_the_right, "nothing moved"): a card's size hint is
+    measured once and again when something in it changes (a font, the style: the CI's fonts made one card 28 px lower
+    than first measured); its section's flow layout kept the height it had worked out from the first hint (a cache
+    per width), the section stayed 28 px too high and was corrected - everything below it moving up - by whatever
+    next asked the layout for a new height (a click's focus). The card tells its row when its hint changed."""
+    monkeypatch.setattr(widgets, "screen_area", lambda _widget: QRect(0, 0, 1600, 1000))
+    gallery = gallery_of(sai)
+    gallery.resize(1400, 820)
+    gallery.show()
+    gallery.finish_cards()
+    for _ in range(3):
+        QtWidgets.QApplication.processEvents()
+    heading, box, cards, key = next(s for s in gallery.sections if len(s[2]) == 1)
+    only = cards[0]
+    real = only.sizeHint()
+    # The card was measured while it was not as it is now (not styled yet: a taller hint), its section's flow worked
+    # out its height from that; then the card was polished anew (Polish).
+    only.measured = QSize(real.width(), real.height() + 28)
+    box.layout().invalidate()
+    QtWidgets.QApplication.processEvents()
+    assert box.layout().heightForWidth(box.width()) == real.height() + 28, "(what the flow worked out from the hint)"
+    QtWidgets.QApplication.sendEvent(only, QEvent(QEvent.Type.Polish))
+    for _ in range(5):
+        QtWidgets.QApplication.processEvents()
+        QtWidgets.QApplication.sendPostedEvents(None, 0)
+    assert only.sizeHint() == real, "(measured anew)"
+    cached = box.layout().heightForWidth(box.width())
+    box.layout().heights = {}
+    fresh = box.layout().heightForWidth(box.width())
+    assert cached == fresh == real.height(), "the section's height is what its rows need now, not what the first hint said"
+    assert box.height() == fresh, "and the section is as high"

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from live_fakes import Host
+from live_fakes import Host, wait_kept
 
 ROOT = Path(__file__).resolve().parents[1]
 DNS = {"kept.example.org": ["93.184.216.34"], "always.example.org": ["151.101.1.69"], "*": ["192.0.2.1"]}
@@ -78,6 +78,7 @@ def test_e2e_kept_and_approved_always_survive_a_restart(session, tmp_path):
     finally:
         relay.close()
     assert restart.returncode == 0, err
+    wait_kept(kept)  # (the launcher is done once the terminal is attached; the sandbox's `run` copies on its own)
     config = json.loads((kept / "session" / "config.json").read_text())
     shown = json.dumps(config)
     for wanted in ("kept.example.org", "always.example.org", "192.0.2.7", "192.0.2.9", "198.51.100.0/24"):

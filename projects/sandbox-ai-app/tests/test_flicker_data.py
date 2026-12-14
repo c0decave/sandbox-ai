@@ -57,15 +57,44 @@ def big(qapp, env, monkeypatch):  # noqa: F811
         window.close()
 
 
-def measure(window, key, change, seconds=SECONDS, calls=None, lists=True):
+def geometry_of(window):
+    """The sizes of the window's splitter panes and whether its item views show their scroll bars: what a late answer
+    (a text, a bar) moves once."""
+    return ([tuple(w.sizes()) for w in window.findChildren(QtWidgets.QSplitter) if w.isVisibleTo(window)],
+            [(v.verticalScrollBar().isVisibleTo(v), v.horizontalScrollBar().isVisibleTo(v))
+             for v in window.findChildren(QtWidgets.QAbstractItemView) if v.isVisibleTo(window)])
+
+
+def quiet(window, seconds=0.8, limit=30):
+    """Waits until the panes and scroll bars of WINDOW have kept their sizes for SECONDS (at most LIMIT): the state taken
+    for measuring is the steady one, whatever answered late (the machine of the CI is slower than a laptop)."""
+    last, since, end = geometry_of(window), time.monotonic(), time.monotonic() + limit
+    while time.monotonic() < end and time.monotonic() - since < seconds:
+        spin(50)
+        now = geometry_of(window)
+        if now != last:
+            last, since = now, time.monotonic()
+
+
+def measure(window, key, change, seconds=SECONDS, calls=None, lists=True, answered=None):
     """Page KEY of WINDOW shown, a row chosen in each of its lists, the data changed by CHANGE(round) every 150 ms for
-    SECONDS: {what: details} of what moved, was lost or repeated."""
+    SECONDS: {what: details} of what moved, was lost or repeated. ANSWERED: what the choice of the row asks for in the
+    background (a subprocess: 0.2 s here, seconds on a slow machine) - waited for before the state is taken: its
+    answer changes the page once (a text, a bar), that is not what is measured (GitHub CI 0.2.81, Monitor: the answer
+    of `spend run` came in the measuring and the warnings' scroll bar went and came back)."""
     window.show_page(key, raise_window=False)
     settle(900)
     change(0)
     settle(500)
     staged = stage(window)
     assert staged or not lists, f"{key}: no list with rows to keep a choice in (the data did not arrive?)"
+    if answered is not None:
+        end = time.monotonic() + 60
+        while not answered() and time.monotonic() < end:
+            spin(50)
+        assert answered(), f"{key}: the answer to the choice of the row did not come in 60 s"
+        settle(300)  # (and what it showed laid out)
+    quiet(window)
     if os.environ.get("LIST_VIEWS"):
         from flicker_keep import keep_state
         print("VIEWS", {k: (v["rows"] if "rows" in v else "text") for k, v in keep_state(window).items()})
@@ -302,9 +331,20 @@ def test_terminals_list_of_starts(big, env, monkeypatch):  # noqa: F811
     assert not found, report(found, staged)
 
 
-def test_monitor(big, env, monkeypatch):  # noqa: F811
-    """30 sandboxes whose samples change at every look (cpu and memory), warnings that come and go, and the host's line."""
+@pytest.mark.parametrize("slow_spend", [False, True])
+def test_monitor(big, env, monkeypatch, slow_spend):  # noqa: F811
+    """30 sandboxes whose samples change at every look (cpu and memory), warnings that come and go, and the host's line.
+    SLOW_SPEND: the answer of `spend run` (asked when the row is chosen) comes 1.5 s late, as on a slow machine (GitHub
+    CI 0.2.81): the measuring waits for it, what it changes (the spend line, the panes) is not the data's flicker."""
     import random
+    if slow_spend:
+        host_run = backend.SandboxAI.host_run
+
+        def late(self, host, *args, **kwargs):
+            if args[:2] == ("spend", "run"):
+                time.sleep(1.5)
+            return host_run(self, host, *args, **kwargs)
+        monkeypatch.setattr(backend.SandboxAI, "host_run", late)
     random.seed(7)
     names = []
     for number in range(30):
@@ -325,7 +365,7 @@ def test_monitor(big, env, monkeypatch):  # noqa: F811
         live(env, "mcp-git", {"cpu": 0.2, "mem": GIB, "pids": 3})
         live(env, "host", {"cpu_pct": 42.0 + round_ % 10, "cpus": 8, "load1": 1.5, "mem_total": 32 * GIB,
                            "mem_avail": (20 - round_ % 3) * GIB})
-    found, staged = measure(window, "monitor", write)
+    found, staged = measure(window, "monitor", write, answered=lambda: window.monitor.chosen_run() is None or window.monitor.spend is not None)
     assert not found, report(found, staged)
 
 

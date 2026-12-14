@@ -204,6 +204,7 @@ class PresetCard(QFrame):
         self.select(False)
 
     measured = None  # its size hint, until something in it changes (event)
+    measured_before = None  # the size hint measured before it was forgotten (event), until check_hint looked
 
     def sizeHint(self):  # noqa: N802
         """As high as its wrapped description needs at the card's fixed width: the gallery's flow layout places each
@@ -223,8 +224,20 @@ class PresetCard(QFrame):
         # (a text, a font or the style of something in it changed - Qt asks for a new layout -, or its own)
         if event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.FontChange, QEvent.Type.StyleChange,
                             QEvent.Type.Polish, QEvent.Type.LanguageChange):
+            if self.measured is not None and self.measured_before is None:
+                self.measured_before = self.measured
+                QTimer.singleShot(0, self, self.check_hint)
             self.measured = None
         return super().event(event)
+
+    def check_hint(self):
+        """The hint measured anew is another than the layout was given: its row is told (updateGeometry). Qt tells
+        it for a change of text, font or style, not for a polish of the card: its section's flow layout kept the
+        height it had worked out from the first hint (a cache per width) and was corrected - everything below it
+        moving up by 28 px - by whatever asked it next, a click's focus (GitHub CI 0.2.81, "nothing moved")."""
+        old, self.measured_before = self.measured_before, None
+        if old is not None and self.sizeHint() != old:
+            self.updateGeometry()
 
     def select(self, on):
         """Drawn over the card (paintEvent), never a style of its own: a selection border changed the card's size in

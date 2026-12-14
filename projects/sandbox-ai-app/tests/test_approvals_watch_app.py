@@ -186,12 +186,18 @@ def test_a_question_written_on_the_host_shows_within_a_second(qapp, env, monkeyp
 
 def test_a_host_without_watch_is_polled_every_5_seconds_as_before(qapp, env, monkeypatch):
     notes, _ = fake_host(env, old=True)
+    began = time.monotonic()
     w = make_window(env, monkeypatch)
     try:
-        assert wait_for(lambda: any("approvals list" in c for c in calls(notes)), 10)
-        QTest.qWait(6000)
+        lists = lambda: len([c for c in calls(notes) if "approvals list" in c])  # noqa: E731
+        assert wait_for(lambda: lists() >= 1, 10)
+        # The next look comes from the page's timer, 5 s after its last tick: waited for (GitHub CI 0.2.81 counted the
+        # looks after a fixed 6 s: a tick that came late on the slow machine was not in them yet), not before the
+        # interval is over (a host polled every 100 ms would pass a count).
+        took = wait_for(lambda: lists() >= 2, 30)
+        assert took is not None, f"{lists()} look(s) at the host in 30 s"
+        assert time.monotonic() - began > 4.0, "not polled faster than every 5 s (the timer started with the window)"
         assert len([c for c in calls(notes) if "approvals watch" in c]) == 1, "asked once, then never again"
-        assert len([c for c in calls(notes) if "approvals list" in c]) >= 2
         assert w.approvals.watching("h1") is False
     finally:
         close(w)

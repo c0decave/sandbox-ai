@@ -14657,7 +14657,7 @@ class MainWindow(QMainWindow):
         they need (at most dock_fold.DOCK_SHARE of the window's width). User 2026-11-24: "Property-Fenster der Items müssen immer groß
         genug gestartet werden, dass alles sichtbar ist, und immer auch zentriert"."""
         dock = self.docks.get("inspector") if hasattr(self, "docks") else None
-        if dock is None or not dock.isVisible():
+        if dock is None or not alive(dock) or not dock.isVisible():  # (asked in the next turn of the event loop: the panel may be gone)
             return
         opened = opened or bool(self.__dict__.pop("inspector_opened", False))
         if dock.isFloating():

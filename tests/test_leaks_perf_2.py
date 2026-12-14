@@ -764,23 +764,39 @@ def test_traffic_text_for_the_terminal_is_escaped_as_before_and_at_once_when_the
 SLACK = 3
 
 
-def traced_growth(action, rounds):
+def traced_growth(action, rounds, settled=None, attempts=1):
     """Bytes of Python memory (tracemalloc) that ROUNDS more calls of ACTION left allocated, after as many calls to
     warm up (caches filled, pools grown, each thread's buffer for its next read allocated while it is traced: the
-    traffic log's reader holds a megabyte for it); the garbage collected first."""
+    traffic log's reader holds a megabyte for it); the garbage collected first.
+
+    SETTLED (a function): what must be true before memory is measured - the work ACTION started on threads of its own
+    is over (a request answered, then given up by its agent, is still being read and written by the relay's threads
+    when the call returns: what such a thread holds in flight - a megabyte of read buffer each - is no leak, and a
+    runner slower than a developer's machine caught three or four of them mid-work: 3.8 MB on GitHub, 0 here).
+    ATTEMPTS: rounds measured one after the other, the median is the answer: a leak grows in every round, a catch of
+    work in flight in one of them (before or after) does not move the middle one."""
+    import statistics
     import tracemalloc
+
+    def measure():
+        time.sleep(0.3)  # (the connections' threads end)
+        if settled is not None:
+            assert wait_until(settled), "the work of the calls did not end"
+        gc.collect()
+        return tracemalloc.get_traced_memory()[0]
     tracemalloc.start()
     try:
         for _ in range(rounds):
             action()
-        time.sleep(0.3)
-        gc.collect()
-        before = tracemalloc.get_traced_memory()[0]
-        for _ in range(rounds):
-            action()
-        time.sleep(0.3)  # (the connections' threads end)
-        gc.collect()
-        return tracemalloc.get_traced_memory()[0] - before
+        before = measure()
+        grown = []
+        for _ in range(attempts):
+            for _ in range(rounds):
+                action()
+            after = measure()
+            grown.append(after - before)
+            before = after
+        return statistics.median(grown)
     finally:
         tracemalloc.stop()
 
@@ -790,6 +806,29 @@ def wait_until(condition, wait=15.0):
     while not condition() and time.monotonic() < deadline:
         time.sleep(0.02)
     return condition()
+
+
+def test_the_growth_measure_sees_a_leak_and_not_the_work_a_call_left_in_flight():
+    """traced_growth is what the soak tests stand on: a leak of a few kilobytes a call must show in it (not blind), the
+    megabytes a call's thread still holds when it returns must not (a runner caught them: 3.8 MB, 0 here)."""
+    kept = []
+
+    def leak():
+        kept.append(bytearray(4096))
+    assert traced_growth(leak, 80, attempts=3) >= 0.9 * 80 * 4096
+
+    def in_flight():
+        # (the last call of the measured round: a thread of its own holds 1 MB for a while after the call returned)
+        calls[0] += 1
+        if calls[0] == 40:
+            held = bytearray(1 << 20)
+            threading.Thread(target=lambda: (time.sleep(0.8), len(held)), daemon=True, name="held-in-flight").start()
+    calls = [0]
+    assert traced_growth(in_flight, 20, settled=lambda: not [
+        t for t in threading.enumerate() if t.name == "held-in-flight"]) < 100_000
+    calls[0] = 0
+    # (without the wait for the work it started, the same measure catches the megabyte in flight)
+    assert traced_growth(in_flight, 20) >= 1 << 20
 
 
 @needs_openssl
@@ -878,7 +917,8 @@ def test_soak_the_llm_relay_holds_nothing_after_streams_and_agents_that_go_away(
     # (the traffic log's writer opens its file at its first record and keeps it: counted before, not as a leak)
     assert wait_until(lambda: relay.path.exists() and not relay.server.traffic.queue)
     threads, open_files = threading.active_count(), descriptors()
-    grown = traced_growth(one, 80)
+    grown = traced_growth(one, 80, attempts=3, settled=lambda: not relay.server.live and not watch_threads()
+                          and not relay.server.traffic.queue)
     assert wait_until(lambda: not relay.server.live and not watch_threads() and threading.active_count() <= threads + SLACK), \
         (relay.server.live, [thread.name for thread in threading.enumerate()])
     assert wait_until(lambda: descriptors() <= open_files + SLACK), (descriptors(), open_files)
