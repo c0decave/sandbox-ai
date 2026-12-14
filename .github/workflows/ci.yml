@@ -405,11 +405,13 @@ jobs:
   app:
     runs-on: ubuntu-24.04  # the apt names below (libasound2t64, ...) are 24.04's
     # The suite outgrew one runner: 3379 tests at 0.1.96 took 45-70 minutes (2700 s ran out, 4200 s did not), 5892 at
-    # 0.1.187 ran into 4200 s at its last files. Four parts of the test files, as the core tests' job splits.
+    # 0.1.187 ran into 4200 s at its last files. Eight parts of the test files (the core tests' job splits in six).
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5]  # (six since 2026-12-02: a part of four ran into its 2700 s)
+        # (six since 2026-12-02: a part of four ran into its 2700 s; eight since 0.2.81: part 0 of six, 1925 tests, ran
+        # into its 2700 s at 92 % while part 5 took 2098 s - the suite grew, no test hangs)
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
     name: app (part ${{ matrix.part }})
     timeout-minutes: 60
     env:
@@ -448,7 +450,7 @@ jobs:
           # Into a file, not a pipe (see above); a crash (exit 139) names the test it happened in.
           # faulthandler_timeout: a test that runs longer than 5 minutes prints every thread's stack (where it waits),
           # as the core job's tests do; the annotation below carries those frames.
-          files=$(ls tests/test_*.py | awk -v part=${{ matrix.part }} 'NR % 6 == part')
+          files=$(ls tests/test_*.py | awk -v part=${{ matrix.part }} 'NR % 8 == part')
           status=0; timeout --signal=INT --kill-after=60 2700 python -X faulthandler -m pytest -v -rs -rfE \
             -o faulthandler_timeout=300 $files > tests.txt 2>&1 || status=$?
           tail -n 300 tests.txt

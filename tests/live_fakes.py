@@ -17,6 +17,8 @@
           (name_lookup.py) with that resolver (every other name: the entry "*", else 192.0.2.1).
           FAKE_PODMAN_KEEP=DIR (with FAKE_PODMAN_RUN): the sandbox's session directory is copied to DIR/session (the
           proxy's private directory, /sandbox/proxy, to DIR/proxy; the run's folder, /sandbox/control, to DIR/control).
+          FAKE_PODMAN_KEEP_DELAY=SECONDS: the copy comes that much later (a slow runner: the launcher, done once the
+          terminal is attached, does not wait for it).
           FAKE_PODMAN_WIPE_WORK=1 (with FAKE_PODMAN_RUN): the sandbox deletes everything in /work (its bind source),
           as an agent's rm -rf would. FAKE_PODMAN_WRITE_WORK={"RELATIVE": "TEXT"} (with FAKE_PODMAN_RUN): it writes
           those files in /work, as an agent would.
@@ -416,6 +418,7 @@ if os.environ.get("FAKE_PODMAN_RUN") is not None and (args[:2] == ["pod", "creat
     status, _, seconds = os.environ["FAKE_PODMAN_RUN"].partition(":")
     keep = os.environ.get("FAKE_PODMAN_KEEP")
     if keep:  # FAKE_PODMAN_KEEP=DIR: the session directory the sandbox got (its config.json: the agent's command)
+        time.sleep(float(os.environ.get("FAKE_PODMAN_KEEP_DELAY", "0")))  # (a runner's slow copy)
         import shutil
         for arg in args:
             # (and the connection proxy's private directory, /sandbox/proxy: its proxy.json, to DIR/proxy)

@@ -22,6 +22,7 @@ from shiboken6 import isValid  # noqa: E402
 
 from sandbox_ai_app import help_content, help_view, i18n, video_player as P, videos as V, widgets  # noqa: E402
 
+from conftest import wait_until  # noqa: E402
 from test_ui import env, window  # noqa: E402,F401 - the window of the UI tests
 from test_videos import GOOD, Release, archive_of, load_release_keys, new_key, series  # noqa: E402
 
@@ -51,9 +52,22 @@ def app_window(window, env, monkeypatch, qapp):
     window.show()
     window.video_offer = (VERSION, 41_943_040)  # what the probe found: something to download (the film button shows)
     window.show_page_video(window.current_page())
-    qapp.processEvents()
+    # What the window reads at its start (in the background) has come back and been handled: an answer that comes in
+    # the middle of a test may open a window of its own (CI 0.2.81: a modal one above the test's dialog).
+    assert wait_until(qapp, lambda: not widgets.ThreadCall.running(), 30), "the window's start reads never ended"
     yield window
     close_offers()
+
+
+def describe(thing):
+    """What THING is, for a failure's message: its class, title and whether it is shown."""
+    if thing is None:
+        return "none"
+    try:
+        title = thing.windowTitle() if hasattr(thing, "windowTitle") else thing.title()
+        return f"{type(thing).__name__} {title!r} (visible: {thing.isVisible()})"
+    except RuntimeError:
+        return f"{type(thing).__name__} (deleted)"
 
 
 def floats_over(shown, owner):
@@ -110,9 +124,13 @@ def test_from_a_modal_dialog_the_offer_floats_over_the_dialog(app_window, qapp):
     dialog.show()
     qapp.processEvents()
     try:
+        # (the dialog is the one that blocks: a window another test or a late answer opened would be named here)
+        assert qapp.activeModalWidget() is dialog, f"the modal window is {describe(qapp.activeModalWidget())}"
         help_view.watch_video("files")
         shown = offers()
-        assert [type(w) for w in shown] == [P.VideoDownload] and floats_over(shown[0], dialog)
+        assert [type(w) for w in shown] == [P.VideoDownload] and floats_over(shown[0], dialog), \
+            f"the offer floats over {describe(shown[0].windowHandle() and shown[0].windowHandle().transientParent())}, the modal window is " \
+            f"{describe(qapp.activeModalWidget())}"
     finally:
         dialog.close()
 

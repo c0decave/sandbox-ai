@@ -62,7 +62,17 @@ def restart(host, env, *words, tmp_path, command=("resume", "q1", "--restart")):
         if relay is not None:
             relay.close()
     config = kept / "session" / "config.json"
-    return process.returncode, err, json.loads(config.read_text()) if config.exists() else None
+    if process.returncode == 0:  # (the launcher is done once the terminal is attached; the sandbox's `run` copies the
+        wait_for(lambda: read_config(config) is not None)  # session directory on its own, later on a slow runner)
+    return process.returncode, err, read_config(config)
+
+
+def read_config(path):
+    """The config.json the sandbox kept, or None while it is not there (whole) yet."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
 
 
 @pytest.fixture
@@ -319,6 +329,20 @@ def test_a_start_that_reads_another_config_says_what_the_projects_own_file_kept(
         assert "--allow-host kept.example.org" in err and "--allow-host other.example.org" not in err, err
         status, err, config = restart(host, env, "--take-kept", tmp_path=tmp_path)
         assert status == 0 and "kept.example.org" in json.dumps(config), (err, config)
+    finally:
+        stop(host, env, relay)
+
+
+def test_a_restart_is_read_after_a_slow_sandbox_kept_its_session_directory(host, tmp_path):
+    # (the launcher returns once the terminal is attached, the sandbox's `run` copies on its own: GitHub's runner lost)
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({"version": 1, "agent": "qwen", "options": ["--allow-host", "other.example.org"]}))
+    assert host.run("wizard", "trust", "--yes", str(other)).returncode == 0
+    env, relay = start_session(host, "--config", str(other))
+    try:
+        status, err, config = restart(host, {**env, "FAKE_PODMAN_KEEP_DELAY": "2"}, tmp_path=tmp_path)
+        assert status == 0, err
+        assert "other.example.org" in json.dumps(config), config
     finally:
         stop(host, env, relay)
 

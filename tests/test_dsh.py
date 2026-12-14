@@ -551,6 +551,9 @@ def test_live_regression_dsh_start_says_there_is_no_chat_and_opens_its_web_ui_in
         out = Stream()
         short = Path(tempfile.mkdtemp(prefix="s")) / "o"  # (/sandbox/browser/open.sock in the sandbox: short)
         short.symlink_to(a.browser_dir / "open.sock")
+        # (the launcher's thread binds the socket meanwhile: the real sandbox starts seconds after it, a test that
+        # calls the agent's side at once must wait for it - GitHub's runner 0.2.81: "the launcher was not reached")
+        assert wait_for((a.browser_dir / "open.sock").exists), "the launcher never served the browser socket"
         seen["status"] = agent.main(["--notice", command[command.index("--notice") + 1], "--open", "--socket",
                                      str(short), "--", *fake_dsh(tmp_path, [f"dsh web: {URL}"])], stream=out)
         shutil.rmtree(short.parent)

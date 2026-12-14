@@ -4,9 +4,11 @@ a start with it beside the agent, and what each control mode gives the agent.
 human (the default): the browser's container runs in the sandbox's pod (no capabilities, no new privileges, a read-only
 root, no published port), its VNC server answers RFB on the Unix socket RUN.browser-vnc/vnc.sock on this host, and the
 agent reaches nothing of it - no DevTools port on 127.0.0.1:9222, no abstract X socket in the shared network namespace.
-agent: the agent reaches Chromium's DevTools at 127.0.0.1:9222, and a page it opens there outside the allow-list goes
-to the connection proxy (it appears in the proxy's log), not to the internet. A profile kept in a folder of yours
-(--browser-profile DIR) is written there, stays yours and is used again by the next start.
+agent: the agent reaches Chromium's DevTools at 127.0.0.1:9222, and a page it opens there takes the sandbox's way out:
+a destination the start allows (--allow-tcp) reaches the connection proxy (it appears in the proxy's log), one outside
+the allow-list never does - since 0.2.81 (the SYN gate) its connection is answered with a reset at the firewall, before
+the proxy (--ask off), so that no log of the proxy names it; before, the proxy refused it and logged it. A profile kept
+in a folder of yours (--browser-profile DIR) is written there, stays yours and is used again by the next start.
 
 Needs Podman, the claude image (sandbox-ai build claude) and the network for Debian's packages (the browser image is
 built once). Run: python -m pytest -v --agent-live tests/test_browser_live.py (CI: the job "browser")."""
@@ -20,6 +22,8 @@ import subprocess
 import time
 
 import pytest
+
+from test_services_live import host_address, load_fake_internet
 
 ROOT = Path(__file__).resolve().parents[1]
 PODMAN = shutil.which("podman")
@@ -54,9 +58,11 @@ time.sleep(3)
 try:
     with urllib.request.urlopen("http://127.0.0.1:9222/json/version", timeout=10) as answer:
         print("RESULT cdp", json.loads(answer.read()).get("Browser", "?").replace(" ", "_"))
-    request = urllib.request.Request("http://127.0.0.1:9222/json/new?http://198.51.100.7:8080/outside", method="PUT")
-    with urllib.request.urlopen(request, timeout=10) as answer:
-        print("RESULT opened", answer.status)
+    # (a page of the start's allow-list, and one outside it: 198.51.100.7 is a documentation address nobody answers)
+    for url in ("ALLOWED_URL", "http://198.51.100.7:8080/outside"):
+        request = urllib.request.Request("http://127.0.0.1:9222/json/new?" + url, method="PUT")
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            print("RESULT opened", answer.status)
 except OSError as exc:
     print("RESULT cdp none", type(exc).__name__)
 # The abstract names of the display's X socket in the pod's network namespace: the runtime holds the name (bound, never
@@ -124,13 +130,27 @@ def run_dir_socket(name, timeout=120):
     return None
 
 
-def start(tmp_path, name, control, profile=None, agent=AGENT):
+@pytest.fixture
+def allowed_server(tmp_path):
+    """A server on this host's own address that answers whoever reaches it, for the browser's page that the start
+    allows (--allow-tcp): (its "ADDRESS:PORT", the start's options that allow it, its URL for the page)."""
+    address = host_address()
+    assert not address.startswith("127."), "this host has no address of its own to test with"
+    server = load_fake_internet().start(bind="0.0.0.0", http=0, log=str(tmp_path / "server.jsonl"))
+    destination = f"{address}:{server['http']}"
+    try:
+        yield destination, ["--allow-tcp", destination], f"http://{destination}/allowed"
+    finally:
+        server["stop"]()
+
+
+def start(tmp_path, name, control, profile=None, agent=AGENT, options=()):
     work, logs = tmp_path / "work", tmp_path / "logs"
     work.mkdir(exist_ok=True)
     command = [str(ROOT / "sandbox-ai"), "claude", "--image", IMAGE, "--workspace", str(work), "--no-config",
                "--no-auth", "--no-tmux", "--no-keep", "--ask", "off", "--log-dir", str(logs), "--name", name,
                "--browser", "--browser-control", control, *(["--browser-profile", str(profile)] if profile else []),
-               "--binary", "/bin/sh", "--", "-c", agent]
+               *options, "--binary", "/bin/sh", "--", "-c", agent]
     return subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=True), logs
 
@@ -181,16 +201,21 @@ def test_a_browser_for_the_human_only(tmp_path, browser_image):
     assert caps.get("CapEff") == "0000000000000000" and "NoNewPrivs:\t1" in status, report
 
 
-def test_a_browser_the_agent_drives_goes_through_the_proxy(tmp_path, browser_image):
+def test_a_browser_the_agent_drives_goes_through_the_proxy(tmp_path, browser_image, allowed_server):
+    """The page the start allows passes the connection proxy (its log names the destination); the page outside the
+    allow-list does not reach the proxy at all (0.2.81, the SYN gate: no handshake with it, a reset at the firewall -
+    the proxy's log, which refused and named it before, has no record of it)."""
     name = f"browser-live-agent-{os.getpid()}"
-    process, logs = start(tmp_path, name, "agent")
+    destination, options, url = allowed_server
+    process, logs = start(tmp_path, name, "agent", agent=AGENT.replace("ALLOWED_URL", url), options=options)
     stdout, stderr = finish(process)
     report = f"exit {process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
     found = results(stdout)
     assert process.returncode == 0, report
     assert "Chrom" in found.get("cdp", ""), report
     logged = "\n".join(p.read_text(errors="replace") for p in logs.rglob("connections-*.jsonl"))
-    assert "198.51.100.7" in logged, "the browser's page did not pass the connection proxy\n" + logged[-3000:]
+    assert destination in logged, "the browser's page did not pass the connection proxy\n" + logged[-3000:]
+    assert "198.51.100.7" not in logged, "a page outside the allow-list completed a handshake with the proxy\n" + logged
     assert any(p.name.startswith("service-browser-") for p in logs.iterdir()), "the browser's output was not kept"
 
 
@@ -244,32 +269,35 @@ for _ in range(240):  # (the human adds the browser while this runs: sandbox-ai 
         time.sleep(1)
 else:
     print("RESULT cdp none", flush=True)
-request = urllib.request.Request("http://127.0.0.1:9222/json/new?http://198.51.100.7:8080/later", method="PUT")
-try:
-    with urllib.request.urlopen(request, timeout=10) as answer:
-        print("RESULT opened", answer.status, flush=True)
-except OSError as exc:
-    print("RESULT opened none", type(exc).__name__, flush=True)
+for url in ("ALLOWED_URL", "http://198.51.100.7:8080/later"):  # (one the start allows, one outside its allow-list)
+    request = urllib.request.Request("http://127.0.0.1:9222/json/new?" + url, method="PUT")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            print("RESULT opened", answer.status, flush=True)
+    except OSError as exc:
+        print("RESULT opened none", type(exc).__name__, flush=True)
 EOF
 sleep 30
 """
 
 
-def test_live_a_browser_added_to_a_running_start(tmp_path, browser_image):
+def test_live_a_browser_added_to_a_running_start(tmp_path, browser_image, allowed_server):
     """browser-runtime-live: a kept start begun WITHOUT --browser gets it while it runs (sandbox-ai browser start NAME
     --control both): the container joins the run's pod (its label, a read-only root), its VNC socket answers RFB where
-    `sandbox-ai list` names it, the agent - started without knowing - reaches its DevTools, a page it opens outside
-    the allow-list goes to the connection proxy (the run's CA trusted, its log), and `browser stop` ends it. At the
+    `sandbox-ai list` names it, the agent - started without knowing - reaches its DevTools, a page of the start's
+    allow-list passes the connection proxy (the run's CA trusted, its log) and one outside it never reaches the proxy
+    (0.2.81: a reset at the firewall), and `browser stop` ends it. At the
     run's end its output is kept and its display folder is gone."""
     name = f"browser-live-later-{os.getpid()}"
     work, logs = tmp_path / "work", tmp_path / "logs"
     work.mkdir()
+    added, greeting, inspect, stopped, path = None, b"", {}, None, None
+    destination, options, url = allowed_server
     command = [str(ROOT / "sandbox-ai"), "claude", "--image", IMAGE, "--workspace", str(work), "--no-config",
-               "--no-auth", "--no-tmux", "--keep", "--ask", "off", "--log-dir", str(logs), "--name", name,
-               "--binary", "/bin/sh", "--", "-c", LATER]
+               "--no-auth", "--no-tmux", "--keep", "--ask", "off", "--log-dir", str(logs), "--name", name, *options,
+               "--binary", "/bin/sh", "--", "-c", LATER.replace("ALLOWED_URL", url)]
     process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
-    added, greeting, inspect, stopped, path = None, b"", {}, None, None
     try:
         deadline = time.monotonic() + 240
         while time.monotonic() < deadline:
@@ -301,7 +329,8 @@ def test_live_a_browser_added_to_a_running_start(tmp_path, browser_image):
     assert "Chrom" in found.get("cdp", ""), "the agent did not reach the browser added later\n" + report
     assert stopped is not None and stopped.returncode == 0, (stopped.stdout + stopped.stderr) if stopped else report
     logged = "\n".join(p.read_text(errors="replace") for p in logs.rglob("connections-*.jsonl"))
-    assert "198.51.100.7" in logged, "the browser's page did not pass the connection proxy\n" + logged[-3000:]
+    assert destination in logged, "the browser's page did not pass the connection proxy\n" + logged[-3000:]
+    assert "198.51.100.7" not in logged, "a page outside the allow-list completed a handshake with the proxy\n" + logged
     assert any(p.name.startswith("service-browser-") for p in logs.iterdir()), "the browser's output was not kept"
     assert path is not None and not path.parent.exists(), "its display folder outlived the run"
 
