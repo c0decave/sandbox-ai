@@ -122,3 +122,32 @@ def test_the_internet_choice_has_its_warning_and_is_sent_as_internet(qapp):
     assert not label.isHidden()
     assert backend.needs_confirm("mcp-internet"), "asked first, as lan is"
     assert backend.mcp_network_word("internet") == "internet" and backend.mcp_network_word("full") == "egress-all"
+
+
+def test_the_internet_warning_is_never_a_window_of_its_own(qapp):
+    """CI 0.2.82: the warning of a box on "internet" was shown before a form took it - a window of its own for a moment
+    (a flash on a desktop), and one never put in a form stayed one: it lay over every later test's window (the
+    Navigation's hover test failed for every theme). It is the box's until a layout takes it."""
+    from PySide6 import QtWidgets
+    from sandbox_ai_app import mcp_fields
+
+    def windows():
+        return [w for w in QtWidgets.QApplication.topLevelWidgets() if w.isVisible() and isinstance(w, QtWidgets.QLabel)]
+    before = windows()
+    box = mcp_fields.network_choice("internet")
+    label = mcp_fields.internet_warning(box)
+    box.setCurrentIndex(box.findData("full"))
+    box.setCurrentIndex(box.findData("internet"))
+    qapp.processEvents()
+    assert windows() == before, "no window of its own"
+    holder = QtWidgets.QWidget()
+    form = QtWidgets.QFormLayout(holder)
+    form.addRow("", box)
+    form.addRow("", label)
+    holder.show()
+    qapp.processEvents()
+    assert label.isVisible() and label.window() is holder, "shown in the form it is put in"
+    box.setCurrentIndex(box.findData("full"))
+    assert label.isHidden()
+    holder.close()
+    holder.deleteLater()

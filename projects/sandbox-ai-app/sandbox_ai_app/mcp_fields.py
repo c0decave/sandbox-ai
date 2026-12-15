@@ -92,6 +92,8 @@ def internet_warning(box):
     label = plain_label(tr("internet: the server reaches the whole public internet, whatever the allow-list of the "
                            "session that uses it says - an agent that may reach one host can make it send anything "
                            "anywhere. session keeps it to what the session may reach."), role="notice-warn")
+    # The box's until a layout takes it: shown without a parent it was a window of its own (CI 0.2.82)
+    label.setParent(box)
     label.setVisible(box.currentData() == "internet")
     box.currentIndexChanged.connect(lambda _index: label.setVisible(box.currentData() == "internet"))
     return label

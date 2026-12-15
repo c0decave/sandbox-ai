@@ -167,3 +167,20 @@ def test_an_offline_probe_leaves_the_button_out(window, no_videos, qapp, monkeyp
 def test_a_window_made_without_updates_asks_nothing(window):
     """(The tests' window, like a window made with check_updates=False: no network at the start.)"""
     assert window.video_probe is None and window.video_offer is None
+
+
+def test_the_menu_bar_has_the_logo_at_its_left(window, qapp):
+    """The user 2026-12-15: "ganz oben in das menue selber auf der linken seite, dass sandbox ai logo hinpacken": logo 5
+    (theme.app_icon) as the menu bar's top left corner, before File; as high as the menu bar, named for a screen
+    reader; it does nothing on a click (no button: nothing to tab to)."""
+    from PySide6.QtCore import Qt
+    corner = window.menuBar().cornerWidget(Qt.Corner.TopLeftCorner)
+    assert isinstance(corner, QtWidgets.QLabel), corner
+    window.show()
+    qapp.processEvents()
+    logo = corner.findChild(QtWidgets.QLabel, "menuLogo") or corner
+    assert not logo.pixmap().isNull() and logo.accessibleName() == "sandbox-ai"
+    assert 14 <= logo.pixmap().deviceIndependentSize().height() <= window.menuBar().height()
+    assert logo.focusPolicy() == Qt.FocusPolicy.NoFocus
+    first = window.menuBar().actions()[0]
+    assert corner.geometry().right() < window.menuBar().actionGeometry(first).left(), "before File"

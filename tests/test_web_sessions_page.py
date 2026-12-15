@@ -125,7 +125,8 @@ def test_in_german(tmp_path):
 def app_drawings():
     """The desktop app's drawings (button_icons.SVGS) without Qt: its constants, read from its source."""
     source = ICONS_PY.read_text()
-    found = {}
+    import math
+    found = {"math": math}  # (the module's own import the drawings use: the tab icons' arcs)
     exec(source[source.index("SIZE = 18"):source.index("ICON_ONLY =")], found)  # noqa: S102 - the repo's own source
     return found["SVGS"]
 

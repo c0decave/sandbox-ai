@@ -11161,9 +11161,9 @@ class KnownProjects(QObject):
 
 
 class ProjectBar(QWidget):
-    """The header row at the top of the window: at its left what is known of the current project - the state of its
-    .sandbox-ai.json as an icon (its name and meaning on hover), what runs there and asks, its folder - in one line that
-    gives way to the buttons; at its right the buttons (the app's browser, the videos, the emergency stop, the
+    """The header row at the top of the window: at its left the state of the current project's .sandbox-ai.json as an
+    icon (its name and meaning on hover) - no count of what runs and no folder (the user 2026-12-15: "kann weg"; the
+    tab names the project); at its right the buttons (the app's browser, the videos, the emergency stop, the
     window's controls). The project itself is chosen with the tabs and their "+" (the user 2026-12-12: the project
     drop-down at the top left "frisst nur Platz"); this row is as high as its buttons."""
 
@@ -11180,14 +11180,8 @@ class ProjectBar(QWidget):
         # The state of its .sandbox-ai.json as an icon (theme.TRUST_GLYPHS); hovering says which and what it means.
         self.state, self.state_key = QLabel(), None
         self.state.setFixedSize(QSize(20, 20))
-        self.where = plain_label(word_wrap=False, role="secondary")
-        self.where.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.where.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        # (one line that never asks for more room than about 60 characters: a project bar sets the window's least width)
-        self.activity = widgets.ElidedLabel(about=60, role="secondary")
         layout.addWidget(self.state)
-        layout.addWidget(self.activity)
-        layout.addWidget(self.where, 1)
+        layout.addStretch(1)
         self.controls = layout
         self.show_state(None)
 
@@ -11213,8 +11207,6 @@ class ProjectBar(QWidget):
         yet), DETAIL: why it cannot be read."""
         self.path = path
         self.show_state(state if path else None, detail)
-        self.where.setText(printable(middle(path)) if path else tr("Choose a project folder to work in"))
-        self.where.setToolTip(safe_tooltip(path) if path else "")
 
     def show_state(self, state, detail=""):
         """The icon of the .sandbox-ai.json's STATE (None: none shown); its tooltip and accessible name say the
@@ -11234,6 +11226,7 @@ class ProjectBar(QWidget):
         self.state.setAccessibleDescription(meaning)
 
 
+MENU_LOGO_PX = 18  # the logo at the menu bar's left
 USAGE_START_MS = 3000  # the header's usage limits are read first this long after the window is shown
 SECTION_ROLE = Qt.ItemDataRole.UserRole + 1  # the navigation's section headers
 STATE_COLORS = {"running": "ok", "paused": "warn", "starting": "warn", "stopped": "muted", "damaged": "bad",
@@ -12039,7 +12032,6 @@ class MainWindow(QMainWindow):
         self.storage_timer.timeout.connect(self.storage_timed)
         if check_updates:
             self.storage_timer.start(STORAGE_FIRST_SECONDS * 1000)
-        self.sandboxes_here = 0
         self.questions_changed(self.approvals.open.rowCount(), [])
         self.nav.setCurrentRow(self.nav_rows["launch"])
         # What runs is known with the first read of the Sessions page (in the background): what starts after that
@@ -12202,7 +12194,6 @@ class MainWindow(QMainWindow):
             page.show_reach.connect(self.show_reach_of)
             page.start_wanted.connect(lambda agent, argv, arguments, host: self.show_start_line(
                 agent, argv, arguments, host))
-            page.counted.connect(lambda running, here: self.update_activity(sandboxes=here))
             page.updated.connect(self.sync_tabs)
             # A read that found its start stopped meanwhile (widgets.stopped_meanwhile): the list is read again.
             # (held weakly: a closed window's page and backend go - test_performance's closed window)
@@ -12591,6 +12582,16 @@ class MainWindow(QMainWindow):
             self.actions[key] = item
             return item
         bar = self.menuBar()
+        # The logo at the menu bar's left, before File (the user 2026-12-15); a picture, no button (nothing to tab to).
+        # (macOS's own menu bar at the top of the screen shows no corner widget: the app's name is there already)
+        logo = self.menu_logo = QLabel(bar)  # (a parent, and kept: without them PySide drops it at once)
+        logo.setObjectName("menuLogo")
+        logo.setPixmap(theme.app_icon().pixmap(QSize(MENU_LOGO_PX, MENU_LOGO_PX), self.devicePixelRatioF()))
+        logo.setContentsMargins(8, 0, 4, 0)
+        logo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        logo.setAccessibleName("sandbox-ai")
+        logo.setToolTip("sandbox-ai")
+        bar.setCornerWidget(logo, Qt.Corner.TopLeftCorner)
         file_menu = bar.addMenu(tr("&File"))
         action(file_menu, "open", tr("Open project folder…"), self.choose_project_folder)
         action(file_menu, "new", tr("New project…"), self.new_project)
@@ -14746,7 +14747,6 @@ class MainWindow(QMainWindow):
         token, project = self.state_token, self.project
         known = getattr(self, "project_states", {}).get(project)
         self.project_bar.show_project(project, *(known or (None, "")))
-        self.update_activity()
         background(self.sai.project_state, project, timeout=STATE_WAIT,
                    done=lambda result, error: self.project_state_read(token, project, result, error))
 
@@ -14758,19 +14758,6 @@ class MainWindow(QMainWindow):
         if token != self.state_token or project != self.project:
             return
         self.project_bar.show_project(project, state, detail)
-        self.update_activity()
-
-    def update_activity(self, sandboxes=None):
-        if sandboxes is not None:
-            self.sandboxes_here = sandboxes
-        if not self.project:
-            self.project_bar.activity.setText("")
-            return
-        questions = self.approvals.project_pending
-        parts = [tr("{count} running here", count=self.sandboxes_here)]
-        if questions:
-            parts.append(tr("open questions: {count}", count=questions))
-        self.project_bar.activity.setText(" · ".join(parts) + "  ·")
 
     def enable_kit(self, name):
         """Kits page: use kit NAME in the current project (--kit in its .sandbox-ai.json, through the
@@ -14857,8 +14844,6 @@ class MainWindow(QMainWindow):
         self.pending_count = count
         if changed:
             self.show_question_count()
-        if hasattr(self, "project_bar"):
-            self.update_activity()
         self.show_asking()
         if new and backend.setting("notify"):
             from . import rich_notice

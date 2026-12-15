@@ -245,14 +245,16 @@ def test_applying_the_board_trusts_and_shows_the_project_state(window, env, wait
 
 def test_the_project_bar_has_no_drop_down_and_shows_the_project_once(window, env, wait):
     """The header row has no project switcher any more (the user 2026-12-12: it "frisst nur Platz"): the project is
-    chosen with the tabs and their "+" (and File > Switch project); the row shows its folder, its state and what runs
-    there, once."""
+    chosen with the tabs and their "+" (and File > Switch project). It shows the state of its .sandbox-ai.json - and
+    no more "2 laufen hier ·" and a folder (the user 2026-12-15: "wofür soll das sein? ich denke das kann weg"): the
+    tab names the project, the Sessions page what runs, the Approvals page what asks."""
     one = project(env, "one")
     window.set_project(one)
     bar = window.project_bar
     assert bar.findChildren(QtWidgets.QComboBox) == [] and not hasattr(bar, "combo"), "no drop-down"
-    from sandbox_ai_app.ui import middle
-    assert bar.where.text() == middle(str(one)) and str(one) in bar.where.toolTip()
+    assert not hasattr(bar, "where") and not hasattr(bar, "activity")
+    texts = [label.text() for label in bar.findChildren(QtWidgets.QLabel) if label.isVisible() and label.text()]
+    assert not [t for t in texts if str(one) in t or "running here" in t or "one" == t], texts
     assert window.tabs.tabText(window.tabs.currentIndex()) == "one", "the tab names the project"
     assert wait(lambda: bar.state_key == "none", 10)
 
@@ -279,7 +281,7 @@ def test_the_trust_state_is_an_icon_that_says_what_it_means(window, env, wait):
     bar.restyle()  # another theme: drawn again in its colours
     assert bar.state_key == "unreadable" and not bar.state.pixmap().isNull()
     window.project_bar.show_project(None)
-    assert bar.state.isHidden() and bar.where.text() == "Choose a project folder to work in"
+    assert bar.state.isHidden()
 
 
 def test_approvals_of_the_current_project_stand_out(window, env):
@@ -294,7 +296,6 @@ def test_approvals_of_the_current_project_stand_out(window, env):
     rows = {widgets.row_key(page.open, r)[1]: r for r in range(page.open.rowCount())}  # (host, run, id)
     assert bold(page.open, rows["claude-mine"]) and not bold(page.open, rows["claude-other"])
     assert "(1 of the current project)" in page.open_box.title()
-    assert "open questions: 1" in window.project_bar.activity.text()
     window.set_project(other)
     rows = {widgets.row_key(page.open, r)[1]: r for r in range(page.open.rowCount())}  # (host, run, id)
     assert bold(page.open, rows["claude-other"]) and not bold(page.open, rows["claude-mine"])

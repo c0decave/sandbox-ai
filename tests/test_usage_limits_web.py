@@ -199,8 +199,8 @@ def test_the_usage_view_in_german(tmp_path):
     five = [b for b in claude["bars"] if b["name"] == "5h"][0]
     assert five["text"] == "63 % - Reset in 2 h 10 min" and five["label"] == "5h: 63 % verbraucht"
     weekly = [b for b in claude["bars"] if b["name"] == "wöchentlich"][0]
-    assert weekly["text"] == "85 % - Reset in 3 Tg. - (fast aufgebraucht)"
-    assert found["durations"][0] == "unter 1 Min." and found["empty"].startswith("Noch keine Nutzungslimits")
+    assert weekly["text"] == "85 % - Reset in 3 d - (fast aufgebraucht)"  # (the app's words: test_web_i18n)
+    assert found["durations"][0] == "unter 1 min" and found["empty"].startswith("Noch keine Nutzungslimits")
     key = [c for c in found["cards"] if "API" in c["title"]][0]
     assert key["bars"][0]["text"].startswith("60 % - 40 von 100") and "Guthaben 12,5 USD" in key["notes"]
 

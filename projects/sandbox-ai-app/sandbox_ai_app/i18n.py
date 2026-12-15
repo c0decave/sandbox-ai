@@ -9936,9 +9936,6 @@ TEXTS = {
     'Changes not applied': {
         'en': 'Changes not applied',
         'de': 'Nicht übernommene Änderungen'},
-    'Choose a project folder to work in': {
-        'en': 'Choose a project folder to work in',
-        'de': 'Einen Projektordner zum Arbeiten wählen'},
     "Claude, Codex, OpenCode 2: NAME@MARKETPLACE (a plugin of sandbox-ai's own marketplace needs no source; one plugin store for the three); OpenCode: an npm package name. A Codex plugin's hooks and an OpenCode 2 plugin run only once approved.": {
         'en': "Claude, Codex, OpenCode 2: NAME@MARKETPLACE (a plugin of sandbox-ai's own marketplace needs no source; one plugin store for the three); OpenCode: an npm package name. A Codex plugin's hooks and an OpenCode 2 plugin run only once approved.",
         'de': 'Claude, Codex, OpenCode 2: NAME@MARKTPLATZ (ein Plugin aus dem eigenen Marktplatz von sandbox-ai braucht keine Quelle; ein Plugin-Speicher für alle drei); OpenCode: ein npm-Paketname. Die Hooks eines Codex-Plugins und ein OpenCode-2-Plugin laufen erst nach der Freigabe.'},
@@ -10492,9 +10489,6 @@ TEXTS = {
     '{count} kits ({user} of yours) in {path}': {
         'en': '{count} kits ({user} of yours) in {path}',
         'de': '{count} Kits ({user} eigene) in {path}'},
-    '{count} running here': {
-        'en': '{count} running here',
-        'de': '{count} laufen hier'},
     '{count} running on this account': {
         'en': '{count} running on this account',
         'de': '{count} laufen in diesem Konto'},
@@ -10513,9 +10507,6 @@ TEXTS = {
     '{path} uses the kit {name} already.': {
         'en': '{path} uses the kit {name} already.',
         'de': '{path} nutzt das Kit {name} schon.'},
-    'open questions: {count}': {
-        'en': 'open questions: {count}',
-        'de': 'offene Fragen: {count}'},
     'always (sandbox-ai)': {
         'en': 'always (sandbox-ai)',
         'de': 'immer (sandbox-ai)'},

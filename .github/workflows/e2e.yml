@@ -31,7 +31,7 @@ jobs:
           persist-credentials: false
       - name: Host packages
         run: |
-          sudo apt-get update -q
+          "$GITHUB_WORKSPACE/scripts/ci_apt_update.sh"
           sudo apt-get install -y -q podman passt bubblewrap firejail slirp4netns uidmap nftables tmux python3-pytest
       - name: Host settings (user namespaces, terminal injection, NAT modules)
         run: |
