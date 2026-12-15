@@ -880,7 +880,10 @@ def test_soak_the_proxy_holds_nothing_after_requests_and_connections_that_drop(t
         one()
         assert wait_until(lambda: not proxy.server.live)
         threads, open_files = threading.active_count(), descriptors()
-        grown = traced_growth(one, 120)
+        # (measured once the proxy's connections have ended, three times: GitHub's runner caught 5.2 MB of
+        # connections still at work - a megabyte of read buffer each - in one round, CI of 0.2.82; a leak grows in
+        # every round, the median of three is the answer)
+        grown = traced_growth(one, 120, settled=lambda: not proxy.server.live, attempts=3)
         assert wait_until(lambda: not proxy.server.live and threading.active_count() <= threads + SLACK), \
             (proxy.server.live, [thread.name for thread in threading.enumerate()])
         assert wait_until(lambda: descriptors() <= open_files + SLACK), (descriptors(), open_files)
