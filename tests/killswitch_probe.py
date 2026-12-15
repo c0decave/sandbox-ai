@@ -19,6 +19,7 @@ makes for them carry LEND_MARK, pass the proxy's redirect and the allow-list, an
 Usage: killswitch_probe.py AGENT_SANDBOX_PY"""
 import errno
 import importlib.util
+import itertools
 import json
 import socket
 import subprocess
@@ -162,16 +163,22 @@ def cut(mode, settings=SETTINGS, modes=None):
         sys.exit(3)
 
 
-def arrived(mine, ending, seconds):
-    """Wait up to SECONDS for the far end to have read bytes ending in ENDING from the client port MINE (at once when
-    they are there): True or False."""
+def arrived(token, seconds):
+    """Wait up to SECONDS for the far end to have read TOKEN (bytes sent once in the whole probe) on any of its
+    connections (at once when they are there): True or False. Never by the client's port: the redirect to the
+    proxy's listener may give a connection another source port (a NAT clash with an earlier attempt's tuple), and
+    TCP may hand the far end its bytes in more than one read (CI of 0.2.82: "did not read the bytes sent before the
+    cut")."""
     deadline = time.monotonic() + seconds
     while True:
-        if (received.get(mine) or [b""])[-1].endswith(ending):
+        if any(token in b"".join(list(chunks)) for chunks in list(received.values())):
             return True
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.01)
+
+
+TOKENS = itertools.count(1)
 
 
 def established(family, address, port, mode):
@@ -183,16 +190,16 @@ def established(family, address, port, mode):
     sock = socket.socket(family, socket.SOCK_STREAM)
     sock.settimeout(2)
     sock.connect((address, port))
-    mine = sock.getsockname()[1]
-    sock.sendall(b"before")
-    if not arrived(mine, b"before", 10):  # the setup itself failed: never a result about the cut
+    number = next(TOKENS)
+    sock.sendall(b"before-%d;" % number)
+    if not arrived(b"before-%d;" % number, 10):  # the setup itself failed: never a result about the cut
         print(f"killswitch_probe: the far end of {address}:{port} did not read the bytes sent before the cut "
               f"({mode})", file=sys.stderr)
         sys.exit(3)
     cut(mode)
     try:
-        sock.sendall(b"after")
-        return "delivered" if arrived(mine, b"after", 3) else "held"
+        sock.sendall(b"after-%d;" % number)
+        return "delivered" if arrived(b"after-%d;" % number, 3) else "held"
     except OSError:
         return "held"
     finally:
