@@ -44,7 +44,7 @@ from .short_notices import short_notice
 from . import mcp_fields as MF
 from . import remote_chooser as RC
 from .board_view import BoardPage, HostCombo
-from . import copying, dock_fold, drafts, help_view, labels, minimized, short_notices, storage_hosts
+from . import copying, dock_fold, drafts, help_view, host_shell, labels, minimized, short_notices, storage_hosts
 from . import device_picker as DP
 from .prerequisites import Prerequisites
 from . import prerequisites as PREREQ
@@ -7880,15 +7880,9 @@ class SandboxesPage(SessionComponents, QWidget):
         no session to come back to: closing the tab ends it)."""
         host = getattr(instance, "host", LOCAL)
         title = tr("shell: {name}", name=printable(instance.name))
-        older = None
-        if host != LOCAL:
-            with contextlib.suppress(Exception):  # (its kept status only, no SSH; not known: tried)
-                older = self.sai.module("hosts").older_than(host, (0, 1, 97))
-        if older:
-            # (else its terminal tab would only show that host's usage line: invalid choice 'shell')
-            warn(self, tr("No shell opened"), tr("The sandbox-ai on {host} is {version}: sandbox-ai shell needs 0.1.97 "
-                                                 "or later. Update it first (Hosts › Update sandbox-ai, or sandbox-ai "
-                                                 "hosts update {host}).", host=printable(host), version=printable(older)))
+        message = host_shell.too_old_message(self.sai, host)
+        if message is not None:
+            warn(self, tr("No shell opened"), message)
             return
         try:
             argv = (self.sai.command("shell", instance.name) if host == LOCAL else

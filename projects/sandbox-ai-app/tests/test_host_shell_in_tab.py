@@ -57,7 +57,9 @@ def open_inside(page, qapp, wait, view, count=1):
 
 
 def buttons_of(view):
-    return [b for b in view.inside_strip.findChildren(QToolButton) if b.isVisibleTo(view.inside_strip)]
+    """The small numbered icons of the shells open in VIEW's tab (not the two buttons that open one)."""
+    return [b for b in view.inside_strip.findChildren(QToolButton)
+            if b.objectName() == "hostShellButton" and b.isVisibleTo(view.inside_strip)]
 
 
 def test_a_session_tab_carries_the_small_shell_logo_and_nothing_else_does(page, sai, wait):
@@ -65,12 +67,17 @@ def test_a_session_tab_carries_the_small_shell_logo_and_nothing_else_does(page, 
     build = open_tab(page, ["sh", "-c", "sleep 60"], "build")
     page.host_shells.refresh_tabs()
     bar = page.tabs.tabBar()
-    strip = bar.tabButton(page.tabs.indexOf(view), QTabBar.ButtonPosition.LeftSide)
-    assert strip is view.inside_strip and strip.opener.isVisibleTo(strip) and strip.opener.isEnabled()
+    holder = bar.tabButton(page.tabs.indexOf(view), QTabBar.ButtonPosition.RightSide)
+    strip = view.inside_strip
+    assert strip.parentWidget() is holder, "right of the name (user 2026-12-15), in the holder of its [x]"
+    assert strip.opener.isVisibleTo(strip) and strip.opener.isEnabled()
     assert not strip.opener.text() and not strip.opener.icon().isNull(), "no text on it, only the small logo"
     assert "outside the sandbox" in strip.opener.toolTip() and "Ctrl+Shift+S" in strip.opener.toolTip()
+    assert bar.tabButton(page.tabs.indexOf(view), QTabBar.ButtonPosition.LeftSide) is None
     assert build.inside_strip is None and bar.tabButton(page.tabs.indexOf(build), QTabBar.ButtonPosition.LeftSide) is None
-    assert bar.tabButton(page.tabs.indexOf(view), QTabBar.ButtonPosition.RightSide) is not None, "its [x] stays"
+    assert getattr(bar.tabButton(page.tabs.indexOf(build), QTabBar.ButtonPosition.RightSide), "close_button", None), \
+        "the other tabs have their [x] only"
+    assert holder.close_button is not None, "its [x] stays"
 
 
 def test_the_logo_is_greyed_out_with_its_reason_while_the_session_does_not_run(page, sai):
@@ -95,7 +102,7 @@ def test_a_click_opens_the_shell_inside_the_same_tab_and_the_agent_stays_the_def
     assert H.of(shell) is not None and shell.host_header.title.property("role") == "notice-error", \
         "the not-sandboxed warning stays on the shell's view, in the theme's error colour"
     strip = view.inside_strip
-    assert not strip.opener.isVisibleTo(strip) and len(buttons_of(view)) == 1
+    assert strip.opener.isVisibleTo(strip) and len(buttons_of(view)) == 1, "the opener stays for the next shell"
     only = buttons_of(view)[0]
     assert only.isChecked() and not only.text() and "Host shell 1 of work - not sandboxed" in only.toolTip()
     assert page.tabs.currentWidget() is view and other.inside_strip is None
@@ -284,7 +291,7 @@ def test_the_tab_grows_only_by_the_icons_and_its_bar_stays_as_it_was(page, qapp,
     page.host_shells.refresh_tabs()
     qapp.processEvents()
     plain = bar.tabRect(index).width()
-    assert view.inside_strip is None and with_logo - plain <= H.BUTTON_WIDTH + 8 and with_logo > plain
+    assert view.inside_strip is None and with_logo - plain <= 2 * H.BUTTON_WIDTH + 8 and with_logo > plain
     assert bar.height() == height and bar.tabRect(page.tabs.indexOf(other)).width() == build_width
     page.known["session:work"] = _instance("work", "running")
     page.host_shells.refresh_tabs()
@@ -295,8 +302,9 @@ def test_the_tab_grows_only_by_the_icons_and_its_bar_stays_as_it_was(page, qapp,
         qapp.processEvents()
         widths.append(bar.tabRect(page.tabs.indexOf(view)).width())
     step = H.BUTTON_WIDTH + 1
-    assert widths[0] == with_logo and widths[1] <= widths[0] + 2, "the first shell's icon takes the logo's place"
-    assert widths[2] - widths[1] in range(step - 1, step + 3) and widths[3] - widths[2] in range(step - 1, step + 3)
+    assert widths[0] == with_logo
+    assert all(later - earlier in range(step - 1, step + 3) for earlier, later in zip(widths, widths[1:])), \
+        "the two buttons stay, each shell adds one icon's width"
     assert bar.height() == height, "the bar's height does not change with the icons"
     assert [bar.tabButton(i, QTabBar.ButtonPosition.RightSide).close_button.size() for i in range(bar.count())] == closes
     assert bar.tabRect(page.tabs.indexOf(other)).width() == build_width, "the other tabs stay as they were"
@@ -359,7 +367,7 @@ def test_closing_the_agents_tab_ends_its_shells_and_a_running_one_is_asked_about
     monkeypatch.setattr(terminal, "ask_first", lambda *a, **k: asked.append(a[2:4]) or False)
     page.close_tab(page.tabs.indexOf(view))
     assert page.tabs.indexOf(view) >= 0 and bridge.running
-    assert asked == [("Close terminal", "A host shell in this tab still runs. End it?")]
+    assert asked == [("Close terminal", "A shell in this tab still runs. End it?")]
     monkeypatch.setattr(terminal, "ask_first", lambda *a, **k: True)
     page.close_tab(page.tabs.indexOf(view))
     assert page.tabs.indexOf(view) < 0 and wait(lambda: not bridge.running, 20), "the shell ended with its tab"
@@ -377,7 +385,7 @@ def test_the_shells_follow_their_agent_when_it_is_attached_again(page, qapp, wai
     assert first.running and second.running and not new.view.isVisibleTo(new)
     page.known["session:work"] = _instance("work", "running")
     page.host_shells.refresh_tabs()
-    assert len([b for b in new.inside_strip.findChildren(QToolButton) if b.isVisibleTo(new.inside_strip)]) == 2
+    assert len(buttons_of(new)) == 2
 
 
 def test_a_shell_that_ended_well_closes_its_icon_and_one_that_failed_stays(page, qapp, wait, sai, monkeypatch):
@@ -397,7 +405,7 @@ def test_at_most_nine_shells_in_one_tab(page, qapp, wait, sai):
     said = []
     page.status_line = said.append
     page.host_shells.open(_instance("work", "running"), None, view)
-    assert said and "Nine host shells are open in this tab" in said[0] and not page.host_shells.finding
+    assert said and "Nine shells are open in this tab" in said[0] and not page.host_shells.finding
     view.inside = []
 
 

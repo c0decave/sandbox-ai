@@ -134,14 +134,18 @@ Another host's start: `sandbox-ai hosts run HOST -- shell NAME`. The desktop
 app's Sessions page and the web interface have a **Shell** button beside
 Attach, which opens it in a terminal tab.
 
-**Session HOST Shell.** In the desktop app the small shell logo on a session's
-terminal tab (or the right click › *Session HOST Shell*) opens a shell *outside*
-the sandbox, with all your rights, on the host where it runs and in the folder
-the sandbox's process is in, inside that same tab: the agent's window stays the
-default view, each further shell adds one small numbered icon, a click on an
+**Shells on the session's tab.** In the desktop app two small shell logos stand
+right of the name on a session's terminal tab, before its [x]. The one in the
+text colour opens `sandbox-ai shell` (a shell *in* the sandbox, under the
+agent's rules); the red one (or the right click › *Session HOST Shell*) is the
+**Session HOST Shell**: a shell *outside* the sandbox, with all your rights, on
+the host where it runs and in the folder the sandbox's process is in. Each
+opens inside that same tab: the agent's window stays the default view, each
+further shell adds one small numbered icon (a host shell's red), a click on an
 icon shows that shell, a click on the tab's title the agent again
 (Ctrl+Shift+S goes round them), and a right click on an icon closes it or opens
-it in a window or a tab of its own.
+it in a window or a tab of its own; so does a right click on a logo, for the
+shell it opens.
 
 **What the sandbox may do on your terminal.** `sandbox-ai attach` and
 `sandbox-ai shell` write what the sandbox sends to *your* terminal, whose

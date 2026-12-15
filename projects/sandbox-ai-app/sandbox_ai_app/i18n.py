@@ -31021,15 +31021,42 @@ TEXTS = {
     'Show this shell': {
         'en': 'Show this shell',
         'de': 'Diese Shell zeigen'},
-    'Nine host shells are open in this tab: close one first.': {
-        'en': 'Nine host shells are open in this tab: close one first.',
-        'de': 'In diesem Tab sind neun Host-Shells offen: Schließen Sie zuerst eine.'},
-    'A host shell in this tab still runs. End it?': {
-        'en': 'A host shell in this tab still runs. End it?',
-        'de': 'Eine Host-Shell in diesem Tab läuft noch. Beenden?'},
-    'Open a host shell of {name} here: outside the sandbox, with all your rights ({keys}: the agent and its shells, one after the other)': {
-        'en': 'Open a host shell of {name} here: outside the sandbox, with all your rights ({keys}: the agent and its shells, one after the other)',
-        'de': 'Eine Host-Shell von {name} hier öffnen: außerhalb der Sandbox, mit allen Ihren Rechten ({keys}: der Agent und seine Shells, nacheinander)'},
+    'A shell in this tab still runs. End it?': {
+        'en': 'A shell in this tab still runs. End it?',
+        'de': 'Eine Shell in diesem Tab läuft noch. Beenden?'},
+    "Open a shell in the sandbox of {name} here: inside the sandbox, under the agent's rules ({keys}: the agent and its shells, one after the other)": {
+        'en': "Open a shell in the sandbox of {name} here: inside the sandbox, under the agent's rules ({keys}: the agent and its shells, one after the other)",
+        'de': 'Eine Shell in der Sandbox von {name} hier öffnen: innerhalb der Sandbox, unter den Regeln des Agenten ({keys}: der Agent und seine Shells, nacheinander)'},
+    'Open a shell on the host of {name} here: outside the sandbox, with all your rights ({keys}: the agent and its shells, one after the other)': {
+        'en': 'Open a shell on the host of {name} here: outside the sandbox, with all your rights ({keys}: the agent and its shells, one after the other)',
+        'de': 'Eine Shell auf dem Host von {name} hier öffnen: außerhalb der Sandbox, mit allen Ihren Rechten ({keys}: der Agent und seine Shells, nacheinander)'},
+    'Shell on the host': {
+        'en': 'Shell on the host',
+        'de': 'Shell auf dem Host'},
+    "Shell in the sandbox {number} of {name} - under the agent's rules": {
+        'en': "Shell in the sandbox {number} of {name} - under the agent's rules",
+        'de': 'Shell in der Sandbox {number} von {name} - unter den Regeln des Agenten'},
+    'Shell in the sandbox {number} of {name}': {
+        'en': 'Shell in the sandbox {number} of {name}',
+        'de': 'Shell in der Sandbox {number} von {name}'},
+    'Shell in the sandbox in a tab of its own': {
+        'en': 'Shell in the sandbox in a tab of its own',
+        'de': 'Shell in der Sandbox in einem eigenen Tab'},
+    'Nine shells are open in this tab: close one first.': {
+        'en': 'Nine shells are open in this tab: close one first.',
+        'de': 'In diesem Tab sind neun Shells offen: Schließen Sie zuerst eine.'},
+    "{host}: Shell in the sandbox (under the agent's rules): {name}": {
+        'en': "{host}: Shell in the sandbox (under the agent's rules): {name}",
+        'de': '{host}: Shell in der Sandbox (unter den Regeln des Agenten): {name}'},
+    "In the sandbox of {name}, under the agent's rules: what sandbox-ai shell opens.": {
+        'en': "In the sandbox of {name}, under the agent's rules: what sandbox-ai shell opens.",
+        'de': 'In der Sandbox von {name}, unter den Regeln des Agenten: was sandbox-ai shell öffnet.'},
+    "This shell runs in the sandbox, under the agent's rules.": {
+        'en': "This shell runs in the sandbox, under the agent's rules.",
+        'de': 'Diese Shell läuft in der Sandbox, unter den Regeln des Agenten.'},
+    "{title}\nIt runs in the sandbox, under the agent's rules. Double click: its own window.": {
+        'en': "{title}\nIt runs in the sandbox, under the agent's rules. Double click: its own window.",
+        'de': '{title}\nSie läuft in der Sandbox, unter den Regeln des Agenten. Doppelklick: eigenes Fenster.'},
     'Host shell': {
         'en': 'Host shell',
         'de': 'Host-Shell'},

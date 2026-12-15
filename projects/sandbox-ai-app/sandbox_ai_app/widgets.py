@@ -5724,6 +5724,10 @@ class InsetCloseTabBar(ArrowTabBar):
         if self.tabsClosable():
             holder, _close = tab_close_button(self)
             self.setTabButton(index, QTabBar.ButtonPosition.RightSide, holder)
+            # (a style that puts Qt's own [x] at the left, macOS': it is replaced by ours at the right - no second one,
+            # and nothing left of the tab's name)
+            if self.tabButton(index, QTabBar.ButtonPosition.LeftSide) is not None:
+                self.setTabButton(index, QTabBar.ButtonPosition.LeftSide, None)
 
     def changeEvent(self, event):  # noqa: N802
         super().changeEvent(event)

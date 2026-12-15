@@ -2108,7 +2108,8 @@ class TerminalsPage(QWidget):
         set only when it is another one (every look of a page, a change of theme or of a host's place comes here)."""
         index = self.tabs.indexOf(view)
         kind = getattr(view, "tab_kind", None) if not isinstance(view, TerminalView) else (
-            "host_shell" if host_shell.of(view) is not None else getattr(view, "tab_kind", None) or "window")
+            ("shell" if host_shell.of(view).sandboxed else "host_shell") if host_shell.of(view) is not None
+            else getattr(view, "tab_kind", None) or "window")
         if index < 0 or kind is None:  # (a widget that is no terminal's or browser's tab)
             return
         shell = host_shell.of(view) if isinstance(view, TerminalView) else None
@@ -2480,7 +2481,7 @@ class TerminalsPage(QWidget):
             if index < 0:
                 return
         elif ask and self.host_shells.running_inside(view) and not ask_first(
-                self, "terminal-end", tr("Close terminal"), tr("A host shell in this tab still runs. End it?"),
+                self, "terminal-end", tr("Close terminal"), tr("A shell in this tab still runs. End it?"),
                 tr("End it")):
             return
         applog.log("INFO" if ask else "DEBUG", "terminal", f"tab {printable(self.tabs.tabText(index))} closed"

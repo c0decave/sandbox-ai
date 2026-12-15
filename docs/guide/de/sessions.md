@@ -142,15 +142,19 @@ tmux-Fenster `shell` (`sandbox-ai attach NAME`, Ctrl-b 1), bis er neu startet
 und die Weboberfläche haben neben Verbinden einen Knopf **Shell**, der sie in
 einem Terminal-Tab öffnet.
 
-**Session HOST Shell.** In der Desktop-App öffnet das kleine Shell-Logo auf dem
-Terminal-Tab einer Sitzung (oder der Rechtsklick › *Session HOST Shell*) eine
-Shell *außerhalb* der Sandbox, mit allen Ihren Rechten, auf dem Host, auf dem
-sie läuft, und in dem Ordner, in dem der Prozess der Sandbox ist, in demselben
-Tab: Das Fenster des Agenten bleibt die Standardansicht, jede weitere Shell
-fügt ein kleines nummeriertes Symbol hinzu, ein Klick auf ein Symbol zeigt
-diese Shell, ein Klick auf den Titel des Tabs wieder den Agenten (Strg+Umschalt+S
-geht sie der Reihe nach durch), und ein Rechtsklick auf ein Symbol schließt sie
-oder öffnet sie in einem Fenster oder einem eigenen Tab.
+**Shells auf dem Tab der Sitzung.** In der Desktop-App stehen zwei kleine
+Shell-Logos rechts vom Namen auf dem Terminal-Tab einer Sitzung, vor seinem [x].
+Das in der Textfarbe öffnet `sandbox-ai shell` (eine Shell *in* der Sandbox,
+unter den Regeln des Agenten); das rote (oder der Rechtsklick › *Session HOST
+Shell*) ist die **Session HOST Shell**: eine Shell *außerhalb* der Sandbox, mit
+allen Ihren Rechten, auf dem Host, auf dem sie läuft, und in dem Ordner, in dem
+der Prozess der Sandbox ist. Jedes öffnet in demselben Tab: Das Fenster des
+Agenten bleibt die Standardansicht, jede weitere Shell fügt ein kleines
+nummeriertes Symbol hinzu (das einer Host-Shell rot), ein Klick auf ein Symbol
+zeigt diese Shell, ein Klick auf den Titel des Tabs wieder den Agenten
+(Strg+Umschalt+S geht sie der Reihe nach durch), und ein Rechtsklick auf ein
+Symbol schließt sie oder öffnet sie in einem Fenster oder einem eigenen Tab;
+ebenso ein Rechtsklick auf ein Logo für die Shell, die es öffnet.
 
 **Was die Sandbox auf Ihrem Terminal darf.** `sandbox-ai attach` und
 `sandbox-ai shell` schreiben, was die Sandbox sendet, auf *Ihr* Terminal,

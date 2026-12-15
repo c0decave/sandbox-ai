@@ -15,8 +15,10 @@ of the user - so its header says that in the theme's error colour, in the tab an
 In the tab of its agent (user 2026-12-13: "Session Host Shell tab direkt IN dem tab oeffnen mit kleinem shell logo, man
 klickt rauf und bekommt die shell, ansonsten normales agent window, es koennen mehrere shells aufgemacht werden, die
 verbreitern dann irgendwann das tab, aber vorerst platzsparend arbeiten"): the tab of a session carries the small shell
-logo (ShellStrip, the tab's left button); a click on it opens the shell INSIDE that tab, in place of the agent's window
-(the agent stays the default view: a click on the tab's title shows it again, Ctrl+Shift+S goes round). Each further
+logo (ShellStrip, in the holder of the tab's [x]: right of its name; user 2026-12-15: beside it a second one, in the
+text colour, that opens `sandbox-ai shell` in the sandbox instead); a click on it opens the shell INSIDE that tab, in
+place of the agent's window (the agent stays the default view: a click on the tab's title shows it again,
+Ctrl+Shift+S goes round). Each further
 shell adds one small numbered icon; a right click on one has its commands (close it, its own window, another shell).
 Undocked it is a window of its own (the browser tabs' way: browser_tabs.py) and docking it again returns it into its
 agent's tab; "Open as a tab of its own" makes it a tab of the Terminals page, as it was before. Its header's button, a
@@ -37,7 +39,8 @@ from shiboken6 import isValid
 from . import applog, browser_tabs, button_icons, theme
 from .files import printable, printable_text
 from .i18n import tr
-from .widgets import TAB_CLOSE_SIZE, ask_first, background, context_menu, exec_dropped, plain_label, safe_tooltip
+from .widgets import (TAB_CLOSE_SIZE, ask_first, background, context_menu, exec_dropped, plain_label, safe_tooltip,
+                      tab_close_button)
 
 LOCAL = "local"  # this machine, as sandbox-ai hosts names it
 PANE_SECONDS = 30  # the read of the sandbox process's folder: a paused sandbox answers later than that
@@ -222,17 +225,57 @@ def tab_title(where, host=LOCAL):
               name=printable(posixpath.basename((where.host_dir or "~").rstrip("/")) or "/"))
 
 
+def too_old_message(sai, host):
+    """The sentence that says the sandbox-ai on HOST (a host of sandbox-ai hosts) is too old for `sandbox-ai shell`
+    (0.1.97 or later; its kept status only, no SSH), or None: this machine, a host that is new enough, not known."""
+    if host == LOCAL:
+        return None
+    older = None
+    with contextlib.suppress(Exception):
+        older = sai.module("hosts").older_than(host, (0, 1, 97))
+    if not older:
+        return None
+    # (else its terminal tab would only show that host's usage line: invalid choice 'shell')
+    return tr("The sandbox-ai on {host} is {version}: sandbox-ai shell needs 0.1.97 or later. Update it first "
+              "(Hosts › Update sandbox-ai, or sandbox-ai hosts update {host}).", host=printable(host),
+              version=printable(older))
+
+
 # -- what the shell is, as the tab and the window know it --
 
 class HostShell:
-    """A shell on the host: WHERE it opened and the HOST it runs on (LOCAL or a host of sandbox-ai hosts)."""
+    """A shell on the host: WHERE it opened and the HOST it runs on (LOCAL or a host of sandbox-ai hosts). SANDBOXED
+    (user 2026-12-15: the second button of the tab): it is `sandbox-ai shell NAME` instead - a shell in the start's
+    sandbox, under the agent's rules - which sits in the tab, in a window and in a tab of its own just as a host
+    shell does, but is no host shell: no warning colour, no folder of the host."""
 
-    def __init__(self, host, where, name=""):
-        self.host, self.where, self.name = host, where, name
+    def __init__(self, host, where, name="", sandboxed=False):
+        self.host, self.where, self.name, self.sandboxed = host, where, name, sandboxed
         self.number = 0  # among the shells of its agent's tab (the digit of its icon), once it is in one
 
     def title(self):
+        if self.sandboxed:
+            return tr("{host}: Shell in the sandbox (under the agent's rules): {name}", host=host_name(self.host),
+                      name=printable(self.name))
         return title_of(self.where, self.host)
+
+    def tab_text(self):
+        """The title of its tab of its own."""
+        if self.sandboxed:
+            text = tr("shell: {name}", name=printable(self.name))
+            return text if self.host == LOCAL else f"{printable(self.host)}: {text}"
+        return tab_title(self.where, self.host)
+
+    def note(self):
+        """The sentence under its title in its header."""
+        if self.sandboxed:
+            return tr("In the sandbox of {name}, under the agent's rules: what sandbox-ai shell opens.",
+                      name=printable(self.name))
+        return self.where.note()
+
+    def place(self):
+        """Where it is, for the log."""
+        return f"sandbox of {printable(self.name)}" if self.sandboxed else printable(self.where.shown())
 
 
 def of(view):
@@ -257,11 +300,13 @@ class Header(QFrame):
         row = QHBoxLayout()
         row.setSpacing(4)
         shell = view.host_shell
-        self.title = plain_label(shell.title(), word_wrap=False, role="notice-error")
+        self.title = plain_label(shell.title(), word_wrap=False, role=None if shell.sandboxed else "notice-error")
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.title.elides = True  # (tests/test_layout.py: a narrow window cuts its title on purpose)
-        self.title.setToolTip(safe_tooltip(tr("This shell runs on the host, outside the sandbox: it has all your "
-                                              "rights, and nothing of the sandbox's rules holds in it.")))
+        self.title.setToolTip(safe_tooltip(
+            tr("This shell runs in the sandbox, under the agent's rules.") if shell.sandboxed else
+            tr("This shell runs on the host, outside the sandbox: it has all your rights, and nothing of the "
+               "sandbox's rules holds in it.")))
         row.addWidget(self.title, 1)
         self.button = QToolButton()
         self.button.setAutoRaise(True)
@@ -269,10 +314,10 @@ class Header(QFrame):
         self.button.clicked.connect(lambda _checked=False: owner.toggle(view))
         row.addWidget(self.button)
         column.addLayout(row)
-        self.note = plain_label(shell.where.note(), word_wrap=False, role="secondary")
+        self.note = plain_label(shell.note(), word_wrap=False, role="secondary")
         self.note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.note.elides = True
-        self.note.setToolTip(safe_tooltip(shell.where.note()))
+        self.note.setToolTip(safe_tooltip(shell.note()))
         column.addWidget(self.note)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self.menu)
@@ -317,11 +362,13 @@ class Frame(QWidget):
         super().closeEvent(event)
 
 
-def badge(number=0, size=BUTTON_ICON):
-    """The icon of a host shell on its agent's tab: the shell logo in the theme's error colour (it is not sandboxed),
-    with the digit NUMBER (0: none) at its corner; its checked state (the shell shown) is the same on a filled square
-    of that colour. Drawn for ratios 1 and 2, in the colours of the theme now."""
-    bad, ground = QColor(theme.color("bad")), QColor(theme.colors()["window"])
+def badge(number=0, size=BUTTON_ICON, sandboxed=False):
+    """The icon of a shell on its agent's tab: the shell logo in the theme's error colour for a host shell (it is not
+    sandboxed), in its text colour for a shell in the sandbox, with the digit NUMBER (0: none) at its corner; its
+    checked state (the shell shown) is the same on a filled square of that colour. Drawn for ratios 1 and 2, in the
+    colours of the theme now."""
+    bad = QColor(theme.colors()["text"] if sandboxed else theme.color("bad"))
+    ground = QColor(theme.colors()["window"])
     made = QIcon()
     for ratio in (1.0, 2.0):
         for state, filled in ((QIcon.State.Off, False), (QIcon.State.On, True)):
@@ -350,9 +397,12 @@ def badge(number=0, size=BUTTON_ICON):
 
 
 class ShellStrip(QWidget):
-    """The small buttons on the tab of a session (the tab bar's left button, as high as the tab's [x]): the shell logo
-    that opens a host shell IN this tab - while none is open - and, once there are some, one numbered icon for each (the
-    one shown is filled). Nothing else of the tab changes: a shell adds its icon's width, no text."""
+    """The small buttons on the tab of a session (user 2026-12-15: right of the tab's name, before its [x]): the shell
+    logo in the theme's text colour that opens a shell IN THE SANDBOX in this tab (`sandbox-ai shell`), beside it the
+    red one that opens a shell on the host (outside the sandbox, all your rights) - both stay, each click adds a
+    shell - and, once there are some, one numbered icon for each shell (the one shown is filled; a host shell's red,
+    a sandbox shell's text colour). They sit in the holder of the tab's [x] (TerminalsPage's InsetCloseTabBar), so the
+    [x] is where it was on every style. Nothing else of the tab changes: a shell adds its icon's width, no text."""
 
     def __init__(self, owner, view):
         super().__init__()
@@ -361,7 +411,14 @@ class ShellStrip(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 2, 0)
         row.setSpacing(1)
-        self.opener = self.small(QToolButton())
+        self.sandbox_opener = self.small(QToolButton())
+        self.sandbox_opener.setObjectName("sandboxShellOpen")
+        self.sandbox_opener.clicked.connect(lambda _checked=False: owner.open_sandbox_here(view))
+        self.sandbox_opener.customContextMenuRequested.connect(
+            lambda position: exec_dropped(context_menu(self, owner.sandbox_actions(view)),
+                                          self.sandbox_opener.mapToGlobal(position)))
+        row.addWidget(self.sandbox_opener)
+        self.opener = self.small(QToolButton())  # (the host's: it was the only one before)
         self.opener.setObjectName("hostShellOpen")
         self.opener.clicked.connect(lambda _checked=False: owner.open_here(view))
         self.opener.customContextMenuRequested.connect(
@@ -386,20 +443,27 @@ class ShellStrip(QWidget):
         view = self.view
         shells, shown = list(view.inside), view.inside_shown
         _text, enabled, why, _act = self.owner.entry_for(view)
+        _text, sandbox_enabled, sandbox_why, _act = self.owner.sandbox_entry_for(view)
         name = printable(getattr(self.owner.page.instance_of(view), "name", "") or view.tab_title)
-        state = (tuple((id(shell), of(shell).number, str(of(shell).where.shown()), of(shell).name) for shell in shells),
-                 id(shown), enabled, why, name, theme.color("bad"), theme.colors()["text"], theme.colors()["window"])
+        state = (tuple((id(shell), of(shell).number, of(shell).sandboxed, str(of(shell).where.shown()), of(shell).name)
+                       for shell in shells),
+                 id(shown), enabled, why, sandbox_enabled, sandbox_why, name, theme.color("bad"),
+                 theme.colors()["text"], theme.colors()["window"])
         if state == self.last and not force:
             return
         self.last = state
-        self.opener.setVisible(not shells)
-        if not shells:
-            self.opener.setIcon(button_icons.icon("shell", theme.colors()["text"], BUTTON_ICON))
-            self.opener.setEnabled(enabled)
-            tip = tr("Open a host shell of {name} here: outside the sandbox, with all your rights ({keys}: the agent "
-                     "and its shells, one after the other)", name=name, keys=SWITCH_KEY)
-            self.opener.setToolTip(safe_tooltip(tip if why is None else f"{tip}\n{why}"))
-            self.opener.setAccessibleName(tr("Host shell"))
+        self.sandbox_opener.setIcon(button_icons.icon("shell", theme.colors()["text"], BUTTON_ICON))
+        self.sandbox_opener.setEnabled(sandbox_enabled)
+        tip = tr("Open a shell in the sandbox of {name} here: inside the sandbox, under the agent's rules ({keys}: "
+                 "the agent and its shells, one after the other)", name=name, keys=SWITCH_KEY)
+        self.sandbox_opener.setToolTip(safe_tooltip(tip if sandbox_why is None else f"{tip}\n{sandbox_why}"))
+        self.sandbox_opener.setAccessibleName(tr("Shell in the sandbox"))
+        self.opener.setIcon(button_icons.icon("shell", theme.color("bad"), BUTTON_ICON))
+        self.opener.setEnabled(enabled)
+        tip = tr("Open a shell on the host of {name} here: outside the sandbox, with all your rights ({keys}: the "
+                 "agent and its shells, one after the other)", name=name, keys=SWITCH_KEY)
+        self.opener.setToolTip(safe_tooltip(tip if why is None else f"{tip}\n{why}"))
+        self.opener.setAccessibleName(tr("Shell on the host"))
         for gone in [shell for shell in self.buttons if shell not in shells]:
             button = self.buttons.pop(gone)
             self.layout().removeWidget(button)
@@ -418,16 +482,24 @@ class ShellStrip(QWidget):
                     lambda position, v=shell, b=button: self.owner.shell_menu(v, b.mapToGlobal(position)))
                 self.layout().addWidget(button)
                 button.show()
-            number = of(shell).number
-            button.setIcon(badge(number if many or number > 1 else 0))
+            kind = of(shell)
+            button.setIcon(badge(kind.number if many or kind.number > 1 else 0, sandboxed=kind.sandboxed))
             button.setChecked(shell is shown)
-            name = printable(of(shell).name or view.tab_title)
+            name = printable(kind.name or view.tab_title)
+            if kind.sandboxed:
+                button.setToolTip(safe_tooltip(
+                    tr("Shell in the sandbox {number} of {name} - under the agent's rules", number=kind.number,
+                       name=name) + "\n"
+                    + tr("Click: show it. Right click: its commands. {keys}: the agent and its shells, one after the "
+                         "other", keys=SWITCH_KEY)))
+                button.setAccessibleName(tr("Shell in the sandbox {number} of {name}", number=kind.number, name=name))
+                continue
             button.setToolTip(safe_tooltip(
-                tr("Host shell {number} of {name} - not sandboxed: {path}", number=number, name=name,
-                   path=printable(of(shell).where.shown())) + "\n"
+                tr("Host shell {number} of {name} - not sandboxed: {path}", number=kind.number, name=name,
+                   path=printable(kind.where.shown())) + "\n"
                 + tr("Click: show it. Right click: its commands. {keys}: the agent and its shells, one after the "
                      "other", keys=SWITCH_KEY)))
-            button.setAccessibleName(tr("Host shell {number} of {name} - not sandboxed", number=number, name=name))
+            button.setAccessibleName(tr("Host shell {number} of {name} - not sandboxed", number=kind.number, name=name))
         self.adjustSize()
         self.owner.resized(view)
 
@@ -467,24 +539,41 @@ class HostShells:
 
     # -- the menu entries --
 
+    @staticmethod
+    def why_not(page, instance):
+        """Why a shell cannot open for INSTANCE (a Sessions start) now: a sentence, or None when it can."""
+        if instance is None or getattr(instance, "kind", None) != "session":
+            return tr("Not a session the app knows (yet): see Sessions")
+        if instance.state != "running":
+            return tr("Only while the session runs (a session the app knows: see Sessions)")
+        if getattr(page, "sai", None) is None:
+            return tr("Not a session the app knows (yet): see Sessions")
+        return None
+
     def entry(self, instance, view=None, own=False):
         """(text, enabled, why, callback) of "Session HOST Shell" for the tab VIEW of INSTANCE (a Sessions
         start): it opens inside that tab (user 2026-12-13), or - OWN - as a tab of its own, as it did before."""
         text = tr("Session HOST Shell in a tab of its own") if own else \
             tr("Session HOST Shell")  # (user 2026-12-10: was "Shell on the host here")
-        why = None
-        if instance is None or getattr(instance, "kind", None) != "session":
-            why = tr("Not a session the app knows (yet): see Sessions")
-        elif instance.state != "running":
-            why = tr("Only while the session runs (a session the app knows: see Sessions)")
-        elif getattr(self.page, "sai", None) is None:
-            why = tr("Not a session the app knows (yet): see Sessions")
+        why = self.why_not(self.page, instance)
         into = None if own else self.agent_tab(view)
         return (text, why is None, why, lambda: self.open(instance, self.agent_of(view, instance), into))
 
     def entry_for(self, view):
-        """The entry of the agent tab VIEW (what its small button does, and why it cannot)."""
+        """The entry of the agent tab VIEW (what its host shell button does, and why it cannot)."""
         return self.entry(self.page.instance_of(view), view)
+
+    def sandbox_entry(self, instance, view=None, own=False):
+        """(text, enabled, why, callback) of "Shell in the sandbox" for the tab VIEW of INSTANCE: `sandbox-ai shell`
+        for the start, inside that tab - or, OWN, as a tab of its own."""
+        text = tr("Shell in the sandbox in a tab of its own") if own else tr("Shell in the sandbox")
+        why = self.why_not(self.page, instance)
+        into = None if own else self.agent_tab(view)
+        return (text, why is None, why, lambda: self.open_sandbox(instance, into))
+
+    def sandbox_entry_for(self, view):
+        """The entry of the agent tab VIEW (what its sandbox shell button does, and why it cannot)."""
+        return self.sandbox_entry(self.page.instance_of(view), view)
 
     def agent_tab(self, view):
         """The tab VIEW as the tab of an agent a host shell can open in (a terminal of the tabs that is no shell), or
@@ -521,7 +610,7 @@ class HostShells:
         """Read where the sandbox's process of INSTANCE is (in the background), then open the shell there: INSIDE the
         tab INTO (an agent's), else as a tab of its own."""
         if into is not None and len(into.inside) >= INSIDE_MAX:
-            self.page.status_line(tr("Nine host shells are open in this tab: close one first."))
+            self.page.status_line(tr("Nine shells are open in this tab: close one first."))
             return
         key = (getattr(instance, "host", LOCAL), instance.name, agent, id(into))
         if key in self.finding:
@@ -539,6 +628,36 @@ class HostShells:
             self.make(instance, result, into)
         background(self.find, instance, agent, owner=self.page, timeout=PANE_SECONDS + 60, done=done,
                    what="the folder of a sandbox's process, for a host shell")
+
+    def open_sandbox(self, instance, into=None):
+        """`sandbox-ai shell NAME` for the running start INSTANCE (here, or on its host over SSH): a shell in its
+        sandbox under the agent's rules, INSIDE the tab INTO (an agent's) - else as a tab of its own. It is the shell
+        the Sessions page's Shell opens; only where it opens differs."""
+        if into is not None and len(into.inside) >= INSIDE_MAX:
+            self.page.status_line(tr("Nine shells are open in this tab: close one first."))
+            return
+        host = getattr(instance, "host", LOCAL) or LOCAL
+        sai = self.page.sai
+        message = too_old_message(sai, host)
+        if message is not None:
+            self.page.status_line(message)
+            return
+        try:
+            argv = sai.command("shell", instance.name) if host == LOCAL else \
+                sai.host_terminal(host, "shell", instance.name)
+        except Exception as exc:  # noqa: BLE001 - shown, the page stays
+            applog.log("WARNING", "terminal", f"sandbox shell for {printable(instance.name)}: not opened: {exc}")
+            self.page.status_line(tr("No shell opened: {error}", error=printable_text(str(exc))[:200]))
+            return
+        shell = HostShell(host, Where(None, None, None, "sandbox"), instance.name, sandboxed=True)
+
+        def opened(view):
+            if view is None:  # Chromium's sandbox cannot start now: a terminal window of the desktop instead
+                if (into is None or self.page.index_of(into) >= 0) and self.page.in_terminal is not None:
+                    self.page.in_terminal(argv, shell.title(), embedded=False)
+                return
+            self.adopt(view, shell, into)
+        self.page.open(argv, shell.tab_text(), None, done=opened, **({} if into is None else {"into": into}))
 
     def find(self, instance, agent=None):
         """The Where of INSTANCE's sandbox process (a thread: it runs sandbox-ai commands, over SSH for a host)."""
@@ -612,6 +731,9 @@ class HostShells:
             if index >= 0:
                 self.mark_tab(view, index)
         view.exited.connect(lambda status, v=view: self.ended(v, status))
+        if shell.sandboxed:
+            applog.log("INFO", "terminal", f"sandbox shell for {printable(shell.name)}: opened")
+            return
         applog.log("INFO", "terminal", f"host shell for {printable(shell.name)}: opened in "
                                        f"{printable(shell.where.shown())}"
                    + ("" if shell.where.why is None else f" (not the sandbox's own folder: {shell.where.why})"))
@@ -651,7 +773,7 @@ class HostShells:
         browser_tabs.raise_window(frame, self.page)
         view.view.setFocus()
         self.page.update_close_key()
-        applog.log("INFO", "terminal", f"host shell {printable(of(view).where.shown())}: opened in its own window")
+        applog.log("INFO", "terminal", f"shell {of(view).place()}: opened in its own window")
         return frame
 
     def to_tabs(self, view):
@@ -671,16 +793,16 @@ class HostShells:
         if home is not None:
             self.put_inside(home, view)
             self.page.update_close_key()
-            applog.log("INFO", "terminal", f"host shell {printable(shell.where.shown())}: back in its agent's tab")
+            applog.log("INFO", "terminal", f"shell {shell.place()}: back in its agent's tab")
             return tabs.indexOf(home)
         view.shell_home = None
-        index = tabs.addTab(view, tab_title(shell.where, shell.host))
+        index = tabs.addTab(view, shell.tab_text())
         tabs.setCurrentIndex(index)
         view.host_header.show_state()
         self.mark_tab(view, index)
         view.view.setFocus()
         self.page.update_close_key()
-        applog.log("INFO", "terminal", f"host shell {printable(shell.where.shown())}: back in the tabs")
+        applog.log("INFO", "terminal", f"shell {shell.place()}: back in the tabs")
         return index
 
     # -- inside the tab of the agent --
@@ -738,7 +860,7 @@ class HostShells:
             return None
         shell, tabs = of(view), self.page.tabs
         view.shell_home = None
-        index = tabs.addTab(view, tab_title(shell.where, shell.host))
+        index = tabs.addTab(view, shell.tab_text())
         tabs.setCurrentIndex(index)
         view.host_header.show_state()
         self.mark_tab(view, index)
@@ -790,23 +912,52 @@ class HostShells:
                 self.sync_strip(view)
 
     def sync_strip(self, agent):
-        """AGENT's tab carries its ShellStrip while it is a session's tab or has shells; the strip as the shells are."""
+        """AGENT's tab carries its ShellStrip while it is a session's tab or has shells; the strip as the shells are.
+        It sits in the holder of the tab's [x] (right of the name, before the [x]); a tab given a new holder (it was
+        put in again) gets its strip seated in it."""
         tabs = self.page.tabs
         index = self.page.index_of(agent)
         if index < 0:
             return
         bar, strip = tabs.tabBar(), agent.inside_strip
+        if strip is not None and not isValid(strip):  # (its holder went with it)
+            strip = agent.inside_strip = None
         if self.eligible(agent) or agent.inside:
             if strip is None:
                 strip = agent.inside_strip = ShellStrip(self, agent)
-                bar.setTabButton(index, QTabBar.ButtonPosition.LeftSide, strip)
+                self.seat(bar, index, strip)
+                self.resized(agent)
             else:
+                if self.seat(bar, index, strip):
+                    self.resized(agent)
                 strip.sync()
         elif strip is not None:
             agent.inside_strip = None
-            bar.setTabButton(index, QTabBar.ButtonPosition.LeftSide, None)
             strip.hide()
+            holder = strip.parentWidget()
+            if holder is not None and holder.layout() is not None:
+                holder.layout().removeWidget(strip)
+                holder.layout().activate()
+                holder.adjustSize()  # (the holder is as wide as the [x] alone before the tab measures it)
+            strip.setParent(None)
             strip.deleteLater()
+            self.resized(agent)
+
+    @staticmethod
+    def seat(bar, index, strip):
+        """The STRIP in the holder of the [x] of tab INDEX of BAR, before the [x]: right of the tab's name on every
+        style (Qt puts its own close button at the left on macOS; the page's holder is always at the right). A tab
+        without a holder of the page's gets one. True when the strip was put there now."""
+        side = QTabBar.ButtonPosition.RightSide
+        holder = bar.tabButton(index, side)
+        if holder is None or getattr(holder, "close_button", None) is None:
+            holder, _close = tab_close_button(bar)
+            bar.setTabButton(index, side, holder)
+        if strip.parentWidget() is holder:
+            return False
+        holder.layout().insertWidget(0, strip)
+        strip.show()
+        return True
 
     def restyle(self):
         """Another theme: the icons of the small buttons in its colours."""
@@ -821,27 +972,42 @@ class HostShells:
         if index < 0:
             return
         bar = self.page.tabs.tabBar()
+        holder = bar.tabButton(index, QTabBar.ButtonPosition.RightSide)
+        if holder is not None:  # (the tab measures the buttons' sizes as they are: the holder takes its new one first)
+            holder.adjustSize()
         bar.setTabText(index, bar.tabText(index))  # (it asks every button for its size again)
         bar.updateGeometry()
 
     def open_here(self, agent):
-        """The shell logo on the tab AGENT clicked: a host shell inside that tab."""
+        """The red shell logo on the tab AGENT clicked: a host shell inside that tab."""
         _text, enabled, _why, act = self.entry_for(agent)
         if enabled:
             act()
 
+    def open_sandbox_here(self, agent):
+        """The shell logo in the text colour on the tab AGENT clicked: a shell in the sandbox inside that tab."""
+        _text, enabled, _why, act = self.sandbox_entry_for(agent)
+        if enabled:
+            act()
+
     def opener_actions(self, agent):
-        """The right click on the shell logo: its click, and the shell as a tab of its own."""
+        """The right click on the red shell logo: its click, and the host shell as a tab of its own."""
         instance = self.page.instance_of(agent)
         return [self.entry(instance, agent), self.entry(instance, agent, own=True)]
+
+    def sandbox_actions(self, agent):
+        """The right click on the other shell logo: its click, and the shell in the sandbox as a tab of its own."""
+        instance = self.page.instance_of(agent)
+        return [self.sandbox_entry(instance, agent), self.sandbox_entry(instance, agent, own=True)]
 
     def shell_menu(self, view, position):
         """The right click on the small icon of the shell VIEW: show it, another shell, then its own commands."""
         home = self.home_of(view)
         if home is None:
             return
+        instance = self.page.instance_of(home)
         entries = [(tr("Show this shell"), True, None, lambda: self.show_inside(home, view, select=True)),
-                   self.entry(self.page.instance_of(home), home), None, *self.actions(view)]
+                   self.entry(instance, home), self.sandbox_entry(instance, home), None, *self.actions(view)]
         exec_dropped(context_menu(home.inside_strip or self.page, entries), position)
 
     def end_inside(self, agent):
@@ -873,9 +1039,15 @@ class HostShells:
     def mark_tab(self, view, index):
         """The tab INDEX of the host shell VIEW marked as outside the sandbox: its icon, its colour, its tooltip."""
         shell, tabs = of(view), self.page.tabs
-        self.page.mark_where(view)  # (its icon: ">_" in red, a server or a cloud behind it on another host; only if another)
-        tabs.tabBar().setTabTextColor(index, QColor(theme.color("bad")))
+        # (its icon: ">_" in red, a server or a cloud behind it on another host; only if another)
+        self.page.mark_where(view)
         title = printable(shell.title())
+        if shell.sandboxed:  # (a shell in the sandbox: the tab's own colour, no warning)
+            tabs.setTabToolTip(index, safe_tooltip(
+                tr("{title}\nIt runs in the sandbox, under the agent's rules. Double click: its own window.",
+                   title=title)))
+            return
+        tabs.tabBar().setTabTextColor(index, QColor(theme.color("bad")))
         # (safe_tooltip: the folder's name is the agent's to choose - markup in it is shown, never drawn)
         tabs.setTabToolTip(index, safe_tooltip(
             tr("{title}\nIt runs on {host}, outside the sandbox, with all your rights. Double click: its own window.",

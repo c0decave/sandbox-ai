@@ -930,8 +930,9 @@ QTabBar#projectTabs::tab:selected {{ border-color: {c['border']}; background: {c
 QTabBar#projectTabs::tab:hover {{ color: {c['text']}; }}
 QToolButton#tabClose {{ padding: 0; border: none; }}
 QToolButton#tabClose:hover {{ background: {c['alternate']}; border-radius: {small}px; }}
-QToolButton#hostShellOpen, QToolButton#hostShellButton {{ padding: 0; border: none; }}
-QToolButton#hostShellOpen:hover, QToolButton#hostShellButton:hover {{ background: {c['alternate']};
+QToolButton#hostShellOpen, QToolButton#sandboxShellOpen, QToolButton#hostShellButton {{ padding: 0; border: none; }}
+QToolButton#hostShellOpen:hover, QToolButton#sandboxShellOpen:hover, QToolButton#hostShellButton:hover {{
+                                                                       background: {c['alternate']};
                                                                        border-radius: {small}px; }}
 QWidget#tabArrows {{ background: {c['window']}; border: none; }}
 QToolButton#tabArrow {{ padding: 0; margin: 0; border: 1px solid transparent; border-radius: {small}px;
