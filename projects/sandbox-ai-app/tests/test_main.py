@@ -35,20 +35,28 @@ def test_the_terminal_tabs_run_without_the_gpu_unless_asked():
     assert chromium_flags({"QTWEBENGINE_CHROMIUM_FLAGS": ""}) is None
 
 
-def test_self_test_builds_the_window_and_quits(monkeypatch, capsys, tmp_path):
+def test_self_test_builds_the_window_and_quits(tmp_path):
     """--self-test (the AppImage's, the macOS app's and CI's check): the main window is built against the
-    sandbox-ai found, its launcher loads, and the start ends with 0 without a dialog, intro or tour."""
+    sandbox-ai found, its launcher loads, and the start ends with 0 without a dialog, intro or tour. Run as a process
+    of its own, as those checks run it: in the tests' process the start's rules for every dialog, its theme and fonts
+    stayed for every later test (CI of 0.2.82, app part 7: test_video_clicks then found no modal dialog, the dialog
+    size tests scroll bars)."""
     import os
+    import subprocess
+    import sys
     home = os.environ.get("SANDBOX_AI_HOME")
     if not home:
         pytest.skip("set SANDBOX_AI_HOME to a sandbox-ai checkout")
     pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
-    monkeypatch.setenv("SANDBOX_AI_HOME", home)
+    env = dict(os.environ, SANDBOX_AI_HOME=home, QT_QPA_PLATFORM=os.environ.get("QT_QPA_PLATFORM", "offscreen"))
     for name in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"):
-        monkeypatch.setenv(name, str(tmp_path / name.lower()))
-    assert main.main(["sandbox-ai-app", "--self-test"]) == 0
-    out = capsys.readouterr().out
-    assert "sandbox-ai-app self-test: ok" in out and "sandbox-ai " in out
+        env[name] = str(tmp_path / name.lower())
+    app = os.path.dirname(os.path.dirname(os.path.abspath(main.__file__)))
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [app, env.get("PYTHONPATH")]))
+    done = subprocess.run([sys.executable, "-m", "sandbox_ai_app", "--self-test"], env=env, capture_output=True,
+                          text=True, timeout=300, cwd=str(tmp_path))
+    assert done.returncode == 0, done.stderr[-4000:]
+    assert "sandbox-ai-app self-test: ok" in done.stdout and "sandbox-ai " in done.stdout, done.stdout[-2000:]
 
 
 def test_self_test_reports_a_missing_sandbox_ai_without_a_dialog(monkeypatch, capsys, tmp_path):

@@ -95,6 +95,8 @@ NOT_SHOWN = {
     ("crashguard.py", "fromtimestamp(max(0, since - 60))"): "journalctl's --since",
     ("crashguard.py", 'fromtimestamp(float(when)).strftime'): "the crash report (English: it goes to the log)",
     ("device_window.py", "font-size: {size:.1f}pt"): "a style sheet",
+    ("button_icons.py", 'points.append(f"{12 + radius * math.sin(angle):.2f}'): "an SVG drawing's coordinates",
+    ("button_icons.py", 'return (f\'<g transform="translate({x:g} {y:g}) scale({scale:g})"'): "an SVG drawing's transform",
     ("applog.py", 'return f"{value:.2f} s"'): "the log",
     ("board_view.py", 'self.host(), time.strftime("%H:%M:%S")'): "a draft's key",
     ("ui.py", 'self.host(), time.strftime("%H:%M:%S")'): "a draft's key",

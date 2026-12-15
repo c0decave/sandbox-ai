@@ -1928,10 +1928,13 @@ def scroll_contents(dialog):
 
 
 def needed_height(dialog, width):
-    """The height DIALOG's layout needs at WIDTH (its wrapping texts laid out there)."""
+    """The height DIALOG's layout needs at WIDTH (its wrapping texts laid out there); without a layout its size hint,
+    or - nothing in it, no hint - the height it has (never 0 px: Qt shows no window of no size, so such a dialog was
+    never on the screen and blocked no window while it counted as shown)."""
     layout = dialog.layout()
     if layout is None:
-        return dialog.sizeHint().height()
+        hint = dialog.sizeHint().height()
+        return hint if hint > 0 else max(dialog.height(), 1)
     layout.activate()
     if layout.hasHeightForWidth():
         return max(layout.totalHeightForWidth(width), layout.totalMinimumSize().height())

@@ -1091,3 +1091,28 @@ def test_the_primary_password_question_shows_its_whole_text(window, screens, lan
     finally:
         i18n.set_language("en")
     assert screens.found == [], "\n".join(screens.found)
+
+
+@pytest.mark.parametrize("content", ["nothing", "an empty layout"])
+def test_a_dialog_without_content_is_shown_and_blocks_its_window(window, content):  # noqa: F811
+    """A dialog with nothing in it (yet) is shown and blocks the window it is modal to, as without the rule: the rule
+    made it as high as its content needs - 0 px - and Qt shows no window of no size (WA_OutsideWSRange), so it was
+    never on the screen and blocked nothing; and every later test's modal dialog in that process was taken for none
+    (CI of 0.2.82, app part 7: the self-test of test_main installs the rule, test_video_clicks then found no modal
+    window)."""
+    widgets.fitting_dialogs()
+    app = QtWidgets.QApplication.instance()
+    window.show()
+    dialog = QtWidgets.QDialog(window)
+    if content == "an empty layout":
+        QtWidgets.QVBoxLayout(dialog)
+    dialog.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+    dialog.show()
+    app.processEvents()
+    try:
+        assert dialog.width() > 0 and dialog.height() > 0, f"the dialog is {dialog.width()}x{dialog.height()} px"
+        assert not dialog.testAttribute(QtCore.Qt.WidgetAttribute.WA_OutsideWSRange), "the dialog is not on the screen"
+        assert app.activeModalWidget() is dialog, "the dialog blocks no window"
+    finally:
+        dialog.close()
+        app.processEvents()
