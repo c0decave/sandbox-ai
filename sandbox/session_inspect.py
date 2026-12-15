@@ -115,6 +115,7 @@ SESSION_PLACES = (
     (("pi",), ".pi/agent/sessions", r"(?:[^/]+/)?[^/]+\.jsonl", "jsonl", True),
     (("omp",), ".omp/agent/sessions", r"(?:[^/]+/)?[^/]+\.jsonl", "jsonl", True),
     (("vibe",), ".vibe/logs/session/unified", r"[^/]+/(?:meta|chunks/[^/]+)\.json", "auto", False),
+    (("zcode",), ".zcode/cli/db", r"[^/]+\.(?:db|sqlite3?)", "auto", False),
     (("dsh",), ".dsh/sessions", r".+\.(?:jsonl?|db|sqlite3?|md|txt)", "auto", False),
     (("nanobot",), ".nanobot/sessions", r".+\.(?:jsonl?|db|sqlite3?)", "auto", False),
     (("letta",), ".letta/lc-local-backend", r"(?!memfs/).+\.(?:jsonl?|db|sqlite3?)", "auto", False),

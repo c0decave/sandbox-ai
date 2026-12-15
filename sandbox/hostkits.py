@@ -100,7 +100,7 @@ def printable(text):
 AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex", "agents": "Shared skills folder", "opencode": "OpenCode",
                 "qwen": "Qwen Code", "gemini": "Gemini CLI", "hermes": "Hermes", "dsh": "DeepSeek Harness",
                 "goose": "Goose", "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi",
-                "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
+                "omp": "oh-my-pi", "vibe": "Mistral Vibe", "zcode": "ZCode"}
 KIND_TITLES = {"skill": "skills", "command": "commands", "prompt": "prompts", "agent": "subagents",
                "output-style": "output styles", "memory-file": "memory and instructions files",
                "memory": "memory", "hooks": "hooks", "plugin": "installed plugins", "marketplace": "marketplaces",
@@ -161,6 +161,7 @@ SOURCES = {
            ("plugin-module", "extensions", "modules", "pi"), ("memory-file", "AGENTS.md", "file", "text")],
     "omp": [("skill", "skills", "skills", "skill"), ("memory-file", "AGENTS.md", "file", "text")],
     "vibe": [("skill", "skills", "skills", "skill"), ("memory-file", "AGENTS.md", "file", "text")],
+    "zcode": [("skill", "skills", "skills", "skill"), ("memory-file", "AGENTS.md", "file", "text")],
 }
 # Where a kit takes a command or a prompt, and a subagent, per agent (kits.LAYOUT).
 COMMAND_TARGETS = {"claude": "commands", "codex": "prompts", "opencode": "commands", "opencode2": "commands"}
@@ -179,7 +180,8 @@ def agent_folders(env=None):
             "hermes": Path(env.get("HERMES_HOME") or home / ".hermes"), "dsh": Path(env.get("DSH_HOME") or home / ".dsh"),
             "goose": config / "goose", "openhands": home / ".openhands", "nanobot": home / ".nanobot",
             "letta": home / ".letta", "pi": home / ".pi/agent",
-            "omp": home / ".omp/agent", "vibe": home / ".vibe"}
+            "omp": home / ".omp/agent", "vibe": home / ".vibe",
+            "zcode": home / ".zcode"}
 
 
 def claude_state_file(env=None):

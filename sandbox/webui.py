@@ -140,7 +140,7 @@ def mcp_mount_word(target, source, mode):
         return f"{target}={source}"
     return f"{target}={source}:{mode}"
 APPROVAL_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}")  # never a leading "-": read as an option there
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
 # The agents of the commands that take fewer: sandbox-ai login (login.AGENTS) and plugins (plugins.py); a terminal
 # for another one is refused here, not opened to fail there. A team's members are team.AGENTS (team_agents()).
 LOGIN_AGENTS = ("claude", "codex", "opencode", "hermes", "qwen", "pi")
@@ -704,7 +704,7 @@ NEWER = (
     ((0, 1, 98), "--with an agent beyond Claude Code, Codex and OpenCode", with_beyond_the_trio),
     ((0, 1, 98), "team members openhands, nanobot, letta, opencode2, pi and omp", lambda a: any(
         x.startswith("--agents=") and set(x[len("--agents="):].split(",")) & {"openhands", "nanobot", "letta",
-                                                                              "opencode2", "pi", "omp", "vibe"}
+                                                                              "opencode2", "pi", "omp", "vibe", "zcode"}
         for x in team_start_words(a))),
     ((0, 1, 98), "team start --role, --member-model, --member-llm, --member-mode, --dry-run and --no-config for every "
                  "member", lambda a: any(
@@ -2176,6 +2176,8 @@ class Api:
             # the system monitor: what runs now (sandbox-ai top) and over a window (sandbox-ai stats usage)
             ("GET", H + r"/monitor", self.monitor, ()),
             ("GET", H + r"/monitor/usage/(?P<since>[0-9]{1,3}[mhd])", self.monitor_usage, ()),
+            # how much of its allowance each plan login, API key and LLM server has used (sandbox-ai llm limits --json)
+            ("GET", H + r"/usage-limits", self.usage_limits, ()),
             # what a start's model requests cost so far, its budgets (sandbox-ai spend run), and a raise of them
             ("GET", H + r"/spend/(?P<name>[^/]+)", self.spend_run, ()),
             ("POST", H + r"/spend/(?P<name>[^/]+)/raise", self.spend_raise, ("spend-raise",)),
@@ -4200,6 +4202,12 @@ class Api:
         """What runs on the host now, as its collectors recorded it (sandbox-ai top --json --no-measure: nothing is
         measured for the page, no sleep): runs with their project, sample, spark and warnings; the host's totals."""
         return self.json_of(params["host"], ["top", "--json", "--no-measure"], 60, ok=(0,))
+
+    def usage_limits(self, params, body):
+        """sandbox-ai llm limits --json on the host: the accounts with a plan login's windows too, the usage model of
+        each (a bar per window at the configured warn share) and the settings. Read only: it asks no provider (that is
+        `llm limits --poll`) and the page never holds a key. It says 1 without a limit seen and prints the JSON."""
+        return self.json_of(params["host"], ["llm", "limits", "--json"], 60, ok=(0, 1))
 
     def monitor_usage(self, params, body):
         """The window SINCE (1-999 minutes, hours or days) of the host's series: per run its averages, peaks, totals and

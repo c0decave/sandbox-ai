@@ -706,7 +706,7 @@ WEAKENING_OPTIONS = frozenset({
 WEAKENING_OPTIONS = WEAKENING_OPTIONS | {"--hermes-enable", "--qwen-enable", "--goose-enable",
                                          "--openhands-enable", "--nanobot-enable", "--letta-enable",
                                          "--opencode2-enable",
-                                         "--pi-enable", "--omp-enable", "--vibe-enable"}
+                                         "--pi-enable", "--omp-enable", "--vibe-enable", "--zcode-enable"}
 
 
 def option_items(l, tokens):

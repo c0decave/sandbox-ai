@@ -372,3 +372,218 @@ def test_a_ready_release_is_not_ready_while_the_copy_is_missing(served, setup, t
 def test_the_options_of_release_check_for_it():
     source = (ROOT / "scripts/release_check.py").read_text()
     assert '"--osv-days"' in source and '"--no-osv"' in source and "OSV_MAX_DAYS = 3" in source
+
+
+# --- a private source (a Gitea that serves a release's files only to a login): the token it was given goes along -----
+
+class Private(Release):
+    """As Release, but a release's files are only for `Authorization: token TOKEN` - without it a private Gitea says 404
+    (it never admits that the repository is there). Every request is recorded with the header it carried."""
+    seen = []
+
+    def do_GET(self):
+        type(self).seen.append((self.headers.get("Host"), self.path, self.headers.get("Authorization")))
+        if self.headers.get("Authorization") != f"token {TOKEN}":
+            self.send_response(404)
+            self.end_headers()
+            return
+        super().do_GET()
+
+
+@pytest.fixture
+def private():
+    Private.folder, Private.seen = None, []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Private)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/o/r"
+    server.shutdown()
+
+
+@needs_ssh
+def test_release_check_reads_the_copy_of_a_private_source_with_the_token_it_was_given(private, setup, tmp_path, monkeypatch):
+    """Live 0.2.81: scripts/release_check.py against a private Gitea said "the release osv-malicious is missing" though
+    the copy was there - packages.sync downloaded without the token (404 without a login)."""
+    key, keys = setup
+    folder = tmp_path / "published"
+    publish_to(folder, key, osv.packages().stamp())
+    Private.folder = folder
+    found = check.check_osv(private, tmp_path / "work", keys=keys)
+    assert found["ok"] is True and found["entries"] == 8 and found["problem"] is None, found
+    # (a request goes without the token first; only a 404 of the source's own host is asked again with it)
+    assert Private.seen[0][2] is None and {header for _host, _path, header in Private.seen} == {None, f"token {TOKEN}"}
+    monkeypatch.delenv("SANDBOX_AI_TOKEN")  # without one it is what it was: not there - and the check says why
+    Private.seen.clear()
+    found = check.check_osv(private, tmp_path / "work", keys=keys)
+    assert found["ok"] is False and "osv-malicious is missing" in found["problem"]
+    assert "SANDBOX_AI_TOKEN" in found["problem"], found["problem"]
+    assert {header for _host, _path, header in Private.seen} == {None}
+
+
+@needs_ssh
+def test_packages_sync_from_a_private_source_end_to_end(private, setup, tmp_path, monkeypatch):
+    """`sandbox-ai packages sync --source URL` (the real command, a subprocess) takes the token of SANDBOX_AI_TOKEN."""
+    import subprocess
+    key, keys = setup
+    folder = tmp_path / "published"
+    publish_to(folder, key, osv.packages().stamp())
+    Private.folder = folder
+    env = {**os.environ, "XDG_DATA_HOME": str(tmp_path / "data"), "XDG_CONFIG_HOME": str(tmp_path / "config"),
+           "HOME": str(tmp_path / "home")}
+    done = subprocess.run([sys.executable, "-I", str(ROOT / "sandbox" / "packages.py"), "sync", "--source",
+                           f"{private}/releases/download/osv-malicious", "--json"], env=env, capture_output=True,
+                          text=True, timeout=120)
+    # (the copy is signed by this test's own key, which the real command does not trust: it got as far as the signature)
+    assert "HTTP 404" not in done.stderr + done.stdout, done.stderr + done.stdout
+    assert Private.seen and {header for _host, _path, header in Private.seen} == {None, f"token {TOKEN}"}
+
+
+class Elsewhere(http.server.BaseHTTPRequestHandler):
+    """Another host (another port): records what it is asked with."""
+    seen = []
+
+    def do_GET(self):
+        type(self).seen.append((self.path, self.headers.get("Authorization")))
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def test_the_token_never_follows_a_redirect_to_another_host(tmp_path, monkeypatch):
+    packages = osv.packages()
+    monkeypatch.setenv("SANDBOX_AI_TOKEN", TOKEN)
+    Elsewhere.seen = []
+    other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    seen = []
+
+    class Source(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Authorization")))
+            if self.path.startswith("/away/"):  # a redirect to the other host
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{other.server_address[1]}/stolen")
+            elif self.path.startswith("/same/"):  # and one on the same host: the token stays
+                self.send_response(302)
+                self.send_header("Location", "/o/r/releases/download/osv-malicious/after-redirect")
+            else:
+                self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+    source = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Source)
+    threading.Thread(target=source.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{source.server_address[1]}"
+    try:
+        read, _where = packages.source_reader(f"{base}/away")
+        with pytest.raises(packages.NotPublished):
+            read("x", 1 << 10)
+        read, _where = packages.source_reader(f"{base}/same")
+        with pytest.raises(packages.NotPublished):
+            read("x", 1 << 10)
+        # (the one reader that is given no token never sends one)
+        monkeypatch.delenv("SANDBOX_AI_TOKEN")
+        with pytest.raises(packages.NotPublished):
+            packages.source_reader(f"{base}/same")[0]("y", 1 << 10)
+    finally:
+        source.shutdown()
+        other.shutdown()
+    after = "/o/r/releases/download/osv-malicious/after-redirect"
+    # (every request goes without the token first; a 404 that is the source's own is asked again with it, one that came
+    # from another host (a redirect away) never is: the token reaches no other host)
+    assert seen[0] == ("/away/x", None) and Elsewhere.seen == [("/stolen", None)], (seen, Elsewhere.seen)
+    assert seen[1:5] == [("/same/x", None), (after, None), ("/same/x", f"token {TOKEN}"), (after, f"token {TOKEN}")], seen
+    assert [header for _path, header in seen[5:]] == [None, None], seen
+    assert len(seen) == 7, seen
+
+
+class Plain(http.server.BaseHTTPRequestHandler):
+    """A source: /public/ has its files for anyone, everything else says 404. Records what each request carried."""
+    seen = []
+
+    def do_GET(self):
+        type(self).seen.append((self.path, self.headers.get("Authorization")))
+        if self.path.startswith("/public/"):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def plain():
+    Plain.seen = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Plain)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+BAD_TOKENS = ["short", "has space in it 123", "line\nbreak12345678", "x" * 600]
+
+
+@pytest.mark.parametrize("token", BAD_TOKENS)
+def test_a_token_that_is_no_token_is_never_sent(token, plain, monkeypatch):
+    """A malformed token is an error only where it would be sent (the retry after a 404): a public source syncs fine."""
+    packages = osv.packages()
+    monkeypatch.setenv("SANDBOX_AI_TOKEN", token)
+    assert packages.source_reader(f"{plain}/public")[0]("x", 10) == b"ok"
+    with pytest.raises(ValueError, match="SANDBOX_AI_TOKEN") as caught:
+        packages.source_reader(f"{plain}/private")[0]("x", 10)
+    assert not isinstance(caught.value, packages.NotPublished)
+    assert {header for _path, header in Plain.seen} == {None}, "nothing was sent with it"
+
+
+def test_a_public_source_is_read_without_the_token_even_where_one_is_set(plain, monkeypatch):
+    packages = osv.packages()
+    monkeypatch.setenv("SANDBOX_AI_TOKEN", TOKEN)
+    assert packages.source_reader(f"{plain}/public")[0]("x", 10) == b"ok"
+    assert Plain.seen == [("/public/x", None)]
+
+
+def test_a_404_hint_about_the_token_only_where_it_is_the_source_s_own_and_none_was_sent(plain, monkeypatch):
+    """"a private source needs SANDBOX_AI_TOKEN" says what to do; a 404 of another host (a redirect away) or after the
+    token went along is no sign of a private source."""
+    packages = osv.packages()
+    other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+
+    class Away(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{other.server_address[1]}/gone")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+    away = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Away)
+    threading.Thread(target=away.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.delenv("SANDBOX_AI_TOKEN", raising=False)
+        with pytest.raises(packages.NotPublished, match="SANDBOX_AI_TOKEN"):
+            packages.fetch(f"{plain}/private/x", 10)
+        with pytest.raises(packages.NotPublished) as caught:
+            packages.fetch(f"http://127.0.0.1:{away.server_address[1]}/x", 10)
+        assert "SANDBOX_AI_TOKEN" not in str(caught.value), "the 404 came from another host"
+        host = f"127.0.0.1:{plain.rsplit(':', 1)[1]}"
+        with pytest.raises(packages.NotPublished) as caught:
+            packages.fetch(f"{plain}/private/x", 10, token=TOKEN, token_host=host)
+        assert "SANDBOX_AI_TOKEN" not in str(caught.value), "the token went along"
+    finally:
+        away.shutdown()
+        other.shutdown()
+
+
+def test_the_token_is_never_sent_over_plain_http_to_another_machine(monkeypatch):
+    packages = osv.packages()
+    monkeypatch.setenv("SANDBOX_AI_TOKEN", TOKEN)
+    with pytest.raises(ValueError, match="https"):
+        packages.source_reader("http://forge.example/o/r")  # (check_url: not a source at all)

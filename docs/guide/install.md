@@ -388,7 +388,7 @@ never listed, a Tab must not unlock the keyring).
 
 | Command | Older form | Does |
 |---|---|---|
-| `sandbox-ai claude\|codex\|opencode\|opencode2\|hermes\|dsh\|qwen\|goose\|openhands\|nanobot\|letta\|pi\|omp\|vibe [options] [-- args]` | | start an agent; with `--session NAME` of a session that runs already, on a terminal: attach to it |
+| `sandbox-ai claude\|codex\|opencode\|opencode2\|hermes\|dsh\|qwen\|goose\|openhands\|nanobot\|letta\|pi\|omp\|vibe\|zcode [options] [-- args]` | | start an agent; with `--session NAME` of a session that runs already, on a terminal: attach to it |
 | `sandbox-ai list [--stopped] [--mcp] [--all] [--flat] [--no-color] [--json]` | `sandbox-ai ps` | what runs, as `docker ps`: the starts that run, are paused or orphaned, each with its helpers below; `--stopped` adds stopped starts whose HOME is kept, `--mcp` the MCP server sandboxes, `--all` (`-a`) everything; `--flat` one row each; `--json` lists everything ([every start](sessions.md#every-start-names-detach-keep-resume)) |
 | `sandbox-ai list --history NAME [--json]`, `sandbox-ai rename OLD [NEW]` | | what happened to a start (start, exit with status, pause, resume, stop, rebirth, rename); give a start another name, or without NEW a fresh codename (its run id stays) |
 | `sandbox-ai list --json --watch [--since STAMP] [--timeout SECONDS]` | | a long poll: waits (at most 25 s) until the starts or their states differ from STAMP, then prints `{"stamp", "entries"}` (the entries are what `list --json` prints); the app asks another host this way: one SSH command per change instead of one every 10 s |
@@ -489,9 +489,9 @@ never listed, a Tab must not unlock the keyring).
 ## Images: build and update
 
 ```bash
-./sandbox-ai build all                 # EVERY image: the fourteen agents (Claude Code, Codex, OpenCode at their
+./sandbox-ai build all                 # EVERY image: the fifteen agents (Claude Code, Codex, OpenCode at their
                                        # newest releases; OpenCode 2, Hermes, DSH, Qwen Code, Goose, OpenHands,
-                                       # nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe at the reviewed ones), team, Cairn, ARTEX, browser, SSH, VPN,
+                                       # nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe, ZCode at the reviewed ones), team, Cairn, ARTEX, browser, SSH, VPN,
                                        # Tor and each of your variants; one that fails stops none of the others
 ./sandbox-ai build claude              # one image, newest Claude Code
 ./sandbox-ai build --pin 1.0.42 claude # exactly this agent version

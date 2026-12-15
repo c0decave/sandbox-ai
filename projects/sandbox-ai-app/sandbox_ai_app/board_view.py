@@ -80,7 +80,7 @@ LIST_GROUPS = {
     "agent": (N_("Variables, keys, features"), ("--env", "--secret-env", "--api-key", "--hermes-enable", "--qwen-enable",
                                              "--goose-enable", "--openhands-enable", "--nanobot-enable",
                                              "--letta-enable", "--opencode2-enable", "--pi-enable",
-                                             "--omp-enable", "--vibe-enable")),
+                                             "--omp-enable", "--vibe-enable", "--zcode-enable")),
     "git": (N_("Push tokens"), ("--git-token-env", "--git-token-file", "--git-token-secret")),
     "proxy": ("", ("--no-inspect",)),  # (one kind: its own label names the row)
     "vpn": ("", ("--vpn-bypass-tcp",)),

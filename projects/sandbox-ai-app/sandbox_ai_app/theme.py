@@ -1390,36 +1390,61 @@ def counted_glyph(name, count, size=24):
     return icon
 
 
-def app_icon(attention=False):
-    """The window and tray icon: a shield on a rounded square (orange with a dot when a question waits)."""
-    icon = QIcon()
-    for size in (16, 22, 24, 32, 48, 64, 128, 256):
-        pixmap = QPixmap(size, size)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        s = size / 64
+APP_ICON_FILE = Path(__file__).resolve().parent / "icons" / "app.svg"  # (a copy of sandbox/web/icon.svg)
+APP_ICON_SIZES = (16, 22, 24, 32, 48, 64, 128, 256)
+APP_ICON_TILE = "#1B1F24"  # the icon's tile: what is drawn where the SVG cannot be
+_app_icon_pixmaps = {}  # (file, size): the icon without its dot
+
+
+def app_icon_cache_clear():
+    _app_icon_pixmaps.clear()
+
+
+def _app_icon_pixmap(size):
+    """The app's icon at SIZE pixels (APP_ICON_FILE drawn with QtSvg, kept): a plain rounded tile in the icon's colour
+    where the file is missing or unreadable or QtSvg is not there - the icon is never a reason to fail."""
+    key = (str(APP_ICON_FILE), size)
+    kept = _app_icon_pixmaps.get(key)
+    if kept is not None:
+        return kept
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    drawn = False
+    try:
+        from PySide6.QtSvg import QSvgRenderer
+        drawing = QSvgRenderer(str(APP_ICON_FILE))
+        if drawing.isValid():
+            drawing.render(painter, QRectF(0, 0, size, size))
+            drawn = True
+    except Exception:  # noqa: BLE001 - no QtSvg, no file: the tile below
+        pass
+    if not drawn:
+        s = size / 120
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#1f63c6"))
-        painter.drawRoundedRect(QRectF(2 * s, 2 * s, 60 * s, 60 * s), 13 * s, 13 * s)
-        shield = QPainterPath()
-        shield.moveTo(32 * s, 11 * s)
-        shield.lineTo(49 * s, 17 * s)
-        shield.cubicTo(49 * s, 34 * s, 43 * s, 46 * s, 32 * s, 53 * s)
-        shield.cubicTo(21 * s, 46 * s, 15 * s, 34 * s, 15 * s, 17 * s)
-        shield.closeSubpath()
-        painter.setBrush(QColor("#ffffff"))
-        painter.drawPath(shield)
-        pen = QPen(QColor("#1f63c6"), max(1.0, 4 * s))
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen)
-        painter.drawLine(QPointF(25 * s, 31 * s), QPointF(30 * s, 37 * s))
-        painter.drawLine(QPointF(30 * s, 37 * s), QPointF(40 * s, 25 * s))
+        painter.setBrush(QColor(APP_ICON_TILE))
+        painter.drawRoundedRect(QRectF(2 * s, 2 * s, 116 * s, 116 * s), 26 * s, 26 * s)
+    painter.end()
+    _app_icon_pixmaps[key] = pixmap
+    return pixmap
+
+
+def app_icon(attention=False):
+    """The window and tray icon: logo 5 ("[ai]" with a gold cursor on a dark tile, icons/app.svg), with an orange dot
+    at the top right while a question waits (ATTENTION)."""
+    icon = QIcon()
+    for size in APP_ICON_SIZES:
+        pixmap = _app_icon_pixmap(size)
         if attention:
+            pixmap = QPixmap(pixmap)  # (a copy: the kept one stays without its dot)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            s = size / 64
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor("#e8710a"))
             painter.drawEllipse(QRectF(40 * s, 2 * s, 22 * s, 22 * s))
-        painter.end()
+            painter.end()
         icon.addPixmap(pixmap)
     return icon
 

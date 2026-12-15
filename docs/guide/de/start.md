@@ -20,6 +20,7 @@ Jede Art, einen Agenten zu starten, und jede Startoption, mit Beispielen.
   - [Pi](#pi)
   - [oh-my-pi](#oh-my-pi)
   - [Mistral Vibe](#mistral-vibe)
+  - [ZCode](#zcode)
   - [Cairn: ein Brett für mehrere Agenten (experimentell)](#cairn-ein-brett-für-mehrere-agenten-experimentell)
   - [ARTEX: eine KI-Pentest-Plattform neben dem Agenten](#artex-eine-ki-pentest-plattform-neben-dem-agenten)
   - [Presets](#presets)
@@ -139,6 +140,7 @@ sandbox-ai models --agent hermes --json   # dasselbe als JSON (das lesen die App
 | Qwen Code | die von Qwen OAuth und DashScope |
 | Pi, oh-my-pi | `anbieter/id` |
 | Mistral Vibe | seine Modell-Aliase (`mistral-large-4-0`, `mistral-medium-3.5`; Ihre unter `[[models]]`) |
+| ZCode | keine: das Modell steht in der Provider-Datei (`GLM-5.3`, `GLM-5.3-Flash`, `GLM-5.1`, `GLM-5-Turbo`, `GLM-4.7` mit `--api-key api.z.ai=...`; mit `--llm` das des Servers) |
 | Goose, nanobot, Letta Code | ihre eigenen |
 | OpenHands | `anbieter/modell` von LiteLLM |
 | DSH | die zwei von DeepSeek |
@@ -569,6 +571,35 @@ sandbox-ai vibe --preset vibe-local-llm --preset-value llm=ollama
 - `--with` und `--helper` funktionieren in beide Richtungen (`vibe --prompt="AUFGABE"` führt eine Aufgabe aus).
 - Die Prüfung: [docs/VIBE_REVIEW.md](../../../docs/VIBE_REVIEW.md).
 
+### ZCode
+
+**ZCode** (`zai-org/ZCode`, Apache-2.0, der Befehl `zcode`) ist `sandbox-ai zcode`. Z.ais Coding-Agent für die GLM-Modelle: ein Terminal-Client mit Subagenten, Skills, Hooks, MCP, Plugins und Sitzungen. Sein Modell ist Z.ais Coding Plan (`--api-key api.z.ai=ZAI_API_KEY`) oder ein beliebiger OpenAI-kompatibler Server (`--llm`). Im Terminal fragt er vor Änderungen (sein Modus `build`); `-D` startet ihn mit `--mode yolo`, und eine Aufgabe auf der Kommandozeile, `zcode --prompt=AUFGABE`, läuft ohnehin im Modus yolo.
+
+```bash
+sandbox-ai build zcode         # ZCode 4.0.0 wie geprüft: aus seinem Commit (22 Tage alt) mit dem eigenen pnpm-Lock,
+                               # ohne Installationsskript, Node 24 per Digest
+sandbox-ai secrets set ZAI_API_KEY
+sandbox-ai zcode --api-key api.z.ai=ZAI_API_KEY
+sandbox-ai zcode --preset zcode-local-llm --preset-value llm=ollama
+```
+
+- **Der Coding Plan läuft über seinen OpenAI-kompatiblen Endpunkt** (`api.z.ai/api/coding/paas/v4`; Modelle `GLM-5.3`, `GLM-5.3-Flash`, `GLM-5.1`, `GLM-5-Turbo`, `GLM-4.7`), eingetragen in ZCodes Provider-Datei mit einem Platzhalter als Schlüssel (der Proxy setzt den Schlüssel auf der Leitung ein). Nie über den Anthropic-kompatiblen: ZCode schreibt eine Anfrage dorthin auf sein eigenes Gateway `zcode.z.ai` um, das der Proxy ablehnt.
+- **Telemetrie ist immer aus, ohne Schalter:** sein OpenTelemetry-Export (`ZCODE_MODEL_TELEMETRY_ENABLED=false`, und der Guard im Image lehnt jede OTEL-, OTLP- oder Telemetrie-Variable ab) und die Ereignis- und Feedback-Meldungen seines Dienstes (`zcode.z.ai/api/v1/event/**`, `/api/v1/feedback/**`, in jedem Lauf vom Proxy abgelehnt).
+- Keine automatische Abfrage: seine Client-Konfiguration und der Modellkatalog (`zcode.z.ai`), sein Konto und seine Plugin-Marktplätze bleiben aus; das Image bringt den Katalog mit.
+
+`--zcode-enable FUNKTION[,FUNKTION...]` (`-zx`, die Form von `--omp-enable`) schaltet einen Teil wieder ein, mit nur seinen eigenen Hosts:
+
+| Funktion | Was sie einschaltet | Hosts, die sie öffnet |
+|---|---|---|
+| `catalog` | die Client-Konfiguration und der Modellkatalog, beim Start geholt | zcode.z.ai, cdn-zcode.z.ai |
+| `account` | die Anmeldung im Browser (`zcode login`), die Nutzung des Tarifs, entfernte Sitzungen und Sites | zcode.z.ai, chat.z.ai, bigmodel.cn, open.bigmodel.cn |
+| `packages` | Plugins und Marktplätze (`zcode plugin install`) | github.com, api.github.com, codeload.github.com, raw.githubusercontent.com, registry.npmjs.org |
+
+- `--model` und `--effort` werden abgelehnt (ZCode hat keine Option dafür: wählen Sie in ihm, oder nehmen Sie das Modell von `--llm`). Ein Start mit Regeln für seine eigenen Werkzeuge wird abgelehnt (er liest Hooks nur aus Dateien, die er ändern kann).
+- Die `--mcp`-Server kommen in seine Laufzeit-Konfiguration (`~/.zcode/cli/config.json`); die Netzwerknotiz des Laufs und der Text des Schleifenschutzes kommen als Skill (`sandbox-ai-run`); Skills und `AGENTS.md` der Kits gehen nach `~/.agents/skills` und `~/.zcode/AGENTS.md`.
+- `--with` und `--helper` funktionieren in beide Richtungen (`zcode --prompt=AUFGABE` führt eine Aufgabe aus); `resume` setzt seine letzte Sitzung fort.
+- Die Prüfung: [docs/ZCODE_REVIEW.md](../../../docs/ZCODE_REVIEW.md).
+
 ### Cairn: ein Brett für mehrere Agenten (experimentell)
 
 **Cairn** (oritera/Cairn, AGPL-3.0) ist ein Blackboard aus Fakten, Absichten und Hinweisen mit Server, Web-UI und einem Dispatcher, der Aufgaben an Coding-Agenten verteilt. In sandbox-ai ist es ein **eigener Teil**, `--cairn`:
@@ -624,15 +655,15 @@ sandbox-ai claude --preset cairn-pentest-board --preset-value target=10.10.10.5 
 - **Lizenz:** AGPL-3.0. sandbox-ai liefert es weder mit noch ändert es es (Ihr Build holt es von GitHub). Es für sich zu nutzen, legt Ihnen keine Pflicht auf; nur wer es ändert und andere es über ein Netz nutzen lässt oder es weitergibt, muss seinen Quelltext anbieten.
 - Die Prüfung und der Entwurf: [docs/CAIRN_REVIEW.md](../../../docs/CAIRN_REVIEW.md).
 
-Einfache Presets für jeden Agenten (Kategorie `agents`), unverändert nutzbar: `default-claude`, `default-codex`, `default-opencode`, `default-opencode2`, `default-hermes`, `default-dsh`, `default-qwen`, `default-goose`, `default-openhands`, `default-nanobot`, `default-letta`, `default-pi`, `default-omp`, `default-vibe`.
+Einfache Presets für jeden Agenten (Kategorie `agents`), unverändert nutzbar: `default-claude`, `default-codex`, `default-opencode`, `default-opencode2`, `default-hermes`, `default-dsh`, `default-qwen`, `default-goose`, `default-openhands`, `default-nanobot`, `default-letta`, `default-pi`, `default-omp`, `default-vibe`, `default-zcode`.
 
 - Der Agent mit sandbox-ais Vorgaben und nichts weiter: nur sein Modell erreichbar, Telemetrie immer aus, nichts auszufüllen außer seinem Login oder Schlüssel (`sandbox-ai login AGENT` oder `sandbox-ai secrets set NAME`).
 - Nutzung: `sandbox-ai claude --preset default-claude` oder die Preset-Galerie der App.
 
 Presets zum Programmieren mit jedem Agenten:
 
-- `coding-claude`, `coding-codex`, `coding-opencode`, `coding-opencode2`, `coding-hermes`, `coding-dsh`, `coding-qwen`, `coding-goose`, `coding-letta`, `coding-openhands`, `coding-nanobot`, `coding-pi`, `coding-omp`, `coding-vibe`: das Modell seines Herstellers (bei Goose, nanobot, Letta Code, Pi, oh-my-pi und OpenHands Anthropics API mit Ihrem Schlüssel), PyPI, npm, GitHub, sein Gedächtnis.
-- `claude-local-llm`, `codex-local-llm`, `opencode-local-llm`, `opencode2-local-llm`, `dsh-local-llm`, `qwen-local-llm`, `goose-local-llm`, `openhands-local-llm`, `nanobot-local-llm`, `letta-local-llm`, `pi-local-llm`, `omp-local-llm`, `vibe-local-llm` (Hermes: `hermes-local-llm`): nur der Server, der Schleifenwächter an.
+- `coding-claude`, `coding-codex`, `coding-opencode`, `coding-opencode2`, `coding-hermes`, `coding-dsh`, `coding-qwen`, `coding-goose`, `coding-letta`, `coding-openhands`, `coding-nanobot`, `coding-pi`, `coding-omp`, `coding-vibe`, `coding-zcode`: das Modell seines Herstellers (bei Goose, nanobot, Letta Code, Pi, oh-my-pi und OpenHands Anthropics API mit Ihrem Schlüssel), PyPI, npm, GitHub, sein Gedächtnis.
+- `claude-local-llm`, `codex-local-llm`, `opencode-local-llm`, `opencode2-local-llm`, `dsh-local-llm`, `qwen-local-llm`, `goose-local-llm`, `openhands-local-llm`, `nanobot-local-llm`, `letta-local-llm`, `pi-local-llm`, `omp-local-llm`, `vibe-local-llm`, `zcode-local-llm` (Hermes: `hermes-local-llm`): nur der Server, der Schleifenwächter an.
 
 ### ARTEX: eine KI-Pentest-Plattform neben dem Agenten
 
@@ -691,7 +722,7 @@ Eingebaut, nach Kategorie (`sandbox-ai presets categories` nennt sie mit einer k
 | Kategorie | Presets |
 |---|---|
 | Entwicklung | `development` (Python und JavaScript; Ihr Gitea als MCP-Server gitea: `--preset-value gitea=gitea`), `coding-memory`; Sprachen, jede bringt ihre [Toolchain](environment.md#toolchains-bauwerkzeuge-zum-einhängen) mit `--toolchain` mit (fehlt sie im Lager, bietet der Start `sandbox-ai toolchain add NAME` an): `python`, `node`, `rust`, `go`, `jvm`, `dotnet`, `c-cpp`, `zig`, `qt-python`, `qt-cpp` (Image-Variante `gcc`); `python` und `go` bieten Code-Navigation über einen nur lesenden Language-Server-MCP-Server (`--preset-value lsp=lsp-python` oder `lsp=lsp-go`); `database-services` (PostgreSQL, Redis), `web-frontend` (Playwright), `infrastructure` (Terraform, OpenTofu), `dependency-upgrade`, `data-ml`, `android-development` (Kotlin, Compose, NDK; Toolchain `android-sdk` mit `jdk`, der Emulator als Service `android-emulator` mit `/dev/kvm`, der adb-Server des Hosts oder ein USB-Gerät), `axross-mcp-server` (axross' Datei-Werkzeuge auf einem Ordner und auf gespeicherten SFTP-Verbindungen; das Öffnen einer gespeicherten Verbindung und Schreiben werden zuerst gefragt), `pair-reviewer` (liest den Code einer laufenden Coding-Sitzung nur lesend, fragt ihren Agenten über eine Sitzungsbrücke), `hermes-claude`, `hermes-kanban` ([Hermes](#hermes-agent)) |
-| Agenten | `default-AGENT` und `coding-AGENT` für jeden der vierzehn Agenten, `AGENT-local-llm` für dreizehn (der von Hermes: `hermes-local-llm`, unter Lokale LLMs) - die Liste oben, vor ARTEX |
+| Agenten | `default-AGENT` und `coding-AGENT` für jeden der fünfzehn Agenten, `AGENT-local-llm` für vierzehn (der von Hermes: `hermes-local-llm`, unter Lokale LLMs) - die Liste oben, vor ARTEX |
 | Recherche & Web | `research-memory` (Metadaten und Untertitel von Videos mit dem MCP-Server yt-dlp: `--preset-value video=yt-dlp`; die Konten eines Benutzernamens mit maigret: `--preset-value usernames=maigret`) |
 | Lokale LLMs | `local-api` für jeden OpenAI-kompatiblen Server, `ollama`, `lm-studio`, `llama-cpp`, `vllm`, `hermes-local-llm`, `cairn-local-llm` (Cairns Brett, seine Worker Claude Code mit Ihrem Modell) (`--llm NAME[:MODEL] --no-provider-defaults`; Claude Code nur mit einem Server, der die Anthropic-Messages-API hat) |
 | Sicherheitsanalyse | `code-audit` (nur lesende Prüfung), `observer` (beobachtet eine andere laufende Sitzung über eine Sitzungsbrücke, alarmiert Sie), `pentest-lab` (eine Maschine von Ihnen, genau ihre Ports), `pentest-burp` (eine Webanwendung über den MCP-Server von Burp Suite: [Burp](mcp.md#burp-suite-als-mcp-server)), `artex-pentest` ([ARTEX](#artex-eine-ki-pentest-plattform-neben-dem-agenten) gegen ein Ziel), `cairn-pentest-board` (Cairns Brett, Claude Code und Codex als Worker, eine Maschine von Ihnen), `android-debugging` (eine APK zerlegt und beobachtet: jadx, CFR, smali und Frida als MCP-Server, Image-Variante `android`, der adb-Server des Hosts) |

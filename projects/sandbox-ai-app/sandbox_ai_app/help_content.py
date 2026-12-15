@@ -2099,7 +2099,10 @@ SECTIONS = (
          "another Markdown file of the same folder opens it in a viewer of its own.\n"
          "## The context menu and the search\n"
          "- The context menu (a right click, the menu key or Shift+F10): Open, View, Edit, Open with the hex "
-         "editor, Copy (Ctrl+C), Cut (Ctrl+X), Paste (Ctrl+V; pasted into its own folder, a copy is named "
+         "editor, Open in the session's browser (the browser of a running session whose workspace holds the file; "
+         "it has the workspace read-only), Open in the system browser (your own browser, outside the sandbox; an "
+         "agent's or a remote file as a copy; only what a browser shows - a page, image, PDF, text, sound or video - and "
+         "no executable file), Copy (Ctrl+C), Cut (Ctrl+X), Paste (Ctrl+V; pasted into its own folder, a copy is named "
          "\"name (copy)\"), Copy to or Move to the other pane, Rename, Delete, New folder, New file, Copy path, Copy relative "
          "path (Ctrl+Shift+C: relative to the sandbox's workspace or HOME, as a session uses it), Copy path in the "
          "sandbox (as the agent sees it: /work/..., /workspaces/NAME/..., HOME /root/...; also for a host folder in a "
@@ -2286,7 +2289,11 @@ SECTIONS = (
          "Markdown-Datei desselben Ordners öffnet sie in einem eigenen Viewer.\n"
          "## Das Kontextmenü und die Suche\n"
          "- Das Kontextmenü (Rechtsklick, die Menütaste oder Umschalt+F10): Öffnen, Ansehen, Bearbeiten, Mit dem "
-         "Hex-Editor öffnen, Kopieren (Strg+C), Ausschneiden (Strg+X), Einfügen (Strg+V; in den eigenen Ordner "
+         "Hex-Editor öffnen, Im Browser der Sitzung öffnen (der Browser einer laufenden Sitzung, in deren "
+         "Arbeitsordner die Datei liegt; er hat den Arbeitsordner nur lesbar), Im System-Browser öffnen (Ihr "
+         "eigener Browser außerhalb der Sandbox; die Datei eines Agenten oder eines entfernten Systems als Kopie; nur "
+         "was ein Browser zeigt - Seite, Bild, PDF, Text, Ton oder Video - und keine ausführbare Datei), "
+         "Kopieren (Strg+C), Ausschneiden (Strg+X), Einfügen (Strg+V; in den eigenen Ordner "
          "eingefügt heißt eine Kopie „Name (Kopie)“), In den anderen Bereich kopieren oder verschieben, "
          "Umbenennen, Löschen, Neuer Ordner, Neue Datei, Pfad kopieren, Relativen "
          "Pfad kopieren (Strg+Umschalt+C: relativ zum Arbeitsordner oder HOME der Sandbox, wie eine Sitzung ihn nutzt), "
@@ -3114,7 +3121,7 @@ SECTIONS = (
          "workspace, started and stopped together. The first agent leads: you talk to it, and it hands the others "
          "tasks on the team's task board, an MCP server of the team in a sandbox without network. Host chooses whose "
          "teams these are: this machine's or a host's of `sandbox-ai hosts` (over SSH).\n\n"
-         "- Start a team… asks for a name, the lead, the members (any of the fourteen agents), the workspace (a path "
+         "- Start a team… asks for a name, the lead, the members (any of the fifteen agents), the workspace (a path "
          "on that host), a VPN profile and launcher options for every member, then runs `sandbox-ai team start` in "
          "a terminal tab: each member starts there, one after the other. A team of that name there with the same "
          "members continues: its stopped or paused members start again with the options they were made with, one "
@@ -3138,7 +3145,7 @@ SECTIONS = (
          "und er gibt den anderen Aufgaben auf dem Aufgaben-Board des Teams, einem MCP-Server des Teams in einer Sandbox ohne "
          "Netzwerk. Host wählt, wessen Teams es sind: die dieses Rechners oder die eines Hosts von `sandbox-ai "
          "hosts` (über SSH).\n\n"
-         "- Team starten… fragt nach Name, Leitung, Mitgliedern (jeder der vierzehn Agenten), Arbeitsordner (ein Pfad "
+         "- Team starten… fragt nach Name, Leitung, Mitgliedern (jeder der fünfzehn Agenten), Arbeitsordner (ein Pfad "
          "auf jenem Host), einem VPN-Profil und Startoptionen für jedes Mitglied und führt dann `sandbox-ai team "
          "start` in einem Terminal-Tab aus: Jedes Mitglied startet dort, eines nach dem anderen. Ein Team dieses "
          "Namens dort mit denselben Mitgliedern wird fortgesetzt: Seine gestoppten oder pausierten Mitglieder starten "
@@ -6180,7 +6187,7 @@ SECTIONS = (
         see=("llm", "page-llm", "secrets", "hermes")),
     section(
         "hermes", "concepts", ("Hermes Agent", "Hermes Agent"),
-        ("Hermes Agent (Nous Research, MIT) is one of sandbox-ai's fourteen agents: "
+        ("Hermes Agent (Nous Research, MIT) is one of sandbox-ai's fifteen agents: "
          "`sandbox-ai hermes`. Build its image with `sandbox-ai build hermes` (the release sandbox-ai reviewed, its "
          "dependencies hash-pinned) and start it like the others.\n\n"
          "- Its model: its Nous Portal login (`sandbox-ai login hermes`, kept for every Hermes sandbox), an API key "
@@ -6204,7 +6211,7 @@ SECTIONS = (
          "`--with` works in both directions (the team image with its layer: `sandbox-ai build team --with hermes`), as do "
          "`--helper` and teams. The review "
          "behind every default: docs/HERMES_REVIEW.md.",
-         "Hermes Agent (Nous Research, MIT) ist einer der vierzehn Agenten von sandbox-ai: "
+         "Hermes Agent (Nous Research, MIT) ist einer der fünfzehn Agenten von sandbox-ai: "
          "`sandbox-ai hermes`. Bauen Sie sein Image mit `sandbox-ai build hermes` (die von sandbox-ai "
          "geprüfte Version, ihre Abhängigkeiten per Hash festgelegt) und starten Sie ihn wie die anderen.\n\n"
          "- Sein Modell: seine Nous-Portal-Anmeldung (`sandbox-ai login hermes`, für jede Hermes-Sandbox aufbewahrt), ein "
@@ -6840,6 +6847,66 @@ SECTIONS = (
         cli=("sandbox-ai build vibe", "sandbox-ai vibe", "--api-key api.mistral.ai=MISTRAL_API_KEY",
              "--vibe-enable FEATURE[,FEATURE...]", "--preset vibe-local-llm"),
         see=("llm", "llm-openrouter", "presets", "secrets", "omp", "pi")),
+    section(
+        "zcode", "concepts", ("ZCode", "ZCode"),
+        ('ZCode (zai-org/ZCode, Apache-2.0; the command `zcode`) is `sandbox-ai zcode`: Z.ai\'s coding agent for its '
+         'GLM models, with a terminal client, subagents, skills, plugins, MCP and sessions. Build its image with '
+         '`sandbox-ai build zcode` (version 4.0.0, built from the reviewed commit with the project\'s own pnpm '
+         'lock) and start it like the others.\n'
+         '\n'
+         '- In a terminal it asks before changes (its mode build); `-D` starts it with `--mode yolo`. A task on '
+         'the command line, `zcode --prompt=TASK`, runs in yolo mode anyway.\n'
+         '- Its model: the Z.ai Coding Plan with your key that stays out of the sandbox (`--api-key '
+         'api.z.ai=ZAI_API_KEY`: sandbox-ai writes its provider with the OpenAI-compatible endpoint, never the '
+         'Anthropic-compatible one, which ZCode rewrites to its own gateway), or a server of yours with `--llm '
+         'NAME` (its provider and its only model in its provider file, the key a placeholder, and the loop '
+         "guard's text as a skill). It has no option for the model, the effort or the thinking.\n"
+         '- Telemetry is always off with no switch at all: its OpenTelemetry export is pinned off, and the proxy '
+         "refuses the paths of its usage and feedback reports and the hosts of its monitoring in every run. No "
+         'automatic update or lookup: no client configuration, no model catalog, no account lookup.\n'
+         '- `--zcode-enable FEATURE` turns a part on again with only its own hosts: `catalog` (zcode.z.ai: its '
+         'client configuration and model catalog), `account` (sign-in and plan on z.ai and bigmodel.cn) and '
+         '`packages` (plugins and marketplaces from GitHub and npm). On the Board it is an option of the Agent '
+         'part.\n'
+         "- `--mcp` servers: sandbox-ai writes them into its runtime configuration.\n"
+         '- Its presets: ZCode (`default-zcode`), Coding with ZCode (`coding-zcode`) and ZCode with a local '
+         'model (`zcode-local-llm`).\n'
+         '\n'
+         'Rules for its own tools cannot be enforced (it reads hooks only from files it can change), so a '
+         'start with them is refused. `--with` and `--helper` work in both directions (`--with`: the team '
+         'image with its layer, `sandbox-ai build team --with zcode`). The review: docs/ZCODE_REVIEW.md.',
+         'ZCode (zai-org/ZCode, Apache-2.0; der Befehl `zcode`) ist `sandbox-ai zcode`: Z.ais Coding-Agent für '
+         'seine GLM-Modelle, mit Terminal-Client, Subagenten, Skills, Plugins, MCP und Sitzungen. Bauen Sie sein '
+         'Image mit `sandbox-ai build zcode` (Version 4.0.0, aus dem geprüften Commit mit dem eigenen '
+         'pnpm-Lock des Projekts gebaut) und starten Sie es wie die anderen.\n'
+         '\n'
+         '- Im Terminal fragt er vor Änderungen (sein Modus build); `-D` startet ihn mit `--mode yolo`. Eine '
+         'Aufgabe auf der Kommandozeile, `zcode --prompt=AUFGABE`, läuft ohnehin im Modus yolo.\n'
+         '- Sein Modell: der Z.ai Coding Plan mit Ihrem Schlüssel, der außerhalb der Sandbox bleibt (`--api-key '
+         'api.z.ai=ZAI_API_KEY`: sandbox-ai schreibt seinen Anbieter mit dem OpenAI-kompatiblen Endpunkt, nie '
+         'dem Anthropic-kompatiblen, den ZCode auf sein eigenes Gateway umschreibt), oder ein eigener Server mit '
+         '`--llm NAME` (sein Anbieter und sein einziges Modell in seiner Anbieterdatei, der Schlüssel ein '
+         'Platzhalter, und der Text des Schleifenschutzes als Skill). Eine Option für Modell, Aufwand oder '
+         'Denken hat er nicht.\n'
+         '- Telemetrie ist immer aus, ohne jeden Schalter: sein OpenTelemetry-Export ist fest aus, und der Proxy '
+         'weist die Pfade seiner Nutzungs- und Feedback-Berichte und die Hosts seiner Überwachung in jedem Lauf '
+         'ab. Keine automatische Update- oder Abfrageaktivität: keine Client-Konfiguration, kein Modellkatalog, '
+         'keine Kontoabfrage.\n'
+         '- `--zcode-enable FUNKTION` schaltet einen Teil wieder ein, mit nur seinen eigenen Hosts: `catalog` '
+         '(zcode.z.ai: seine Client-Konfiguration und sein Modellkatalog), `account` (Anmeldung und Tarif auf '
+         'z.ai und bigmodel.cn) und `packages` (Plugins und Marktplätze von GitHub und npm). Auf dem Board ist es '
+         'eine Option des Agenten-Teils.\n'
+         '- `--mcp`-Server: sandbox-ai schreibt sie in seine Laufzeit-Konfiguration.\n'
+         '- Seine Vorlagen: ZCode (`default-zcode`), Programmieren mit ZCode (`coding-zcode`) und ZCode mit '
+         'einem lokalen Modell (`zcode-local-llm`).\n'
+         '\n'
+         'Regeln für seine eigenen Werkzeuge lassen sich nicht durchsetzen (er liest Hooks nur aus Dateien, '
+         'die er ändern kann), daher wird ein Start mit ihnen abgelehnt. `--with` und `--helper` gehen in '
+         'beide Richtungen (`--with`: das Team-Image mit seiner Schicht, `sandbox-ai build team --with zcode`). '
+         'Die Prüfung: docs/ZCODE_REVIEW.md.'),
+        cli=("sandbox-ai build zcode", "sandbox-ai zcode", "--api-key api.z.ai=ZAI_API_KEY",
+             "--zcode-enable FEATURE[,FEATURE...]", "--preset zcode-local-llm"),
+        see=("llm", "llm-openrouter", "presets", "secrets", "vibe", "omp")),
     section(
         "cairn", "concepts", ("Cairn: a board for several agents", "Cairn: ein Board für mehrere Agenten"),
         ("Cairn (oritera/Cairn, AGPL-3.0) is a board of facts, intents and hints with a server, a web UI and a "

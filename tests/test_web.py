@@ -6796,7 +6796,7 @@ def test_round_four_of_the_page(tmp_path):
                                    ["POST", "/api/hosts/ct1/teams/review/stop", {"confirm": True}]]
     assert result["teamStart"] == [{"kind": "team-start", "host": "ct1", "team": "duo", "agents": "opencode,codex",
                                     "workspace": "/srv/x", "options": '["--mode","high"]'}]
-    assert result["buildTargets"] == ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser", "data"]
+    assert result["buildTargets"] == ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode", "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser", "data"]
     ask, before = result["imageAsk"]
     assert ask.startswith("Build /home/u/t.sh of ct1 into data?") and before == 0
     assert "Remove the variant data on ct1" in result["imageRemoveAsk"]

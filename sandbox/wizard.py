@@ -1298,7 +1298,7 @@ def ask_new(p, project, fetch, tokens):
     extra = p.ask("Additional workspaces, comma-separated (mounted at /workspaces/<name>)")
     workspaces = [str(Path(value.strip()).expanduser().absolute()) for value in extra.split(",") if value.strip()]
     agent = p.choose("Agent", ["codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
-                               "pi", "omp", "vibe"])
+                               "pi", "omp", "vibe", "zcode"])
     answers = {"agent": agent, "backend": p.choose("Backend", ["podman", "bwrap"], "podman"),
                "workspaces": workspaces, "network": "default", "local": None, "llm": None, "llm_only": False,
                "danger": False, "gui": False,
@@ -1358,7 +1358,7 @@ def config_problem(document):
     if not isinstance(document, dict) or document.get("version") != 1 or set(document) - l.CONFIG_KEYS:
         return f"expected version 1 with keys {sorted(l.CONFIG_KEYS)}"
     if document.get("agent") not in ("codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands",
-                                     "nanobot", "letta", "pi", "omp", "vibe"):
+                                     "nanobot", "letta", "pi", "omp", "vibe", "zcode"):
         return "agent must be codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi or omp"
     for key in ("options", "agent_args", "workspaces"):
         values = document.get(key, [])
@@ -1433,7 +1433,7 @@ def edit_part(p, choice, answers, project, fetch, tokens):
         p.out("  The options are checked against the mode before saving.")
     elif choice == "1":
         agent = p.choose("Agent", ["codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
-                                   "pi", "omp", "vibe"],
+                                   "pi", "omp", "vibe", "zcode"],
                          answers["agent"])
         if agent != "opencode" and answers["local"]:
             p.out("  A local LLM server is for OpenCode only; dropped it (network: default)")

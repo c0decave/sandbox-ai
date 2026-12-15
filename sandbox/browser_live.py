@@ -6,6 +6,7 @@
                            [--size WIDTHxHEIGHT] [--keep] [--yes] [--dry-run] [--json]
   sandbox-ai browser stop START [--json]
   sandbox-ai browser size START WIDTHxHEIGHT [--json]
+  sandbox-ai browser open START URL|PATH [--dry-run] [--json]
   sandbox-ai browser status START [--json]
 
 `start` gives the running start START the same browser a start with --browser gives it: the same container of
@@ -42,12 +43,25 @@ session's as "browser_preset" (None: the app and the web ask).
 resize or forge it). Bounds: browser.MIN_SCREEN to MAX_SCREEN; a browser started by an older sandbox-ai keeps its
 size (said, with the way out: stop and start it again).
 
+`open` opens an http(s) URL, or a file of the start's workspace, in its browser now (browser.request_open: a new tab in
+Chromium; Firefox and Tor Browser are started again on it). The browser has the start's workspaces mounted READ-ONLY at the
+paths the agent sees (/work, /workspaces/NAME; the same files, the same network and firewall - nothing new reaches it; not
+with --hide, of its options or of the run, which hide files from the agent that the browser would see; `workspace remove`
+of a folder it has mounted makes it again without it, restart_without): PATH is a path of this machine inside one of
+them (relative ones: to the current folder; links are followed and must not lead out), or the agent's path (/work/a.html),
+or a file:/// URL of that - file:// of anything else is refused, here and again by the browser's runtime
+(browser_runtime.file_url_path). A browser started by an older sandbox-ai has no workspace: refused, with `browser stop`
+and `browser start` as the way out; so is a workspace added (workspace add) after the browser started, or one whose
+folder is not the one the browser mounted at that path (record "workspace_mounts": host and sandbox path of each). A page of the
+workspace runs scripts in the sandbox's browser, never in yours.
+
 `stop` ends the browser of a running start (added now or at its start); its options keep what they have.
 
 Exit status 0: done; 1: refused or failed (nothing left half-made). --json prints one object: {"ok": true, ...} or
 {"ok": false, "error", "code", "restart", "build"} - code: refused, restart (only a new start gives it: "restart" names
 `sandbox-ai resume START --restart --browser ...`), image-missing ("build": the words of the build), paused,
-not-running, failed.
+not-running, failed; no-browser (the start has none: browser start), restart-browser (an older browser has no workspace
+mounted; or one added since), no-workspace (none mounted: --hide).
 
 Standard library only.
 """
@@ -218,6 +232,15 @@ def arguments(entry, record, data, option):
     if record.get("proxy") is False:
         a.no_proxy = True
     run_vpn(a, record)
+    # The workspaces the run has (its start's and those added since, as run.json and workspaces.json say: resolved, a
+    # remote one at its mount point): what the browser's container mounts read-only (browser.workspace_mounts).
+    a.run_hide = [g for g in record.get("hide") or [] if isinstance(g, str)]  # (--hide of the run: no workspace in it)
+    try:
+        a.browser_workspaces = [(item["host"], item["sandbox"]) for item in module("workspaces").listing(record)
+                                if item.get("kind", "dir") == "dir" and isinstance(item.get("host"), str)
+                                and isinstance(item.get("sandbox"), str)] if record.get("workspace_checks") else None
+    except (OSError, ValueError, KeyError, TypeError):
+        a.browser_workspaces = None
     return a
 
 
@@ -693,6 +716,50 @@ def stop(name, out=print, run=None):
             "message": message}
 
 
+def restart_without(record, sandbox_path, out=print, run=None, popen=subprocess.Popen, sleep=time.sleep):
+    """`sandbox-ai workspace remove`'s last step: the browser of the run RECORD that has SANDBOX_PATH mounted is made
+    again without it. A mount is not taken from a running container (and an agent-driven Chromium could still read
+    file:///workspaces/NAME), so: `browser stop`, then `browser start` with the settings it had (kind, control,
+    profile, Tor Browser's security: from the options that started it) - its tabs are closed, said in one line. When it
+    cannot be started again (the run cannot take one while it runs, the image is gone, ...) it stays stopped, said with
+    the reason and the command. True: something was done (and said); False: the run has no browser, the browser does
+    not have that folder, or the run still lists it (nothing was taken away)."""
+    starts = mcp().starts_module()
+    current = starts.read_json(run_json(record)) or {}
+    have = current.get("browser") if isinstance(current.get("browser"), dict) else None
+    if have is None:
+        return False
+    mounted = [path for path in have.get("workspaces") or [] if isinstance(path, str)]
+    mounted += [item.get("sandbox") for item in have.get("workspace_mounts") or [] if isinstance(item, dict)]
+    if sandbox_path not in mounted:
+        return False
+    if any(item.get("sandbox") == sandbox_path for item in module("workspaces").listing({**record, **current})):
+        return False
+    name = record.get("run") or record.get("start") or record.get("name")  # (find: a name, an id or the run's id)
+    shown = printable(record.get("name") or record.get("start") or name)
+    try:
+        entry, _, data = target(name, words(), need_live=False)
+        added = [item for item in current.get("components_added") or []
+                 if isinstance(item, dict) and item.get("component") == COMPONENT and isinstance(item.get("option"), list)]
+        saved = [str(word) for word in (added[-1]["option"] if added else (data or {}).get("options") or [])]
+        kind, control, profile, security = defaults(saved, have.get("kind"), have.get("control"), None,
+                                                    have.get("security"))
+        stop(entry["name"], out=lambda text: None, run=run)
+    except (Refused, ValueError, OSError) as exc:
+        out(f"  warning: the session's browser still has {printable(sandbox_path)} mounted (it could not be stopped: "
+            f"{printable(exc)}): sandbox-ai browser stop {shown}")
+        return True
+    try:
+        start(entry["name"], kind, control, profile, out=lambda text: None, run=run, popen=popen, sleep=sleep,
+              security=security)
+    except (Refused, ValueError, OSError) as exc:
+        out(f"  the session's browser was stopped (it had {printable(sandbox_path)} mounted, which only a new container "
+            f"takes away) and was not started again: {printable(exc)}; sandbox-ai browser start {shown}")
+        return True
+    out(f"  the session's browser was restarted without {printable(sandbox_path)} (its open tabs are closed)")
+    return True
+
+
 def status(name):
     """`sandbox-ai browser status START`: the browser the running start has, or none; whether one can be added now."""
     entry, record, data = target(name, words(), need_live=False)
@@ -712,6 +779,93 @@ def status(name):
             # what a start without KIND takes (None: it asks which browser opens now) and what it offers
             "predefined": browser().preset(data.get("options"), data.get("browser_chosen")),
             "offers": offers(record)}
+
+
+def open_target(name, text, dry_run=False, out=print, cwd=None):
+    """`sandbox-ai browser open START URL|PATH`: TEXT opened in the browser of the running start now - a new tab in
+    Chromium, Firefox and Tor Browser started again on it (browser.request_open through its VNC folder, which only
+    you and the browser's container reach). TEXT: an http(s) address, or a file of one of the start's workspaces (the
+    browser has them mounted read-only, at the paths the agent sees): its path on this machine (CWD: what a relative
+    one is relative to), the agent's path (/work/...) or a file:/// URL of that - and nothing else (browser.open_file_url,
+    then the runtime's own gate in the container, browser_runtime.file_url_path). A browser of an older sandbox-ai has no
+    workspace mounted: refused with the way out (stop it and start it again, code restart-browser); none without a browser
+    (no-browser); a workspace added after it started is not in it (said). {"ok", "start", "run", "kind", "control",
+    "url", "path" (in the sandbox; None for an address), "notes", "message"} (with DRY_RUN: "dry_run", nothing written)."""
+    b = browser()
+    entry, record, _ = target(name, words(), need_live=False)
+    shown = printable(entry["name"])
+    have = record.get("browser") if isinstance(record.get("browser"), dict) else None
+    if have is None:
+        raise Refused(f"{shown} has no browser now: sandbox-ai browser start {shown} gives it one", "no-browser")
+    kind = have.get("kind")
+    if not isinstance(text, str) or not text.strip():
+        raise Refused("nothing to open: give an http(s) address or the path of a file in a workspace")
+    from types import SimpleNamespace
+    folder = b.vnc_dir(SimpleNamespace(control_dir=Path(record["directory"]), run_id=record["run"]))
+    if not folder.is_dir():
+        raise Refused(f"{shown}: its browser's display folder is not there (is the browser running?): sandbox-ai "
+                      f"browser stop {shown}, then browser start {shown}", "failed")
+    roots, path, notes = None, None, []
+    if text[:5].lower() == "http:" or text[:6].lower() == "https:":
+        if not b.OPEN_URL.fullmatch(text):
+            raise Refused("only an http(s) address of printable ASCII (no space or control character) is opened")
+        url = text
+    else:
+        mounted = have.get("workspace_mounts")
+        if not isinstance(have.get("workspaces"), list) or not isinstance(mounted, list):
+            raise Refused(f"{shown}: its browser was started by an older sandbox-ai, which mounts no workspace into it "
+                          "(or none whose host folder its record names) - so no file opens there. Stop it and start it "
+                          f"again: sandbox-ai browser stop {shown}, then sandbox-ai browser start {shown}",
+                          "restart-browser")
+        if not mounted:
+            raise Refused(f"{shown}: its browser has no workspace mounted ({printable(have.get('workspaces_why') or 'none')})",
+                          "no-workspace")
+        listed = [item for item in module("workspaces").listing(record) if item.get("kind", "dir") == "dir"
+                  and isinstance(item.get("host"), str) and isinstance(item.get("sandbox"), str)]
+
+        def same(item, other):  # (the same folder at the same path: the browser's mount is the run's workspace)
+            return (item["sandbox"] == other.get("sandbox") and isinstance(other.get("host"), str)
+                    and os.path.realpath(item["host"]) == os.path.realpath(other["host"]))
+        pairs = [(item["host"], item["sandbox"]) for item in listed if any(same(item, m) for m in mounted
+                                                                           if isinstance(m, dict))]
+        left = [(item["host"], item["sandbox"]) for item in listed if (item["host"], item["sandbox"]) not in pairs]
+        roots = [inside for _, inside in pairs]
+        try:
+            url, path = b.open_file_url(text, pairs, cwd)
+        except ValueError as exc:
+            try:  # (a folder of the run its browser does not have as it is now: added, or replaced, after it started)
+                found = bool(left) and b.open_file_url(text, left, cwd)
+            except ValueError:
+                found = False
+            if found:
+                raise Refused(f"{shown}: {printable(text)} is in a workspace the browser does not have as the run has "
+                              "it now (added while the session runs, or removed and added again after the browser "
+                              "started): the browser has only the folders it started with. Stop it and start it again "
+                              f"to get this one: sandbox-ai browser stop {shown}, then sandbox-ai browser start "
+                              f"{shown}", "restart-browser") from None
+            raise Refused(printable(exc)) from None
+        if kind in b.BIDI_KINDS:
+            notes.append(f"{b.NAMES.get(kind, kind)} is started again on it: its open tabs are closed")
+        if kind == b.TORBROWSER:
+            notes.append("Tor Browser: the file is local, but whatever the page loads from the network comes through Tor "
+                         "(and is not inspected by the connection proxy)")
+    where = "you do not see it: its control is the agent's" if not have.get("vnc") else "the app's Browser button shows it"
+    shown_what = printable(path or url)
+    if dry_run:
+        message = f"{shown} would open {shown_what} in its {b.NAMES.get(kind, kind)}"
+        out(message)
+        return {"ok": True, "dry_run": True, "start": entry["name"], "run": record.get("run"), "kind": kind,
+                "control": have.get("control"), "url": url, "path": path, "notes": notes, "message": message}
+    try:
+        b.request_open(folder, url, roots)
+    except (OSError, ValueError) as exc:
+        raise Refused(printable(exc), "failed") from None
+    message = f"{shown}: opening {shown_what} in its {b.NAMES.get(kind, kind)} ({where})"
+    out(message)
+    for line in notes:
+        out(f"  {printable(line)}")
+    return {"ok": True, "start": entry["name"], "run": record.get("run"), "kind": kind, "control": have.get("control"),
+            "url": url, "path": path, "notes": notes, "message": message}
 
 
 SIZE_WAIT = 8  # seconds: the runtime takes a size within a second, x11vnc follows
@@ -805,6 +959,14 @@ def parser():
                         help=f"{b.MIN_SCREEN[0]}x{b.MIN_SCREEN[1]} to {b.MAX_SCREEN[0]}x{b.MAX_SCREEN[1]}, e.g. "
                              "1600x1000 (the app's Display size also fits it to its view)")
     sizing.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
+    opening = commands.add_parser("open", help="open an http(s) address or a file of the start's workspace in its browser")
+    opening.add_argument("start", metavar="START")
+    opening.add_argument("target", metavar="URL|PATH",
+                         help="an http(s) address, or a file or folder of one of the start's workspaces: its path on "
+                              "this machine, the agent's path (/work/a.html) or a file:/// URL of that (read-only "
+                              "there; nothing outside the workspaces opens)")
+    opening.add_argument("--dry-run", action="store_true", help="every check; nothing is opened")
+    opening.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     showing = commands.add_parser("status", help="the browser a running start has, and whether one can be added")
     showing.add_argument("start", metavar="START")
     showing.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
@@ -837,6 +999,8 @@ def main(argv, out=print):
             return stop(args.start, out=talk)
         if args.command == "size":
             return size(args.start, args.size, out=talk)
+        if args.command == "open":
+            return open_target(args.start, args.target, args.dry_run, out=talk)
         return status(args.start)
     try:
         try:

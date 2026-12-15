@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "config": {
+    "providerConfigRules": {
+      "providerRules": [
+        {
+          "providerId": "sandbox-ai",
+          "providerName": "sandbox-ai (--llm)",
+          "config": {
+            "group": "standard-personal",
+            "access": {
+              "type": "api-key",
+              "apiKey": "sandbox-ai-llm-key-placeholder"
+            },
+            "api": {
+              "type": "openai-chat-completions",
+              "baseUrl": "https://llm.example.org:8443/gw/v1"
+            },
+            "personalModelIds": [
+              "qwen3-coder-30b"
+            ]
+          }
+        }
+      ]
+    },
+    "modelConfigRules": {
+      "providerModelRules": [],
+      "manualProviderModelRules": [
+        {
+          "providerId": "sandbox-ai",
+          "modelId": "qwen3-coder-30b",
+          "config": {
+            "enabled": true,
+            "properties": {
+              "contextWindow": 1000000,
+              "supportsJsonSchemaOutput": false,
+              "supportsNativeWebSearch": false,
+              "supportsMidConversationSystem": false,
+              "inputFormat": {
+                "supportsImage": false,
+                "supportsVideo": false,
+                "supportsPdf": false
+              }
+            },
+            "optionSpecs": {
+              "reasoningLevel": {
+                "values": [
+                  "disabled"
+                ],
+                "map": "{}"
+              },
+              "maxOutputTokens": {
+                "max": 16384
+              }
+            }
+          }
+        }
+      ]
+    },
+    "defaultModelSelection": {
+      "providerId": "sandbox-ai",
+      "modelId": "qwen3-coder-30b",
+      "options": {
+        "reasoningLevel": "disabled"
+      }
+    }
+  }
+}

@@ -124,7 +124,8 @@ for number, (title, argv) in enumerate(steps, 1):
     print(f"agent-sandbox: {title}: done in {took(since)}", flush=True)
 if failed:
     print(f"agent-sandbox: {len(failed)} of {len(steps)} failed: " + "; ".join(f"{t} (exit status {s})"
-          for t, s in failed) + f" - the rest is made; the start waits", flush=True)
+          for t, s in failed) + " - the rest is made; the start does not go on: fix what failed (the lines above say "
+          "why), then press Start again", flush=True)
     sys.exit(failed[0][1])
 print(f"agent-sandbox: prepared in {took(begun)}; {end}", flush=True)
 """
@@ -174,10 +175,33 @@ def sandbox_path(folder):
         not os.path.isdir(folder)
 
 
-def start_mounts(argv, name, host=None):
-    """The folders the start ARGV gives its MCP server NAME (--mcp-mount NAME:TARGET=HOST[:MODE]): [TARGET=HOST...].
+# The words a start's --mcp-mount names a /work with (sandbox-ai's mcp_exchange.WORDS, and `default`): the start's own
+# choice - the exchange folder of its session, an empty one, the project, the server's default - never a folder of this
+# machine. `mcp add` is not handed one: the server is added with its own default (the exchange folder), and the start
+# applies its word itself, for that start only (live 0.2.81: "--mount /work=workspace:rw: HOST must be an absolute
+# folder" from a sandbox-ai that did not know the word - and where it knows it, the project would have been that
+# server's default for every later start, writable, because one start said so).
+START_WORDS = ("default", "exchange", "empty", "workspace")
+
+
+def folder_word(host):
+    """True for the HOST of an --mcp-mount (its :ro or :rw stripped) that is one of START_WORDS (or @word)."""
+    host = str(host)
+    host = host[:-3] if host.endswith((":ro", ":rw")) else host
+    return host in START_WORDS or (host.startswith("@") and host[1:] in START_WORDS)
+
+
+def start_word_targets(argv, name):
+    """The folders (targets) of MCP server NAME that the start ARGV gives a word (START_WORDS), not a folder."""
+    return {rest.partition("=")[0] for rest in start_mounts(argv, name, words=True) if folder_word(rest.partition("=")[2])}
+
+
+def start_mounts(argv, name, host=None, words=False):
+    """The folders the start ARGV gives its MCP server NAME (--mcp-mount NAME:TARGET=HOST[:MODE]): [TARGET=HOST...],
+    the last one for each target, and only a folder of this machine - not a word (START_WORDS; WORDS: with them):
+    what `mcp add` is given (a word the start says last is the start's, whatever a folder before it said).
     HOST LOCAL: without one whose folder is a sandbox's view of a folder this machine does not have (sandbox_path)."""
-    mounts = []
+    mounts = {}
     for index, token in enumerate(argv):
         option, equals, value = token.partition("=")
         if option != "--mcp-mount":
@@ -188,9 +212,10 @@ def start_mounts(argv, name, host=None):
             if host == LOCAL and sandbox_path(rest.partition("=")[2]):
                 applog.log("WARNING", "board", f"MCP server {name}: --mcp-mount {printable(rest)} names a folder as "
                                                "a sandbox sees it, not one of this machine: asked for instead")
+                mounts.pop(rest.partition("=")[0], None)  # (the start's last word for the target: an earlier folder is not its)
                 continue
-            mounts.append(rest)
-    return mounts
+            mounts[rest.partition("=")[0]] = rest
+    return [rest for rest in mounts.values() if words or not folder_word(rest.partition("=")[2])]
 
 
 def start_named_targets(argv, name):
@@ -2045,7 +2070,7 @@ class Prerequisites:
             # one of the server's own - is not asked for: `mcp add` without --mount gives it. Asked only where that
             # sandbox-ai has no defaults (an older one: its add would refuse it), or where the start names the folder
             # but gives it none (cleared, a preset's folder not filled in, a sandbox's view of a folder).
-            cleared = start_named_targets(argv, server) - given
+            cleared = start_named_targets(argv, server) - given - start_word_targets(argv, server)
             defaults = self.mcp_folder_defaults(host, entries, entry) if required else {}
             for target in [t for t in required or [] if t not in given and t in defaults and t not in cleared]:
                 applog.log("INFO", "board", f"MCP server {server}: {target} gets its default folder on "
@@ -2266,17 +2291,20 @@ class Prerequisites:
                                  + done_said(), "secondary", toast=True)
         # The builds and MCP servers (minutes) in a terminal tab, seen as they go; the rest (seconds) here.
         # (the launcher's fixes first: the agent's image before what is added or built for it)
-        slow = [("image", name, tr("building the image of {name}", name=name), ("build", name))
-                for name in agent_images] + \
+        # (the titles are the terminal tab's lines - "agent-sandbox: preparing the start (16/42): adding the MCP server
+        # exec (its image is pulled)…" - which are sandbox-ai's own English, whatever language the app speaks, so they
+        # are plain English here and no tr(): live 0.2.81 mixed them, "der MCP-Server exec wird hinzugefügt" in an
+        # English frame. The page's own words for each step are the Preparing panel's.)
+        slow = [("image", name, f"building the image of {name}", ("build", name)) for name in agent_images] + \
             [("fix", label, label, args) for label, _item, args in fix_steps] + \
-            [("build", name, tr("building the image variant {name}", name=name),
+            [("build", name, f"building the image variant {name}",
               ("build", "--variant", self.variant_target(name, agent))) for name in to_build] + \
-            [("mcp", name, tr("building the MCP server {name} from its source (unsigned; minutes)", name=name)
-              if name in builds else tr("adding the MCP server {name} (its image is pulled)", name=name),
+            [("mcp", name, f"building the MCP server {name} from its source (unsigned; minutes)" if name in builds
+              else f"adding the MCP server {name} (its image is pulled)",
               mcp_add_args(argv, name, folders.get(name, ()), entries.get(name), name in networks,
                            host, builds.get(name, ())))
              for name in servers] + \
-            [("service", name, tr("building the service image {name} (sandbox-ai's own Containerfile)", name=name),
+            [("service", name, f"building the service image {name} (sandbox-ai's own Containerfile)",
               # (--accept-...: only for one whose license was asked and accepted in this preparation)
               ("images", "build-image", name, "--builtin", name,
                *([accepted[name]] if accepted.get(name) else []))) for name in images]
@@ -2405,8 +2433,10 @@ class Prerequisites:
                         results.append((kind, name, 0, ""))
                     elif stopped and item is not None and item.state == "waiting":
                         results.append((kind, name, -1, tr("not tried: an earlier step failed")))
-                    else:
-                        results.append((kind, name, status, text))
+                    else:  # (a failed step: its own last line says why - not only that the tab is to be read)
+                        why_not = printable(item.detail) if item is not None and item.state == "failed" \
+                            and item.detail else ""
+                        results.append((kind, name, status, why_not or text))
                 made(said + results, None, view)
             stages[context] = (time.monotonic(), "in the terminal tab Preparing the start: "
                                + ", ".join(t for _, _, t, _ in slow))

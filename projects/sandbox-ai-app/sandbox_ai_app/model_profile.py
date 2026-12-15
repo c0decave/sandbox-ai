@@ -320,7 +320,7 @@ def support_of(sai, model):
 
 AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
                "hermes": "Hermes", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
-               "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
+               "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe", "zcode": "ZCode"}
 
 
 def agent_name(agent):

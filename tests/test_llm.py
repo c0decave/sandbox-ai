@@ -107,7 +107,7 @@ def test_add_list_show_remove(tmp_path):
     status, out = run("list", "--json")
     view = json.loads(out)[0]
     assert view["name"] == "gpu" and view["agents"] == ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose",
-                                                                 "openhands", "nanobot", "letta", "pi", "omp", "vibe"] and KEY not in out
+                                                                 "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"] and KEY not in out
     status, out = run("show", "gpu")
     assert "key: secret GPU_KEY" in out and "header X-Team: secret TEAM" in out and "VPN profile: office" in out
     assert run("add", "gpu", "--kind", "vllm", "--url", "https://x.example")[0] == 1  # exists: needs --replace
@@ -479,6 +479,27 @@ def test_golden_vibe(team):
     assert provider["api_base"] == "https://llm.example.org:8443/gw/v1"
     assert env["SANDBOX_AI_LLM_KEY"] == llm.placeholder_for(a, team)
     assert provider["api_key_env_var"] == "SANDBOX_AI_LLM_KEY" and KEY not in json.dumps(env)
+
+
+def test_golden_zcode(team):
+    """ZCode's provider file for --llm (its provider, its model with the real window, the placeholder as key: the file holds
+    keys as plain text, so it must never hold the server's own) is the document zcode.provider_file builds, and nothing is
+    set in the environment but the telemetry switch's pin."""
+    secret("TEAM_KEY", KEY)
+    a = namespace("team", agent="zcode")
+    setup = llm.zcode_llm(a)
+    assert KEY not in json.dumps(setup) and setup["key"] == llm.placeholder_for(a, team)
+    spec = importlib.util.spec_from_file_location("sandbox_ai_zcode_golden", ROOT / "sandbox/zcode.py")
+    zcode = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(zcode)
+    text = llm.zcode_provider_text(setup)
+    assert text == zcode.provider_file(setup), "llm.py's copy and zcode.py's builder write one document"
+    assert KEY not in text and llm.zcode_ours(text) and not llm.zcode_ours("{}")
+    golden("zcode.provider.json", text)
+    document = json.loads(text)
+    [provider] = document["config"]["providerConfigRules"]["providerRules"]
+    assert provider["config"]["api"] == {"type": "openai-chat-completions", "baseUrl": "https://llm.example.org:8443/gw/v1"}
+    assert llm.agent_environment(a, windows=False).get("ZCODE_MODEL_TELEMETRY_ENABLED", "false") == "false"
 
 
 def test_golden_omp(team):

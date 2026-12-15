@@ -1591,7 +1591,7 @@ def orange_dot(icon):
 
 
 def test_the_window_and_the_tray_show_the_app_s_icon_with_a_dot_while_questions_wait(window):
-    """Design review 0.1.95: theme.app_icon (a shield, an orange dot while a question waits) was never used: the
+    """Design review 0.1.95: theme.app_icon (the logo, an orange dot while a question waits) was never used: the
     window had no icon of its own and the tray showed Qt's question-mark icon, the same with or without questions."""
     assert not window.windowIcon().isNull() and not orange_dot(window.windowIcon())
     icons = []

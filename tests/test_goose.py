@@ -367,7 +367,7 @@ def test_build_all_builds_every_agent():
     """`sandbox-ai build all` builds every agent the app offers (it left the new ones out, and their starts from
     the app failed with "image not known" after a build all)."""
     text = (ROOT / "sandbox/build_image.sh").read_text()
-    assert "    all) agents=(codex claude opencode opencode2 hermes dsh qwen goose openhands nanobot letta pi omp vibe); shift; break ;;" in text
+    assert "    all) agents=(codex claude opencode opencode2 hermes dsh qwen goose openhands nanobot letta pi omp vibe zcode); shift; break ;;" in text
 
 
 # --- the agent's other places: sessions, presets, kits, its helper mode ---------------------------------------------

@@ -43,7 +43,7 @@ from .i18n import tr
 
 LOCAL = "local"
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
-          "pi", "omp", "vibe")  # backend.AGENTS (a test keeps both the same)
+          "pi", "omp", "vibe", "zcode")  # backend.AGENTS (a test keeps both the same)
 KINDS = ("lead", "companion", "helper", "member")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")  # backend.valid_run: a start's name, a run
 TEAM = re.compile(r"[a-z0-9][a-z0-9_-]{0,19}")  # team.py's TEAM_NAME
@@ -64,6 +64,7 @@ COMPANION_COMMANDS = {
     "pi": 'pi -p -- "TASK"',
     "omp": 'omp -p -- "TASK"',
     "vibe": 'vibe --prompt="TASK"',
+    "zcode": 'zcode --prompt="TASK"',
     "dsh": 'echo "TASK" | dsh headless -',
 }
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")

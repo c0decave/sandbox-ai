@@ -150,6 +150,7 @@ sandbox-ai browser start NAME firefox --profile session --keep   # auch für sei
 sandbox-ai browser status NAME                    # was er hat; browser stop NAME beendet ihn
 sandbox-ai browser size NAME 1920x1080            # seine Anzeige selbst in dieser Größe (nicht nur skaliert)
 sandbox-ai browser start NAME --size 1600x1000    # dasselbe, sobald er läuft (Standard: 1280x800)
+sandbox-ai browser open NAME ./bericht.html       # eine Datei seines Arbeitsordners (oder eine http(s)-Adresse) in seinem Browser
 ```
 
 Ohne ART nimmt er den Browser, den die Sitzung vorgibt - ihre eigenen
@@ -172,6 +173,47 @@ Bubblewrap oder ein Lauf eines älteren sandbox-ai (der Neustart, der ihn gibt),
 das Image fehlt (`sandbox-ai build browser`, im Terminal und in der App
 angeboten), der DevTools-Port ist in der Sandbox schon belegt (ein Programm des
 Agenten lauscht dort).
+
+**Eine Datei darin öffnen.** Der Browser hat die Arbeitsordner des Starts
+**nur lesbar** unter den Pfaden eingehängt, die der Agent sieht (`/work`,
+`/workspaces/NAME`) - dieselben Dateien im selben Netz hinter derselben Firewall,
+es kommt also nichts Neues hinein (nicht mit `--hide`, das Dateien vor dem Agenten
+verbirgt, die der Browser sähe: dann bekommt er keinen Arbeitsordner, auch wenn
+die `--hide`-Liste des Laufs nicht leer ist; ein nach dem Browserstart mit
+`workspace add` hinzugefügter Ordner ist erst nach Stoppen und Neustart des
+Browsers darin). **`workspace remove` erreicht den Browser:** ein Mount lässt
+sich einem laufenden Container nicht wegnehmen (und ein vom Agenten gesteuertes
+Chromium könnte den entfernten Ordner weiter lesen); ein Browser, der den Ordner
+eingehängt hat, wird deshalb ohne ihn neu gemacht - `browser stop` und `browser
+start` mit seinen bisherigen Einstellungen -, und eine Zeile sagt, dass er neu
+gestartet wurde und seine Tabs zu sind; lässt er sich nicht neu starten (der Lauf
+kann keinen aufnehmen, das Image fehlt), bleibt er gestoppt und die Zeile sagt
+warum. `sandbox-ai browser open NAME PFAD` (auch
+`--dry-run`, `--json`) öffnet dort eine Datei oder einen Ordner: PFAD ist ein Pfad
+auf diesem Rechner, der Pfad des Agenten (`/work/a.html`) oder eine
+`file:///`-URL davon; eine http(s)-Adresse geht ebenfalls. Alles außerhalb der
+Arbeitsordner wird abgelehnt (`..`, ein Link nach draußen, Steuerzeichen,
+`file:///etc/passwd`), zuerst vom Starter und noch einmal von der Laufzeit des
+Browsers, die Links im Container auflöst. Die `file:///`-Form wird auf diesem
+Rechner genauso geprüft wie ein Pfad (ein Link nach draußen, eine Datei, die es
+nicht gibt). Chromium öffnet einen neuen Tab;
+Firefox und Tor Browser werden damit neu gestartet (ihre offenen Tabs gehen zu).
+Eine Seite im Arbeitsordner führt Skripte im Browser der Sandbox aus, nie im
+eigenen; bei Tor Browser kommt, was eine Seite nachlädt, durch Tor. Ein Browser
+eines älteren sandbox-ai hat keinen Arbeitsordner - ebenso einer, dessen Eintrag
+den Ordner seiner Mounts auf diesem Rechner nicht nennt, oder dessen Mount an
+einem Pfad ein anderer Ordner ist als der, den der Lauf dort jetzt hat (entfernt,
+neu hinzugefügt): die Ablehnung nennt
+`sandbox-ai browser stop NAME`, dann `browser start NAME`. Die Dateien-Seite der
+App hat es im Menü einer Datei: **Im Browser der Sitzung öffnen** (und **Im
+System-Browser öffnen**: Ihr eigener Standardbrowser außerhalb der Sandbox, mit
+Ihrem Profil - für eine Datei dieses Rechners; die Statuszeile warnt bei HTML).
+Übergeben wird nur, was ein Browser darstellt - eine Seite (HTML, XHTML, SVG), ein
+Bild, ein PDF, Text (JSON, XML, CSS, JS, einfacher Text), Ton und Video, die ein
+Browser abspielt - und nur eine reguläre Datei ohne Ausführungs- oder
+Set-ID-Bit: alles andere würde das System ausführen oder installieren (`.command`
+und `.terminal` öffnen sich im Terminal, `.jar`, `.pkg`, `.dmg`); dafür ist der
+Eintrag deaktiviert und sein Tooltip sagt warum.
 
 **Wo 127.0.0.1 ist.** Der Browser teilt den Netz-Namensraum des Pods: 127.0.0.1
 ist in ihm das eigene Loopback der Sandbox - was der Agent, Cairn (sein Board

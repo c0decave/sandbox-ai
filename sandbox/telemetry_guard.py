@@ -1,5 +1,5 @@
 """sandbox-ai's telemetry guard for the agents' own commands: Claude Code, Codex, OpenCode, Qwen Code, Goose,
-DeepSeek Harness, OpenCode 2, Pi, oh-my-pi and Letta Code, and for the Python of OpenHands, nanobot and Mistral Vibe
+DeepSeek Harness, OpenCode 2, Pi, oh-my-pi, Letta Code and ZCode, and for the Python of OpenHands, nanobot and Mistral Vibe
 (Hermes has its own, in its Python: hermes_guard.py).
 
 The agents' telemetry is always off in sandbox-ai (the user's rule) - also from inside the sandbox. The launcher pins
@@ -45,13 +45,14 @@ import sys
 MESSAGE = "sandbox-ai: {name} telemetry is always off in sandbox-ai and cannot be turned on"  # (possessive)
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "qwen": "Qwen Code", "goose": "Goose",
          "dsh": "DeepSeek Harness", "opencode2": "OpenCode 2", "pi": "Pi", "omp": "oh-my-pi",
-         "letta": "Letta Code", "openhands": "OpenHands", "nanobot": "nanobot", "vibe": "Mistral Vibe"}
+         "letta": "Letta Code", "openhands": "OpenHands", "nanobot": "nanobot", "vibe": "Mistral Vibe",
+         "zcode": "ZCode"}
 AGENTS = tuple(NAMES)
 # How each command is guarded: "node" - its entry file imports GUARD_JS; "exec" - a shim runs this file, which then
 # becomes the program kept at REAL_DIR/AGENT; "python" - a .pth in its venv's site-packages runs python_guard.
 KINDS = {"claude": "exec", "codex": "node", "opencode": "exec", "qwen": "node", "goose": "exec", "dsh": "node",
          "opencode2": "exec", "pi": "node", "omp": "node", "letta": "node", "openhands": "python", "nanobot": "python",
-         "vibe": "python"}
+         "vibe": "python", "zcode": "node"}
 # Other names of an exec agent's program in its image, each a shim of the agent's as well (Containerfile.opencode2:
 # `opencode2` is a link to `opencode`, the binary) - unless that name is another agent's guarded command already (the
 # team image: `opencode` is OpenCode 1's, and OpenCode 2 is only `opencode2` there).
@@ -59,7 +60,10 @@ ALIASES = {"opencode2": ("opencode",)}
 # A Node agent whose command is no link to its entry: the entry itself (Containerfile.pi: `pi` is sandbox-ai's sh
 # wrapper that loads its extension, then runs Pi's bundle).
 ENTRIES = {"pi": "/opt/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
-           "omp": "/opt/omp/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js"}
+           "omp": "/opt/omp/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js",
+           # ZCode's bundle is CommonJS (zcode.cjs, where the guard cannot be imported): its command is this ES module,
+           # written by Containerfile.zcode, which loads the bundle after the guard.
+           "zcode": "/opt/zcode/bin/zcode.mjs"}
 # A Python agent's venv (Containerfile.openhands, .nanobot: uv's CPython 3.12; .vibe: 3.14) and the .pth that loads the
 # guard there.
 SITE_PACKAGES = {"openhands": "/opt/openhands/venv/lib/python3.12/site-packages",
@@ -137,6 +141,9 @@ AGENT_PINS = {
     # its OpenTelemetry traces and the GrowthBook evaluation. The environment layer is above the user's and the project's
     # config.toml; the other settings sandbox-ai pins (no update check, no model catalog ...) are the launcher's.
     "vibe": {"VIBE_ENABLE_TELEMETRY": "false", "VIBE_ENABLE_OTEL": "false", "VIBE_EXPERIMENTS__ENABLE": "false"},
+    # ZCode 4.0.0 (zcode.py: TELEMETRY_ENV): its OpenTelemetry export, which starts only with an OTLP endpoint and is off
+    # when this says false (an endpoint, ZCODE_TELEMETRY_* and every OTEL variable are refused below, by their names).
+    "zcode": {"ZCODE_MODEL_TELEMETRY_ENABLED": "false"},
 }
 # Variables of an agent's own telemetry service that are not named for telemetry: they may hold only the pinned
 # value (or none) - Laminar's (OpenHands' tracing), Langfuse's (nanobot's: its host, keys, sampling; Goose's: its

@@ -491,7 +491,7 @@ Optionen und demselben HOME (eine *Wiedergeburt* mit neuer Run-ID, im Verlauf
 mit dem Namen verknüpft), und der Agent setzt sein letztes Gespräch fort:
 `claude --continue`, `codex resume --last`, `opencode --continue` (jeweils auf
 `/work` beschränkt, bei jedem Start dasselbe), und `--continue` bei OpenCode 2,
-Hermes, Qwen Code, Pi, oh-my-pi und Mistral Vibe, `goose session --resume`; Letta Code macht von selbst
+Hermes, Qwen Code, Pi, oh-my-pi, Mistral Vibe und ZCode, `goose session --resume`; Letta Code macht von selbst
 weiter, DSH, OpenHands und nanobot listen ihre eigenen Sitzungen zur Auswahl. Die ursprünglichen
 Agent-Optionen (von der Befehlszeile, sonst `agent_args` der Projektdatei, etwa
 `--model sonnet`) bleiben bis zum ersten Prompt davor erhalten; Prompts,

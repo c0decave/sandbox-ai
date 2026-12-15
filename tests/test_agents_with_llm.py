@@ -242,7 +242,7 @@ def test_e2e_a_team_of_two_agents_starts_on_a_workspace_whose_project_file_is_fo
 
 HELPER_PLAN = Path(__file__).resolve().parent / "helper_plan.py"
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
-          "pi", "omp", "vibe")
+          "pi", "omp", "vibe", "zcode")
 
 
 @pytest.fixture
@@ -372,7 +372,7 @@ def test_claude_that_cannot_use_the_server_is_refused_without_a_terminal_with_ev
     text = str(refused.value)
     assert text.startswith("Claude Code cannot be added to this run: the run uses the LLM server plain (--llm) and "
                            "keeps every cloud provider out; Claude Code speaks only the Anthropic Messages API")
-    assert "What works: an agent that can (codex, qwen, goose, pi, omp, vibe): --helper codex" in text
+    assert "What works: an agent that can (codex, qwen, goose, pi, omp, vibe, zcode): --helper codex" in text
     assert "Claude Code with its own provider, your choice: --helper claude --llm-for claude=provider" in text
 
 

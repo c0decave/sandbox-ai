@@ -19,7 +19,7 @@ from .widgets import ask_first, background, choose, exec_dropped, explanation, i
 
 TITLES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
           "hermes": "Hermes Agent", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
-          "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
+          "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe", "zcode": "ZCode"}
 MODES = ("", "lax", "low", "medium", "high", "paranoid")
 # The submenu's entries (the Sessions page's run buttons of RUN_GROUPS "agents"): key, text, what it does.
 ACTIONS = (("agents-add", N_("Add agent…"),

@@ -18995,7 +18995,7 @@ def test_load_telemetry_guard(scenario):
     guard = s.load_telemetry_guard()
     if scenario == "happy":
         assert guard.AGENTS == ("claude", "codex", "opencode", "qwen", "goose", "dsh", "opencode2", "pi", "omp",
-                                "letta", "openhands", "nanobot", "vibe")
+                                "letta", "openhands", "nanobot", "vibe", "zcode")
         assert s.TELEMETRY_TOOLS == guard.TOOLS and guard.pinned("claude")["CLAUDE_CODE_ENABLE_TELEMETRY"] == "0"
     elif scenario == "sad":
         assert guard.refused("qwen", ["--telemetry"], {})[0] == "--telemetry"
@@ -29102,3 +29102,98 @@ def test_record_end(scenario, tmp_path):
         rt.record_end("1000000", str(exit_file), str(ended), out)
         rt.record_end("soon", str(exit_file), str(ended), out)
         assert out.getvalue() == "null null\nnull null\n"
+
+
+def test_readonly_project_notes(scenario, tmp_path):
+    mcp = s.load_mcp_module()
+    """A read-only project (-W) and a server that mounts it :rw is said, never capped (tests/test_review_082_core_mounts.py)."""
+    project = tmp_path / "project"
+    project.mkdir()
+    definition = {"image": "x", "mounts": [{"target": "/work", "host": str(project), "mode": "rw"}]}
+    ro = SimpleNamespace(workspace_ro=True, workspaces=[str(project)])
+    if scenario == "happy":
+        (note,) = mcp.readonly_project_notes(ro, "r2.abc", definition)
+        assert "read-only (-W)" in note and "MCP server r2 " in note and definition["mounts"][0]["mode"] == "rw"
+    elif scenario == "sad":  # a writable project, or a server that only reads it
+        assert mcp.readonly_project_notes(SimpleNamespace(workspace_ro=False, workspaces=[str(project)]), "r2", definition) == []
+        assert mcp.readonly_project_notes(ro, "r2", {"mounts": [{**definition["mounts"][0], "mode": "ro"}]}) == []
+    else:  # a folder that is not the project, markers, no mounts
+        other = tmp_path / "other"
+        other.mkdir()
+        assert mcp.readonly_project_notes(ro, "r2", {"mounts": [{"target": "/work", "host": str(other), "mode": "rw"}]}) == []
+        assert mcp.readonly_project_notes(ro, "r2", {"mounts": [{"target": "/work", "host": "@exchange", "mode": "rw"}]}) == []
+        assert mcp.readonly_project_notes(ro, "r2", {}) == []
+
+
+def test_load_zcode_module(scenario):
+    module = s.load_zcode_module()
+    if scenario == "happy":
+        assert module is s.load_zcode_module() and module.VERSION == "4.0.0"
+        assert module.parse(["catalog,account"]) == ["catalog", "account"]
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="not a ZCode feature"):
+            module.parse(["telemetry"])
+        with pytest.raises(ValueError, match="in ZCode's arguments"):
+            module.check(argparse.Namespace(agent="zcode", agent_args=["login"], allow_host=[], no_inspect=[]))
+    else:  # each feature once, case and blanks ignored; a feature lifts its own subcommands only
+        assert module.parse([" CATALOG ", "catalog", ",,"]) == ["catalog"]
+        assert module.refused_arg(["login"], ["packages"]) and module.refused_arg(["login"], ["account"]) is None
+
+
+def test_zcode_environment_and_provider(scenario):
+    if scenario == "happy":
+        env = s.own_environment(s.parse_args(["zcode", "--no-config"]))
+        assert env["ZCODE_MODEL_TELEMETRY_ENABLED"] == "false" and env["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"].startswith("/root/")
+        assert s.agent_module("zcode") is s.load_zcode_module() and s.PROVIDERS["zcode"] == ["api.z.ai"]
+    elif scenario == "sad":  # the catalog feature gives the refresh back: no fixed provider files; telemetry stays off
+        env = s.own_environment(s.parse_args(["zcode", "--no-config", "--zcode-enable", "catalog"]))
+        assert "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE" not in env and env["ZCODE_MODEL_TELEMETRY_ENABLED"] == "false"
+        a = s.parse_args(["zcode", "--no-config", "--zcode-enable", "catalog"])
+        s.load_zcode_module().network_options(a)
+        assert "zcode.z.ai" in a.allow_host and "api.zcode.z.ai" not in a.allow_host
+    else:  # -D is its yolo mode; no --model or --effort argument of its own
+        a = s.parse_args(["zcode", "--no-config", "-D"])
+        assert s.DANGER_ARGS["zcode"] == ["--mode", "yolo"] and s.model_effort_args(a) == []
+
+
+def test_zcode_home(scenario, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    if scenario == "happy":  # the Z.ai key: a provider file with the placeholder, never the key; the servers: its runtime config
+        a = s.parse_args(["zcode", "--no-config", "--api-key", "api.z.ai=ZAI_KEY", "--mcp", "demo"])
+        s.zcode_home(a, home)
+        document = json.loads((home / ".zcode/v2/provider_config.json").read_text())
+        rule = document["config"]["providerConfigRules"]["providerRules"][0]
+        assert rule["config"]["access"]["apiKey"] == "sandbox-ai-api-key-placeholder-ZAI_KEY"
+        assert rule["config"]["api"]["baseUrl"] == "https://api.z.ai/api/coding/paas/v4"
+        runtime = json.loads((home / ".zcode/cli/config.json").read_text())
+        assert runtime["features"]["mcp"] is True and "sandbox_ai_demo" in runtime["mcp"]["servers"]
+    elif scenario == "sad":  # a file of the user's own is kept apart, once; a helper has no MCP servers of its lead's
+        path = home / ".zcode/v2/provider_config.json"
+        path.parent.mkdir(parents=True)
+        path.write_text('{"mine": true}')
+        a = s.parse_args(["zcode", "--no-config", "--api-key", "api.z.ai=ZAI_KEY", "--mcp", "demo"])
+        a.helper_of = "claude"
+        s.zcode_home(a, home)
+        assert (home / ".zcode/v2/provider_config.json.before-sandbox-ai").read_text() == '{"mine": true}'
+        assert not (home / ".zcode/cli/config.json").exists()
+        s.zcode_home(a, home)
+        assert (home / ".zcode/v2/provider_config.json.before-sandbox-ai").read_text() == '{"mine": true}'
+    else:  # no key, no servers: nothing is written
+        s.zcode_home(s.parse_args(["zcode", "--no-config"]), home)
+        assert not (home / ".zcode").exists()
+
+
+def test_zcode_as_a_companion_and_note_skill(scenario, tmp_path):
+    staging = tmp_path / "kits"
+    staging.mkdir()
+    if scenario == "happy":
+        a = s.parse_args(["claude", "--with", "zcode", "--no-config"])
+        assert s.variable_companions(a) == ["zcode"] and s.managed_companions(a) == []
+    elif scenario == "sad":  # the note skill sits beside the kits' skills where ZCode lists them
+        mounts = s.vibe_note_skill(staging, [], "NOTE", "zcode")
+        assert mounts == [(staging / "skills", "/root/.agents/skills")]
+        assert (staging / "skills/sandbox-ai-run/SKILL.md").read_text().endswith("\n\nNOTE\n")
+    else:
+        a = s.parse_args(["zcode", "--no-config", "--zcode-enable", "account"])
+        assert s.load_zcode_module().features(a) == ["account"]

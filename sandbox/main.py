@@ -25,7 +25,7 @@ PYTHON_COMMANDS = {"claude": ("agent_sandbox.py", "claude"), "codex": ("agent_sa
                    "opencode": ("agent_sandbox.py", "opencode"), "opencode2": ("agent_sandbox.py", "opencode2"),
                    "hermes": ("agent_sandbox.py", "hermes"),
                    "dsh": ("agent_sandbox.py", "dsh"), "qwen": ("agent_sandbox.py", "qwen"),
-                   "goose": ("agent_sandbox.py", "goose"), "openhands": ("agent_sandbox.py", "openhands"), "nanobot": ("agent_sandbox.py", "nanobot"), "letta": ("agent_sandbox.py", "letta"), "pi": ("agent_sandbox.py", "pi"), "omp": ("agent_sandbox.py", "omp"), "vibe": ("agent_sandbox.py", "vibe"),
+                   "goose": ("agent_sandbox.py", "goose"), "openhands": ("agent_sandbox.py", "openhands"), "nanobot": ("agent_sandbox.py", "nanobot"), "letta": ("agent_sandbox.py", "letta"), "pi": ("agent_sandbox.py", "pi"), "omp": ("agent_sandbox.py", "omp"), "vibe": ("agent_sandbox.py", "vibe"), "zcode": ("agent_sandbox.py", "zcode"),
                    "session": ("sessions.py",), "board": ("board_bundle.py",), "checkpoint": ("checkpoints.py",),
                    "list": ("starts.py", "list"), "ps": ("starts.py", "ps"), "rename": ("starts.py", "rename"),
                    "attach": ("starts.py", "attach"), "shell": ("starts.py", "shell"), "pause": ("starts.py", "pause"),
@@ -63,7 +63,8 @@ HELP = (
         ("letta", "Start Letta Code in a sandbox"),
         ("pi", "Start Pi in a sandbox"),
         ("omp", "Start oh-my-pi in a sandbox"),
-        ("vibe", "Start Mistral Vibe in a sandbox"))),
+        ("vibe", "Start Mistral Vibe in a sandbox"),
+        ("zcode", "Start ZCode in a sandbox"))),
     ("Common Commands", (
         ("list, ps", "What runs and what is kept, grouped by start"),
         ("attach", "Attach this terminal to a start (detach: Ctrl-b d)"),
@@ -667,7 +668,7 @@ BUILD_VALUE_OPTIONS = {"-pu": "--podman-url", "--podman-url": "--podman-url", "-
                        "-u": "--uv", "--uv": "--uv", "-n": "--node", "--node": "--node"}
 BUILD_FLAGS = {"-e": "--extension-only", "--extension-only": "--extension-only"}
 AGENT_IMAGES = ("codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-                "letta", "pi", "omp", "vibe")
+                "letta", "pi", "omp", "vibe", "zcode")
 
 
 def build_split(args):
@@ -710,7 +711,7 @@ def build_all_wanted(args):
 
 
 def build_all(args, run=None, out=None):
-    """`sandbox-ai build all`: every image sandbox-ai builds - the fourteen agents, the team image, Cairn and ARTEX (their
+    """`sandbox-ai build all`: every image sandbox-ai builds - the fifteen agents, the team image, Cairn and ARTEX (their
     own images), the browser, the VPN and Tor images, and every variant of yours (sandbox-ai images) - each a build of its
     own, so one that fails stops none of the others (Tor Browser's image only when named:
     BUILD_NOT_IN_ALL); at the end what was built and what failed. 0 when all were.

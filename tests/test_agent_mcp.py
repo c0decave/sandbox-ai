@@ -42,6 +42,8 @@ FAKE = {
     "omp": "import sys\nprint('omp did: ' + sys.argv[-1].lstrip())\n",
     # vibe --prompt=TASK prints the answer alone.
     "vibe": "import sys\nprint('vibe did: ' + sys.argv[-1].partition('--prompt=')[2])\n",
+    # zcode --prompt=TASK prints the answer alone.
+    "zcode": "import sys\nprint('zcode did: ' + sys.argv[-1].partition('--prompt=')[2])\n",
 }
 
 
@@ -93,7 +95,7 @@ def test_ask_runs_the_agents_non_interactive_mode_in_work(agents, agent):
     if agent == "letta":  # one headless task in a new conversation, the prompt after "--"
         assert cwd == str(agents / "work") and argv == ["-p", "--new", "--", "-rf the tests"]
         return
-    if agent == "vibe":  # the value of --prompt=, never an option of its own
+    if agent in ("vibe", "zcode"):  # the value of --prompt=, never an option of its own
         assert cwd == str(agents / "work") and argv == ["--prompt=-rf the tests"]
         return
     if agent in ("pi", "omp"):  # one task in print mode, the prompt after "--"

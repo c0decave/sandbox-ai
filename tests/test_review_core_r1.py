@@ -126,7 +126,7 @@ def test_the_web_opens_no_terminal_for_an_agent_the_command_does_not_take():
         with pytest.raises(w.Refused, match=taken):
             w.terminal_command({"host": "local", **query})
     assert w.terminal_command({"host": "local", "kind": "login", "agent": "qwen"})[1][-1] == "qwen"
-    with pytest.raises(w.Refused, match="goose, openhands, nanobot, letta, pi, omp or vibe"):
+    with pytest.raises(w.Refused, match="goose, openhands, nanobot, letta, pi, omp, vibe or zcode"):
         w.terminal_command({"host": "local", "kind": "start", "agent": "nobody"})
 
 

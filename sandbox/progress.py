@@ -370,6 +370,8 @@ def stream(argv, what, progress=None, popen=subprocess.Popen, env=None):
     finally:
         process.stdout.close()
     status = process.wait()
+    if status == 0 and progress.current == shown(what, 200):
+        progress.current = None  # (the line below says how long all of it took: the step's own end said it twice)
     output.end(status)
     if status == 0:
         took = progress.clock() - began

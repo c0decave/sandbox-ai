@@ -1266,7 +1266,8 @@ START_MOUNT_ALL = "*"  # --mcp-mount *:TARGET=...: every MCP server of the start
 
 def parse_start_mount(value):
     """(NAME, TARGET, HOST, MODE) of one --mcp-mount NAME:TARGET=HOST[:ro|rw] (HOST absolute or ~/..., expanded;
-    MODE None where it is not given: the definition's). HOST default (DEFAULT_HOST, as `mcp add`/`mcp set` take it):
+    MODE None where it is not given: the definition's - but the project, `workspace`, without a mode is read-only,
+    for every server: it is writable only with an explicit :rw). HOST default (DEFAULT_HOST, as `mcp add`/`mcp set` take it):
     (NAME, TARGET, None, None), the definition's folder again (start_mounts). NAME `*`: every MCP server of the start
     that has TARGET (start_mounts expands it). ValueError says what is wrong."""
     text = str(value)
@@ -1287,8 +1288,8 @@ def parse_start_mount(value):
                              "definition's, with its mode")
         return name, target, None, None
     if folder_word(host):  # exchange, empty, workspace (a folder of the session, or the project)
-        return name, target, chosen_folder(text, target, host, mode, None, "--mcp-mount")["host"], \
-            mode if folder_word(host) == "workspace" else None
+        chosen = chosen_folder(text, target, host, mode, "--mcp-mount")
+        return name, target, chosen["host"], chosen["mode"] if folder_word(host) == "workspace" else None
     expanded = os.path.expanduser(host)
     if not host or not os.path.isabs(expanded) or any(c in host for c in (",", ":")) \
             or any(ord(c) < 32 for c in host):
@@ -1386,7 +1387,8 @@ def wildcard_notes(a, servers=None):
 def with_mounts(name, definition, mounts):
     """DEFINITION with the host folders MOUNTS ({target: {host, mode}}) in place of its own for those targets. Only an
     image server's folders, only the targets its definition mounts already (a start never adds one), and never a
-    read-only one made writable (a mode left out: the definition's). A helper, a team's board or a command server
+    read-only one made writable (a mode left out: the definition's) - but for the exchange and the empty folder and for
+    the project (a definition's @workspace: the same project, the start's explicit :rw is the human's word). A helper, a team's board or a command server
     takes none (a command server's folders are its options' --mount)."""
     if not mounts:
         return definition
@@ -1403,7 +1405,9 @@ def with_mounts(name, definition, mounts):
                              + (", ".join(sorted(own)) if own else "no folder") + f", not {target} (a start only "
                              "changes the host folder of a target its definition has)")
         if given.get("mode") == "rw" and own[target].get("mode", "ro") != "rw" and not given.get("folder") \
-                and given.get("host") not in SESSION_MARKERS:
+                and given.get("host") not in SESSION_MARKERS and not (
+                    own[target].get("host") == WORKSPACE_HOST and (given.get("host") == WORKSPACE_HOST
+                                                                   or given.get("project"))):
             raise ValueError(f"--mcp-mount {name}:{target}: its definition mounts it read-only; a start does not make "
                              f"it writable (sandbox-ai mcp set {name} --mount {target}=HOST:rw, if you mean it)")
     changed = [{**mount, **({"host": mounts[mount["target"]]["host"],
@@ -3376,11 +3380,11 @@ MOUNT_HELP = ("--mount TARGET=HOST[:ro|rw]: TARGET is the folder inside the serv
               "this machine (read-only unless :rw; a writable one that is not there yet is created; HOST default: the "
               "folder's default - /work an exchange folder of the session that uses the server, any other a folder "
               "of the server's own; for /work also exchange, empty - a folder only the server sees - or workspace, "
-              "the start's project)")
+              "the start's project: read-only unless :rw)")
 START_MOUNT_HELP = ("--mcp-mount NAME:TARGET=HOST[:ro|rw]: TARGET is the folder inside the server NAME's container, HOST "
                     "the folder on this machine (read-only unless :rw; a writable one that is not there yet is created); for "
                     "/work also exchange (the default: a folder of the session, the agent's /mcp/NAME), empty (only "
-                    "the server sees it) or workspace (the start's project)")
+                    "the server sees it) or workspace (the start's project: read-only unless :rw)")
 
 
 def this_machine():
@@ -3797,8 +3801,9 @@ def start_folders(a, name, definition, mounts=None):
     """{target: {host, mode}}: the folders the start A gives server NAME (DEFINITION) - MOUNTS (its --mcp-mount for
     NAME; None: none) and each folder the definition binds to a marker (FOLDER_MARKERS) that MOUNTS does not name, the
     markers MOUNTS names resolved too: the exchange folder (the default: session_folder, writable, the agent's
-    /mcp/NAME as well), the empty one (only the server's), or the first workspace of A (start_workspace), in the
-    definition's mode. A server bound so runs one instance per workspace or session, and its own folders (own_folder)
+    /mcp/NAME as well), the empty one (only the server's), or the first workspace of A (start_workspace). The project
+    takes the mode the start gives it - `workspace` without a mode is read-only (parse_start_mount), never the
+    definition's - and only a definition's own @workspace the start does not name keeps the mode it was stored with. A server bound so runs one instance per workspace or session, and its own folders (own_folder)
     are that workspace's too (workspace_folder): what it writes for one project never reaches another project's start
     through them. MOUNTS where nothing is bound. ValueError where a folder is bound and A is no start with a
     workspace, or a session."""
@@ -3835,14 +3840,14 @@ def start_folders(a, name, definition, mounts=None):
             # default never hands a server what your other programs share: its /work is a folder of its own for that
             # workspace then (made before it starts, empty), said with where it is and how to give it another one. A
             # folder you give it (--mcp-mount, mcp set --mount) is yours to choose, as before.
-            resolved[target] = {"host": str(workspace_folder(name, target, workspace)), "mode": mode}
+            resolved[target] = {"host": str(workspace_folder(name, target, workspace)), "mode": mode, "project": True}
             launcher().warner()(
                 f"MCP server {name}: its {target} is the start's workspace by default, and this start's "
                 f"({workspace}) is {shared}, which your other programs share: it gets a folder of its own instead "
                 f"({resolved[target]['host']}: put there what it shall work on), or give it one: --mcp-mount "
                 f"{name}:{target}=FOLDER")
         else:
-            resolved[target] = {"host": workspace, "mode": mode}
+            resolved[target] = {"host": workspace, "mode": mode, "project": True}  # (project: with_mounts)
     return {**kept, **own, **resolved}
 
 
@@ -4155,11 +4160,12 @@ def mount_host(value, host, mode, create=False, out=None, option="--mount"):
     return path
 
 
-def chosen_folder(value, target, word, mode, declared, option):
+def chosen_folder(value, target, word, mode, option):
     """{target, host: the marker, mode} of the folder WORD (exchange, empty, workspace; or @word) chosen for TARGET by
-    VALUE (OPTION: how it was given); MODE None where the value names none, DECLARED: what the entry declares. The
-    exchange and the empty folder are /work's and writable (the server and the agent put files there); only the
-    project's takes a mode. ValueError says what is wrong."""
+    VALUE (OPTION: how it was given); MODE None where the value names none. The exchange and the empty folder are
+    /work's and writable (the server and the agent put files there); only the project's takes a mode, and without
+    one it is read-only whatever the entry or the definition declares (user 2026-12-15: writable only with an
+    explicit :rw). ValueError says what is wrong."""
     marker = marker_of(folder_word(word))
     if marker in SESSION_MARKERS:
         if target != WORKSPACE_TARGET:
@@ -4169,7 +4175,7 @@ def chosen_folder(value, target, word, mode, declared, option):
             raise ValueError(f"{option} {shown_value(value)}: {folder_word(word)} takes no :ro or :rw - the server "
                              "and the agent write there")
         return {"target": target, "host": marker, "mode": "rw"}
-    return {"target": target, "host": marker, "mode": mode or declared}
+    return {"target": target, "host": marker, "mode": mode or "ro"}
 
 
 def entry_mounts(entry, mounts, create=False, out=None, local=None, defaults=True):
@@ -4198,8 +4204,7 @@ def entry_mounts(entry, mounts, create=False, out=None, local=None, defaults=Tru
                 given[target] = {**folder, "mode": mode if explicit and folder["host"] not in SESSION_MARKERS
                                  else folder["mode"]}
             else:
-                given[target] = chosen_folder(value, target, host, mode if explicit else None,
-                                              declared_mode(entry, known[target]), "--mount")
+                given[target] = chosen_folder(value, target, host, mode if explicit else None, "--mount")
             continue
         path = mount_host(value, host, mode or "ro", create, out)
         given[target] = {"target": target, "host": str(path), "mode": mode or "ro"}
@@ -4514,8 +4519,8 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
     if definition.get("mounts"):
         out(f"sandbox-ai mcp: {local}'s folders (in its container: on this machine): {folders_text(local, definition)}"
             + (" - the exchange folder is made for each session (the agent has it as /mcp/" + local + "; copy there "
-               "what the server shall work on; copies take space on the host's disk), the project's: --mount "
-               "/work=workspace" if any(m["host"] == EXCHANGE_HOST for m in definition["mounts"]) else
+               "what the server shall work on; copies take space on the host's disk), the project's, read-only unless :rw: "
+               "--mount /work=workspace" if any(m["host"] == EXCHANGE_HOST for m in definition["mounts"]) else
                " - the start's workspace is bound at each start, in an instance of that workspace's own"
                if any(m["host"] == WORKSPACE_HOST for m in definition["mounts"]) else "")
             + f" (sandbox-ai mcp set {local} --mount TARGET=FOLDER chooses another; TARGET=default the default)")
@@ -6071,6 +6076,27 @@ def refused_with(problems, fixes, about):
     return error
 
 
+def readonly_project_notes(a, name, definition):
+    """[note] where the start A mounts its project read-only (--workspace-ro, -W) and the server NAME (DEFINITION, as
+    the start runs it) mounts that project writable (:rw): said, never capped or refused - the human said :rw, and
+    the agent can write the project through that server. [] otherwise."""
+    if not getattr(a, "workspace_ro", False):
+        return []
+    roots = []
+    for workspace in getattr(a, "workspaces", None) or []:
+        with contextlib.suppress(OSError, RuntimeError, TypeError):
+            roots.append(Path(os.path.expanduser(workspace)).resolve())
+    for mount in definition.get("mounts", []) if isinstance(definition.get("mounts"), list) else []:
+        if not isinstance(mount, dict) or mount.get("mode") != "rw" or mount.get("host") in FOLDER_MARKERS:
+            continue
+        with contextlib.suppress(OSError, RuntimeError, TypeError):
+            host = Path(str(mount.get("host"))).resolve()
+            if any(host == root or host.is_relative_to(root) for root in roots):
+                return [f"note: the agent's project is read-only (-W) but MCP server {server_of(name)} mounts it "
+                        f"writable (:rw): the agent can write the project through that server"]
+    return []
+
+
 def start_problems(a, names, servers=None, present=None, fixes=None):
     """([problem], {name: instance}, [note]) of the --mcp servers NAMES of the start A, each checked before anything
     is made or started, every problem with its fix and all of them at once (a start used to fail on the first one,
@@ -6159,6 +6185,7 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
             own_problems += found_problems
             if fixes is not None:  # (what makes it: fixes.py - offered with everything else the start lacks)
                 fixes += found_fixes
+        notes += readonly_project_notes(a, name, definition)
         agent = definition.get("agent", "codex")
         if "command" in definition and getattr(a, "backend", None) == "podman" and agent in l.AUTH_TARGETS and \
                 not any(str(option).split("=", 1)[0] in ("--image", "--image-variant", "-i", "-iv")
@@ -7699,7 +7726,7 @@ LIVE_AGENTS = {
 }
 AGENT_TITLES = {"hermes": "Hermes", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
                 "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "opencode2": "OpenCode 2",
-                "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
+                "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe", "zcode": "ZCode"}
 
 
 def live_agent(agent):
@@ -9326,7 +9353,7 @@ def parser():
                                           "       sandbox-ai mcp attach --helper AGENT START --live [--json]")
     attaching.add_argument("name", metavar="NAME", help="the server (sandbox-ai mcp list); with --helper: START")
     attaching.add_argument("start", metavar="START", nargs="?", help="the agent start (sandbox-ai list)")
-    attaching.add_argument("-H", "--helper", metavar="AGENT", choices=["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"],
+    attaching.add_argument("-H", "--helper", metavar="AGENT", choices=["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"],
                            help="the agent AGENT as a helper (an MCP server of its own sandbox), as --helper at a start")
     attaching.add_argument("-r", "--restart", action="store_true",
                            help="a running start is restarted with it now (the agent continues its conversation); "
@@ -9351,7 +9378,7 @@ def parser():
                                           "       sandbox-ai mcp detach --helper AGENT START [--live] [--json]")
     detaching.add_argument("name", metavar="NAME", help="the server; with --helper: START")
     detaching.add_argument("start", metavar="START", nargs="?", help="the agent start (sandbox-ai list)")
-    detaching.add_argument("-H", "--helper", metavar="AGENT", choices=["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"], help="detach from this agent's helper start instead of NAME's start")
+    detaching.add_argument("-H", "--helper", metavar="AGENT", choices=["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"], help="detach from this agent's helper start instead of NAME's start")
     detaching.add_argument("-l", "--live", action="store_true",
                            help="close its relay in the running sandbox now (the agent's connections to it end)")
     detaching.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")

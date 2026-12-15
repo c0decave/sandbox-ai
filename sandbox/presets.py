@@ -179,7 +179,7 @@ CATEGORIES = tuple(CATEGORY_INFO)
 DEFAULT_CATEGORY = "other"
 # The categories of earlier versions, still taken (your presets, an extra directory's) and listed where they point.
 LEGACY_CATEGORIES = {"simple": "other", "analysis": "security", "media": "fun"}
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
 KEYS = {"format", "version", "id", "title", "description", "category", "agents", "options", "mcp", "rules",
         "values", "prompt", "notes", "needs", "translations", "bridge"}
 # The languages a preset may give its title and description in besides English ("translations": {"de": {"title":
@@ -1137,6 +1137,11 @@ def prompt_args(preset, agent, values=None):
         # Letta Code's terminal UI takes no first task: it runs headless (one task, its answer in the window; a
         # restart goes on interactively in the same conversation); after "--" a text that starts with "-" stays it.
         return ["-p", "--", text]
+    if agent == "zcode":
+        # ZCode's terminal client takes no first task (a word after zcode is a subcommand): it runs headless (--prompt=
+        # TASK, the value attached so a text that starts with "-" stays it; its answer in the window; a restart goes on
+        # interactively, --continue).
+        return ["--prompt=" + text]
     if agent in ("pi", "omp", "vibe"):
         # Pi's, oh-my-pi's and Mistral Vibe's terminal UI start with the task as the first message and stay
         # interactive; after "--" a text that starts with "-" stays it, and one that starts with "@" (Pi and oh-my-pi

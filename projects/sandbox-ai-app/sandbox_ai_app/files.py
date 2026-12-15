@@ -1971,6 +1971,12 @@ def _remove_copied(root, dir_fd, name, shown, result, depth):
     return [shown]
 
 
+def is_plain_file(mode):
+    """Whether the st_mode MODE is a regular file with no executable bit and no set-ID or sticky bit: the only kind
+    that is handed to another program (copy_aside, the system browser)."""
+    return stat.S_ISREG(mode) and not mode & (0o111 | SPECIAL_BITS)
+
+
 def copy_aside(root, relative, names, folder, limit, cancelled=None):
     """Copies of those of NAMES in the folder RELATIVE of the local ROOT that are plain files - regular, not executable,
     no set-ID or sticky bit, as they are now (lstat relative to the folder opened once) - in a host folder FOLDER()
@@ -1986,7 +1992,7 @@ def copy_aside(root, relative, names, folder, limit, cancelled=None):
                 info = os.stat(name, dir_fd=opened, follow_symlinks=False)
             except (OSError, ValueError):
                 continue
-            if stat.S_ISREG(info.st_mode) and not info.st_mode & (0o111 | SPECIAL_BITS):
+            if is_plain_file(info.st_mode):
                 found.append((name, info.st_size))
     finally:
         os.close(opened)

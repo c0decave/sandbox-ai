@@ -531,6 +531,46 @@ def test_a_default_the_start_cleared_is_asked_for(board, lab, monkeypatch, clear
         ("mcp", "add", "binwalk", "--mount", "/work=/srv/ws"), "never an empty --mount"
 
 
+@pytest.mark.parametrize("word", ["workspace:rw", "workspace", "workspace:ro", "@workspace:rw", "exchange", "empty",
+                                  "default"])
+def test_the_start_s_word_for_a_folder_is_never_handed_to_mcp_add(board, lab, monkeypatch, word):
+    """Live 0.2.81: a preset's `--mcp-mount exec:/work=workspace:rw` made the preparation run `mcp add exec --mount
+    /work=workspace:rw`, which a sandbox-ai that did not know the word refused ("HOST must be an absolute folder of this
+    machine"): 4 of 42 servers failed, the start stopped. A word is the start's own choice, applied at its start: the
+    server is added with its default; and nothing is asked for it - the start gives the folder."""
+    monkeypatch.setattr(widgets, "AUTO_CHOICE", "other")  # (a question would get an answer: none may come)
+    monkeypatch.setattr(board, "prerequisite_mcp_entries", lambda: {})
+    argv = ["--workspace", "/srv/ws", "--mcp-mount", f"binwalk:/work={word}"]
+    assert prerequisites.start_mounts(argv, "binwalk") == [] and prerequisites.start_mounts(argv, "binwalk",
+                                                                                          "lab") == []
+    assert prerequisites.start_mounts(argv, "binwalk", words=True) == [f"/work={word}"]
+    assert prerequisites.mcp_add_args(argv, "binwalk") == ("mcp", "add", "binwalk")
+    folders, dropped = board.ask_mcp_folders("lab", ["binwalk"], argv, [BINWALK_DEFAULTS])
+    assert folders == {} and dropped == {}
+    assert not [title for title, *_ in lab.asked if title == "MCP server binwalk"], lab.asked
+
+
+def test_a_folder_of_the_machine_is_still_handed_over_and_the_last_word_for_a_folder_wins():
+    argv = ["--mcp-mount", "binwalk:/work=workspace:rw", "--mcp-mount", "binwalk:/out=/srv/out:rw",
+            "--mcp-mount", "other:/work=/srv/other"]
+    assert prerequisites.mcp_add_args(argv, "binwalk") == ("mcp", "add", "binwalk", "--mount", "/out=/srv/out:rw")
+    later = ["--mcp-mount", "binwalk:/work=/srv/w:ro", "--mcp-mount", "binwalk:/work=workspace:rw"]
+    assert prerequisites.mcp_add_args(later, "binwalk") == ("mcp", "add", "binwalk"), "the start's word is the last"
+    earlier = ["--mcp-mount", "binwalk:/work=workspace:rw", "--mcp-mount", "binwalk:/work=/srv/w:ro"]
+    assert prerequisites.mcp_add_args(earlier, "binwalk") == ("mcp", "add", "binwalk", "--mount", "/work=/srv/w:ro")
+
+
+def test_a_host_without_folder_defaults_is_asked_where_the_start_gave_a_word(board, lab, monkeypatch):
+    """An older sandbox-ai there (no default for /work): its `mcp add` would refuse a required folder left out, and the
+    start's word is no folder to hand it - the Board asks, as for a start that said nothing."""
+    monkeypatch.setattr(widgets, "AUTO_CHOICE", "workspace")
+    monkeypatch.setattr(board, "prerequisite_mcp_entries", lambda: {})
+    argv = ["--workspace", "/srv/ws", "--mcp-mount", "binwalk:/work=workspace:rw"]
+    folders, dropped = board.ask_mcp_folders("lab", ["binwalk"], argv, [BINWALK])
+    assert folders == {"binwalk": ["/work=/srv/ws"]} and dropped == {}
+    assert folder_question(lab)
+
+
 def test_this_machines_server_with_folder_defaults_is_added_without_a_question(board, lab, monkeypatch):
     """On this machine: its own sandbox-ai has the defaults (its MCP module), the raw catalog entry says none -
     binwalk's /work is the start's workspace by default, nothing asked."""

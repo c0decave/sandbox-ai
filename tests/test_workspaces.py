@@ -1423,3 +1423,38 @@ def test_add_remembers_what_it_hides_for_a_later_start(run):
     kept = {entry["path"] for entry in hide.load_memory(folder, hide.memory_root())}
     assert kept == {".env", "gone/.env"}
     assert list(folder.iterdir()) == [folder / ".env"]  # nothing in the folder itself
+
+
+def test_remove_reaches_the_browser_that_has_the_folder(run):
+    """The folder is gone from the sandbox: the session's browser (its container still mounts it) is made again
+    without it - once, after the removal, never for a removal that was refused or failed."""
+    record, tmp = run
+    runner = lambda op, found, name, *rest, **kw: (0, "")  # noqa: E731
+    path = make(tmp / "elsewhere" / "lib")
+    w.add(record, path, out=lambda text: None, runner=runner, finder=fake_found, remember=lambda trees: None)
+    seen, lines = [], []
+
+    def browser(rec, sandbox, out):
+        seen.append((rec["run"], sandbox, [e["state"] for e in w.load(rec)]))
+        out("  the session's browser was restarted without " + sandbox)
+    with pytest.raises(ValueError, match="in use"):
+        w.remove(record, path, runner=runner, finder=fake_found, using=lambda f, p: [(101, "bash", "cwd")],
+                 browser=browser)
+    assert seen == []
+    w.remove(record, path, out=lines.append, runner=runner, finder=fake_found, using=lambda f, p: [], browser=browser)
+    assert seen == [(record["run"], "/workspaces/lib-2", ["removed"])]  # (after the registry says it is removed)
+    assert any("browser was restarted" in line for line in lines)
+    # a browser that cannot be reached does not make the removal an error
+    w.add(record, path, out=lambda text: None, runner=runner, finder=fake_found, remember=lambda trees: None)
+    lines.clear()
+    w.remove(record, path, out=lines.append, runner=runner, finder=fake_found, using=lambda f, p: [],
+             browser=lambda rec, sandbox, out: 1 / 0)
+    assert any("warning" in line and "browser" in line for line in lines) and w.added_workspaces(record) == []
+
+
+def test_a_run_without_a_browser_loads_nothing_for_it(run, monkeypatch):
+    record, tmp = run
+    original = w.module
+    monkeypatch.setattr(w, "module", lambda name: pytest.fail(f"loaded {name}") if name == "browser_live"
+                        else original(name))
+    assert w.restart_browser(record, "/workspaces/x") is False

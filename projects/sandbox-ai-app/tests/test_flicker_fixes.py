@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from sandbox_ai_app import backend, tor_view as T  # noqa: E402
 
-from flicker_probe import Calls, Probe, describe, settle, spin  # noqa: E402
+from flicker_probe import Calls, Probe, describe, settle, spin, usage_read  # noqa: E402
 from test_cloud_providers_app import sai  # noqa: E402,F401 - the fake sandbox-ai of the app's tests
 from test_dialog_wm_fight import SCREEN, WindowManager, llm_dialog, shown_dialogs, window_system  # noqa: E402,F401
 from test_monitor_page import page  # noqa: E402,F401 - a System monitor page with three runs
@@ -65,6 +65,7 @@ def test_the_monitor_page_keeps_its_horizontal_scroll_bar_through_a_refill(qapp,
     page.resize(width, 500)
     page.show()
     settle(600)
+    usage_read(page)
     page.data = {"time": 1, "sort": "cpu", "runs": [], "host": None, "warnings": []}
     page.show_data()
     settle(300)

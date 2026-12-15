@@ -1,5 +1,12 @@
 # sandbox-ai
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-wortmarke-dunkel.svg">
+    <img src="docs/assets/logo-wortmarke-hell.svg" alt="sandbox-ai" width="320">
+  </picture>
+</p>
+
 [Deutsch](README_DE.md) · [Quickstart tutorial](QUICKSTART.md) · [Full guide](docs/guide/README.md) · [Learning video](docs/video/README.md)
 
 ![The sandbox-ai desktop app: a sandbox put together on the Board](docs/screenshots/board.png)
@@ -12,7 +19,7 @@ before anything leaves.**
 
 ## Why sandbox-ai
 
-1. **Fourteen agents, one place.** Claude Code, Codex, OpenCode, Hermes Agent, Qwen Code, Goose, OpenHands, Pi, oh-my-pi, Mistral Vibe and more, each with its own login, kits and MCP servers.
+1. **Fifteen agents, one place.** Claude Code, Codex, OpenCode, Hermes Agent, Qwen Code, Goose, OpenHands, Pi, oh-my-pi, Mistral Vibe, ZCode and more, each with its own login, kits and MCP servers.
 2. **Two sandbox layers, verified.** Rootless Podman or Bubblewrap, then Firejail; the run stops unless the isolation is confirmed. No silent fallback.
 3. **Nothing leaves unasked.** Default-deny network, per-host allows, and a question on your desktop for anything else.
 4. **Secrets never enter the sandbox.** The proxy adds API keys and Git and registry logins on the wire; the agent sees placeholders.

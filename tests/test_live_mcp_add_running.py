@@ -5,6 +5,13 @@ while binwalk's container could not start (podman exit status 125); then adding 
 
 End to end through ./sandbox-ai with live_fakes.py (a running session stand-in: its supervisor a process of the test,
 its run registered), plus the pieces a full disk touches, each with a stand-in for the full file system.
+
+Offline and the same every day (0.2.82: the test read the hub's LIVE catalog over the network, `mcp add hub:radare2`, and
+broke CI when the hub was re-signed and its digest moved): the launcher reads the catalogs' own folders
+(SANDBOX_AI_LOCAL_CATALOGS, as every start's does in development), with a fixed entry of radare2 as the hub lists it - its
+one /work folder, required, no network - and `--unsigned` where it adds it. The signature check has no seam for a test
+key (the keys of sandbox/mcp-signers are the only ones a launcher trusts, and that stays so); it is tested where the
+keys can be replaced in the process itself (tests/test_mcp.py and its neighbours).
 """
 import errno
 import importlib.util
@@ -30,9 +37,24 @@ def load(name, file):
     return module
 
 
+RADARE2 = {"id": "hub:radare2", "name": "radare2", "title": "radare2 (r2mcp)", "kind": "oci",
+           "description": "Reverse engineering with radare2 through its official MCP server r2mcp. Binaries are read from "
+                          "the folder mounted at /work. No network.",
+           "image": "ghcr.io/c0decave/axross-mcp-radare2", "tag": "latest", "digest": "sha256:" + "42" * 32,
+           "mounts": [{"target": "/work", "description": "The folder with the binaries to analyze (read-only is enough)",
+                       "required": True}], "network": "none"}
+
+
 @pytest.fixture
 def host(tmp_path):
-    return Host(tmp_path)
+    """HOST's catalogs are the two folders of a fixture (nothing is read over the network); the hub's has radare2."""
+    made = Host(tmp_path)
+    for name, entries in (("axross-mcp-hub", [RADARE2]), ("sandbox-ai-mcp", [])):
+        (tmp_path / "catalogs" / name).mkdir(parents=True)
+        (tmp_path / "catalogs" / name / "catalog.json").write_text(json.dumps(
+            {"schema": "axross-mcp-catalog", "version": 1, "entries": entries}))
+    made.env["SANDBOX_AI_LOCAL_CATALOGS"] = str(tmp_path / "catalogs")
+    return made
 
 
 @pytest.fixture
@@ -63,7 +85,7 @@ def session(host):
 def add_radare2(host, folder=None):
     folder = folder or host.directory / "samples"
     folder.mkdir(exist_ok=True)
-    added = host.run("mcp", "add", "hub:radare2", "--no-pull", "--mount", f"/work={folder}:ro")
+    added = host.run("mcp", "add", "hub:radare2", "--no-pull", "--unsigned", "--mount", f"/work={folder}:ro")
     assert added.returncode == 0, added.stderr
     return folder
 
@@ -74,7 +96,8 @@ def test_mcp_add_with_the_sandbox_path_names_this_machine_and_the_session_worksp
     """The sandbox's own /work given as the HOST folder (what the agent sees, not a folder of this machine): refused
     with which machine, that HOST is a folder there, and the fix - the running session's workspace on this machine,
     read-only as the catalog wants it. Nothing is added."""
-    refused = host.run("mcp", "add", "hub:radare2", "--no-pull", "--mount", "/work=/work/firmware-of-the-sandbox")
+    refused = host.run("mcp", "add", "hub:radare2", "--no-pull", "--unsigned", "--mount",
+                       "/work=/work/firmware-of-the-sandbox")
     assert refused.returncode != 0
     text = " ".join(refused.stderr.split())
     assert "on this machine (" in text, text
@@ -165,11 +188,10 @@ def test_restart_that_fails_after_the_stop_is_said(host, session):
     happened - stopped to add the server, its start failed with Podman's own line, how to continue - and the end
     is recorded with its reason for the session's terminal (no bare 143)."""
     add_radare2(host)
-    # (the image the catalog's entry names today - the catalog moves with each rebuild of the hub's servers, so the
-    # test takes the digest `mcp add` recorded instead of one of the day it was written)
+    # (the image of the fixture's entry: the hub's own moves with each rebuild of its servers)
     config = json.loads((host.home / ".config/sandbox-ai/mcp.json").read_text())
     image = config["radare2"]["image"]
-    assert image.startswith("ghcr.io/c0decave/axross-mcp-radare2@sha256:"), image
+    assert image == f"ghcr.io/c0decave/axross-mcp-radare2@{RADARE2['digest']}", image
     host.add_image(image, "localhost/codex-sandbox:latest")
     result = host.run("mcp", "attach", "radare2", "web", "--restart", timeout=200, env={
         "FAKE_PODMAN_RUN": "0:1", "FAKE_PODMAN_POD_CREATE_FAIL": "125:Error: creating pod: mkdir /run/user/1000/containers/x: no space left on "

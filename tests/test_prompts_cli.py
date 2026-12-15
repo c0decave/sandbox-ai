@@ -135,7 +135,7 @@ def test_edit_changes_a_prompt_through_the_editor_and_refuses_a_template(tmp_pat
 def test_agents_lists_every_agent_with_how_it_replaces_or_why_it_cannot():
     status, out = run("agents", "-j")
     rows = {row["agent"]: row for row in json.loads(out)}
-    assert len(rows) == 14 and rows["claude"]["mode"] == "full" and rows["goose"]["mode"] == "none" and rows["goose"]["why"]
+    assert len(rows) == 15 and rows["claude"]["mode"] == "full" and rows["goose"]["mode"] == "none" and rows["goose"]["why"]
     status, out = run("agents")
     assert out.splitlines()[0].split()[:2] == ["AGENT", "REPLACE"]
 

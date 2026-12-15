@@ -41,10 +41,10 @@ from . import remote_source
 from .files import printable, printable_text
 from .i18n import N_, tr
 
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
 # The agents a model server gives only the start's model (sandbox-ai's llm.ONE_MODEL; a test keeps both the same):
 # --llm-models offers no other in them.
-ONE_MODEL_AGENTS = ("openhands", "nanobot", "letta", "pi", "omp", "vibe")
+ONE_MODEL_AGENTS = ("openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
 LAYOUT_NAME = ".sandbox-ai.board.json"  # node positions only; the options live in .sandbox-ai.json
 LAYOUT_LIMIT = 256 << 10
 # Requests per host, as the launcher checks them (agent_sandbox.HTTP_RULE).
@@ -89,7 +89,7 @@ KINDS = {kind.key: kind for kind in (
                                 "--api-key", "--hermes-enable", "--qwen-enable",
                                 "--goose-enable", "--openhands-enable", "--nanobot-enable", "--letta-enable",
                                 "--opencode2-enable",
-                                "--pi-enable", "--omp-enable", "--vibe-enable",
+                                "--pi-enable", "--omp-enable", "--vibe-enable", "--zcode-enable",
                                 # The agent's intro (/sandbox/session/INTRO.md: what its sandbox has): on unless the
                                 # part says no (--no-intro), or yes over a default of no (--intro).
                                 "--no-intro", "--intro",
@@ -2488,6 +2488,8 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
         add("error", tr("--omp-enable is for oh-my-pi only."), agent_node)
     if values_.get("--vibe-enable") and agent != "vibe":
         add("error", tr("--vibe-enable is for Mistral Vibe only."), agent_node)
+    if values_.get("--zcode-enable") and agent != "zcode":
+        add("error", tr("--zcode-enable is for ZCode only."), agent_node)
     extra_words = [str(t).partition("=")[0] for t in board.extra]
     if "--no-dns-lists" in extra_words and "--dns-lists" in extra_words:  # (no part owns them: Other options)
         add("warning", tr("--dns-lists and --no-dns-lists together: --no-dns-lists wins, no DNS blocklist is "
@@ -3502,6 +3504,13 @@ def capabilities(board, launcher=None, definitions=None, bases=None):
         # sign-in through, connectors Mistral's web search. Its telemetry is never one of them.
         level = "warn" if {"account", "connectors"} & set(str(value).split(",")) else "info"
         add("reach", level, tr("Mistral Vibe: {features} turned on (their hosts open)", features=printable(value)),
+            agent_node, 5 if level == "warn" else 2)
+    for value in values_.get("--zcode-enable", []):
+        # ZCode's features each open their own hosts (zcode.py); account lets the Z.ai account's sign-in and lookups
+        # through, packages installs plugins from GitHub and npm that run in the sandbox. Its telemetry is never one
+        # of them.
+        level = "warn" if {"account", "packages"} & set(str(value).split(",")) else "info"
+        add("reach", level, tr("ZCode: {features} turned on (their hosts open)", features=printable(value)),
             agent_node, 5 if level == "warn" else 2)
     # Services: containers of images nobody reviewed, beside the agent (on its network, behind its firewall)
     for node in board.included():

@@ -71,12 +71,13 @@ CONTINUE_ARGS = {"claude": ["--continue"], "codex": ["resume", "--last"], "openc
                  "letta": [],  # Letta Code goes on with the project's last conversation by itself
                  "pi": ["--continue"],  # the project's last session (~/.pi/agent/sessions)
                  "omp": ["--continue"],  # the project's last session (~/.omp/agent/sessions)
-                 "vibe": ["--continue"]}  # this terminal's last session in the folder, else the folder's newest
+                 "vibe": ["--continue"],  # this terminal's last session in the folder, else the folder's newest
+                 "zcode": ["--continue"]}  # the folder's last session
 # Agent arguments that run one task and exit; repeating them on a restart would run it again.
 ONE_SHOT_ARGS = {"-p", "--print", "exec", "e", "run", "-z", "--oneshot", "headless"}
 # The same, an agent's own (Qwen Code's long form of -p; OpenCode's --prompt is no task of its own); also NAME=VALUE.
 ONE_SHOT_OPTIONS = {"qwen": {"--prompt"}, "openhands": {"task"}, "nanobot": {"--message", "-m"},
-                    "vibe": {"--prompt", "--prompt-file"}}
+                    "vibe": {"--prompt", "--prompt-file"}, "zcode": {"--prompt", "-p"}}
 # Options whose value is the first task of an interactive session (a preset's prompt, presets.prompt_args): dropped
 # with their value on a restart, which would give the agent that task again.
 PROMPT_OPTIONS = {"opencode": {"--prompt"}, "opencode2": {"--prompt"}, "qwen": {"--prompt-interactive", "-i"},
@@ -125,6 +126,10 @@ VALUE_OPTIONS = {
              "--prompt-file", "--system-prompt-file", "--output-dir", "--agent", "--approval-policy", "--model",
              "--thinking", "--enabled-tools", "--disabled-tools", "--worktree", "--add-dir", "--agent-socket",
              "--resume"},
+    "zcode": {"--prompt", "-p", "--output-format", "--browser-use", "--browser-executable", "--browser-state", "--cwd",
+              "--locale", "--resume", "--target", "--toolsearch-mode", "--total-tokens-reminder",
+              "--agent-always-background", "--mode", "--surface", "--workflow-mode", "--scope", "-s",
+              "--disallowed-tools"},
 }
 # Options that pick the conversation themselves; the restart adds its own continue arguments.
 SESSION_OPTIONS = {"claude": {"--continue", "-c", "--resume", "-r", "--session-id"},
@@ -139,7 +144,7 @@ SESSION_OPTIONS = {"claude": {"--continue", "-c", "--resume", "-r", "--session-i
                    "pi": {"--continue", "-c", "--resume", "-r", "--session", "--session-id", "--fork",
                           "--no-session"},
                    "omp": {"--continue", "-c", "--resume", "-r", "--restore", "--no-session", "--session-dir"},
-                   "vibe": {"--continue", "-c", "--resume"}}
+                   "vibe": {"--continue", "-c", "--resume"}, "zcode": {"--continue", "-c", "--resume"}}
 _launcher = None
 _launcher_source = None  # starts.py's launcher() when starts.py loaded this module: one launcher for all of its modules
 _starts = None
@@ -3540,10 +3545,11 @@ def path_getters():
 
 
 def mcp_mount_host(value):
-    """The host folder of --mcp-mount NAME:TARGET=HOST[:ro|rw]; "" for TARGET=default (no folder)."""
+    """The host folder of --mcp-mount NAME:TARGET=HOST[:ro|rw]; "" for a word (default, exchange, empty, workspace, or
+    @word: no folder of this machine)."""
     host = value.partition("=")[2]
     host = host[:-3] if host.endswith((":ro", ":rw")) else host
-    return "" if host == "default" else host
+    return "" if host.lstrip("@") in ("default", "exchange", "empty", "workspace") else host
 
 
 WORKSPACE_LISTS = ("--workspace", "-w")  # DIR[,DIR...]

@@ -828,7 +828,23 @@ def record_browser(record_):
             else None, "host_ports": ports,
             # Tor Browser: its connections pass the connection proxy by (browser.record)
             **({"inspected": False} if value["kind"] == "torbrowser" else {}),
-            **({"live": True} if value.get("live") is True else {})}  # (added while it runs: browser start)
+            **({"live": True} if value.get("live") is True else {}),  # (added while it runs: browser start)
+            # the workspaces it has mounted read-only (browser.record): where a file may be opened from. No key: a browser
+            # of an older sandbox-ai, which has none (`browser open` says to start it again)
+            **({"workspaces": [path for path in value["workspaces"] if isinstance(path, str) and
+                               path.startswith("/") and len(path) < 4096 and not any(c in path for c in "\n\r\0")][:20],
+                "workspaces_why": (text(value.get("workspaces_why")) or "")[:300] or None,
+                # ... and the host folder of each (browser.record's "workspace_mounts"); none in a record of the first
+                # build, which `browser open` answers with a restart of the browser
+                **({"workspace_mounts": [{"host": item["host"], "sandbox": item["sandbox"]}
+                                         for item in value["workspace_mounts"][:20]
+                                         if isinstance(item, dict) and isinstance(item.get("host"), str)
+                                         and isinstance(item.get("sandbox"), str) and item["host"].startswith("/")
+                                         and item["sandbox"].startswith("/") and len(item["host"]) < 4096
+                                         and len(item["sandbox"]) < 4096
+                                         and not any(c in item["host"] + item["sandbox"] for c in "\n\r\0")]}
+                   if isinstance(value.get("workspace_mounts"), list) else {})}
+               if isinstance(value.get("workspaces"), list) else {})}
 
 
 def services_text(entry):
@@ -927,7 +943,7 @@ def attach_why(entry):
 
 
 POD_NAME = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")  # the launcher's AUTH_TARGETS (a test keeps both the same)
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")  # the launcher's AUTH_TARGETS (a test keeps both the same)
 TEAM_NAME = LazyRegex(r"[a-z0-9][a-z0-9_-]{0,19}")  # team.py's TEAM_NAME
 VPN_TYPES = ("wireguard", "openvpn", "tailscale", "tor")  # vpn.py's TYPES
 

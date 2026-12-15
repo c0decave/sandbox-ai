@@ -91,6 +91,7 @@ EXAMPLES = {
     "--hermes-enable": "web", "--qwen-enable": "web", "--goose-enable": "web", "--openhands-enable": "web",
     "--nanobot-enable": "web", "--letta-enable": "web", "--opencode2-enable": "web", "--pi-enable": "web",
     "--omp-enable": "web", "--vibe-enable": "model-catalog",
+    "--zcode-enable": "catalog",
 }
 EXAMPLE_BY_METAVAR = (("HOST", "example.org"), ("DOMAIN", "example.org"), ("CIDR", "10.0.0.0/8"), ("PORT", "8080"),
                       ("DIR", "~/src/lib"), ("FILE", "~/file.json"), ("PATH", "~/data"), ("SIZE", "4g"),

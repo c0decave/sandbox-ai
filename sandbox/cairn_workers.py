@@ -28,7 +28,7 @@ TABLE = HERE / "cairn_workers.json"
 NATIVE = {"claude": "claudecode", "codex": "codex"}
 # The harnesses that take a model as an option on their command line (the launcher's model_effort_args); the others
 # take it from their settings, so --cairn-workers AGENT=MODEL is refused for them.
-MODEL_OPTION = ("claude", "codex", "opencode", "hermes", "qwen", "letta", "pi", "omp", "vibe")
+MODEL_OPTION = ("claude", "codex", "opencode", "hermes", "qwen", "letta", "pi", "omp", "vibe", "zcode")
 LIMITS = {
     "conclusion": "Cairn's conclusion (its second ask, when a first answer did not parse) is not run: a one-shot run "
                   "cannot be named that task's own conversation, and never goes on in one that may be another's; "

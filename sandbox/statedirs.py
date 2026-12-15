@@ -463,7 +463,7 @@ HOME_PATHS = {
     ".hermes": ("agent", "Hermes"), ".qwen": ("agent", "Qwen Code"), ".config/goose": ("agent", "Goose"),
     ".local/share/goose": ("agent", "Goose"), ".local/state/goose": ("agent", "Goose"),
     ".openhands": ("agent", "OpenHands"), ".nanobot": ("agent", "nanobot"), ".letta": ("agent", "Letta"),
-    ".pi": ("agent", "Pi"), ".omp": ("agent", "oh-my-pi"), ".vibe": ("agent", "Mistral Vibe"), ".gemini": ("agent", "Gemini CLI"),
+    ".pi": ("agent", "Pi"), ".omp": ("agent", "oh-my-pi"), ".vibe": ("agent", "Mistral Vibe"), ".zcode": ("agent", "ZCode"), ".gemini": ("agent", "Gemini CLI"),
 }
 HOME_PREFIXES = {"/".join(path.split("/")[:end]) for path in HOME_PATHS for end in range(1, path.count("/") + 1)}
 # Build output and temporary folders, by name, wherever they are (a known path's folders excepted): (kind, what, a

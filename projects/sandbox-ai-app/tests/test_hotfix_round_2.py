@@ -204,7 +204,10 @@ def test_after_a_failed_step_the_others_are_still_made_and_each_is_said(board_pa
     lines = said.splitlines()[1:]
     assert len(lines) == 3, said
     for line in lines:
-        assert "see the terminal tab Preparing the start (exit status 1)" in line and "not tried" not in line, said
+        # (5e7f8c10e: a failed step's line is its own last line - why it failed - and not only "see the tab")
+        assert "the fake podman pulls nothing" in line and "not tried" not in line, said
+    assert [line.split(":")[0] for line in lines] == ["MCP server duckduckgo", "MCP server web-fetch", "MCP server memory"], said
+    assert "the start does not go on" in result.stdout, result.stdout
 
 
 # --- Copy for a bug report: the tokens the privacy check knows are masked -----------------------------------------

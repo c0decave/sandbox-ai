@@ -116,7 +116,8 @@ import unicodedata
 
 from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QMimeData, QPoint, QTimer, QUrl, Qt
 from PySide6.QtGui import (
-    QColor, QCursor, QDrag, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QPixmap, QShortcut,
+    QColor, QCursor, QDesktopServices, QDrag, QGuiApplication, QKeySequence, QPainter, QPalette, QPen, QPixmap,
+    QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
@@ -134,8 +135,8 @@ from .host_choice import follow_hosts, follow_note, valid_host
 from .i18n import N_, language, tr
 from .state import choose_files, choose_folder
 from .widgets import (
-    ModelTable, RowModel, Task, ask_first, background, button, confirm, exec_dropped, explanation, fill, find_row, flow,
-    nav_button, plain_label, repaint_glyphs, row_key, safe_tooltip, select_keys, selected_rows, set_enabled, table, warn,
+    ModelTable, RowModel, Task, ask_first, background, button, choose, confirm, exec_dropped, explanation, fill, find_row,
+    flow, inform, nav_button, plain_label, repaint_glyphs, row_key, safe_tooltip, select_keys, selected_rows, set_enabled, table, warn,
     shown_as_text, ROW_FLAGS,
 )
 
@@ -154,6 +155,20 @@ PROJECT_FILE = ".sandbox-ai.json"  # the project file Edit project file… opens
 PROJECT_FILE_KEY = "Ctrl+Shift+J"  # (J for JSON: the keyboard's way to the project file's editor)
 ROOTS_TIMEOUT = 60  # s: the folders of the sandboxes are waited for no longer (refresh_roots: then said, and the folders chosen alone)
 SANDBOX_PATHS_FRESH = 2.0  # s: the running sandboxes' paths read this lately are not read again for Copy path in the sandbox
+BROWSER_TARGETS_FRESH = 5.0  # s: the running sessions' browsers (Open in the session's browser) are read again after this
+# What a browser runs as a page (Open in the system browser says so in the status line: it runs outside the sandbox, in the
+# human's own profile).
+PAGE_SUFFIXES = (".html", ".htm", ".xhtml", ".xht", ".shtml", ".svg")
+# THE set "Open in the system browser" hands to the system (QDesktopServices: the program the system has for the file):
+# what a browser renders - pages, images, PDF, text and the web's text formats (JSON, XML, CSS, JS), sound and video
+# a browser plays - and nothing a system program would run or install (.command and .terminal in Terminal, .jar, .pkg,
+# .dmg, scripts, apps). Also only a plain file (files.is_plain_file: regular, no executable or set-ID bit).
+BROWSER_FILE_SUFFIXES = PAGE_SUFFIXES + (
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".apng",  # images
+    ".pdf",
+    ".txt", ".text", ".log", ".csv", ".json", ".xml", ".css", ".js", ".mjs",  # text, shown as text
+    ".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac",  # sound
+    ".mp4", ".m4v", ".webm", ".ogv")  # video
 # A folder is listed in a thread (a slow or hung file system never holds up the window), its rows made there too; it
 # shows when it comes (a fast folder at once). Still on its way after LIST_WAIT ms: the pane says so.
 LIST_WAIT = 1500
@@ -512,6 +527,17 @@ def shell_quoted(path):
         else:
             quoted.append(character)
     return "$'" + "".join(quoted) + "'"
+
+
+def browser_shows(name):
+    """Whether the file NAME is of a kind a browser renders (BROWSER_FILE_SUFFIXES), by its name's end."""
+    return isinstance(name, str) and name.lower().endswith(BROWSER_FILE_SUFFIXES)
+
+
+def system_open(url):
+    """URL handed to the system (its default program for it: the browser for a page); whether it was taken. Apart so that
+    a test can stand in for it."""
+    return QDesktopServices.openUrl(url)
 
 
 def file_url(path):
@@ -2402,6 +2428,9 @@ class FilesPage(QWidget):
         # the background with the list of folders): Copy relative path and Copy path in the sandbox.
         self.sandbox_paths = {}
         self.sandbox_paths_at = None  # when they were read (monotonic; None: never - copy_path's "sandbox" form)
+        # The running sessions of this machine with their workspaces and browsers (backend.browser_targets, read in the
+        # background beside the paths): Open in the session's browser.
+        self.browser_targets, self.browser_targets_at, self.browser_reading = [], None, False
         # {(st_dev, st_ino): folder} of the sandboxes' folders (keep_identities): read in threads - with the list of
         # folders and every listing -, never on the GUI thread (a folder on a file system that hangs held up the window);
         # those of the runs before kept in the app's state (kept_identities), with the day each was seen last
@@ -3934,6 +3963,7 @@ class FilesPage(QWidget):
     def read_sandbox_paths(self, then=None):
         """backend.sandbox_paths in the background (it reads sandbox-ai's registry, which may ask Podman); THEN() once
         it is read (or could not be)."""
+        self.read_browser_targets()
         reader = getattr(self.sai, "sandbox_paths", None)
         if reader is None:
             if then is not None:
@@ -3945,6 +3975,20 @@ class FilesPage(QWidget):
                 self.sandbox_paths, self.sandbox_paths_at = dict(found or {}), time.monotonic()
             if then is not None:
                 then()
+        background(reader, owner=self, timeout=60, work=False, done=read)
+
+    def read_browser_targets(self):
+        """backend.browser_targets in the background (it reads sandbox-ai's registry): the running sessions whose
+        browser a file may open in (session_browser_options reads what was last read)."""
+        reader = getattr(self.sai, "browser_targets", None)
+        if reader is None or self.browser_reading:
+            return
+        self.browser_reading = True
+
+        def read(found, error):
+            self.browser_reading = False
+            if error is None and isinstance(found, list):
+                self.browser_targets, self.browser_targets_at = found, time.monotonic()
         background(reader, owner=self, timeout=60, work=False, done=read)
 
     def sandbox_base(self, path):
@@ -4056,6 +4100,14 @@ class FilesPage(QWidget):
             add(tr("Edit"), lambda: pane.open_entry(one, "text"), "F4", file_like)
             add(tr("Open with the hex editor"), lambda: pane.open_entry(one, "hex"), None, file_like)
             add(tr("View as Markdown"), lambda: pane.open_entry(one, "markdown", read_only=True), None, file_like)
+            options, browser_why = self.session_browser_options(pane, one)
+            add(tr("Open in the session's browser"), lambda: self.open_in_session_browser(pane, one), None,
+                bool(options), browser_why or tr("In the browser of the running session whose workspace holds it: "
+                                                 "the session sees the file read-only"))
+            system_why = self.system_browser_why(pane, one)
+            add(tr("Open in the system browser"), lambda: self.open_in_system_browser(pane, one), None,
+                system_why is None, system_why or tr("In your own browser, outside the sandbox; a page runs there "
+                                                     "with your profile"))
             menu.addSeparator()
             add(tr("Copy"), lambda: self.copy_items(pane, entries), "Ctrl+C")
             add(tr("Cut"), lambda: self.copy_items(pane, entries, cut=True), "Ctrl+X")
@@ -4119,6 +4171,220 @@ class FilesPage(QWidget):
         add(tr("Search this folder and its subfolders…"), lambda: self.search_dialog(pane), "Ctrl+Shift+F", has_root)
         self.places_menu(menu, pane)
         return menu
+
+    # -- Open in the session's browser, Open in the system browser --
+
+    def session_browser_options(self, pane, entry):
+        """([option], why): the running sessions of this machine whose workspace holds the file ENTRY of PANE - each a
+        backend.browser_targets entry with "sandbox_path" (where the agent has the file) - and, when there is none, why
+        (the menu's tooltip). Not for a remote system's file, a folder or a link."""
+        if entry is None or entry.kind != "file":
+            return [], tr("Choose one file (a folder or a link is not opened in the browser)")
+        if pane.remote():
+            return [], tr("Only for a file of this computer: a remote system's file is in no session's workspace here")
+        path = pane.path_of_entry(entry)
+        found = []
+        for target in self.browser_targets:
+            inside = [(host, there) for host, there in target.get("workspaces", []) if below(path, host, folded=True)]
+            if inside:
+                host, there = max(inside, key=lambda pair: len(pair[0]))
+                found.append({**target, "sandbox_path": posixpath.join(there, relative_to(path, host))})
+        if not found:
+            return [], tr("Only for a file in a workspace of a running session on this computer")
+        return found, None
+
+    def open_in_session_browser(self, pane, entry):
+        """The file ENTRY of PANE in the browser of the running session whose workspace holds it (several: which one is
+        asked; none yet: starting it is offered, asked first): `sandbox-ai browser open` hands it over - the browser has
+        the workspace read-only, nothing outside it opens."""
+        options, why = self.session_browser_options(pane, entry)
+        if not options:
+            self.message.setText(why)
+            return None
+        path = pane.path_of_entry(entry)
+        if self.browser_targets_at is None or time.monotonic() - self.browser_targets_at > BROWSER_TARGETS_FRESH:
+            self.read_browser_targets()  # (for the next one)
+        if len(options) > 1:
+            answer = choose(self, tr("Open in the session's browser"),
+                            tr("Several running sessions have this folder as a workspace. Which session's browser "
+                               "opens {name}?", name=printable(entry.name)),
+                            [(option["start"], printable(option["start"])) for option in options])
+            options = [option for option in options if option["start"] == answer]
+            if not options:
+                return None
+        return self.open_in_browser_of(options[0], path)
+
+    def open_in_browser_of(self, option, path, started=False):
+        """PATH in the browser of the session OPTION (session_browser_options). No browser yet: its start is offered."""
+        start = option["start"]
+        if option.get("browser") is None:
+            if not option.get("can_start") or started:
+                inform(self, tr("Browser"), tr("{start} has no browser, and this run cannot take one while it runs: "
+                                               "restart the session with its browser (Sessions page, Browser).",
+                                               start=printable(start)))
+                return None
+            if choose(self, tr("Browser"), tr("{start} has no browser yet. Start its browser now - one that only you "
+                                              "drive, beside the agent on its network - and open the file in it?",
+                                              start=printable(start)),
+                      [("start", tr("Start its browser and open the file"))]) != "start":
+                return None
+            if not ask_first(self, "browser-start", tr("Browser"), tr(
+                    "Start the browser of {name}? You drive it; the agent reaches nothing of it.",
+                    name=printable(start)), tr("Start its browser now"),
+                    detail={"control": "human", "asked": True}):
+                return None
+            self.message.setText(tr("Starting its browser… (a minute at most)"))
+            return background(self.sai.browser_start, "local", start, None, None, owner=self, work=True,
+                              what=f"browser start {start}",
+                              done=lambda result, error: self.browser_started(option, path, result, error))
+        self.message.setText(tr("Opening {name} in the browser of {start}…", name=printable(os.path.basename(path)),
+                                start=printable(start)))
+        return background(self.sai.browser_open, "local", start, path, owner=self, work=True,
+                          what=f"browser open {start}",
+                          done=lambda result, error: self.browser_opened(option, path, result, error))
+
+    def browser_started(self, option, path, result, error):
+        if error is not None:
+            applog.log("WARNING", "files", f"the browser of {printable(option['start'])} did not start: "
+                                           f"{applog.redact(str(error))[:600]}")
+            self.message.setText(printable(str(error))[:600])
+            inform(self, tr("Browser"), tr("Its browser did not start: {why}", why=printable(str(error))[:1500]))
+            return None
+        self.read_browser_targets()
+        return self.open_in_browser_of({**option, "browser": {"kind": result.get("kind"), "control": result.get(
+            "control"), "files": True}}, path, started=True)
+
+    def browser_opened(self, option, path, result, error):
+        if error is None:
+            lines = [str(result.get("message") or ""), *[str(note) for note in result.get("notes") or []]]
+            self.message.setText(printable(" ".join(line for line in lines if line))[:700])
+            return result
+        applog.log("INFO", "files", f"open in the browser of {printable(option['start'])}: "
+                                    f"{applog.redact(str(error))[:600]}")
+        code = getattr(error, "code", None)
+        if code == "no-browser":  # (it ended since the list was read)
+            self.read_browser_targets()
+            return self.open_in_browser_of({**option, "browser": None, "can_start": True}, path)
+        self.message.setText(printable(str(error))[:600])
+        if code == "restart-browser":
+            if choose(self, tr("Browser"), tr("{why}\n\nStop its browser and start it again now? Its open pages go, and "
+                                              "with a fresh profile its cookies and history.",
+                                              why=printable(str(error))[:1200]),
+                      [("restart", tr("Stop it, start it again and open the file"))]) == "restart":
+                return self.restart_browser_for(option, path)
+            return None
+        inform(self, tr("Browser"), printable(str(error))[:1500])
+        return None
+
+    def restart_browser_for(self, option, path):
+        """A browser of an older sandbox-ai has no workspace mounted: stopped (asked first) and started as it was, then PATH
+        opens in it."""
+        start, have = option["start"], option.get("browser") or {}
+        if not ask_first(self, "browser-stop", tr("Browser"), tr(
+                "Stop the browser of {name}? Its open pages go, and with a fresh profile its cookies and history.",
+                name=printable(start)), tr("Stop its browser"), detail={"asked": True}):
+            return None
+        self.message.setText(tr("Stopping its browser…"))
+
+        def stopped(result, error):
+            if error is not None:
+                self.message.setText(printable(str(error))[:600])
+                inform(self, tr("Browser"), tr("Its browser did not stop: {why}", why=printable(str(error))[:1500]))
+                return None
+            self.message.setText(tr("Starting its browser… (a minute at most)"))
+            return background(self.sai.browser_start, "local", start, have.get("kind"), have.get("control"), owner=self,
+                              work=True, what=f"browser start {start}",
+                              done=lambda result, error: self.browser_started(option, path, result, error))
+        return background(self.sai.browser_stop, "local", start, owner=self, work=True, what=f"browser stop {start}",
+                          done=stopped)
+
+    def system_browser_why(self, pane, entry):
+        """Why Open in the system browser is not offered for ENTRY of PANE (the menu's tooltip), or None: one plain file
+        of a kind a browser renders (BROWSER_FILE_SUFFIXES) - a program or a script is not handed to the system."""
+        if entry is None or entry.kind != "file":
+            return tr("Choose one file (a folder or a link is not opened)")
+        if not browser_shows(entry.name):
+            return tr("Only what a browser shows: a page, image, PDF, text, sound or video - the system would run or "
+                      "install anything else")
+        if entry.mode & (0o111 | files.SPECIAL_BITS):
+            return tr("An executable file (or one with a set-ID bit) is not handed to the system")
+        if pane.remote() and isinstance(entry.size, int) and entry.size > EXPORT_LIMIT:
+            return tr("A remote file is copied first, and this one is larger than {limit} MiB",
+                      limit=EXPORT_LIMIT >> 20)
+        return None
+
+    def open_in_system_browser(self, pane, entry):
+        """The file ENTRY of PANE in the system's own browser (QDesktopServices: the program the system has for the file;
+        an HTML page: your default browser) - outside the sandbox, in the human's own profile, said in the status line for
+        a page. A file of this machine opens by its path, except in an agent's folder (a copy in the app's own folder, as a
+        drag out hands one: the agent could turn the name into a link meanwhile) and a remote system's file (a copy too)."""
+        why = self.system_browser_why(pane, entry)
+        if why is not None:
+            self.message.setText(why)
+            return None
+        name = entry.name
+        if pane.remote():
+            root, path = pane.root, pane.path_of(entry)
+            self.message.setText(tr("Copying {name} to a private folder first…", name=printable(name)))
+            return background(lambda: self.copy_for_system_browser(root, path, name), owner=self, work=True,
+                              timeout=120, what=f"copy {name} for the system browser",
+                              done=lambda found, error: self.system_browser_opens(found, name, True, error))
+        ready, later = self.export_work(pane, [entry])
+        if later is None:
+            return self.system_browser_opens(ready[0] if ready else None, name, False, None)
+        self.message.setText(tr("Copying {name} to a private folder first…", name=printable(name)))
+        deadline = time.monotonic() + EXPORT_WAIT
+        return background(lambda: next(iter(within(lambda give_up: later(lambda: give_up() or time.monotonic() > deadline),
+                                                    EXPORT_WAIT + 1, "files-export", key=getattr(later, "key", None))
+                                           or []), None), owner=self, work=True, timeout=EXPORT_WAIT + 30,
+                          what=f"copy {name} for the system browser",
+                          done=lambda found, error: self.system_browser_opens(found, name, True, error))
+
+    @staticmethod
+    def copy_for_system_browser(root, path, name):
+        """A copy of the file PATH of the remote ROOT in a folder of the app's own: its path - or None when it was not
+        a plain file or too large (files.copy_entry: nothing executable, links never followed). A copy that did not
+        complete is removed with its folder."""
+        import shutil
+        aside = handed_out_folder()
+        try:
+            done = files.copy_entry(root, path, files.Root(aside, sandbox=False), "", untrusted=True,
+                                    limit=EXPORT_LIMIT, entries=1)
+            if done.changed or done.files != 1 or done.directories:
+                shutil.rmtree(aside, ignore_errors=True)
+                return None
+        except BaseException:
+            shutil.rmtree(aside, ignore_errors=True)
+            raise
+        return os.path.join(aside, name)
+
+    def system_browser_opens(self, path, name, copied, error):
+        """The local PATH (a copy where COPIED) handed to the system (system_open); the status line says where it runs.
+        Whatever the way here, only what the menu offers goes: a name a browser renders and a plain file as it is now."""
+        if error is not None or not path:
+            self.message.setText(tr("{name} was not opened: it could not be copied to a private folder (a plain file of "
+                                    "at most {limit} MiB is).", name=printable(name), limit=EXPORT_LIMIT >> 20))
+            return None
+        try:
+            plain = browser_shows(os.path.basename(path)) and files.is_plain_file(os.lstat(path).st_mode)
+        except OSError:
+            plain = False
+        if not plain:
+            self.message.setText(tr("{name} was not opened: only a plain file of a kind a browser shows is handed to the "
+                                    "system.", name=printable(name)))
+            return None
+        if not system_open(file_url(path)):
+            self.message.setText(tr("The system did not open {name}.", name=printable(name)))
+            return None
+        if path.lower().endswith(PAGE_SUFFIXES):
+            text = tr("{name} opened in your normal browser, outside the sandbox: a page runs there with your own "
+                      "profile.", name=printable(name))
+        else:
+            text = tr("{name} opened with your system's program for it.", name=printable(name))
+        if copied:
+            text += " " + tr("(A copy: what the file loads from its folder is not beside it.)")
+        self.message.setText(text)
+        return path
 
     def workspace_source(self, pane, entry=None):
         """(host, path) for Add to a running session…: ENTRY (else the folder shown) as `sandbox-ai workspace add` of

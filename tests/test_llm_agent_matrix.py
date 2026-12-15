@@ -376,6 +376,9 @@ def agent_config(agent, found, model):
     if agent == "vibe":
         provider = llm.vibe_llm(a)
         return provider["providers"][0]["api_base"], provider["key"]
+    if agent == "zcode":
+        setup = llm.zcode_llm(a)
+        return setup["url"], setup["key"]
     raise AssertionError(agent)
 
 

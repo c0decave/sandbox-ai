@@ -57,10 +57,10 @@ def test_the_message_is_the_one_the_user_reads():
         message("Claude Code's"), message("Codex's"), message("OpenCode's"), message("Qwen Code's"),
         message("Goose's"), message("DeepSeek Harness'"), message("OpenCode 2's"), message("Pi's"),
         message("oh-my-pi's"), message("Letta Code's"), message("OpenHands'"), message("nanobot's"),
-        message("Mistral Vibe's")]
+        message("Mistral Vibe's"), message("ZCode's")]
     assert guard.KINDS == {"claude": "exec", "codex": "node", "opencode": "exec", "qwen": "node", "goose": "exec",
                            "dsh": "node", "opencode2": "exec", "pi": "node", "omp": "node", "letta": "node", "openhands": "python",
-                           "nanobot": "python", "vibe": "python"}
+                           "nanobot": "python", "vibe": "python", "zcode": "node"}
 
 
 def test_the_guard_pins_what_the_launcher_sets():

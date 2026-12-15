@@ -62,7 +62,7 @@ import unicodedata
 import urllib.parse
 
 HERE = Path(__file__).resolve().parent
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
 KINDS = ("skills", "agents", "commands", "prompts")
 INVENTORY_VERSION = 1
 MARKETPLACE_NAME = "sandbox-ai"

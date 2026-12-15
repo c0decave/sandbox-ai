@@ -66,6 +66,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -337,7 +338,9 @@ def write_published(directory, manifest, files, key=None):
 # --- fetching -----------------------------------------------------------------------------------------------------
 
 class NotPublished(ValueError):
-    """The source has no copy at all (no osv-malicious.json there): nothing to check, nothing refused."""
+    """The source has no copy at all (no osv-malicious.json there): nothing to check, nothing refused. own_host: the
+    404 came from the host the request went to (not from where a redirect led it) - what a private source answers."""
+    own_host = False
 
 
 class Older(ValueError):
@@ -355,32 +358,60 @@ def check_url(url):
     return url.rstrip("/")
 
 
-def https_only_redirect():
+TOKEN_VARIABLE = "SANDBOX_AI_TOKEN"  # as for sandbox-ai update, install.sh and scripts/publish_release.py
+TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_.~+/=-]{8,512}")
+
+
+def source_token(base, environ=None):
+    """(token, host) of the release source BASE: the access token in SANDBOX_AI_TOKEN and the one host (host:port) it
+    may go to - the source's own, so a private Gitea serves the signed copy to the login the check has (without one it
+    says 404) - or (None, None) where there is no token. ValueError where the token is not one (nothing is sent). A
+    reader asks for it only after a 404 (source_reader), so a malformed one never harms a public source."""
+    token = (os.environ if environ is None else environ).get(TOKEN_VARIABLE)
+    if not token:
+        return None, None
+    if not TOKEN_SHAPE.fullmatch(token):
+        raise ValueError(f"{TOKEN_VARIABLE} does not look like an access token")
+    return token, urllib.parse.urlsplit(base).netloc
+
+
+def https_only_redirect(token=None, token_host=None):
     """The redirect handler of a download: it follows a redirect only to an address check_url takes (https, or http to this
     machine itself) - never to plain http, ftp or another scheme, never to one with a login in it: what OSV's dumps have
-    to vouch for them is TLS, and a redirect off it would take that away. A refusal is an HTTPError that says so."""
+    to vouch for them is TLS, and a redirect off it would take that away. A refusal is an HTTPError that says so.
+    TOKEN goes along only to a redirect that stays on TOKEN_HOST (the request's own header is never carried over: urllib
+    would hand it to any host)."""
     import urllib.error
     import urllib.request
 
     class HttpsOnly(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
+            target = urllib.parse.urljoin(req.full_url, newurl)
             try:
-                check_url(urllib.parse.urljoin(req.full_url, newurl))
+                check_url(target)
             except ValueError:
                 raise urllib.error.HTTPError(req.full_url, code, f"a redirect to {printable(newurl, 80)} (not https) is "
                                              "not followed", headers, fp) from None
-            return super().redirect_request(req, fp, code, msg, headers, newurl)
+            new = super().redirect_request(req, fp, code, msg, headers, newurl)
+            if new is not None and token and urllib.parse.urlsplit(target).netloc == token_host:
+                new.add_unredirected_header("Authorization", f"token {token}")
+            return new
     return HttpsOnly()
 
 
-def fetch(url, limit, into=None, timeout=None, progress=None):
+def fetch(url, limit, into=None, timeout=None, progress=None, token=None, token_host=None):
     """The bytes at URL (at most LIMIT; ValueError beyond), or - INTO, a file open for writing - written there.
-    PROGRESS(done, total) is called as the bytes come (total: None when the server does not say)."""
+    PROGRESS(done, total) is called as the bytes come (total: None when the server does not say). TOKEN (an access
+    token) is sent as `Authorization: token` only to TOKEN_HOST (a source's host:port) - to no other host, redirects
+    included."""
     import urllib.error
     import urllib.request
     request = urllib.request.Request(url, headers={"User-Agent": "sandbox-ai-packages", "Accept": "*/*"})
+    sent = bool(token) and urllib.parse.urlsplit(url).netloc == token_host
+    if sent:
+        request.add_unredirected_header("Authorization", f"token {token}")
     try:
-        opener = urllib.request.build_opener(https_only_redirect())
+        opener = urllib.request.build_opener(https_only_redirect(token, token_host))
         with opener.open(request, timeout=timeout or FETCH_TIMEOUT) as answer:  # noqa: S310 - check_url
             try:
                 total = int(answer.headers.get("Content-Length") or 0) or None
@@ -400,7 +431,13 @@ def fetch(url, limit, into=None, timeout=None, progress=None):
             return b"".join(chunks)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
-            raise NotPublished(f"{printable(url)}: not there (HTTP 404)") from None
+            # (a private repository says 404 to a request without a login, as if nothing were there: the hint only where
+            # this host said it and no token went along - a 404 of another host or after the token is no such sign)
+            own = urllib.parse.urlsplit(getattr(exc, "url", None) or url).netloc == urllib.parse.urlsplit(url).netloc
+            error = NotPublished(f"{printable(url)}: not there (HTTP 404)"
+                                 + (f"; a private source needs {TOKEN_VARIABLE}" if own and not sent else ""))
+            error.own_host = own
+            raise error from None
         if 300 <= exc.code < 400:
             raise ValueError(f"{printable(url)}: {exc.msg}") from None
         raise ValueError(f"{printable(url)}: HTTP {exc.code}") from None
@@ -408,11 +445,23 @@ def fetch(url, limit, into=None, timeout=None, progress=None):
         raise ValueError(f"{printable(url)}: {printable(getattr(exc, 'reason', None) or exc)}") from None
 
 
-def source_reader(source, timeout=None):
-    """(read(name, limit) -> bytes, where) for a published copy at SOURCE: a folder or an https:// address."""
+def source_reader(source, timeout=None, environ=None):
+    """(read(name, limit) -> bytes, where) for a published copy at SOURCE: a folder or an https:// address. A request goes
+    without a login first; only a 404 of the address's own host (a private Gitea says that to a request without one) is
+    asked again, once, with the token of SANDBOX_AI_TOKEN, which goes to that address's host and no other
+    (source_token) - and a token that is none is an error only then."""
     if "://" in str(source):
         base = check_url(str(source))
-        return (lambda name, limit: fetch(f"{base}/{name}", limit, timeout=timeout)), base
+
+        def read_url(name, limit):
+            try:
+                return fetch(f"{base}/{name}", limit, timeout=timeout)
+            except NotPublished as exc:
+                if not exc.own_host or not (os.environ if environ is None else environ).get(TOKEN_VARIABLE):
+                    raise
+            token, host = source_token(base, environ)
+            return fetch(f"{base}/{name}", limit, timeout=timeout, token=token, token_host=host)
+        return read_url, base
     folder = Path(source).expanduser()
     if not folder.is_dir():
         raise ValueError(f"{folder}: no such folder")

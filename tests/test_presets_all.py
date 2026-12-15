@@ -106,7 +106,7 @@ def host(tmp_path_factory):
     # The keys a preset's --api-key names (coding-goose: Anthropic's), kept as a user keeps them: a start refuses a
     # key that is not there, the dry run too.
     patch.setenv("SANDBOX_AI_TEST_API_KEY", "sk-ant-not-a-key")
-    for secret in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "MISTRAL_API_KEY"):  # default-dsh: DeepSeek's
+    for secret in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "MISTRAL_API_KEY", "ZAI_API_KEY"):  # default-dsh: DeepSeek's
         assert s.load_secret_store_module().main(["set", secret, "--from-env", "SANDBOX_AI_TEST_API_KEY"],
                                                  out=lambda line: None) == 0
     for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "WAYLAND_DISPLAY", "GIT_CONFIG_GLOBAL"):
@@ -1414,7 +1414,7 @@ def test_every_agent_has_its_coding_and_its_local_model_preset():
     """Each harness of the launcher (claude, codex, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi) has both, for it alone; the
     local one opens only the server (--no-provider-defaults) with the loop guard on. Hermes' local one is the older
     hermes-local-llm (category llm), not a second copy."""
-    assert set(s.AUTH_TARGETS) == {"claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"}
+    assert set(s.AUTH_TARGETS) == {"claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"}
     for agent in s.AUTH_TARGETS:
         coding, local = PRESETS[f"coding-{agent}"], PRESETS[f"{agent}-local-llm"]
         assert coding["agents"] == [agent] and local["agents"] == [agent], agent
@@ -1428,7 +1428,7 @@ def test_every_agent_has_its_coding_and_its_local_model_preset():
     assert P.CATEGORY_INFO["agents"]["title"] == {"en": "Agents", "de": "Agenten"}
 
 
-@pytest.mark.parametrize("agent", ["opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"])
+@pytest.mark.parametrize("agent", ["opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"])
 def test_the_presets_of_the_other_agents(host, capsys, monkeypatch, agent):
     """The ones test_every_preset_with_every_agent leaves out (its agents are claude, codex and opencode): presets
     check, a dry run (no opt-in, no "experimental" in its plan), and only the network the preset names."""
@@ -1443,7 +1443,9 @@ def test_the_presets_of_the_other_agents(host, capsys, monkeypatch, agent):
             assert_network(plan, network_of(preset, values, agent))
             if values.get("llm") or "--llm" in preset["options"]:
                 # Read-only: a managed file (/etc/...) or, for Goose, variables that win over its own files.
-                assert plan["https_hosts"] == [] and plan["llm"]["config"].startswith(("/etc/", "environment")), name
+                # (ZCode has no read-only layer: its provider file is written in the HOME, which sandbox-ai's check reads back)
+                assert plan["https_hosts"] == [] and plan["llm"]["config"].startswith(
+                    ("/etc/", "environment", "/root/.zcode/v2/provider_config.json")), name
         for other in ("claude", "codex"):
             with pytest.raises(ValueError, match=f"preset {name} is for"):
                 dry_run(capsys, work, other, name, sample_values(preset, root, dev, agent, False))

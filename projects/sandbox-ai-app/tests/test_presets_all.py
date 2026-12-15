@@ -49,9 +49,9 @@ def registered(tmp_path_factory):
                  "Qwen/Qwen3-Coder")]
     commands += [("llm", "add", name, "--kind", kind, "--url", url, "--model", model) for name, kind, url, model in SERVERS]
     # the keys the presets name (--api-key HOST=NAME): Goose, Letta and OpenHands take Anthropic's, DSH DeepSeek's,
-    # Mistral Vibe's presets Mistral's
+    # Mistral Vibe's presets Mistral's, ZCode's Z.ai's
     commands += [("secrets", "set", name, "--from-env", "SANDBOX_AI_TEST_API_KEY")
-                 for name in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "MISTRAL_API_KEY")]
+                 for name in ("ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "MISTRAL_API_KEY", "ZAI_API_KEY")]
     for command in commands:
         status, out, err = sai.call(*command)
         assert status == 0, out + err

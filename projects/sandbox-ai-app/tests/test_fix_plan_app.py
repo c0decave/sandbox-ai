@@ -408,15 +408,22 @@ def test_the_board_puts_the_chosen_way_onto_its_own_parts_and_starts(on_lab, pla
     before = shown.undo.count()
     real = planned.host_run
 
+    def with_agents(words):
+        """The agents --with names in WORDS (the words of a start line): never a "claude" of a path or of the agent."""
+        words = [str(word) for word in words]
+        return [agent for index, word in enumerate(words) if word == "--with" and index + 1 < len(words)
+                for agent in words[index + 1].split(",")] + [agent for word in words if word.startswith("--with=")
+                                                              for agent in word.partition("=")[2].split(",")]
+
     def run(name, *args, **kw):  # (with claude beside the lead the start lacks nothing)
-        if args and args[-1] == "--fix-plan" and "claude" in " ".join(args[1:]).split("--with", 1)[-1]:
+        if args and args[-1] == "--fix-plan" and "claude" in with_agents(args[1:]):
             planned.plan = []
         return real(name, *args, **kw)
     monkeypatch.setattr(planned, "host_run", run)
     shown.start()
     from sandbox_ai_app import board as B
     agent, argv, _args = B.start_argv(shown.sai, shown.board)
-    assert "claude" in " ".join(argv).split("--with", 1)[-1], argv
+    assert "claude" in with_agents(argv), argv
     assert shown.undo.count() == before + 1  # (one step of Undo)
     assert len(shown.started) == 1, widgets.SHOWN
 

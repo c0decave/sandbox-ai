@@ -1826,7 +1826,7 @@ SERIES = {
                            "Muss die Zeile der Frage sie kürzen, klappen sie von selbst auf. Einmal erlauben lässt genau diesen Aufruf durch; dasselbe Tool mit anderen Argumenten fragt neu."),
                      ]},
                     {"kind": "app", "page": "approvals", "shot": "approvals-blocked", "heading": T("Refused", "Abgelehnt"),
-                     "zoom": [0.14, 0.2, 1.0, 0.89],
+                     "zoom": [0.14, 0.16, 1.0, 0.85],
                      "bullets": [
                          T("Every refusal of the run, with its reason and the process", "Jede Ablehnung des Laufs, mit Grund und Prozess"),
                          T("Allow for this run, Allow always…, Ask again, Deny for this run", "Für diesen Lauf erlauben, Immer erlauben…, Wieder fragen, Für diesen Lauf ablehnen"),

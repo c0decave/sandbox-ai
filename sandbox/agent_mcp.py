@@ -31,7 +31,7 @@ import threading
 import time
 
 VERSION = "1.0.0"
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
 LIMIT = 1800          # seconds a task may run
 LOCK = Path(os.environ.get("HOME") or "/root") / ".cache" / "sandbox-ai-helper.lock"
 ANSWER_LIMIT = 200 << 10  # characters of an answer; the rest is cut, and the answer says so
@@ -50,7 +50,8 @@ SKIP = {"claude": ["--dangerously-skip-permissions"], "codex": ["--dangerously-b
         "letta": ["--yolo"],
         "pi": [],  # Pi asks before nothing
         "omp": [],  # oh-my-pi's approval mode is yolo: it asks before nothing
-        "vibe": ["--auto-approve"]}  # its programmatic run asks the approval policy (accept-edits by default)
+        "vibe": ["--auto-approve"],  # its programmatic run asks the approval policy (accept-edits by default)
+        "zcode": ["--mode", "yolo"]}  # (its --prompt run is yolo already: said all the same)
 # Without it Goose keeps the sandbox's smart_approve, which stops a headless run at its first question.
 SKIP_ENV = {"dsh": {"DSH_PERMISSION_MODE": "danger-full-access"}, "goose": {"GOOSE_MODE": "auto"}}
 # Agents that read the task on standard input: DSH's headless run takes it as "-" (an argument that starts with "-"
@@ -183,6 +184,10 @@ def command(agent, prompt, resume=False, skip=False, last_message=None, options=
         # One headless task (--prompt=...: the text as the option's own value, so one that starts with "-" stays it);
         # "continue" goes on in the folder's last session (--continue), else a new one.
         return ["vibe", *(["--continue"] if resume else []), *extra, "--prompt=" + prompt]
+    if agent == "zcode":
+        # One headless task (--prompt=...: the text as the option's own value, so one that starts with "-" stays it; mode
+        # yolo is its default); "continue" goes on in the folder's last session (--continue), else a new one.
+        return ["zcode", *(["--continue"] if resume else []), *extra, "--prompt=" + prompt]
     if agent == "dsh":
         # One headless task, read from standard input (STDIN_PROMPT); headless resumes only a session it is named,
         # so "continue" starts a new task.

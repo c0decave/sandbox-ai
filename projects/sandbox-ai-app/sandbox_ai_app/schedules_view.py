@@ -29,7 +29,7 @@ from .widgets import (
 
 LOCAL = "local"
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
-          "pi", "omp", "vibe")
+          "pi", "omp", "vibe", "zcode")
 WHEN = (("every", N_("every (30m, 2h, 1d)")), ("at", N_("at (HH:MM daily, or YYYY-MM-DD HH:MM once)")),
         ("cron", N_("cron (M H DOM MON DOW)")), ("", N_("only on push")))
 ASK = (("off", N_("off: refused, nobody answers (the default)")),

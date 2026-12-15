@@ -78,7 +78,7 @@ STATUS_TEXT = {"verified": "verified: at least 10 graded runs over 5 use cases i
                UNTESTED: "no data yet for this harness: the model's settings for every harness apply"}
 # The launcher's agents (llm.AGENTS; a test keeps both the same).
 HARNESSES = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-             "letta", "pi", "omp", "vibe")
+             "letta", "pi", "omp", "vibe", "zcode")
 # A harness's variables a profile may set, each with what it does (applied by llm.agent_environment).
 ENV = {"claude": {"CLAUDE_CODE_DISABLE_THINKING": "Claude Code sends no thinking request (the model still reasons; "
                                                   "the server does not return it)"}}
@@ -145,7 +145,7 @@ LIGHT_WORDS = {"green": "verified", "yellow": "partly working", "red": "does not
 NO_DATA = "no data yet"
 HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
                  "hermes": "Hermes", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
-                 "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
+                 "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe", "zcode": "ZCode"}
 ROUND = re.compile(r"\b(phase \d+|round \d+)\b", re.I)
 ROUND_NUMBER = re.compile(r"round (\d+)")
 SPEED = re.compile(r"tokens/s|\bt/s\b")

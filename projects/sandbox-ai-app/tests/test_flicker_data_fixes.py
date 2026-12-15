@@ -11,7 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from sandbox_ai_app import backend, pages, terminal, widgets  # noqa: E402
 
-from flicker_probe import Probe, settle, spin  # noqa: E402
+from flicker_probe import Probe, settle, spin, usage_read  # noqa: E402
 from test_approvals_steady import KINDS, fake_run, now  # noqa: E402
 from test_monitor_page import GIB  # noqa: E402
 from test_ui import env  # noqa: E402,F401 - the isolated home of the UI tests
@@ -144,6 +144,7 @@ def test_the_monitor_tree_is_updated_in_place_when_the_runs_are_the_same(qapp, e
     page.resize(800, 600)
     page.show()
     settle(600)
+    usage_read(page)
     page.data = {"time": 1, "sort": "cpu", "runs": by_cpu(monitor_runs(30, 0)), "host": None, "warnings": []}
     page.show_data()
     settle(300)
@@ -186,6 +187,7 @@ def test_the_monitor_columns_do_not_creep_as_the_numbers_change(qapp, env):  # n
     page.resize(1300, 600)
     page.show()
     settle(600)
+    usage_read(page)
     header = page.tree.header()
 
     def widths():

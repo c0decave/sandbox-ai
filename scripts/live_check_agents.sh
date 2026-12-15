@@ -4,7 +4,7 @@
 # inside a sandbox:
 #
 #   scripts/live_check_agents.sh                  build their images, then check all of them
-#   scripts/live_check_agents.sh hermes qwen      only these (hermes, qwen, dsh, goose, openhands, nanobot, letta, opencode2, pi, omp, vibe, cairn,
+#   scripts/live_check_agents.sh hermes qwen      only these (hermes, qwen, dsh, goose, openhands, nanobot, letta, opencode2, pi, omp, vibe, zcode, cairn,
 #                                                 browser)
 #   scripts/live_check_agents.sh --no-build ...   use the images you have (each check that lacks one says so)
 #

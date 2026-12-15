@@ -120,6 +120,20 @@ def board_icons():
     return kinds, icons
 
 
+def test_the_apps_own_icon_ships_in_the_wheel_the_sdist_and_the_bundle():
+    """The window and tray icon (sandbox_ai_app/icons/app.svg, logo 5) is read at run time from the app's package: a
+    pip install, the AppImage and the macOS app have no sandbox/web/icon.svg beside it."""
+    import fnmatch
+    name = "icons/app.svg"
+    assert (APP_PACKAGE / name).is_file()
+    for path in (ROOT / "pyproject.toml", ROOT / "projects/sandbox-ai-app/pyproject.toml"):
+        tomllib = pytest.importorskip("tomllib")
+        globs = tomllib.loads(path.read_text())["tool"]["setuptools"]["package-data"]["sandbox_ai_app"]
+        assert any(fnmatch.fnmatch(name, glob) for glob in globs), (path.name, globs)
+    make_dist = load("make_dist_app_icon", ROOT / "scripts/make_dist.py")
+    assert f"projects/sandbox-ai-app/sandbox_ai_app/{name}" in set(make_dist.release_files())
+
+
 def test_the_board_icons_ship_in_the_wheel_the_sdist_and_the_bundle():
     """Every kind of part has its icon, and the icons are package data of the wheel (both pyproject.toml's), in the
     sdist (MANIFEST.in's graft) and among the release files the bundle - and so the AppImage and the macOS app,
@@ -240,6 +254,7 @@ RUNTIME_SINCE_0_1_188 = (
     "projects/sandbox-ai-app/sandbox_ai_app/typefaces/AtkinsonHyperlegibleNext-Regular.ttf",
     "projects/sandbox-ai-app/sandbox_ai_app/typefaces/OFL-OpenDyslexic.txt",
     "projects/sandbox-ai-app/sandbox_ai_app/icons/board/toolchains.svg",
+    "projects/sandbox-ai-app/sandbox_ai_app/icons/app.svg",  # (the window and tray icon, logo 5)
     "projects/sandbox-ai-app/sandbox_ai_app/reading_fonts.py", "projects/sandbox-ai-app/sandbox_ai_app/help_pages.py")
 
 

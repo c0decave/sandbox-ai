@@ -76,7 +76,7 @@ LazyRegex = _lazy_regex()
 
 HERE = Path(__file__).resolve().parent
 AGENTS = ("claude", "codex", "opencode", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2",
-          "pi", "omp", "vibe")
+          "pi", "omp", "vibe", "zcode")
 TEAM_NAME = LazyRegex(r"[a-z0-9][a-z0-9_-]{0,19}")  # NAME-opencode stays a session name; team-NAME an MCP name
 # A member's own launcher options (--member-model, --member-llm, --member-mode): each replaces the team's for it.
 MEMBER_OPTIONS = {"--member-model": "--model", "--member-llm": "--llm", "--member-mode": "--mode"}
@@ -327,6 +327,10 @@ def prompt_args(agent, prompt):
         # Pi's, oh-my-pi's and Mistral Vibe's terminal UI start with it as the first message and stay interactive
         # (after "--"; "@" would be a file for Pi and oh-my-pi).
         return ["--", " " + prompt if prompt.startswith("@") else prompt]
+    if agent == "zcode":
+        # Its terminal client takes no first prompt (a word after zcode is a subcommand): headless (--prompt=..., one
+        # task, in which the member waits for the board's tasks; a restart goes on interactively, --continue).
+        return ["--prompt=" + prompt]
     if agent == "dsh":
         # sandbox-ai's chat for DSH (DSH has no chat in the terminal of its own): the prompt is its first message,
         # then the chat waits for yours; its runs have the board as their MCP server (dsh.mcp_rows).

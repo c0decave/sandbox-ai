@@ -548,8 +548,9 @@ def test_the_command_shows_each_account_and_its_probe_and_json(tmp_path, capsys)
     out = []
     assert lim.main([], out.append) == 0
     text = "\n".join(out)
-    assert "Anthropic plan login" in text and "OpenRouter key mine" in text and "5h (window)" in text
-    assert "tokens/min (per-minute bucket)" in text and "active probe openrouter/mine: ok" in text
+    assert "Anthropic plan login" in text and "OpenRouter key mine" in text
+    assert "  [######------]  54 %  5h  resets in " in text
+    assert "per minute: tokens/min 40 of 100 left" in text and "active probe openrouter/mine: ok" in text
     only, js = [], []
     assert lim.main(["mine"], only.append) == 0 and "Anthropic" not in "\n".join(only)
     assert lim.main(["--json", "anthropic"], js.append) == 0
@@ -684,8 +685,8 @@ def test_llm_limits_shows_and_a_poll_asks_only_a_server_you_allowed(tmp_path, mo
     assert llm.show_limits(args, lines.append, None, http) == 0
     assert http.seen == [(lim.OPENROUTER_URL, {"Authorization": "Bearer sk-or-fixture-0123"})]
     text = "\n".join(lines)
-    assert "openrouter/orr: asked" in text and "OpenRouter key orr" in text and "daily USD (window)" in text
-    assert "85 % used" in text and "active probe openrouter/orr: ok" in text and "sk-or-fixture" not in text
+    assert "openrouter/orr: asked" in text and "OpenRouter key orr" in text and "  daily USD  USD 1.5 of USD 10 left  resets in " in text
+    assert "85 %" in text and "(warn)" in text and "active probe openrouter/orr: ok" in text and "sk-or-fixture" not in text
     # the number a second poll would ask is not due for ten minutes (shared by every run), --poll forces it
     llm.show_limits(args, lines.append, None, http)
     assert len(http.seen) == 2
@@ -727,6 +728,24 @@ def test_llm_status_has_the_limits_line_of_a_server_and_json(tmp_path):
     none = llm.statuses("anthropic", read=lambda endpoint: {"name": "anthropic", "kind": "openai", "url": "x",
                                                             "reachable": True})
     assert "limits" not in none[0]
+
+
+def test_llm_status_json_carries_the_usage_model_and_the_configured_warn_share(tmp_path):
+    """The web interface draws the bars of a server's card from the status; it needs the warn share of the setting
+    (it used a fixed 80 %) and the model the apps draw."""
+    llm = llm_module()
+    add_endpoint(llm, "mine", "http://127.0.0.1:9", None)
+    defaults = tmp_path / "cfg" / "sandbox-ai" / "defaults.json"
+    defaults.parent.mkdir(parents=True, exist_ok=True)
+    defaults.write_text(json.dumps({"version": 1, "usage_limits": {"warn": 30}}))
+    with lim.updating() as store:
+        lim.merge(store, {"provider": "llm:mine", "kind": "key", "alias": "mine", "seen_at": time.time(),
+                          "windows": [{"name": "daily", "bucket": "window", "used_pct": 40.0,
+                                       "resets_at": time.time() + 999}]}, time.time())
+    [found] = llm.statuses("mine", read=lambda endpoint: {"name": "mine", "kind": "openai", "url": "x", "reachable": True})
+    assert found["limit_warn"] == 30
+    [model] = found["limit_models"]
+    assert model["label"] == "mine (LLM server)" and model["bars"][0]["state"] == "warn" and model["bars"][0]["used_pct"] == 40.0
 
 
 # --- told through the safeguards (the app's popup, the desktop, the phone) ----------------------------------------------
@@ -817,3 +836,40 @@ def test_an_account_tells_at_most_a_few_events_a_minute_whatever_its_server_send
     assert len(told) <= 2 * lim.EVENTS_PER_MINUTE
     # a quiet while later it is told again
     assert [e["type"] for e in lim.merge(store, record(100), NOW + 400)] == ["reached"]
+
+
+def test_llm_status_one_bad_entry_never_drops_the_limits_of_the_later_ones(tmp_path, monkeypatch):
+    """Review 0.2.82: the limits of the entries were read in one suppressed loop - an entry whose usage model raised
+    (a hostile or broken record) ended the loop, and every entry after it lost its limits."""
+    llm = llm_module()
+    for name in ("aaa", "bbb"):
+        add_endpoint(llm, name, "http://127.0.0.1:9", None)
+        with lim.updating() as store:
+            lim.merge(store, {"provider": f"llm:{name}", "kind": "key", "alias": name, "seen_at": time.time(),
+                              "windows": [{"name": "daily", "bucket": "window", "used_pct": 40.0,
+                                           "resets_at": time.time() + 999}]}, time.time())
+    module = llm.limits_module()
+    real = module.usage_models
+
+    def broken_for_aaa(accounts, now=None, warn=80):
+        if any(account.get("alias") == "aaa" for account in accounts):
+            raise RuntimeError("a record nobody expected")
+        return real(accounts, now, warn)
+    monkeypatch.setattr(module, "usage_models", broken_for_aaa)
+    found = llm.statuses(read=lambda endpoint: {"name": endpoint["name"], "kind": "openai", "url": "x", "reachable": True})
+    by_name = {entry["name"]: entry for entry in found}
+    assert "limit_models" not in by_name["aaa"] and by_name["aaa"].get("limits"), "the entry's own limits stay"
+    assert by_name["bbb"]["limit_models"] and by_name["bbb"]["limits"], by_name["bbb"]
+
+
+def test_llm_status_json_stays_json_with_non_finite_numbers_in_a_limit(tmp_path, monkeypatch):
+    llm = llm_module()
+    add_endpoint(llm, "mine", "http://127.0.0.1:9", None)
+    nan = float("nan")
+    bad = {"key": "k", "label": "L", "provider": "llm:mine", "kind": "key", "alias": "mine", "seen_at": time.time(),
+           "credits": {"balance": nan}, "windows": [{"name": "daily", "bucket": "window", "used_pct": nan,
+                                                     "limit": float("inf"), "remaining": 1.0}]}
+    monkeypatch.setattr(llm.limits_module(), "accounts", lambda *a, **k: [bad])
+    [found] = llm.statuses("mine", read=lambda endpoint: {"name": "mine", "kind": "openai", "url": "x", "reachable": True})
+    text = json.dumps(found, allow_nan=False)  # (raises on NaN/Infinity)
+    assert json.loads(text)["limits"][0]["credits"] == {"balance": None}

@@ -107,7 +107,7 @@ def test_add_mcp_server_to_a_running_start_here_and_restart_the_agent(ui, sai, m
                        "OpenCode as a helper", "OpenCode 2 as a helper", "Hermes Agent as a helper", "DeepSeek Harness as a helper",
                        "Qwen Code as a helper", "Goose as a helper",
                        "OpenHands as a helper", "nanobot as a helper",
-                       "Letta Code as a helper", "Pi as a helper", "oh-my-pi as a helper", "Mistral Vibe as a helper"]  # every agent the launcher takes as --helper
+                       "Letta Code as a helper", "Pi as a helper", "oh-my-pi as a helper", "Mistral Vibe as a helper", "ZCode as a helper"]  # every agent the launcher takes as --helper
     assert ran(sai, "local", "mcp", "attach") == ("local", "mcp", "attach", "fetch", "api", "--live", "--json")
     assert [action for action, *_ in ui.asked] == ["mcp-attach", "start-restart"]
     assert "reaches the MCP server now. As said there." in ui.asked[1][1], "sandbox-ai's message, as it is"

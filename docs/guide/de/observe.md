@@ -387,7 +387,7 @@ Die Agenten können an ihre Hersteller melden: Nutzungsstatistiken,
 Fehlerberichte, Feedback und Fehlermeldungen mit Ihrem Gespräch, geteilte
 Sitzungen, OpenTelemetry-Exporte, Update-Prüfungen. In sandbox-ai ist das
 **immer aus, für jeden Agenten** - Claude Code, Codex, OpenCode, Hermes Agent,
-Qwen Code, DeepSeek Harness, Goose, OpenCode 2, OpenHands, nanobot, Letta Code, Pi, oh-my-pi und Mistral Vibe; Hauptagent, die Agenten `--with` und
+Qwen Code, DeepSeek Harness, Goose, OpenCode 2, OpenHands, nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe und ZCode; Hauptagent, die Agenten `--with` und
 Helfer - und nichts schaltet es ein: Es gibt kein `--telemetry on` (seit
 0.1.95). Die eigenen Schalter jedes Agenten werden gesetzt (geprüft in Claude
 Code 2.1.322, Codex 0.169 und OpenCode 1.19.5; Hermes, Qwen Code, DSH, Goose und die Agenten von 0.1.97
@@ -493,7 +493,7 @@ sandbox-ai claude --telemetry strict    # nur noch die Aufrufe des Modells
   der Start sagt es). Hermes hat einen eigenen Wächter (sein Abschnitt). Vor
   0.1.96 gebaute Images haben den Wächter noch nicht: `sandbox-ai build claude
   codex opencode qwen goose dsh team` (oder `build all`) erneut; vor 0.1.97
-  gebaute von OpenCode 2, Pi und Letta Code: `sandbox-ai build opencode2 pi letta`; oh-my-pi und Mistral Vibe haben den Wächter ab ihrem ersten Bau. Was bleibt,
+  gebaute von OpenCode 2, Pi und Letta Code: `sandbox-ai build opencode2 pi letta`; oh-my-pi, Mistral Vibe und ZCode haben den Wächter ab ihrem ersten Bau. Was bleibt,
   offen gesagt: das Programm hinter dem Wächter über seinen eigenen Pfad zu
   starten (`node .../cli.js`, das Binary in `/usr/local/lib/sandbox-ai/real/`)
   umgeht den Wächter - die verwalteten Konfigurationen und der Proxy gelten für

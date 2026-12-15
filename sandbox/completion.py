@@ -25,7 +25,7 @@ import sys
 # 10 ms) are imported where a parser is really built or a name is looked up (lazy(), and __getattr__ for HERE and Path).
 HERE_TEXT = os.path.dirname(os.path.realpath(__file__))
 FILES, DIRS = "__files__", "__dirs__"  # tell the script to complete paths
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
 OTHER_COMMANDS = ("build", "update", "version", "help")
 PATH_HINTS = ("FILE", "DIR", "PATH", "KEY", "CERT")
 
@@ -522,6 +522,10 @@ def vibe_features():
     return quietly(lambda: list(module("vibe").FEATURES))
 
 
+def zcode_features():
+    return quietly(lambda: list(module("zcode").FEATURES))
+
+
 def vpn_names():
     return quietly(lambda: module("vpn").list_profiles())
 
@@ -993,7 +997,8 @@ VALUES = {"--groups": lambda: ["images", "mcp", "toolchains", "data"],  # instal
           "--hermes-enable": lambda: hermes_features(), "--qwen-enable": lambda: qwen_features(),
           "--goose-enable": lambda: goose_features(), "--openhands-enable": lambda: openhands_features(), "--nanobot-enable": lambda: nanobot_features(), "--letta-enable": lambda: letta_features(),
           "--opencode2-enable": lambda: opencode2_features(),
-          "--pi-enable": lambda: pi_features(), "--omp-enable": lambda: omp_features(), "--vibe-enable": lambda: vibe_features()}
+          "--pi-enable": lambda: pi_features(), "--omp-enable": lambda: omp_features(), "--vibe-enable": lambda: vibe_features(),
+          "--zcode-enable": lambda: zcode_features()}
 
 
 # A word of a command whose script reads the rest with a parser of its own: (command, word) -> that parser

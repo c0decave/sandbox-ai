@@ -93,7 +93,7 @@ def mounts_of(name):
 def test_a_start_chooses_the_folder_by_a_word():
     assert m.parse_start_mount("r2:/work=exchange") == ("r2", "/work", "@exchange", None)
     assert m.parse_start_mount("r2:/work=@empty") == ("r2", "/work", "@empty", None)
-    assert m.parse_start_mount("r2:/work=workspace") == ("r2", "/work", "@workspace", None)
+    assert m.parse_start_mount("r2:/work=workspace") == ("r2", "/work", "@workspace", "ro")  # (no mode: read-only)
     assert m.parse_start_mount("r2:/work=workspace:rw") == ("r2", "/work", "@workspace", "rw")
     assert m.parse_start_mount("r2:/work=default") == ("r2", "/work", None, None)
 
@@ -276,7 +276,10 @@ def test_bubblewrap_covers_below_the_root_and_a_mounted_file_and_not_the_folder_
 
 # --- making them, saying what they cost --------------------------------------------------------------------------
 
-def test_the_folder_is_made_0700_empty_and_its_cost_said(tmp_path):
+def test_the_folder_is_made_0700_empty_and_its_cost_said(tmp_path, monkeypatch):
+    # The free space the note names is this test's own (plenty), not the disk the tests happen to run on: a nearly full
+    # one said "only ... are free" and the test failed on that machine alone.
+    monkeypatch.setattr(m.exchange_module(), "free_bytes", lambda path: 64 << 30)
     write_config({"r2": definition()})
     a = start(tmp_path, key="sess")
     mounts = m.start_folders(a, "r2", m.definitions()["r2"])

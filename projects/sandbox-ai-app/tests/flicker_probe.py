@@ -162,6 +162,18 @@ def settle(ms=400):
         QApplication.instance().processEvents()
 
 
+def usage_read(page, ms=30000):
+    """The Monitor page's first read of the usage limits done and laid out (its section's status line and its room
+    in the splitter): a read that came late, on a loaded machine, changed the runs tree's height in the middle of a
+    measurement of the runs' own refresh (0.2.82)."""
+    import time
+    usage = getattr(page, "usage", None)
+    end = time.monotonic() + ms / 1000
+    while usage is not None and usage.feed.reads < 1 and time.monotonic() < end:
+        spin(50)
+    settle(300)
+
+
 def fast_timers(monkeypatch, milliseconds=120):
     """The timers that poll started from now on fire at least every MILLISECONDS (a poll of 5 s is seen 25 times in
     3 s). Single shots are left alone. Returns the timers made fast, to count them."""

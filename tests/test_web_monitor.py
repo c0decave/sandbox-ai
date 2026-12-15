@@ -437,3 +437,117 @@ def test_the_15_minute_window_is_read(logged_in):
     assert status == 200
     assert logged_in.runner.calls[-1] == ("ct1", ["stats", "usage", "--since", "15m", "--json", "--series", "--by",
                                                   "run"])
+
+
+# --- the usage limits (0.2.82): a bar per account and window on the page, read through the one fixed command -----------
+
+def usage_models():
+    spec = importlib.util.spec_from_file_location("usage_web_for_monitor", ROOT / "tests" / "test_usage_limits_web.py")
+    found = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(found)
+    return found.models_of()
+
+
+def test_the_usage_limits_are_read_with_one_fixed_read_only_command(logged_in):
+    document = {"accounts": [], "settings": {"warn": 80}, "polls": {}, "models": [], "now": 1}
+    logged_in.runner.answers[("llm",)] = (1, json.dumps(document), "")  # (1: no limit seen yet - the JSON counts)
+    status, out = logged_in("GET", "/api/hosts/ct1/usage-limits")
+    assert status == 200 and out == document
+    assert logged_in.runner.calls[-1] == ("ct1", ["llm", "limits", "--json"])  # (no --poll: it asks no provider)
+    logged_in.runner.answers[("llm",)] = (2, "", "invalid choice: 'limits'")
+    status, out = logged_in("GET", "/api/hosts/ct1/usage-limits")
+    assert status == 502 and "invalid choice" in out["error"]
+    assert logged_in("POST", "/api/hosts/ct1/usage-limits", {})[0] in (404, 405)
+
+
+USAGE_DRIVER = T.FAKE_DOM + r"""
+(async () => {
+  const TOP = JSON.parse(process.argv[3]), USAGE = JSON.parse(process.argv[4]), MODELS = JSON.parse(process.argv[5]);
+  vm.runInContext('state.me = { user: "admin", csrf: "c" }; state.page = "monitor"; state.host = "ct1";', context);
+  let limits = { accounts: [], models: MODELS, settings: { warn: 80 }, now: 1 };
+  answer = (method, path) => (path.endsWith("/usage-limits") ? limits : path.endsWith("/monitor") ? TOP : path.includes("/monitor/usage/") ? USAGE : { output: "ok" });
+  const result = {};
+  const section = () => main.all().find(n => n.tagName === "section" && n.className === "usage-limits");
+  await vm.runInContext("pages.monitor(__main)", context); await settle();
+  const box = section();
+  result.heading = box.all().find(n => n.tagName === "h2").textContent;
+  result.labelled = box.attributes["aria-labelledby"] === box.all().find(n => n.tagName === "h2").id;
+  result.accounts = box.all().filter(n => n.tagName === "section" && n.className === "card usage-account").map(n => n.all().find(h => h.tagName === "h3").textContent);
+  result.bars = box.all().filter(n => n.tagName === "progress").map(n => [n.attributes["data-level"], n.value]);
+  result.order = main.all().filter(n => n.tagName === "h2").map(n => n.textContent).slice(0, 3);
+  result.asked = calls.filter(c => c.path.endsWith("/usage-limits")).map(c => c.method);
+  main.all().length;
+  // a host without the usage model, one that fails, and one with nothing seen
+  const redraw = async (next) => { limits = next; main.children = []; await vm.runInContext("pages.monitor(__main)", context); await settle(); return section().textContent; };
+  result.old = await redraw({ accounts: [{}] });
+  result.none = await redraw({ accounts: [], models: [] });
+  result.failed = await redraw(new Error("invalid choice: 'limits'"));
+  console.log(JSON.stringify(result));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_the_monitor_page_has_a_usage_limits_section_with_a_bar_per_account_and_window(tmp_path):
+    import subprocess
+    driver = tmp_path / "usage.js"
+    driver.write_text(USAGE_DRIVER)
+    run = subprocess.run(["node", str(driver), str(WEB / "app.js"), json.dumps(TOP), json.dumps(USAGE),
+                          json.dumps(usage_models())], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout)
+    assert result["heading"] == "Usage limits" and result["labelled"] and result["asked"] == ["GET"]
+    assert [a.split(" - ")[0] for a in result["accounts"]] == ["OpenAI plan login", "Anthropic plan login",
+                                                                 "OpenAI API key a1b2c3d4"]  # (the most used first)
+    assert result["bars"] == [["full", 100], ["ok", 20], ["ok", 63], ["warn", 85], ["ok", 60], ["muted", 0]]
+    assert result["order"][:2] == ["Usage limits", "History"]  # (between the runs and the history)
+    assert result["old"].endswith("sandbox-ai update") and "older sandbox-ai" in result["old"]
+    assert "No usage limits seen yet" in result["none"]
+    assert "invalid choice" in result["failed"] and "no usage limits" in result["failed"]
+
+
+def test_the_server_card_draws_the_model_of_the_status_and_the_page_holds_no_key():
+    app = (WEB / "app.js").read_text()
+    assert "limitBars(status.limit_models)" in app
+    start = app.index("function usageLimitsView")
+    view = app[start:app.index("\n}\n", start)]
+    assert "api_key" not in view and "secret" not in view.lower()
+
+
+USAGE_RACE = T.FAKE_DOM + r"""
+(async () => {
+  const TOP = JSON.parse(process.argv[3]), USAGE = JSON.parse(process.argv[4]), MODELS = JSON.parse(process.argv[5]);
+  const timers = [];
+  context.setTimeout = (f) => { timers.push(f); return timers.length; };  // (the page's own timer: run by hand)
+  vm.runInContext('state.me = { user: "admin", csrf: "c" }; state.page = "monitor"; state.host = "ct1";', context);
+  const answers = [];
+  answer = (method, path) => {
+    if (path.endsWith("/usage-limits")) return new Promise(r => answers.push(r));
+    return path.endsWith("/monitor") ? TOP : path.includes("/monitor/usage/") ? USAGE : { output: "ok" };
+  };
+  await vm.runInContext("pages.monitor(__main)", context); await settle();
+  vm.runInContext("__now += 40000;", context);  // (past USAGE_EVERY: the next turn of the page's timer reads them again)
+  timers.shift()(); await settle();
+  if (answers.length !== 2) throw new Error("expected two readings in flight, got " + answers.length);
+  answers[1]({ accounts: [], models: MODELS, settings: { warn: 80 }, now: 2 });  // the newer reading comes first
+  await settle();
+  answers[0]({ accounts: [], models: [], settings: { warn: 80 }, now: 1 });  // the older one last: "nothing seen yet"
+  await settle();
+  const box = main.all().find(n => n.tagName === "section" && n.className === "usage-limits");
+  console.log(JSON.stringify({ cards: box.all().filter(n => n.tagName === "section" && n.className === "card usage-account").length,
+                               none: box.textContent.includes("No usage limits seen yet") }));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_an_older_usage_reading_never_replaces_a_newer_one(tmp_path):
+    """Review 0.2.82: a slow reading that came back after the next one was drawn over it (the older bars, until the next read)."""
+    import subprocess
+    driver = tmp_path / "usage-race.js"
+    driver.write_text(USAGE_RACE)
+    run = subprocess.run(["node", str(driver), str(WEB / "app.js"), json.dumps(TOP), json.dumps(USAGE),
+                          json.dumps(usage_models())], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout)
+    assert result["cards"] == 3 and result["none"] is False, result

@@ -121,7 +121,7 @@ Checkpoints zurück.
 
 Das Gespräch geht von selbst weiter, wo der Agent ein eigenes "das letzte
 fortsetzen" hat (`sandbox-ai resume`: Claude Code, Codex, OpenCode, OpenCode 2,
-Hermes, Qwen Code, Goose, Pi, oh-my-pi, Mistral Vibe; Letta Code macht ohnehin mit dem letzten des
+Hermes, Qwen Code, Goose, Pi, oh-my-pi, Mistral Vibe, ZCode; Letta Code macht ohnehin mit dem letzten des
 Projekts weiter). DeepSeek Harness, OpenHands und nanobot haben keines: Ihre
 Sitzungen gehen im HOME mit und stehen dort in ihrer eigenen Sitzungsliste zur
 Wahl.

@@ -74,7 +74,7 @@ LOCAL_PRESET = "cairn-local-llm"
 # SCRIPT` in local mode: an arbitrary shell line no narrow relay can take, so it is never used - Pi and oh-my-pi are workers
 # through the claudecode driver like the others.
 WORKERS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-           "letta", "pi", "omp", "vibe")
+           "letta", "pi", "omp", "vibe", "zcode")
 DRIVERS = {agent: "codex" if agent == "codex" else "claudecode" for agent in WORKERS}
 WORKER_VARIABLE = "SANDBOX_AI_CAIRN_WORKER"  # the harness a worker is, in its environment (cairn_relay.worker)
 TEXT_LIMIT = 4000

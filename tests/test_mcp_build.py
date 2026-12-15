@@ -586,6 +586,26 @@ def test_the_offer_in_process(monkeypatch, tmp_path):
     assert added == [] and "the security mode medium refuses it (it reaches the network)" in hints[0]
 
 
+def test_the_offer_hands_the_build_no_word_of_the_start(monkeypatch, tmp_path):
+    """The start's --mcp-mount exec:/work=workspace:rw is that start's: the server is built and added with its
+    default (live 0.2.81: `mcp add ... --mount /work=workspace:rw` was refused by a sandbox-ai that did not know the
+    word); a folder of this machine is still handed over."""
+    s = load("agent_sandbox_mcp_build_words_test", "agent_sandbox.py")
+    mcp = s.load_mcp_module()
+    entry = {**JADX, "_catalog": "/x/catalog.json", "_signature": {"state": "good", "signer": "SHA256:k"}}
+    monkeypatch.setattr(mcp, "catalog_entries", lambda sources=None, fetch=None: ([("mcp", entry)], []))
+    calls = []
+    monkeypatch.setattr(mcp.build_module(), "build_and_add", lambda name, options, **kw: calls.append(options) or {})
+    a = SimpleNamespace(dry_run=False, podman_url=None, mode="medium", project_document=None,
+                        mcp_mount=["jadx:/work=workspace:rw", f"jadx:/out={tmp_path}:rw"])
+    monkeypatch.setattr(s.MODES, "widening", lambda l, a, mode: [])
+    assert s.mcp_build_offers(a, mcp, ["jadx"], ask=lambda text: True) == (["jadx"], [])
+    assert calls == [{"mounts": [f"/out={tmp_path}:rw"]}]
+    a.dry_run = True  # (the hint's command, as a dry run shows it)
+    hint = s.mcp_build_offers(a, mcp, ["jadx"], ask=lambda text: True)[1][0]
+    assert f"--mount /out={tmp_path}:rw" in hint and "workspace" not in hint, hint
+
+
 def test_a_server_built_here_goes_to_another_host_as_an_image_of_your_own(monkeypatch, tmp_path):
     """mcp export / copy: its catalog has no image of it to add there, so it goes as an image of your own (its image
     copied, --copy-image), never as a signed catalog server - and nothing there calls it built there."""

@@ -13358,9 +13358,6 @@ TEXTS = {
     'building the image variant {name}': {
         'en': 'building the image variant {name}',
         'de': 'die Image-Variante {name} wird gebaut'},
-    'adding the MCP server {name} (its image is pulled)': {
-        'en': 'adding the MCP server {name} (its image is pulled)',
-        'de': 'der MCP-Server {name} wird hinzugefügt (sein Image wird geladen)'},
     'see the terminal tab Preparing the start (exit status {status})': {
         'en': 'see the terminal tab Preparing the start (exit status {status})',
         'de': 'siehe den Terminal-Tab Der Start wird vorbereitet (Exit-Status {status})'},
@@ -24670,9 +24667,6 @@ TEXTS = {
     'service image {name} (built: a minute or two)': {
         'en': 'service image {name} (built: a minute or two)',
         'de': 'Service-Image {name} (gebaut: ein, zwei Minuten)'},
-    "building the service image {name} (sandbox-ai's own Containerfile)": {
-        'en': "building the service image {name} (sandbox-ai's own Containerfile)",
-        'de': 'das Service-Image {name} wird gebaut (eigenes Containerfile von sandbox-ai)'},
     'building the service image {name}': {
         'en': 'building the service image {name}',
         'de': 'das Service-Image {name} wird gebaut'},
@@ -25167,9 +25161,6 @@ TEXTS = {
     'MCP server {name}: not built - its catalog has no signed image of it yet (sandbox-ai mcp add {name} --build builds it from its reviewed source and adds it unsigned, asked first).': {
         'en': 'MCP server {name}: not built - its catalog has no signed image of it yet (sandbox-ai mcp add {name} --build builds it from its reviewed source and adds it unsigned, asked first).',
         'de': 'MCP-Server {name}: nicht gebaut - sein Katalog hat noch kein signiertes Image von ihm (sandbox-ai mcp add {name} --build baut ihn aus seinem geprüften Quelltext und fügt ihn unsigniert hinzu, nach Rückfrage).'},
-    'building the MCP server {name} from its source (unsigned; minutes)': {
-        'en': 'building the MCP server {name} from its source (unsigned; minutes)',
-        'de': 'MCP-Server {name} wird aus seinem Quelltext gebaut (unsigniert; Minuten)'},
     ' (built from its source: minutes)': {
         'en': ' (built from its source: minutes)',
         'de': ' (aus seinem Quelltext gebaut: Minuten)'},
@@ -30961,6 +30952,18 @@ TEXTS = {
     'Mistral Vibe: {features} turned on (their hosts open)': {
         'en': 'Mistral Vibe: {features} turned on (their hosts open)',
         'de': 'Mistral Vibe: {features} eingeschaltet (ihre Hosts offen)'},
+    'ZCode': {
+        'en': 'ZCode',
+        'de': 'ZCode'},
+    'ZCode has no setting for it that sandbox-ai can set: its terminal client shows or folds the thinking itself': {
+        'en': 'ZCode has no setting for it that sandbox-ai can set: its terminal client shows or folds the thinking itself',
+        'de': 'ZCode hat dafür keine Einstellung, die sandbox-ai setzen kann: sein Terminal-Client zeigt oder faltet das Denken selbst'},
+    '--zcode-enable is for ZCode only.': {
+        'en': '--zcode-enable is for ZCode only.',
+        'de': '--zcode-enable gilt nur für ZCode.'},
+    'ZCode: {features} turned on (their hosts open)': {
+        'en': 'ZCode: {features} turned on (their hosts open)',
+        'de': 'ZCode: {features} eingeschaltet (ihre Hosts offen)'},
     'works|via translation': {
         'en': 'works|via translation',
         'de': 'über Übersetzung'},
@@ -31270,4 +31273,187 @@ TEXTS = {
     'This is the board of {name}: Save writes it into the project file of {folder} - the saved board is replaced; every session keeps the options it has saved.': {
         'en': 'This is the board of {name}: Save writes it into the project file of {folder} - the saved board is replaced; every session keeps the options it has saved.',
         'de': 'Dies ist das Board von {name}: Speichern schreibt es in die Projektdatei von {folder} - das gespeicherte Board wird ersetzt; jede Sitzung behält die Optionen, die sie gespeichert hat.'},
+    "Open in the session's browser": {
+        'en': "Open in the session's browser",
+        'de': 'Im Browser der Sitzung öffnen'},
+    'In the browser of the running session whose workspace holds it: the session sees the file read-only': {
+        'en': 'In the browser of the running session whose workspace holds it: the session sees the file read-only',
+        'de': 'Im Browser der laufenden Sitzung, in deren Arbeitsordner die Datei liegt: Die Sitzung sieht sie nur lesbar'},
+    'In your own browser, outside the sandbox; a page runs there with your profile': {
+        'en': 'In your own browser, outside the sandbox; a page runs there with your profile',
+        'de': 'In Ihrem eigenen Browser, außerhalb der Sandbox; eine Seite läuft dort mit Ihrem Profil'},
+    'Choose one file (a folder or a link is not opened in the browser)': {
+        'en': 'Choose one file (a folder or a link is not opened in the browser)',
+        'de': 'Eine Datei wählen (ein Ordner oder ein Link wird nicht im Browser geöffnet)'},
+    'Choose one file (a folder or a link is not opened)': {
+        'en': 'Choose one file (a folder or a link is not opened)',
+        'de': 'Eine Datei wählen (ein Ordner oder ein Link wird nicht geöffnet)'},
+    "Only for a file of this computer: a remote system's file is in no session's workspace here": {
+        'en': "Only for a file of this computer: a remote system's file is in no session's workspace here",
+        'de': 'Nur für eine Datei dieses Rechners: Die Datei eines entfernten Systems liegt hier in keinem Arbeitsordner einer Sitzung'},
+    'Only for a file in a workspace of a running session on this computer': {
+        'en': 'Only for a file in a workspace of a running session on this computer',
+        'de': 'Nur für eine Datei im Arbeitsordner einer laufenden Sitzung auf diesem Rechner'},
+    "Several running sessions have this folder as a workspace. Which session's browser opens {name}?": {
+        'en': "Several running sessions have this folder as a workspace. Which session's browser opens {name}?",
+        'de': 'Mehrere laufende Sitzungen haben diesen Ordner als Arbeitsordner. In welchem Browser einer Sitzung soll {name} geöffnet werden?'},
+    '{start} has no browser, and this run cannot take one while it runs: restart the session with its browser (Sessions page, Browser).': {
+        'en': '{start} has no browser, and this run cannot take one while it runs: restart the session with its browser (Sessions page, Browser).',
+        'de': '{start} hat keinen Browser, und dieser Lauf kann im Betrieb keinen aufnehmen: Starten Sie die Sitzung mit ihrem Browser neu (Seite Sitzungen, Browser).'},
+    '{start} has no browser yet. Start its browser now - one that only you drive, beside the agent on its network - and open the file in it?': {
+        'en': '{start} has no browser yet. Start its browser now - one that only you drive, beside the agent on its network - and open the file in it?',
+        'de': '{start} hat noch keinen Browser. Jetzt dessen Browser starten - einen, den nur Sie steuern, neben dem Agenten in dessen Netz - und die Datei darin öffnen?'},
+    'Start its browser and open the file': {
+        'en': 'Start its browser and open the file',
+        'de': 'Browser starten und die Datei öffnen'},
+    'Start the browser of {name}? You drive it; the agent reaches nothing of it.': {
+        'en': 'Start the browser of {name}? You drive it; the agent reaches nothing of it.',
+        'de': 'Den Browser von {name} starten? Nur Sie steuern ihn; der Agent erreicht nichts davon.'},
+    'Opening {name} in the browser of {start}…': {
+        'en': 'Opening {name} in the browser of {start}…',
+        'de': '{name} wird im Browser von {start} geöffnet…'},
+    '{why}\n\nStop its browser and start it again now? Its open pages go, and with a fresh profile its cookies and history.': {
+        'en': '{why}\n\nStop its browser and start it again now? Its open pages go, and with a fresh profile its cookies and history.',
+        'de': '{why}\n\nDen Browser jetzt stoppen und neu starten? Seine offenen Seiten gehen verloren, bei einem frischen Profil auch Cookies und Verlauf.'},
+    'Stop it, start it again and open the file': {
+        'en': 'Stop it, start it again and open the file',
+        'de': 'Stoppen, neu starten und die Datei öffnen'},
+    'Only what a browser shows: a page, image, PDF, text, sound or video - the system would run or install anything else': {
+        'en': 'Only what a browser shows: a page, image, PDF, text, sound or video - the system would run or install anything else',
+        'de': 'Nur was ein Browser zeigt: Seite, Bild, PDF, Text, Ton oder Video - alles andere würde das System ausführen oder installieren'},
+    'An executable file (or one with a set-ID bit) is not handed to the system': {
+        'en': 'An executable file (or one with a set-ID bit) is not handed to the system',
+        'de': 'Eine ausführbare Datei (oder eine mit Set-ID-Bit) wird nicht an das System übergeben'},
+    '{name} was not opened: only a plain file of a kind a browser shows is handed to the system.': {
+        'en': '{name} was not opened: only a plain file of a kind a browser shows is handed to the system.',
+        'de': '{name} wurde nicht geöffnet: Nur eine einfache Datei einer Art, die ein Browser zeigt, wird an das System übergeben.'},
+    'A remote file is copied first, and this one is larger than {limit} MiB': {
+        'en': 'A remote file is copied first, and this one is larger than {limit} MiB',
+        'de': 'Eine entfernte Datei wird zuerst kopiert, und diese ist größer als {limit} MiB'},
+    'Copying {name} to a private folder first…': {
+        'en': 'Copying {name} to a private folder first…',
+        'de': '{name} wird zuerst in einen privaten Ordner kopiert…'},
+    '{name} was not opened: it could not be copied to a private folder (a plain file of at most {limit} MiB is).': {
+        'en': '{name} was not opened: it could not be copied to a private folder (a plain file of at most {limit} MiB is).',
+        'de': '{name} wurde nicht geöffnet: Es ließ sich nicht in einen privaten Ordner kopieren (eine einfache Datei bis {limit} MiB schon).'},
+    'The system did not open {name}.': {
+        'en': 'The system did not open {name}.',
+        'de': 'Das System hat {name} nicht geöffnet.'},
+    '{name} opened in your normal browser, outside the sandbox: a page runs there with your own profile.': {
+        'en': '{name} opened in your normal browser, outside the sandbox: a page runs there with your own profile.',
+        'de': '{name} wurde in Ihrem normalen Browser geöffnet, außerhalb der Sandbox: Eine Seite läuft dort mit Ihrem eigenen Profil.'},
+    "{name} opened with your system's program for it.": {
+        'en': "{name} opened with your system's program for it.",
+        'de': '{name} wurde mit dem Programm Ihres Systems dafür geöffnet.'},
+    '(A copy: what the file loads from its folder is not beside it.)': {
+        'en': '(A copy: what the file loads from its folder is not beside it.)',
+        'de': '(Eine Kopie: Was die Datei aus ihrem Ordner lädt, liegt nicht daneben.)'},
+    'as of {age}': {
+        'en': 'as of {age}',
+        'de': 'Stand: {age}'},
+    'No usage limits seen yet. Use an agent or an API once - the connection proxy reads the limits out of the answers - or allow polling in Settings > Usage limits.': {
+        'en': 'No usage limits seen yet. Use an agent or an API once - the connection proxy reads the limits out of the answers - or allow polling in Settings > Usage limits.',
+        'de': 'Noch keine Nutzungslimits gesehen. Nutzen Sie einmal einen Agenten oder eine API - der Verbindungs-Proxy liest die Limits aus den Antworten - oder erlauben Sie das Abfragen unter Einstellungen > Nutzungslimits.'},
+    'under 1 min': {
+        'en': 'under 1 min',
+        'de': 'unter 1 min'},
+    '{days} d': {
+        'en': '{days} d',
+        'de': '{days} d'},
+    '{remaining} of {limit} left': {
+        'en': '{remaining} of {limit} left',
+        'de': 'noch {remaining} von {limit}'},
+    '{remaining} left': {
+        'en': '{remaining} left',
+        'de': 'noch {remaining}'},
+    'resets in {duration}': {
+        'en': 'resets in {duration}',
+        'de': 'Reset in {duration}'},
+    'Usage limit: {what}': {
+        'en': 'Usage limit: {what}',
+        'de': 'Nutzungslimit: {what}'},
+    'reset time unknown': {
+        'en': 'reset time unknown',
+        'de': 'Reset-Zeit unbekannt'},
+    'has reset ({time})': {
+        'en': 'has reset ({time})',
+        'de': 'zurückgesetzt ({time})'},
+    'Per minute (refills as it is used): {items}': {
+        'en': 'Per minute (refills as it is used): {items}',
+        'de': 'Pro Minute (füllt sich beim Verbrauch wieder auf): {items}'},
+    'No daily, weekly or monthly allowance reported for this account.': {
+        'en': 'No daily, weekly or monthly allowance reported for this account.',
+        'de': 'Für dieses Konto wurde kein Tages-, Wochen- oder Monatskontingent gemeldet.'},
+    'not a list of limits': {
+        'en': 'not a list of limits',
+        'de': 'keine Liste von Limits'},
+    'Read the limits again now (sandbox-ai llm limits)': {
+        'en': 'Read the limits again now (sandbox-ai llm limits)',
+        'de': 'Die Limits jetzt neu lesen (sandbox-ai llm limits)'},
+    'Copy the bars as text (what sandbox-ai llm limits prints)': {
+        'en': 'Copy the bars as text (what sandbox-ai llm limits prints)',
+        'de': 'Die Balken als Text kopieren (was sandbox-ai llm limits ausgibt)'},
+    'Could not read the usage limits again: {error}': {
+        'en': 'Could not read the usage limits again: {error}',
+        'de': 'Die Nutzungslimits konnten nicht erneut gelesen werden: {error}'},
+    'Usage limits - click to open': {
+        'en': 'Usage limits - click to open',
+        'de': 'Nutzungslimits - ein Klick öffnet sie'},
+    'just now': {
+        'en': 'just now',
+        'de': 'gerade eben'},
+    'Used so far: USD {usd}': {
+        'en': 'Used so far: USD {usd}',
+        'de': 'Bisher verbraucht: USD {usd}'},
+    "When the connection proxy last read this account's limits out of an answer, or an allowed poll asked: a reading of an account that is not in use is as old as its last use.": {
+        'en': "When the connection proxy last read this account's limits out of an answer, or an allowed poll asked: a reading of an account that is not in use is as old as its last use.",
+        'de': 'Wann der Verbindungs-Proxy die Limits dieses Kontos zuletzt aus einer Antwort gelesen hat oder eine erlaubte Abfrage sie erfragt hat: Die Messung eines Kontos, das nicht benutzt wird, ist so alt wie seine letzte Nutzung.'},
+    'How much of its allowance each plan and API key has used, per window (5 hours, weekly, daily, monthly): what is left, when it resets and how old the reading is. The colour changes at the warning share (Settings > Usage limits) and at 100 %.': {
+        'en': 'How much of its allowance each plan and API key has used, per window (5 hours, weekly, daily, monthly): what is left, when it resets and how old the reading is. The colour changes at the warning share (Settings > Usage limits) and at 100 %.',
+        'de': 'Wie viel von seinem Kontingent jeder Plan und jeder API-Schlüssel verbraucht hat, je Zeitfenster (5 Stunden, wöchentlich, täglich, monatlich): was übrig ist, wann es zurückgesetzt wird und wie alt die Messung ist. Die Farbe wechselt bei der Warnschwelle (Einstellungen > Nutzungslimits) und bei 100 %.'},
+    'Could not read the usage limits: {error}': {
+        'en': 'Could not read the usage limits: {error}',
+        'de': 'Die Nutzungslimits konnten nicht gelesen werden: {error}'},
+    'Reading the usage limits…': {
+        'en': 'Reading the usage limits…',
+        'de': 'Nutzungslimits werden gelesen…'},
+    '{name}: no limits seen yet. Use it once, or allow polling for it in Settings > Usage limits.': {
+        'en': '{name}: no limits seen yet. Use it once, or allow polling for it in Settings > Usage limits.',
+        'de': '{name}: Noch keine Limits gesehen. Einmal nutzen oder das Abfragen dafür unter Einstellungen > Nutzungslimits erlauben.'},
+    '{name}: no limits seen yet. Use it once.': {
+        'en': '{name}: no limits seen yet. Use it once.',
+        'de': '{name}: Noch keine Limits gesehen. Einmal nutzen.'},
+    'may be out of date': {
+        'en': 'may be out of date',
+        'de': 'kann veraltet sein'},
+    'Poll now': {
+        'en': 'Poll now',
+        'de': 'Jetzt abfragen'},
+    'Asking the providers you allowed now…': {
+        'en': 'Asking the providers you allowed now…',
+        'de': 'Die erlaubten Anbieter werden jetzt abgefragt…'},
+    'Nothing is allowed to be asked yet: allow LLM servers, a plan login or an admin key in Settings > Usage limits first.': {
+        'en': 'Nothing is allowed to be asked yet: allow LLM servers, a plan login or an admin key in Settings > Usage limits first.',
+        'de': 'Es ist noch nichts zum Abfragen erlaubt: Erlauben Sie zuerst LLM-Server, eine Plan-Anmeldung oder einen Admin-Schlüssel unter Einstellungen > Nutzungslimits.'},
+    'Ask the providers you allowed now (sandbox-ai llm limits --poll): {names}': {
+        'en': 'Ask the providers you allowed now (sandbox-ai llm limits --poll): {names}',
+        'de': 'Die erlaubten Anbieter jetzt abfragen (sandbox-ai llm limits --poll): {names}'},
+    'Could not poll the usage limits: {error}': {
+        'en': 'Could not poll the usage limits: {error}',
+        'de': 'Die Nutzungslimits konnten nicht abgefragt werden: {error}'},
+    'Nothing was asked: nothing is allowed to be polled (Settings > Usage limits).': {
+        'en': 'Nothing was asked: nothing is allowed to be polled (Settings > Usage limits).',
+        'de': 'Es wurde nichts abgefragt: Es ist nichts zum Abfragen erlaubt (Einstellungen > Nutzungslimits).'},
+    'Asked now: {report}': {
+        'en': 'Asked now: {report}',
+        'de': 'Jetzt abgefragt: {report}'},
+    'unreadable usage limits from this host': {
+        'en': 'unreadable usage limits from this host',
+        'de': 'unlesbare Nutzungslimits von diesem Host'},
+    "This host's sandbox-ai is too old to poll (needs {version}).": {
+        'en': "This host's sandbox-ai is too old to poll (needs {version}).",
+        'de': 'Das sandbox-ai dieses Hosts ist zu alt zum Abfragen (braucht {version}).'},
+    'Usage limits on {host} - click to open': {
+        'en': 'Usage limits on {host} - click to open',
+        'de': 'Nutzungslimits auf {host} - ein Klick öffnet sie'},
 }

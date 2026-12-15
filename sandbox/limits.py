@@ -444,7 +444,7 @@ def windows_text(account, now=None, say=None):
         if window.get("bucket") == "minute" and window.get("remaining") is not None:
             text += f" ({number_text(window['remaining'])} {say('left')})"
         parts.append(text)
-        if window.get("bucket") == "window" and isinstance(window.get("resets_at"), (int, float)):
+        if window.get("bucket") == "window" and finite(window.get("resets_at")) is not None:
             soonest = window["resets_at"] if soonest is None else min(soonest, window["resets_at"])
     text = ", ".join(parts)
     if text and any(w.get("used_pct") is not None and not expired(w, now) for w in windows):
@@ -1039,6 +1039,196 @@ class Poller:
             self.thread.join(5)
 
 
+# -- the usage model: one bar per account and window --------------------------------------------------------------------
+# What the apps and `llm limits` draw (the desktop app's Usage limits section and header indicator, the text bars below).
+# Pure functions of an account (the store's, or `llm limits --json`'s "accounts"), a time and the warn share.
+
+BAR_WIDTH = 12               # characters of a text bar
+STALE_SECONDS = 3600         # a reading older than this is marked old (passive readings come with the answers of a run)
+WINDOW_ORDER = ("5h", "rolling", "daily", "weekly", "weekly-opus", "weekly-sonnet", "monthly", "total")
+
+
+def finite(value):
+    """VALUE as a number, else None (a bool, nan and the absurd are none)."""
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and \
+        abs(value) < 1e15 else None
+
+
+def json_safe(value, depth=6):
+    """VALUE with every number that is not finite (NaN, Infinity: no JSON, a browser's JSON.parse refuses them) as None,
+    in the dicts and lists it holds (DEPTH levels; deeper is None)."""
+    if isinstance(value, float):
+        return value if value == value and abs(value) != float("inf") else None
+    if isinstance(value, dict):
+        return {k: json_safe(v, depth - 1) for k, v in value.items()} if depth > 0 else None
+    if isinstance(value, (list, tuple)):
+        return [json_safe(v, depth - 1) for v in value] if depth > 0 else None
+    return value
+
+
+def duration_text(seconds):
+    """SECONDS as "2 h 10 min", "3 d 4 h", "45 min", "under 1 min" (the two largest units that are not zero)."""
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return "under 1 min"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} min"
+    hours, minutes = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours} h" + (f" {minutes} min" if minutes else "")
+    days, hours = divmod(hours, 24)
+    return f"{days} d" + (f" {hours} h" if hours else "")
+
+
+def bar_text(percent, width=BAR_WIDTH):
+    """"[########----]" for PERCENT used (0..100; more or less is cut; None: a bar of dots, no share known)."""
+    if finite(percent) is None:
+        return "[" + "." * width + "]"
+    filled = round(max(0.0, min(100.0, percent)) * width / 100)
+    return "[" + "#" * filled + "-" * (width - filled) + "]"
+
+
+def window_state(window, now, warn=80):
+    """"reset" (its reset time has passed: what was read is not true any more), "full" (100 % or more), "warn" (WARN % or
+    more), "ok", or "unknown" (no share is known)."""
+    if expired(window, now):
+        return "reset"
+    percent = finite(window.get("used_pct"))
+    if percent is None:
+        return "unknown"
+    return "full" if percent >= 100 else "warn" if percent >= warn else "ok"
+
+
+def window_row(window, seen_at, now, warn=80):
+    """One window as the apps draw it: label, share used, state, what is left, when it resets, how old the reading is."""
+    percent, resets = finite(window.get("used_pct")), finite(window.get("resets_at"))
+    limit, remaining = finite(window.get("limit")), finite(window.get("remaining"))
+    if percent is None and limit and limit > 0 and remaining is not None:  # (a window a poll gave as limit and rest)
+        percent = max(0.0, (limit - remaining) * 100.0 / limit)
+    window = {**window, "used_pct": percent}
+    seen = finite(window.get("seen_at")) or finite(seen_at)
+    age = None if seen is None else max(0, now - seen)
+    window = {**window, "name": str(window.get("name")),  # (a server names them: text, and nothing a terminal acts on)
+              "scope": None if window.get("scope") is None else str(window["scope"])}
+    return {"key": printable(window_key(window)), "name": printable(window["name"]),
+            "label": printable(window_label(window)),
+            "bucket": window.get("bucket"), "scope": None if window["scope"] is None else printable(window["scope"]),
+            "used_pct": percent,
+            "share": None if percent is None else max(0.0, min(100.0, percent)),
+            "state": window_state(window, now, warn), "limit": limit, "remaining": remaining,
+            "resets_at": resets,
+            "resets_in": None if resets is None else resets - now, "seen_at": seen, "age": age,
+            "stale": age is not None and age > STALE_SECONDS}
+
+
+def window_rank(row):
+    name = row["name"]
+    return (WINDOW_ORDER.index(name) if name in WINDOW_ORDER else len(WINDOW_ORDER), row["label"])
+
+
+def usage_model(account, now=None, warn=80):
+    """ACCOUNT (an entry of the store or of `llm limits --json`'s accounts) as what a bar view draws: {"key", "label",
+    "short", "plan", "seen_at", "age", "stale", "bars", "others", "buckets", "rest", "credits", "reached"} - "bars" the
+    windows that reset with a share used (5h, weekly, daily, monthly ...), "others" those with only what is left,
+    "buckets" the per-minute buckets (they refill: a smaller secondary line), "rest" what is none of these (a bucket
+    this version does not know, a window without a number: a line of its own, as every window was before 0.2.82), each
+    a window_row(). Numbers that are not finite are None, so the model is JSON."""
+    now = time.time() if now is None else now
+    seen = finite(account.get("seen_at"))
+    rows = [window_row(w, seen, now, warn) for w in (account.get("windows") or [])[:ACCOUNT_WINDOWS_MAX]
+            if isinstance(w, dict) and w.get("name") is not None]
+    credits = json_safe(account["credits"]) if isinstance(account.get("credits"), dict) else None
+    age = None if seen is None else max(0, now - seen)
+    return {"key": account.get("key") or account_key(account), "provider": account.get("provider"),
+            "kind": account.get("kind"), "alias": account.get("alias"),
+            "label": account_label(account.get("provider"), account.get("kind"), account.get("alias")),
+            "plan": printable(account["plan"]) if account.get("plan") else None, "seen_at": seen, "age": age,
+            "stale": age is not None and age > STALE_SECONDS,
+            "bars": sorted([r for r in rows if r["bucket"] == "window" and r["used_pct"] is not None], key=window_rank),
+            "others": sorted([r for r in rows if r["bucket"] == "window" and r["used_pct"] is None
+                              and r["remaining"] is not None], key=window_rank),
+            "buckets": sorted([r for r in rows if r["bucket"] == "minute"], key=window_rank),
+            "rest": sorted([r for r in rows if r["bucket"] not in ("window", "minute") or (
+                r["bucket"] == "window" and r["used_pct"] is None and r["remaining"] is None)], key=window_rank),
+            "credits": credits, "reached": json_safe(account.get("reached")) if account.get("status") == "reached" else None}
+
+
+def usage_models(accounts, now=None, warn=80):
+    """usage_model() of each of ACCOUNTS (a list of dicts; what is none is left out), those with the most used window first."""
+    now = time.time() if now is None else now
+    models = [usage_model(a, now, warn) for a in accounts if isinstance(a, dict)]
+    return sorted(models, key=lambda m: (-max([r["share"] for r in m["bars"] if r["state"] != "reset"], default=-1),
+                                         m["label"]))
+
+
+def most_used(models):
+    """(model, row) of the window with the highest share used among MODELS (usage_models), a window that has reset
+    never; None when there is none."""
+    best = None
+    for model in models:
+        for row in model["bars"]:
+            if row["state"] == "reset":
+                continue
+            key = (row["share"], -(row["resets_at"] if row["resets_at"] is not None else 1e18))
+            if best is None or key > best[0]:
+                best = (key, model, row)
+    return None if best is None else (best[1], best[2])
+
+
+def resets_text(row, now):
+    """When a window resets, as the command says it: "resets in 2 h 10 min (Thu 14:20)", "reset (14:20)"."""
+    if row["resets_at"] is None:
+        return "reset time unknown"
+    if row["state"] == "reset":
+        return f"reset ({clock_text(row['resets_at'], now)})"
+    return f"resets in {duration_text(row['resets_in'])} ({clock_text(row['resets_at'], now)})"
+
+
+def left_text(row, scope_word=True):
+    """What a window has left as its source gives it: "7,500 of 10,000 requests left", "USD 3.5 left", else ""
+    (SCOPE_WORD false: without the word of what is counted - a label that says it already)."""
+    scope = row.get("scope")
+    unit = "USD " if scope == "usd" else ""
+    word = "" if scope in (None, "usd") or not scope_word else " " + str(scope).replace("_", " ")
+    left = None if row["remaining"] is None else max(0, row["remaining"])  # (past the limit: none, never less)
+    if left is not None and row["limit"] is not None:
+        return f"{unit}{number_text(left)} of {unit}{number_text(row['limit'])}{word} left"
+    if left is not None:
+        return f"{unit}{number_text(left)}{word} left"
+    return ""
+
+
+def usage_lines(model, now=None):
+    """The text bars of one usage_model(): "[########----]  63 %  5h  resets in 2 h 10 min (14:20)", the windows without a
+    share and the per-minute buckets after them (what is left only)."""
+    now = time.time() if now is None else now
+    flags = {"warn": "warn", "full": "reached", "reset": "has reset"}
+    lines = []
+    for row in model["bars"]:
+        gone = row["state"] == "reset"
+        parts = [bar_text(None if gone else row["used_pct"]), "--" if gone else f"{row['used_pct']:.0f} %", row["label"]]
+        if left_text(row):
+            parts.append(left_text(row))
+        parts.append(resets_text(row, now))
+        if row["state"] in flags and row["state"] != "reset":
+            parts.append(f"({flags[row['state']]})")
+        if row["stale"]:
+            parts.append(f"(old: {age_text(row['seen_at'], now)})")
+        lines.append("  " + "  ".join(parts))
+    for row in model["others"]:
+        lines.append(f"  {row['label']}: {left_text(row)}" + (f", {resets_text(row, now)}" if row["resets_at"] else ""))
+    for row in model.get("rest") or []:
+        known = f"{row['used_pct']:.0f} % used" if row["used_pct"] is not None else left_text(row)
+        lines.append(f"  {row['label']}: {known or 'no figures'}"
+                     + (f", {resets_text(row, now)}" if row["resets_at"] else ""))
+    for row in model["buckets"]:
+        left = left_text(row, False) or (f"{row['used_pct']:.0f} % used" if row["used_pct"] is not None else "")
+        lines.append(f"  per minute: {row['label']} {left}".rstrip() + (f" ({resets_text(row, now)})"
+                                                                         if row["resets_at"] and row["state"] != "reset" else ""))
+    return lines
+
+
 # -- reading ------------------------------------------------------------------------------------------------------------
 
 def accounts(store=None, name=None, now=None, strict=False):
@@ -1065,21 +1255,12 @@ def for_endpoint(name, store=None, now=None):
     return accounts(store, name, now, strict=True)
 
 
-def account_lines(account, now=None):
+def account_lines(account, now=None, warn=80):
     """The lines that show one account (llm limits, llm status)."""
     now = time.time() if now is None else now
     lines = [f"{account['label']}: {account.get('line') or 'no limits seen'}"
              + (f" (seen {account['age']})" if account.get("age") else "")]
-    for window in sorted(account.get("windows") or [], key=lambda w: (w.get("bucket") != "window", window_label(w))):
-        kind = "per-minute bucket" if window.get("bucket") == "minute" else "window"
-        parts = [f"{window_label(window)} ({kind})"]
-        if window.get("used_pct") is not None:
-            parts.append(f"{window['used_pct']:.0f} % used")
-        if window.get("remaining") is not None and window.get("limit") is not None:
-            parts.append(f"{number_text(window['remaining'])} of {number_text(window['limit'])} left")
-        if isinstance(window.get("resets_at"), (int, float)):
-            parts.append(("reset " if window["resets_at"] <= now else "resets ") + clock_text(window["resets_at"], now))
-        lines.append("  " + ", ".join(parts))
+    lines += usage_lines(usage_model(account, now, warn), now)
     credits = account.get("credits")
     if isinstance(credits, dict) and credits:
         lines.append("  credits: " + ", ".join(f"{k} {v}" for k, v in sorted(credits.items())))
@@ -1099,16 +1280,22 @@ def show(args, out=print, store=None, now=None):
     """sandbox-ai llm limits [NAME] [--json]: 0, or 1 without a limit seen."""
     found = accounts(store, getattr(args, "name", None), now)
     if getattr(args, "json", False):
-        out(json.dumps({"accounts": found, "settings": load_defaults_settings(), "polls": (store or load())["polls"]},
-                       indent=2))
+        settings = load_defaults_settings()
+        # ("models": the usage model of each account at the configured warn share, what the apps draw - the web
+        # interface has no Python: it draws these as they are; "now": the time they are as of)
+        clock = time.time() if now is None else now
+        out(json.dumps(json_safe({"accounts": found, "settings": settings, "polls": (store or load())["polls"],
+                                  "models": usage_models(found, clock, settings["warn"]), "now": clock}), indent=2,
+                       allow_nan=False))
         return 0 if found else 1
     if not found:
         out("no limits seen yet: they come with the answers of the model APIs a run uses (usage_limits passive: "
             f"{'on' if load_defaults_settings()['passive'] else 'off'}); sandbox-ai llm limits NAME --poll asks a "
             "provider you allowed")
         return 1
+    warn = load_defaults_settings()["warn"]
     for account in found:
-        for line in account_lines(account, now):
+        for line in account_lines(account, now, warn):
             out(printable(line))
     return 0
 

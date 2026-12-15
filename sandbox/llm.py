@@ -115,7 +115,7 @@ def settings_lock(file, timeout=None):
         _filelock = loaded
     return _filelock.locked(file) if timeout is None else _filelock.locked(file, timeout)
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")  # the launcher's agents (a test keeps both the same)
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")  # the launcher's agents (a test keeps both the same)
 SECRET = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 HEADER = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 VPN_PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")  # as sandbox-ai vpn names them (vpn.PROFILE_NAME)
@@ -2619,6 +2619,7 @@ AGENT_WINDOWS = {
     "pi": ("Pi", "assumes 128,000 tokens"),
     "omp": ("oh-my-pi", "assumes 128,000 tokens"),
     "vibe": ("Mistral Vibe", "uses a default window of its own, with a warning"),
+    "zcode": ("ZCode", "assumes 1,000,000 tokens for a model its catalog does not know (its catch-all rule)"),
     "openhands": ("OpenHands", "takes the window from LiteLLM's catalog, which has none for a local model"),
     "nanobot": ("nanobot", "assumes 200,000 tokens (its contextWindowTokens default)"),
     "hermes": ("Hermes", "asks the server itself, else assumes 256,000 tokens and lowers it after a refusal"),
@@ -4378,8 +4379,8 @@ def switch_note(a):
         offer = parse_offer(getattr(a, "llm_models", None))
         found, model = selection(a)
         if offer is not None and any(name != model for name in offer):
-            title = {"pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe", "letta": "Letta Code", "nanobot": "nanobot",
-                     "openhands": "OpenHands"}.get(
+            title = {"pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe", "zcode": "ZCode", "letta": "Letta Code",
+                     "nanobot": "nanobot", "openhands": "OpenHands"}.get(
                 a.agent, a.agent)
             return (f"--llm-models: {title} is given only the start's model {model} (sandbox-ai sets no other model "
                     f"of {found['name']} in it yet); another one: --llm {found['name']}:MODEL")
@@ -4940,6 +4941,10 @@ OMP_MARK = "# sandbox-ai: generated for --llm"  # omp.py's MODELS_MARK: the firs
 OMP_BACKUP = OMP_MODELS + ".before-sandbox-ai"  # the user's own models.yml, kept when ours replaces it
 VIBE_PROVIDER = "sandbox-ai"  # vibe.py's LLM_PROVIDER: the provider (and the model's alias) vibe_llm sets
 VIBE_KEY_VARIABLE = "SANDBOX_AI_LLM_KEY"  # vibe.py's LLM_KEY_VARIABLE: the variable that holds the placeholder
+ZCODE_PROVIDER = "sandbox-ai"  # zcode.py's LLM_PROVIDER: the provider of the provider file sandbox-ai writes for --llm
+ZCODE_ZAI_PROVIDER = "sandbox-ai-zai"  # zcode.py's ZAI_PROVIDER: the provider of --api-key api.z.ai=NAME
+ZCODE_PROVIDER_FILE = ".zcode/v2/provider_config.json"  # zcode.py's PROVIDER_FILE (in the sandbox HOME)
+ZCODE_BACKUP = ZCODE_PROVIDER_FILE + ".before-sandbox-ai"  # the user's own provider file, kept when ours replaces it
 # The model roles oh-my-pi's default selection would fill from other providers (tiny, memory: background work such
 # as titles; commit; task: subagents): all of them the start's model.
 OMP_ROLES = ("default", "smol", "slow", "plan", "commit", "tiny", "memory", "task")
@@ -5198,6 +5203,96 @@ def vibe_llm(a):
             "instructions": loop_text(loop) if loop.get("instructions") else None, "steps": loop.get("steps")}
 
 
+def zcode_llm(a):
+    """ZCode's model for --llm: its provider file in the sandbox HOME (zcode.provider_file) with a provider ZCODE_PROVIDER -
+    the OpenAI Chat Completions API at the server's /v1 URL, the placeholder as key (the file holds keys as plain text; the
+    proxy swaps it) - and the model, with its context window when known (a model its catalog does not know is assumed to
+    have 1,000,000 tokens), as the default model; no reasoning levels. The loop guard's instructions go into the start's note
+    (a skill; ZCode has no turn limit). {"url", "model", "context", "key", "output", "instructions", "steps"}."""
+    found, model = selection(a)
+    context = llm_context(a, found, model)
+    unknown_window_note(a, found, model, context, "zcode")
+    loop = loop_guard_of(a, found)
+    outputs = model_limits(a, found, [model])[1]
+    return {"url": agent_url(found), "model": model, "context": context, "key": placeholder_for(a, found),
+            "output": outputs.get(model), "instructions": loop_text(loop) if loop.get("instructions") else None,
+            "steps": loop.get("steps")}
+
+
+def zcode_provider_text(setup):
+    """The provider file of zcode_llm's SETUP: the document zcode.provider_file builds (zcode.py, loaded here: one builder,
+    the shape of ZCode's strict schema is kept in one place)."""
+    global _zcode_module
+    if _zcode_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_zcode_llm", HERE / "zcode.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _zcode_module = loaded
+    return _zcode_module.provider_file(setup)
+
+
+_zcode_module = None
+
+
+def zcode_ours(text):
+    """Whether TEXT (a provider file) is one sandbox-ai wrote: its providers are all ours (zcode.is_ours)."""
+    try:
+        rules = json.loads(text)["config"]["providerConfigRules"]["providerRules"]
+        return bool(rules) and all(rule.get("providerId") in (ZCODE_PROVIDER, ZCODE_ZAI_PROVIDER) for rule in rules)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return False
+
+
+def zcode_write_provider(text, home, replace_private, what="--llm"):
+    """The provider file TEXT in the sandbox HOME (replace_private: the launcher's write that never follows a symlink). A
+    provider file of the user's own (not ours) is kept first as ZCODE_BACKUP (once), and said. Returns the HOME-relative
+    paths written."""
+    path = Path(home) / ZCODE_PROVIDER_FILE
+    written = []
+    try:
+        if path.is_file() and not path.is_symlink() and path.stat().st_size <= 1 << 20:
+            old = path.read_bytes()
+            backup = Path(home) / ZCODE_BACKUP
+            if not zcode_ours(old.decode("utf-8", "replace")) and not backup.exists():
+                replace_private(old, home, ZCODE_BACKUP)
+                written.append(ZCODE_BACKUP)
+                print(f"agent-sandbox: {what}: your ZCode provider file is kept as ~/{ZCODE_BACKUP}; sandbox-ai's "
+                      f"~/{ZCODE_PROVIDER_FILE} names the server for this run", file=sys.stderr)
+    except OSError:
+        pass
+    replace_private(text.encode(), home, ZCODE_PROVIDER_FILE)
+    return [*written, ZCODE_PROVIDER_FILE]
+
+
+def zcode_drop_provider(home, what="this start"):
+    """The provider file of ours (zcode_ours) left in the sandbox HOME by an earlier start, removed by a start that has no
+    model of its own to write (the HOME is kept between starts: ZCode would take the old server, with a placeholder key,
+    for its model): the user's own file that ZCODE_BACKUP kept comes back in its place. A file that is not ours, or a
+    symlink, is never touched. Returns the HOME-relative paths changed."""
+    path = Path(home) / ZCODE_PROVIDER_FILE
+    backup = Path(home) / ZCODE_BACKUP
+    changed = []
+    try:
+        for part in (path, path.parent, path.parent.parent):
+            if part.is_symlink():
+                return []
+        if not path.is_file() or path.stat().st_size > 1 << 20 \
+                or not zcode_ours(path.read_bytes().decode("utf-8", "replace")):
+            return []
+        if backup.is_file() and not backup.is_symlink() and backup.stat().st_size <= 1 << 20:
+            os.replace(backup, path)
+            print(f"agent-sandbox: {what}: sandbox-ai's ZCode provider of an earlier start is removed; your own provider "
+                  f"file is back as ~/{ZCODE_PROVIDER_FILE}", file=sys.stderr)
+            return [ZCODE_BACKUP, ZCODE_PROVIDER_FILE]
+        path.unlink()
+        print(f"agent-sandbox: {what}: sandbox-ai's ZCode provider of an earlier start is removed "
+              f"(~/{ZCODE_PROVIDER_FILE}): this start has no model of its own to give it", file=sys.stderr)
+        changed.append(ZCODE_PROVIDER_FILE)
+    except OSError:
+        pass
+    return changed
+
+
 def omp_models_text(setup):
     """The models.yml of omp_llm's SETUP."""
     return OMP_MARK + "\n" + json.dumps(setup["models"], indent=2) + "\n"
@@ -5331,6 +5426,8 @@ def agent_environment(a, windows=True):
         return {}  # its provider, key placeholder included, is in the models.yml prepare_home writes (omp_llm)
     if a.agent == "vibe":
         return {VIBE_KEY_VARIABLE: placeholder_for(a, found)}  # its provider is in the variables vibe.environment sets
+    if a.agent == "zcode":
+        return {}  # its provider, key placeholder included, is in the provider file prepare_home writes (zcode_llm)
     env = {"OPENCODE_CONFIG": "/root/" + OPENCODE_CONFIG, "OPENCODE_DISABLE_MODELS_FETCH": "1",
            "OPENCODE_DISABLE_AUTOUPDATE": "1"}
     if a.agent == "opencode2":
@@ -5443,6 +5540,8 @@ def prepare_home(a, home, replace_private, update_json_defaults, state_limit):
     found, model = selection(a)
     if a.agent == "omp":
         return omp_write_models(a, home, replace_private)
+    if a.agent == "zcode":
+        return zcode_write_provider(zcode_provider_text(zcode_llm(a)), home, replace_private)
     if a.agent == "pi":
         # Pi's provider is registered by sandbox-ai's extension at /etc/pi; only its waits are settings of the user's
         # (PI_USER_SETTINGS): set there for a server that is waited for (agent_wait), left alone otherwise.
@@ -5521,7 +5620,8 @@ def plan(a):
               "omp": f"{OMP_SETTINGS} (read-only: every model role and the waits), /root/{OMP_MODELS} (sandbox-ai's "
                      f"provider) and --model {OMP_PROVIDER}/MODEL",
               "vibe": f"environment (VIBE_PROVIDERS, VIBE_MODELS, VIBE_ACTIVE_MODEL={VIBE_PROVIDER}, {VIBE_KEY_VARIABLE}): "
-                      "no file"
+                      "no file",
+              "zcode": f"/root/{ZCODE_PROVIDER_FILE} (sandbox-ai's provider {ZCODE_PROVIDER} and its default model)"
               }[a.agent]
     offered, limited = offered_models(a)
     return {"name": found["name"], "kind": found["kind"], "url": found["url"], "model": model,
@@ -5533,7 +5633,8 @@ def plan(a):
                     "opencode2": "openai-chat",
                     "hermes": "openai-chat", "dsh": "openai-chat", "qwen": "openai-chat",
                     "goose": "openai-chat", "openhands": "openai-chat", "nanobot": "openai-chat", "letta": "openai-chat",
-                    "pi": "openai-chat", "omp": "openai-chat", "vibe": "openai-chat"}[a.agent],
+                    "pi": "openai-chat", "omp": "openai-chat", "vibe": "openai-chat",
+                    "zcode": "openai-chat"}[a.agent],
             "opens": opens, "path_prefix": parsed["prefix"] or None, "http_rule": prefix_rule(a, found),
             "config": config,
             "key_secret": found["api_key_secret"], "header_secrets": found["headers"],
@@ -5790,11 +5891,12 @@ def check(endpoint, agent=None, model=None, get=None, out=print, connect=socket.
             ("letta", "/v1/chat/completions", "the OpenAI Chat Completions API (Letta Code)"),
             ("pi", "/v1/chat/completions", "the OpenAI Chat Completions API (Pi)"),
             ("omp", "/v1/chat/completions", "the OpenAI Chat Completions API (oh-my-pi)"),
-            ("vibe", "/v1/chat/completions", "the OpenAI Chat Completions API (Mistral Vibe)")]
+            ("vibe", "/v1/chat/completions", "the OpenAI Chat Completions API (Mistral Vibe)"),
+            ("zcode", "/v1/chat/completions", "the OpenAI Chat Completions API (ZCode)")]
     found_messages, chat_answer, native_found = False, None, {}
     for name, path, label in apis:
         path = api_path(endpoint, path)
-        if agent and agent != name or not agent and name in ("opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"):  # OpenCode's API
+        if agent and agent != name or not agent and name in ("opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"):  # OpenCode's API
             continue
         answer = probe(client, path)
         required = agent == name
@@ -5868,7 +5970,7 @@ def check(endpoint, agent=None, model=None, get=None, out=print, connect=socket.
 AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
                 "hermes": "Hermes", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
                 "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi", "omp": "oh-my-pi",
-                "vibe": "Mistral Vibe"}
+                "vibe": "Mistral Vibe", "zcode": "ZCode"}
 # The agents' APIs: the one each agent speaks to a server (Claude Code Anthropic's, Codex OpenAI's Responses API, every
 # other one Chat Completions).
 AGENT_API = {"claude": "messages", "codex": "responses"}
@@ -5982,14 +6084,22 @@ def statuses(name=None, get=None, read=None):
     import concurrent.futures
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(found))) as pool:
         read_all = list(pool.map(read, found))
-    with contextlib.suppress(Exception):  # (what the answers said of its limits: an extra, never in the way)
+    try:  # (what the answers said of its limits: an extra, never in the way - and no entry's trouble costs another's)
         seen = limits_module().load()
-        for entry in read_all:
+        warn = limits_module().load_defaults_settings()["warn"]
+    except Exception:  # noqa: BLE001
+        seen = None
+    for entry in read_all if seen is not None else []:
+        with contextlib.suppress(Exception):
             mine = limits_module().accounts(seen, entry.get("name"), strict=True) if entry.get("name") else []
-            if mine:
-                entry["limits"] = [{k: account.get(k) for k in ("key", "label", "line", "age", "seen_at", "status",
-                                                                 "windows", "credits", "plan", "probes")
-                                    if account.get(k) is not None} for account in mine]
+            if not mine:
+                continue
+            entry["limits"] = [limits_module().json_safe(  # (NaN and Infinity are no JSON: None)
+                {k: account.get(k) for k in ("key", "label", "line", "age", "seen_at", "status", "windows", "credits",
+                                             "plan", "probes") if account.get(k) is not None}) for account in mine]
+            # (the usage model the apps draw, at the warn share of the setting: the web page has no Python)
+            entry["limit_models"] = limits_module().usage_models(mine, time.time(), warn)
+            entry["limit_warn"] = warn
     return sorted(read_all + broken, key=lambda entry: entry["name"])
 
 

@@ -20,6 +20,7 @@ Every way to start an agent and every start option, with examples.
   - [Pi](#pi)
   - [oh-my-pi](#oh-my-pi)
   - [Mistral Vibe](#mistral-vibe)
+  - [ZCode](#zcode)
   - [Cairn: a board for several agents (experimental)](#cairn-a-board-for-several-agents-experimental)
   - [ARTEX: an AI pentest platform beside the agent](#artex-an-ai-pentest-platform-beside-the-agent)
   - [Presets](#presets)
@@ -139,6 +140,7 @@ sandbox-ai models --agent hermes --json   # the same as JSON (the app and the we
 | Qwen Code | Qwen OAuth's and DashScope's |
 | Pi, oh-my-pi | `provider/id` |
 | Mistral Vibe | its model aliases (`mistral-large-4-0`, `mistral-medium-3.5`; yours under `[[models]]`) |
+| ZCode | none: the model is the provider file's (`GLM-5.3`, `GLM-5.3-Flash`, `GLM-5.1`, `GLM-5-Turbo`, `GLM-4.7` with `--api-key api.z.ai=...`; with `--llm` the server's) |
 | Goose, nanobot, Letta Code | their own |
 | OpenHands | LiteLLM's `provider/model` |
 | DSH | DeepSeek's two |
@@ -569,6 +571,35 @@ sandbox-ai vibe --preset vibe-local-llm --preset-value llm=ollama
 - `--with` and `--helper` work both ways (`vibe --prompt="TASK"` runs one task).
 - The review: [docs/VIBE_REVIEW.md](../../docs/VIBE_REVIEW.md).
 
+### ZCode
+
+**ZCode** (`zai-org/ZCode`, Apache-2.0, the command `zcode`) is `sandbox-ai zcode`. Z.ai's coding agent for the GLM models: a terminal client with subagents, skills, hooks, MCP, plugins and sessions. Its model is Z.ai's Coding Plan (`--api-key api.z.ai=ZAI_API_KEY`) or any OpenAI-compatible server (`--llm`). In a terminal it asks before changes (its mode `build`); `-D` starts it with `--mode yolo`, and a task on the command line, `zcode --prompt=TASK`, runs in yolo anyway.
+
+```bash
+sandbox-ai build zcode         # ZCode 4.0.0 as reviewed: built from its commit (22 days old) with its own pnpm lock,
+                               # no install script, Node 24 by digest
+sandbox-ai secrets set ZAI_API_KEY
+sandbox-ai zcode --api-key api.z.ai=ZAI_API_KEY
+sandbox-ai zcode --preset zcode-local-llm --preset-value llm=ollama
+```
+
+- **The Coding Plan goes through its OpenAI-compatible endpoint** (`api.z.ai/api/coding/paas/v4`; models `GLM-5.3`, `GLM-5.3-Flash`, `GLM-5.1`, `GLM-5-Turbo`, `GLM-4.7`), written to ZCode's provider file with a placeholder as key (the proxy puts the key in on the wire). Never the Anthropic-compatible one: ZCode rewrites a request to it to its own gateway `zcode.z.ai`, which the proxy refuses.
+- **Telemetry is always off, with no switch:** its OpenTelemetry export (`ZCODE_MODEL_TELEMETRY_ENABLED=false`, and the guard in the image refuses any OTEL, OTLP or telemetry variable) and its service's event and feedback reports (`zcode.z.ai/api/v1/event/**`, `/api/v1/feedback/**`, refused by the proxy in every run).
+- No automatic lookup: its client configuration and model catalog (`zcode.z.ai`), its account and its plugin marketplaces stay off; the image carries the catalog.
+
+`--zcode-enable FEATURE[,FEATURE...]` (`-zx`, the form of `--omp-enable`) turns a part on again with only its own hosts:
+
+| Feature | What it turns on | Hosts it opens |
+|---|---|---|
+| `catalog` | the client configuration and model catalog, fetched at start | zcode.z.ai, cdn-zcode.z.ai |
+| `account` | the sign-in in the browser (`zcode login`), the plan's usage, remote sessions and sites | zcode.z.ai, chat.z.ai, bigmodel.cn, open.bigmodel.cn |
+| `packages` | plugins and marketplaces (`zcode plugin install`) | github.com, api.github.com, codeload.github.com, raw.githubusercontent.com, registry.npmjs.org |
+
+- `--model` and `--effort` are refused (ZCode has no option for them: choose inside it, or use `--llm`'s model). A start with rules for its own tools is refused (it reads hooks only from files it can change).
+- `--mcp` servers go into its runtime config (`~/.zcode/cli/config.json`); the run's network note and the loop guard's text come as a skill (`sandbox-ai-run`); skills and `AGENTS.md` of kits go to `~/.agents/skills` and `~/.zcode/AGENTS.md`.
+- `--with` and `--helper` work both ways (`zcode --prompt=TASK` runs one task); `resume` goes on with its last session.
+- The review: [docs/ZCODE_REVIEW.md](../../docs/ZCODE_REVIEW.md).
+
 ### Cairn: a board for several agents (experimental)
 
 **Cairn** (oritera/Cairn, AGPL-3.0) is a blackboard of facts, intents and hints with a server, a web UI and a dispatcher that hands tasks to coding agents. In sandbox-ai it is a **part of its own**, `--cairn`:
@@ -624,15 +655,15 @@ sandbox-ai claude --preset cairn-pentest-board --preset-value target=10.10.10.5 
 - **Licence:** AGPL-3.0. sandbox-ai neither ships nor changes it (your build fetches it from GitHub). Using it for yourself puts no duty on you; only who changes it and lets others use it over a network, or passes it on, must offer its source.
 - The review and the design: [docs/CAIRN_REVIEW.md](../../docs/CAIRN_REVIEW.md).
 
-Basic presets for every agent (category `agents`), usable as they are: `default-claude`, `default-codex`, `default-opencode`, `default-opencode2`, `default-hermes`, `default-dsh`, `default-qwen`, `default-goose`, `default-openhands`, `default-nanobot`, `default-letta`, `default-pi`, `default-omp`, `default-vibe`.
+Basic presets for every agent (category `agents`), usable as they are: `default-claude`, `default-codex`, `default-opencode`, `default-opencode2`, `default-hermes`, `default-dsh`, `default-qwen`, `default-goose`, `default-openhands`, `default-nanobot`, `default-letta`, `default-pi`, `default-omp`, `default-vibe`, `default-zcode`.
 
 - The agent with sandbox-ai's defaults and nothing more: only its model reachable, telemetry always off, nothing to fill in but its login or key (`sandbox-ai login AGENT` or `sandbox-ai secrets set NAME`).
 - Use: `sandbox-ai claude --preset default-claude`, or the app's preset gallery.
 
 Presets for coding with every agent:
 
-- `coding-claude`, `coding-codex`, `coding-opencode`, `coding-opencode2`, `coding-hermes`, `coding-dsh`, `coding-qwen`, `coding-goose`, `coding-letta`, `coding-openhands`, `coding-nanobot`, `coding-pi`, `coding-omp`, `coding-vibe`: its maker's model (for Goose, nanobot, Letta Code, Pi, oh-my-pi and OpenHands Anthropic's API by your key), PyPI, npm, GitHub, its memory.
-- `claude-local-llm`, `codex-local-llm`, `opencode-local-llm`, `opencode2-local-llm`, `dsh-local-llm`, `qwen-local-llm`, `goose-local-llm`, `openhands-local-llm`, `nanobot-local-llm`, `letta-local-llm`, `pi-local-llm`, `omp-local-llm`, `vibe-local-llm` (Hermes: `hermes-local-llm`): only the server, the loop guard on.
+- `coding-claude`, `coding-codex`, `coding-opencode`, `coding-opencode2`, `coding-hermes`, `coding-dsh`, `coding-qwen`, `coding-goose`, `coding-letta`, `coding-openhands`, `coding-nanobot`, `coding-pi`, `coding-omp`, `coding-vibe`, `coding-zcode`: its maker's model (for Goose, nanobot, Letta Code, Pi, oh-my-pi and OpenHands Anthropic's API by your key), PyPI, npm, GitHub, its memory.
+- `claude-local-llm`, `codex-local-llm`, `opencode-local-llm`, `opencode2-local-llm`, `dsh-local-llm`, `qwen-local-llm`, `goose-local-llm`, `openhands-local-llm`, `nanobot-local-llm`, `letta-local-llm`, `pi-local-llm`, `omp-local-llm`, `vibe-local-llm`, `zcode-local-llm` (Hermes: `hermes-local-llm`): only the server, the loop guard on.
 
 ### ARTEX: an AI pentest platform beside the agent
 
@@ -691,7 +722,7 @@ Built in, by category (`sandbox-ai presets categories` lists them with a short d
 | Category | Presets |
 |---|---|
 | Development | `development` (Python and JavaScript; your Gitea as MCP server gitea: `--preset-value gitea=gitea`), `coding-memory`; languages, each bringing its [toolchain](environment.md#toolchains-build-tools-mounted-in) with `--toolchain` (the start offers `sandbox-ai toolchain add NAME` while the store lacks it): `python`, `node`, `rust`, `go`, `jvm`, `dotnet`, `c-cpp`, `zig`, `qt-python`, `qt-cpp` (image variant `gcc`); `python` and `go` offer code navigation by a read-only language-server MCP server (`--preset-value lsp=lsp-python` or `lsp=lsp-go`); `database-services` (PostgreSQL, Redis), `web-frontend` (Playwright), `infrastructure` (Terraform, OpenTofu), `dependency-upgrade`, `data-ml`, `android-development` (Kotlin, Compose, NDK; toolchain `android-sdk` with `jdk`, the emulator as service `android-emulator` with `/dev/kvm`, the host's adb server or a USB device), `axross-mcp-server` (axross's file tools on a folder and on saved SFTP connections; opening a saved connection and writes asked first), `pair-reviewer` (reads a running coding session's code read-only, asks its agent through a session bridge), `hermes-claude`, `hermes-kanban` ([Hermes](#hermes-agent)) |
-| Agents | `default-AGENT` and `coding-AGENT` for each of the fourteen agents, `AGENT-local-llm` for thirteen (Hermes': `hermes-local-llm`, under Local LLMs) - the list above, before ARTEX |
+| Agents | `default-AGENT` and `coding-AGENT` for each of the fifteen agents, `AGENT-local-llm` for fourteen (Hermes': `hermes-local-llm`, under Local LLMs) - the list above, before ARTEX |
 | Research & web | `research-memory` (videos' metadata and subtitles with the MCP server yt-dlp: `--preset-value video=yt-dlp`; a username's accounts with maigret: `--preset-value usernames=maigret`) |
 | Local LLMs | `local-api` for any OpenAI-compatible server, `ollama`, `lm-studio`, `llama-cpp`, `vllm`, `hermes-local-llm`, `cairn-local-llm` (Cairn's board, its workers Claude Code on your model) (`--llm NAME[:MODEL] --no-provider-defaults`; Claude Code only with a server that has the Anthropic Messages API) |
 | Security analysis | `code-audit` (read-only review), `observer` (watches another running session through a session bridge, alerts you), `pentest-lab` (one machine of yours, exactly its ports), `pentest-burp` (a web application through Burp Suite's MCP server: [Burp](mcp.md#burp-suite-as-an-mcp-server)), `artex-pentest` ([ARTEX](#artex-an-ai-pentest-platform-beside-the-agent) against one target), `cairn-pentest-board` (Cairn's board, Claude Code and Codex as workers, one machine of yours), `android-debugging` (an APK taken apart and watched: jadx, CFR, smali and Frida as MCP servers, image variant `android`, the host's adb server) |

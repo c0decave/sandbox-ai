@@ -15,7 +15,8 @@
   "letta",
   "pi",
   "omp",
-  "vibe"
+  "vibe",
+  "zcode"
  ],
  "default": "on",
  "upstream": {

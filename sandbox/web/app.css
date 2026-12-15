@@ -379,3 +379,20 @@ ul.fix-plan li.fix.marked { border-left: 3px solid var(--warn, #b26a00); padding
 
 /* a start's log (Logs…): its newest lines, wrapped, scrolled within the card */
 .log-view { max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* The usage limits' bars (limitBars): one per window, in the colour of its level */
+.limit-bars { display: grid; gap: 4px; margin: 6px 0; }
+.limit-bar { display: flex; align-items: center; gap: 8px; }
+.limit-bar .limit-name { min-width: 8em; }
+.limit-bar progress { flex: 1 1 12em; max-width: 24em; height: 14px; accent-color: var(--ok); }
+.limit-bar progress[data-level="warn"] { accent-color: var(--warn); }
+.limit-bar progress[data-level="full"] { accent-color: var(--bad); }
+.limit-bar progress[data-level="muted"] { accent-color: var(--muted); }
+
+/* The Monitor page's Usage limits: a card per account, a bar per window; words beside each bar say the level too */
+.usage-limits .usage-accounts { display: grid; gap: 10px; }
+.usage-account h3 { margin: 0 0 6px; font-size: 1em; overflow-wrap: anywhere; }
+.usage-account p.hint { margin: 2px 0; }
+.limit-bar.warn .hint { color: var(--warn, #b26a00); }
+.limit-bar.full .hint { color: var(--bad); font-weight: 600; }
+.usage-age { white-space: normal; }

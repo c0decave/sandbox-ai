@@ -34,7 +34,9 @@ NO_SWITCH = {"qwen": N_("Qwen Code has no setting for it: its thinking is folded
              "openhands": N_("OpenHands has no setting for it: each message's thinking is folded (Thinking), a "
                              "click unfolds it"),
              "letta": N_("Letta Code has no setting for it: its thinking is folded in the terminal, Ctrl+T unfolds "
-                         "it in the session")}
+                         "it in the session"),
+             "zcode": N_("ZCode has no setting for it that sandbox-ai can set: its terminal client shows or folds the "
+                         "thinking itself")}
 VALUES = ("on", "off")
 
 

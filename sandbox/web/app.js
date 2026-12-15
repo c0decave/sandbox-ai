@@ -21,7 +21,7 @@ const state = {
   // safeguards: the records seen per host (the first look only notes them), every other poll asks the host
   safeguardsSeen: new Set(), safeguardsPrimed: new Set(), safeguardTick: 0, safeguardsNotifier: null, safeguardMuted: {},
 };
-const AGENTS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"];
+const AGENTS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"];
 const PAGES = [
   ["starts", N_("Sessions")], ["approvals", N_("Approvals")], ["terminals", N_("Terminals")],
   ["doctor", N_("Doctor")], ["logs", N_("Logs")], ["llm", N_("LLM servers")], ["vpn", N_("VPN profiles")], ["bridges", N_("Bridges")], ["ssh", N_("SSH sessions")], ["kits", N_("Kits")], ["canaries", N_("Canaries")], ["safeguards", N_("Safeguards")], ["dns-lists", N_("DNS blocklists")], ["reviews", N_("Workspace review")], ["pins", N_("MCP tool pins")], ["secrets", N_("Secrets")], ["logins", N_("Logins")], ["projects", N_("Projects")], ["mcp", N_("MCP servers")],
@@ -1588,7 +1588,7 @@ function llmStatusCard(main, s) {
     }
     if (!card.isConnected) return;
     const status = (Array.isArray(found) ? found : []).find(x => x && x.name === server);
-    clear(body).append(...(status ? [el("p", { class: "llm-now" }, llmStatusText(status)), el("pre", { class: "hint" }, llmStatusDetail(status))]
+    clear(body).append(...(status ? [el("p", { class: "llm-now" }, llmStatusText(status)), limitBars(status.limit_models), el("pre", { class: "hint" }, llmStatusDetail(status))].filter(Boolean)
       : [notice(t("No status of {name}.", { name: server }), "warn")]));
     timer = setTimeout(read, LLM_STATUS_SECONDS * 1000);
   };
@@ -4561,7 +4561,7 @@ function resourcesCard(main, s) {
   // agent in this sandbox (a companion: what it opens is said first; one that only a restart gives is offered as
   // that, asked first) or as a helper in a sandbox of its own; the start made the lead of a team, its members added
   // and removed. docs/AGENTS_LIVE_API.md.
-  const AG_AGENTS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"];
+  const AG_AGENTS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"];
   const AG_KINDS = { lead: N_("the sandbox's own agent"), companion: N_("in this sandbox"), helper: N_("a helper"), member: N_("a member") };
   const agStatus = el("div"), agBody = el("tbody"), agResult = el("div");
   const agTable = el("table", {}, el("caption", { class: "sr-only" }, t("Agents of {where}", { where })), head([t("Agent"), t("Where"), t("State"), ""]), agBody);
@@ -6838,7 +6838,7 @@ function limitLabel(a) {
   return `${LIMIT_PROVIDERS[provider] || provider} ${LIMIT_KINDS[kind] ? t(LIMIT_KINDS[kind]) : kind}` + (["login", "key", ""].includes(alias) ? "" : ` ${alias}`);
 }
 function limitWindowLabel(w) {
-  if (w.bucket === "minute") return w.scope ? `${limitWord(String(w.scope).replace("_", " "))}/min` : t(LIMIT_WORDS.perMinute);
+  if (w.bucket === "minute") return w.scope ? `${limitWord(String(w.scope).replace(/_/g, " "))}/min` : t(LIMIT_WORDS.perMinute);
   const name = limitWord(String(w.name));
   return w.scope ? `${name} ${w.scope === "usd" ? "USD" : limitWord(String(w.scope))}` : name;
 }
@@ -6873,6 +6873,98 @@ function limitLine(a) {
   }
   if (soonest !== null) text += `; ${limitWord("resets")} ${limitMoment(soonest)}`;
   return text;
+}
+
+// A bar per account and window (the desktop app's Usage limits section, `sandbox-ai llm limits`): the share used, in the
+// colour of its level (the warn share of the usage_limits setting, red at 100 %: the bar is full, the number says
+// more) and in words (a colour alone says nothing to everyone), what is left, when it resets, how old the reading is.
+// The numbers are the host's usage model (`llm limits --json`: "models", `llm status --json`: "limit_models"), the one
+// the apps draw, at the warn share of the setting: this page only draws them. Per-minute buckets refill as they are
+// used and a window that only says what is left has no share: smaller lines below the bars.
+function limitDuration(seconds) {
+  seconds = Math.max(0, Math.floor(seconds));
+  if (seconds < 60) return t("under 1 min");
+  let minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return t("{minutes} min", { minutes });
+  const hours = Math.floor(minutes / 60);
+  minutes %= 60;
+  if (hours < 24) return t("{hours} h", { hours }) + (minutes ? " " + t("{minutes} min", { minutes }) : "");
+  const days = Math.floor(hours / 24), rest = hours % 24;
+  return t("{days} d", { days }) + (rest ? " " + t("{hours} h", { hours: rest }) : "");
+}
+function limitModels(found) { return (Array.isArray(found) ? found : []).filter(m => m && typeof m === "object" && Array.isArray(m.bars)).slice(0, 100); }
+function limitRows(list) { return (Array.isArray(list) ? list : []).filter(r => r && typeof r === "object").slice(0, 24); }
+// What a window has left as its source gives it: "7,500 of 10,000 requests left", "USD 3.5 left", else "".
+function limitLeft(row, scopeWord = true) {
+  const usd = row.scope === "usd" ? "USD " : "";
+  const word = !row.scope || row.scope === "usd" || !scopeWord ? "" : " " + limitWord(String(row.scope).replace(/_/g, " "));
+  const left = limitFinite(row.remaining) ? Math.max(0, row.remaining) : null;
+  if (left !== null && limitFinite(row.limit)) return t("{left} of {limit} left", { left: usd + numberText(left), limit: usd + numberText(row.limit) + word });
+  if (left !== null) return t("{left} left", { left: usd + numberText(left) + word });
+  return "";
+}
+function limitResets(row) {
+  if (!limitFinite(row.resets_at)) return t("reset time unknown");
+  return row.state === "reset" ? t("has reset ({time})", { time: limitMoment(row.resets_at) })
+    : t("resets in {duration}", { duration: limitDuration(limitFinite(row.resets_in) ? row.resets_in : 0) });
+}
+function limitAge(seconds) {
+  if (!limitFinite(seconds)) return "";
+  return t("as of {age}", { age: seconds < 60 ? t("just now") : t("{age} ago", { age: limitDuration(seconds) }) });
+}
+const LIMIT_LEVELS = { ok: "ok", warn: "warn", full: "full", reset: "muted", unknown: "muted" };
+// One bar: the name, the bar (a native progress: its label says the share and the level), and the words after it.
+function limitBar(row, name, left = false) {
+  const gone = row.state === "reset", level = Object.prototype.hasOwnProperty.call(LIMIT_LEVELS, row.state) ? LIMIT_LEVELS[row.state] : "ok";
+  const percent = gone || !limitFinite(row.used_pct) ? "--" : String(Math.round(row.used_pct));
+  const flag = row.state === "warn" ? t("nearly used up") : row.state === "full" ? limitWord("reached") : "";
+  const words = [`${percent} %`, left && limitLeft(row) ? limitLeft(row) : "", limitResets(row), flag ? `(${flag})` : "",
+    row.stale ? `(${t("may be out of date")})` : ""].filter(Boolean).join(" - ");
+  const when = limitFinite(row.resets_at) ? `${limitWord(gone ? "reset" : "resets")} ${limitMoment(row.resets_at)}` : "";
+  const tip = [when, limitLeft(row), limitAge(row.age)].filter(Boolean).join("\n");
+  return el("div", { class: `limit-bar ${level}`, title: tip || null },
+    el("span", { class: "limit-name" }, name),
+    el("progress", { max: 100, value: gone ? 0 : Math.min(100, Math.max(0, limitFinite(row.used_pct) ? row.used_pct : 0)), "data-level": level,
+      "aria-label": t("{label}: {percent} % used", { label: name, percent }) + (flag ? `, ${flag}` : "") }),
+    el("span", { class: "hint" }, words));
+}
+// The bars of MODELS (accounts): the compact view of an LLM server's card (null: none).
+function limitBars(models) {
+  const accounts = limitModels(models), rows = [];
+  for (const m of accounts) for (const row of limitRows(m.bars)) rows.push(limitBar(row, (accounts.length > 1 ? limitLabel(m) + " " : "") + limitWindowLabel(row)));
+  return rows.length ? el("div", { class: "limit-bars" }, ...rows) : null;
+}
+// What has no bar of an account: windows that only say what is left, a balance, the per-minute buckets, a refusal.
+function limitExtras(m) {
+  const lines = [];
+  for (const row of limitRows(m.others)) lines.push(`${limitWindowLabel(row)}: ${limitLeft(row)}` + (limitFinite(row.resets_at) ? `, ${limitResets(row)}` : ""));
+  const credits = m.credits && typeof m.credits === "object" ? m.credits : null;
+  if (credits && limitFinite(credits.balance)) lines.push(`${limitWord("balance")} ${numberText(credits.balance)}` + (credits.currency ? ` ${String(credits.currency).slice(0, 8)}` : ""));
+  else if (credits && limitFinite(credits.usage)) lines.push(t("Used so far: USD {usd}", { usd: numberText(credits.usage) }));
+  const buckets = limitRows(m.buckets).slice(0, 6);
+  if (buckets.length) lines.push(t("Per minute (refills as it is used): {items}", { items: buckets.map(r => `${limitWindowLabel(r)} ${limitLeft(r, false) || (limitFinite(r.used_pct) ? `${Math.round(r.used_pct)} %` : "")}`.trim()).join(", ") }));
+  if (Array.isArray(m.reached) && m.reached.length) lines.push(`${limitWord("reached")}: ${m.reached.slice(0, 6).map(n => limitWord(String(n))).join(", ")}`);
+  if (!lines.length && !limitRows(m.bars).length) lines.push(t("No daily, weekly or monthly allowance reported for this account."));
+  return lines;
+}
+// The Usage limits view (Monitor page): a card per account - its name, the plan, how old the reading is - with a bar
+// per window. DATA is `llm limits --json` of the host.
+function usageLimitsView(data) {
+  const models = limitModels(data && data.models);
+  if (!models.length) return el("p", { class: "hint" }, t("No usage limits seen yet. Use an agent or an API once - the connection proxy reads the limits out of the answers - or allow polling in Defaults > Usage limits."));
+  const taken = new Set();  // (two accounts can come to the same id once it is made of letters, digits and _-: a suffix)
+  return el("div", { class: "usage-accounts" }, ...models.map(m => {
+    const base = `usage-${String(m.key || m.label).replace(/[^A-Za-z0-9_-]/g, "_")}`;
+    let id = base;
+    for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
+    taken.add(id);
+    const old = m.stale ? ` (${t("may be out of date")})` : "";
+    return el("section", { class: "card usage-account", "aria-labelledby": id },
+      el("h3", { id }, limitLabel(m), m.plan ? el("span", { class: "hint" }, ` - ${m.plan}`) : null,
+        limitFinite(m.age) ? el("span", { class: `hint usage-age${m.stale ? " status-warn" : ""}` }, ` - ${limitAge(m.age)}${old}`) : null),
+      el("div", { class: "limit-bars" }, ...limitRows(m.bars).map(row => limitBar(row, limitWindowLabel(row), true))),
+      ...limitExtras(m).map(line => el("p", { class: "hint" }, line)));
+  }));
 }
 
 // For all hosts (sandbox-ai llm share): llm list --json says per server "shared" (null, or {key_to, hosts: [{host,
@@ -7798,6 +7890,7 @@ async function canaryRun(main, run, slot) {
 // with what helps (raise a limit, stop an idle run: asked first, in place) and the history of the run chosen or of
 // the host over a window (GET .../monitor/usage/24h: sandbox-ai stats usage). Read again every MONITOR_EVERY ms while
 // the page is shown, in place; never while another page is.
+const USAGE_EVERY = 30000;  // (the usage limits are read again this often, ms)
 const MONITOR_EVERY = 10000;
 const MONITOR_WINDOWS = [["15m", N_("15 minutes")], ["1h", N_("1 hour")], ["24h", N_("24 hours")], ["7d", N_("7 days")], ["30d", N_("30 days")]];
 const MONITOR_TITLES = {
@@ -8249,6 +8342,12 @@ pages.monitor = async (main) => {
   main.append(el("h1", {}, t("System monitor on {host}", { host })), el("p", { class: "hint" }, t("Loading…")));
   state.monitorWindow = state.monitorWindow || "24h";
   const hostLine = el("p", { class: "monitor-host" }), runsBox = el("div"), warningsBox = el("div"), historyBox = el("div");
+  const usageBody = el("div");  // (the usage limits' cards: made again when the reading changed)
+  const usageBox = el("section", { class: "usage-limits", "aria-labelledby": "usage-limits-title" },
+    el("h2", { id: "usage-limits-title" }, t("Usage limits")),
+    el("p", { class: "hint" }, t("How much of its allowance each plan login and API key has used, per window (5 hours, weekly, daily, monthly): what is left, when it resets and how old the reading is. The bars change colour at the warning share of Defaults > Usage limits.")),
+    usageBody);
+  let usageAt = 0, usageSeen = null, usageSeq = 0;  // (usageSeq: the reading asked last is the one drawn)
   const windowSelect = el("select", { id: "monitor-window", "aria-label": t("History") },
     MONITOR_WINDOWS.map(([key, label]) => el("option", { value: key, selected: key === state.monitorWindow }, t(label))));
   let data = null, history = null;
@@ -8370,6 +8469,27 @@ pages.monitor = async (main) => {
     for (const w of (data && data.host && data.host.warnings) || []) warningRows.push(monitorWarningRow(main, host, null, w, refresh));
     clear(warningsBox).append(el("h2", {}, t("Warnings")), table([t("Since"), t("Run"), t("Warning"), t("What"), t("What to do"), ""], warningRows, t("No warning on this host.")));
   };
+  const loadUsage = async () => {
+    usageAt = Date.now();
+    const mine = ++usageSeq;
+    let found;
+    try { found = await api("GET", hostPath("/usage-limits", host)); }
+    catch (e) {
+      if (!live() || mine !== usageSeq) return;
+      clear(usageBody).append(e.status === 502 ? notice(t("{error} (an older sandbox-ai there has no usage limits: sandbox-ai update)", { error: e.message }), "error") : errorNotice(e));
+      usageSeen = null;
+      return;
+    }
+    if (!live() || mine !== usageSeq) return;  // (an older reading that comes last never replaces a newer one)
+    if (!found || !Array.isArray(found.models)) {  // (a host that predates the usage model)
+      clear(usageBody).append(notice(t("An older sandbox-ai there gives no usage limits as bars: sandbox-ai update"), "warn"));
+      return;
+    }
+    const view = usageLimitsView(found);
+    if (view.textContent === usageSeen) return;  // (the same words, so the same bars: nothing is drawn again)
+    usageSeen = view.textContent;
+    clear(usageBody).append(view);
+  };
   const refresh = async () => {
     try { data = await api("GET", hostPath("/monitor", host)); record(data); }
     catch (e) {
@@ -8384,11 +8504,13 @@ pages.monitor = async (main) => {
   if (!live()) return;
   clear(main).append(el("h1", {}, t("System monitor on {host}", { host })),
     el("p", { class: "hint" }, t("What the running sandboxes use - CPU and memory of their limits, disk IO, network, processes - recorded every {seconds} seconds, grouped by project (an MCP server or helper under the start it serves). Choose a run for its history.", { seconds: monitorSeconds(data) })),
-    hostLine, runsBox, el("h2", {}, t("History")), el("div", { class: "row" }, el("label", { for: "monitor-window" }, t("Time span"), " "), windowSelect), historyBox, warningsBox);
+    hostLine, runsBox, usageBox, el("h2", {}, t("History")), el("div", { class: "row" }, el("label", { for: "monitor-window" }, t("Time span"), " "), windowSelect), historyBox, warningsBox);
   loadHistory();
+  loadUsage();
   const again = () => setTimeout(async () => {
     if (!live() || state.page !== "monitor" || document.hidden) { if (live() && state.page === "monitor") again(); return; }
     await refresh();
+    if (live() && Date.now() - usageAt >= USAGE_EVERY) loadUsage();
     if (live() && Date.now() - historyAt >= 6 * MONITOR_EVERY) loadHistory();  // (the cost of the runs with it)
     if (live()) again();
   }, MONITOR_EVERY);
@@ -11260,7 +11382,7 @@ pages.teams = async (main) => {
 
 // Images and tools: the images (sandbox-ai images) with their extensions and variants (packages, files, a
 // Containerfile fragment; checked, changed, removed), a build in a terminal, the demo device.
-const BUILD_TARGETS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser"];
+const BUILD_TARGETS = ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode", "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser"];
 const IMAGE_STATES = { current: N_("current"), outdated: N_("extension changed: rebuild"), "base-changed": N_("base rebuilt: rebuild"),
   rebuild: N_("sandbox-ai's Containerfile changed: rebuild"),
   invalid: N_("extension has errors"), "not-built": N_("not built") };

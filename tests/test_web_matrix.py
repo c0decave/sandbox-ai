@@ -432,6 +432,8 @@ ACTIONS = [
     # the System monitor page: what the runs use now, and the history of a span
     ("GET", "/monitor", None, [["top", "--json", "--no-measure"]]),
     ("GET", "/monitor/usage/24h", None, [["stats", "usage", "--since", "24h", "--json", "--series", "--by", "run"]]),
+    # the usage limits on that page: one read-only command (no --poll: it asks no provider)
+    ("GET", "/usage-limits", None, [["llm", "limits", "--json"]]),
     # the marketplace browser of the Kits page
     ("GET", "/marketplaces", None, [["plugins", "marketplaces", "--json"]]),
     ("GET", "/plugins-status", None, [["plugins", "--status"]]),  # review 6: the app's "Plugin status" in the web

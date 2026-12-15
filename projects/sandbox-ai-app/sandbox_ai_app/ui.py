@@ -30,6 +30,7 @@ from . import l10n
 from . import agents_live_view, applog, backend, button_icons, i18n, notifications, stop_keep, terminal, theme, widgets
 from . import unlock_offer, why_view
 from . import limits_text
+from .usage_view import UsageIndicator
 from . import ask_choice as AC  # (each row of the Sandboxes tree: not imported again per row)
 from .decide_field import DecideField as DecideFieldType  # (--decide's drop-downs: OptionsForm.values)
 from . import bridges as BR
@@ -2876,7 +2877,7 @@ class WorkspaceDialog(QDialog):
 HELPER_TITLES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "hermes": "Hermes Agent",
                  "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose", "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code",
                  "opencode2": "OpenCode 2",
-                 "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
+                 "pi": "Pi", "omp": "oh-my-pi", "vibe": "Mistral Vibe", "zcode": "ZCode"}
 
 
 COPY_CHOICE = "copy:"  # LiveMcpDialog's choice of a server of another host (its data)
@@ -11233,6 +11234,7 @@ class ProjectBar(QWidget):
         self.state.setAccessibleDescription(meaning)
 
 
+USAGE_START_MS = 3000  # the header's usage limits are read first this long after the window is shown
 SECTION_ROLE = Qt.ItemDataRole.UserRole + 1  # the navigation's section headers
 STATE_COLORS = {"running": "ok", "paused": "warn", "starting": "warn", "stopped": "muted", "damaged": "bad",
                 "failed": "bad"}
@@ -11742,7 +11744,7 @@ class MainWindow(QMainWindow):
         # quitting: SIGTERM or logout (no questions); leaving: a confirmed quit from the tray menu (no hiding);
         # finished: the window has closed for good (shutdown ran, exactly once).
         self.sai, self.quitting, self.leaving, self.finished, self.stopped = sai, False, False, False, False
-        self.close_seen = False
+        self.close_seen, self.usage_started = False, False
         if lazy:  # the first pages' reads start once the window has painted itself (eventFilter), at the latest after
             widgets.hold_background()  # a while (shown minimized; a window that failed to be made)
             QTimer.singleShot(LAZY_FALLBACK, widgets.release_background)
@@ -12172,6 +12174,11 @@ class MainWindow(QMainWindow):
         if key == "help":
             page.tour_requested.connect(self.start_any_tour)
             page.section_shown.connect(self.help_section_shown)
+        elif key == "monitor":  # the header's usage limits are of the host the page has chosen, and follow its reading
+            page.hosts.changed.connect(lambda _host: self.usage_indicator.host_changed())
+            page.usage.feed.changed.connect(lambda: self.usage_indicator.adopt(page.usage.feed))
+            if page.host() != "local":
+                self.usage_indicator.host_changed()
         elif key == "launch":
             page.opened.connect(self.project_opened)
             page.images_wanted.connect(self.show_your_images)
@@ -12497,6 +12504,21 @@ class MainWindow(QMainWindow):
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
         self.side_buttons.watch(self.windowHandle())
+        if not self.usage_started:  # (the header's usage limits: first read a moment after the window is up)
+            self.usage_started = True
+            QTimer.singleShot(USAGE_START_MS, self.start_usage)
+        else:  # (back from the tray: read again now, every minute from then)
+            self.start_usage()
+
+    def start_usage(self):
+        if not self.finished and not self.quitting and self.isVisible():  # (in the tray nobody sees it)
+            self.usage_indicator.start()
+
+    def hideEvent(self, event):  # noqa: N802
+        """To the tray (or minimized): the header's usage limits are not read while no one can see them."""
+        super().hideEvent(event)
+        if getattr(self, "usage_indicator", None) is not None:
+            self.usage_indicator.stop()
 
     # -- the window's own controls and menus (for desktops whose window manager shows none) --
 
@@ -12535,9 +12557,24 @@ class MainWindow(QMainWindow):
         self.page_video.setIcon(theme.glyph("video", theme.colors()["accent"], 18))
         self.page_video.setCursor(Qt.CursorShape.PointingHandCursor)
         self.page_video.clicked.connect(lambda _=False: self.watch_video(self.current_page()))
-        self.project_bar.add_controls([self.browser_button, self.page_help, self.page_video, self.emergency_button],
-                                      self.window_buttons.values())
+        # The usage limits' indicator (usage_view.py): the most used window of the plans and keys in use; hidden until
+        # there is one, of a fixed size; a click shows the Usage limits section of the Monitor page.
+        self.usage_indicator = UsageIndicator(self.sai, host=self.usage_host)
+        self.usage_indicator.clicked.connect(lambda _=False: self.show_usage_limits())
+        self.project_bar.add_controls([self.usage_indicator, self.browser_button, self.page_help, self.page_video,
+                                       self.emergency_button], self.window_buttons.values())
         self.show_page_video(self.current_page() or "launch")
+
+    def usage_host(self):
+        """The host the header's usage limits are of: the one the Monitor page has chosen (this machine until the page is
+        made) - the click leads to that page, which shows the same."""
+        monitor = self.built("monitor")
+        return monitor.host() if monitor is not None else "local"
+
+    def show_usage_limits(self):
+        """The Monitor page with its Usage limits section in sight (the header's indicator)."""
+        self.show_page("monitor")
+        self.monitor.show_usage()
 
     def make_menus(self):
         """File, View, Go and Help: every action also has a button or a page; shortcuts that a terminal needs
@@ -14810,7 +14847,7 @@ class MainWindow(QMainWindow):
         set_icon = getattr(getattr(self, "tray", None), "setIcon", None)
         if set_icon is not None and getattr(self, "tray_attention", None) != bool(count):
             self.tray_attention = bool(count)
-            set_icon(theme.app_icon(attention=bool(count)))  # the shield, with an orange dot while questions wait
+            set_icon(theme.app_icon(attention=bool(count)))  # the logo, with an orange dot while questions wait
 
     def questions_changed(self, count, new):
         # Said every second (each scan of the questions): the entry and the tray only when the count changed - setting
@@ -16024,6 +16061,8 @@ class MainWindow(QMainWindow):
             self.log_window.deleteLater()
             self.log_window = None
         self.heartbeat_timer.stop()
+        if getattr(self, "usage_indicator", None) is not None:
+            self.usage_indicator.stop()
         if getattr(self, "heartbeat_on", False):  # the launchers notify again from now on
             self.sai.watcher_heartbeat(False)
             self.heartbeat_on = False

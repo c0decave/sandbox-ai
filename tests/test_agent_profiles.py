@@ -184,7 +184,7 @@ def test_builder_all_builds_every_image(tmp_path, fake_npm, monkeypatch):
     result = subprocess.run([str(ROOT / "sandbox-ai"), "build", "all"], capture_output=True, text=True)
     lines = [line for line in log.read_text().splitlines() if line.split()[len(CGROUPS):len(CGROUPS) + 1] == ["build"]]
     agents = ("codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-              "letta", "pi", "omp", "vibe")
+              "letta", "pi", "omp", "vibe", "zcode")
     assert [line.split()[2 + len(CGROUPS)] for line in lines][:len(agents)] == [
         f"localhost/{a}-sandbox:latest" for a in agents]
     assert all(line.split()[:len(CGROUPS)] == CGROUPS for line in lines[:len(agents)])
@@ -280,7 +280,7 @@ def test_builder_defaults_to_newest_and_pins_on_request(scenario, fake_podman, f
 
 
 AGENT_IMAGES = ("claude", "codex", "dsh", "goose", "hermes", "letta", "nanobot", "opencode", "opencode2", "openhands",
-                "omp", "pi", "qwen", "team", "vibe")
+                "omp", "pi", "qwen", "team", "vibe", "zcode")
 
 
 @pytest.mark.parametrize("agent", AGENT_IMAGES)

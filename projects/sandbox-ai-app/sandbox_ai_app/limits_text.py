@@ -27,6 +27,8 @@ PROVIDERS = {"anthropic": "Anthropic", "openai": "OpenAI", "openrouter": "OpenRo
              "google": "Google"}
 KINDS = {"api": N_("limit|API key"), "subscription": N_("limit|plan login"), "key": N_("limit|key")}
 POLL_HOSTS = ("openrouter.ai", "opencode.ai", "api.deepseek.com", "api.melious.ai")  # (limits.POLL_HOSTS)
+LIMIT_HOSTS = (*POLL_HOSTS, "api.anthropic.com", "api.openai.com", "chatgpt.com", "api.mistral.ai", "api.groq.com",
+               "api.x.ai")  # (the hosts whose answers carry limits: runtime.LIMIT_HOSTS)
 LIMIT = 24  # windows of one account that are shown
 
 
@@ -147,3 +149,15 @@ def pollable(endpoint):
     except ValueError:
         return False
     return any(host == name or host.endswith("." + name) for name in POLL_HOSTS)
+
+
+def limit_capable(endpoint):
+    """Whether an LLM server (an entry of `llm list --json`) is one of a provider that tells its limits - in the answers'
+    headers or to a poll: Anthropic, OpenAI, OpenRouter, Mistral, Groq, Melious, OpenCode Go, DeepSeek, xAI (a local
+    server has none)."""
+    from urllib.parse import urlsplit
+    try:
+        host = (urlsplit(str(endpoint.get("url") or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    return any(host == name or host.endswith("." + name) for name in LIMIT_HOSTS)

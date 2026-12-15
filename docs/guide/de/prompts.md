@@ -14,7 +14,7 @@ Gespeicherte Prompts für Ihre Agenten: **Anweisungen**, die der Agent in jedem 
 
 - **Anweisungen**: eine System- oder Zusatzanweisung für jeden Zug des Starts. `sandbox-ai AGENT --instructions NAME|DATEI`.
 - **Aufgabe**: der erste Prompt des Starts, die Nachricht, an der der Agent arbeitet. `sandbox-ai AGENT --prompt NAME|TEXT`. Ein `NAME` der Bibliothek wird aufgelöst; jeder andere Text bleibt der Text, wie bisher.
-- Die eingebauten Vorlagen (schreibgeschützt): Code-Review, Security-Audit, Pentest-Assessment, Refactoring, Dokumentation, jeweils als Anweisungen und als Aufgabe. `sandbox-ai prompts list` zeigt sie und Ihre eigenen.
+- Die eingebauten Vorlagen (schreibgeschützt): Code-Review, Security-Audit, Pentest-Assessment, Refactoring, Dokumentation, jeweils als Anweisungen und als Aufgabe; dazu Persistent assessment review (Anweisungen: Abschluss nur mit Belegen - ein Aufgaben-Ledger außerhalb des Gesprächs, Statuswechsel nur auf Evidenz, unvollständige Abdeckung wird gesagt; für jeden Agenten und jedes Modell, z. B. ein lokales GLM über `--llm`). `sandbox-ai prompts list` zeigt sie und Ihre eigenen.
 
 ## Verwenden
 
@@ -45,7 +45,7 @@ sandbox-ai prompts agents                                      # welche Agenten 
 | Letta Code | ein neuer Agent | `--system-custom` (ein Gespräch, das mit einem früheren Agenten weitergeht, behält dessen Prompt) |
 | Mistral Vibe | ja (sein System-Prompt) | ein Agentenprofil von sandbox-ai (`~/.vibe/agents/sandbox-ai.toml`, gewählt über `VIBE_DEFAULT_AGENT`), dessen `system_prompt_id` eine Prompt-Datei ist (`~/.vibe/prompts/sandbox-ai-system.md`), beide schreibgeschützt; Projektkontext, `AGENTS.md`, Skills und Werkzeugteil von Vibe kommen weiter danach, und der Hinweis von sandbox-ai bleibt der Skill `sandbox-ai-run`. Angehängt stehen die Anweisungen in diesem Skill (Vibe nennt Name und Beschreibung im System-Prompt und lädt den Text, wenn das Modell fragt); der erste Prompt ist das Positionsargument (`vibe -- TEXT`) |
 | DeepSeek Harness | seine Persona | `personaPrefix` ohne den festen Einstieg; seine Hinweise zu den Werkzeugen bleiben (Text mit `{{` wird abgelehnt: DSH liest es als Variable) |
-| OpenCode 2, Hermes, Goose, OpenHands, nanobot | nein | angehängt, und der Start sagt es |
+| OpenCode 2, Hermes, Goose, OpenHands, nanobot, ZCode | nein | angehängt, und der Start sagt es |
 
 ## Eigene, Vorlagen, Import und Export
 

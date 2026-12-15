@@ -134,6 +134,41 @@ def test_a_failed_step_stops_nothing_else_and_the_start_waits(page, monkeypatch)
     assert started == [] and ("notice-error", "Not everything could be made for the start.") in page.notes
 
 
+def test_the_tab_speaks_sandbox_ai_s_english_whatever_language_the_app_has(page, monkeypatch):
+    """Live 0.2.81 (the app in German): "agent-sandbox: preparing the start (16/42): der MCP-Server exec wird
+    hinzugefügt (sein Image wird geladen)…" - an English frame round a German step. The tab's lines are the CLI's:
+    English; the page's own words (its panel, its notes) stay the app's language."""
+    from sandbox_ai_app import i18n
+    monkeypatch.setattr(page, "prerequisite_argv", lambda: ["--mcp-mount", "fetch:/work=workspace:rw"])
+    i18n.set_language("de")
+    try:
+        page.provide({"--mcp": ["fetch"], "--identity": ["work"]}, ["tor"], "local", ("local", "{}"), None, "start",
+                     context="local", agent="claude")
+        assert i18n.tr("building the image variant {name}", name="tor") != "building the image variant tor", \
+            "the app is German here"
+    finally:
+        i18n.set_language("en")
+    argv = page.tabs[0][0]
+    steps = json.loads(argv[-1])
+    assert [title for title, _ in steps] == ["building the image variant tor",
+                                             "adding the MCP server fetch (its image is pulled)"]
+    # the start's own word is the start's: `mcp add` is not handed it (an older sandbox-ai refused it)
+    assert steps[1][1][-3:] == ["mcp", "add", "fetch"], steps[1][1]
+    lines = subprocess.run(argv, capture_output=True, text=True, timeout=60).stdout.splitlines()
+    assert lines[0] == "agent-sandbox: preparing the start (1/2): building the image variant tor…"
+    assert not any(" wird " in line or "der MCP" in line for line in lines), lines
+
+
+def test_a_failed_step_says_what_to_do(page, monkeypatch):
+    monkeypatch.setattr(page.sai, "command", lambda *args: [str(page.sai.script), "fail", *args])
+    page.provide({"--mcp": ["fetch"]}, [], "local", ("local", "{}"), None, "start", context="local", agent="claude")
+    done = subprocess.run(page.tabs[0][0], capture_output=True, text=True, timeout=60)
+    last = done.stdout.splitlines()[-1]
+    assert done.returncode == 1 and "1 of 1 failed" in last and "the start waits" not in last
+    assert last.endswith("the rest is made; the start does not go on: fix what failed (the lines above say why), "
+                         "then press Start again"), last
+
+
 def test_without_terminal_tabs_it_runs_in_the_background_as_before(page, monkeypatch):
     monkeypatch.setattr(page.sai, "terminal_setting", "window")
     started = []

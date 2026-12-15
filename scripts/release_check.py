@@ -15,7 +15,8 @@ With --source (or the default, GitHub) the release `osv-malicious` is checked to
 (`sandbox-ai packages sync` from SOURCE/releases/download/osv-malicious: the manifest, its signature by a key of
 sandbox/release-signers, every list and its checksum) and must be at most --osv-days (3) old: a release is not
 complete without a fresh signed copy of the known malicious packages (scripts/publish_osv.py publishes it; --no-osv
-leaves the check out, for a source that never carries one).
+leaves the check out, for a source that never carries one). A private source (a Gitea that shows its releases only to a
+login) is read with SANDBOX_AI_TOKEN, sent to SOURCE's own host and never to another one.
 
 A draft is found with a token that may see it (SANDBOX_AI_TOKEN, as for scripts/publish_release.py --draft): check
 the draft, then publish it. The files come the way an update gets them (sandbox/package_update.py: the releases API,
@@ -356,7 +357,9 @@ def check_osv(source, work, max_days=OSV_MAX_DAYS, keys=None):
             shutil.rmtree(scratch, ignore_errors=True)
     except packages.NotPublished:
         result["problem"] = (f"the release osv-malicious is missing at {source}: no client gets the signed copy of the "
-                             "known malicious packages (scripts/publish_osv.py publishes it)")
+                             "known malicious packages (scripts/publish_osv.py publishes it)"
+                             + ("" if os.environ.get("SANDBOX_AI_TOKEN") else
+                                "; a private source shows it only to a login: SANDBOX_AI_TOKEN"))
         return result
     except (ValueError, OSError, RuntimeError) as exc:
         result["problem"] = f"the release osv-malicious at {source} is refused by a client: {exc}"

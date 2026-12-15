@@ -457,7 +457,7 @@ start it creates a new sandbox with the same options and HOME (a *rebirth*,
 with a new run id, linked to the name in its history), and the agent continues
 its last conversation: `claude --continue`, `codex resume --last`,
 `opencode --continue` (each limited to `/work`, the same for every start), and
-`--continue` for OpenCode 2, Hermes, Qwen Code, Pi, oh-my-pi and Mistral Vibe, `goose session --resume`;
+`--continue` for OpenCode 2, Hermes, Qwen Code, Pi, oh-my-pi, Mistral Vibe and ZCode, `goose session --resume`;
 Letta Code goes on by itself, DSH, OpenHands and nanobot list their own sessions
 to choose from. The
 original agent options (from the command line, else the project file's

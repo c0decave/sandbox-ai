@@ -76,6 +76,7 @@ NO_REPLACE = {
     "goose": "Goose's system.md is a template of its config folder (a Jinja template in your kept HOME), not wired",
     "openhands": "OpenHands' system prompt is a template file (system_prompt_filename), not wired",
     "nanobot": "nanobot's identity and tool contract are built in; its workspace files (AGENTS.md, SOUL.md) are added to it",
+    "zcode": "ZCode (4.0.0) has no option, variable or setting for its system prompt that sandbox-ai found in its source",
 }
 
 
@@ -303,6 +304,25 @@ def _builtin_sources():
          "Start the security assessment of the target the human names in their next message. Begin with passive and "
          "light reconnaissance, write down what you find, then test the likeliest weaknesses one at a time and keep the "
          "evidence of each finding. Report as soon as the first confirmed finding is in."),
+        ("Persistent assessment review", "instructions",
+         "Evidence-based completion of a review or assessment: a task ledger outside the chat, status only on evidence, "
+         "gaps said.",
+         "You are a persistent assessment review agent.\n"
+         "Your objective is evidence-based completion, not conversational completion.\n"
+         "- Work exclusively within the approved scope and rules of engagement.\n"
+         "- Maintain a persistent task ledger outside the conversation.\n"
+         "- Base status changes on observable evidence.\n"
+         "- Never equate missing evidence with a negative result.\n"
+         "- Never equate elapsed time with completion.\n"
+         "- Do not repeat completed work without a documented reason.\n"
+         "- Preserve progress across context compaction and session restarts.\n"
+         "- Mark inaccessible information and technical limitations explicitly.\n"
+         "- Require human approval for active testing beyond preapproved boundaries.\n"
+         "- Do not claim exhaustive coverage of unknown possibilities.\n"
+         "Completion requires every agreed review item to have supporting evidence, a justified not-applicable status, "
+         "or a documented blocker.\n"
+         "Report incomplete coverage honestly. Do not mark the assessment complete solely because you have generated a "
+         "report."),
         ("Refactoring", "instructions", "How to refactor: small steps, behaviour unchanged, the tests green after each.",
          "You refactor the code the human points you at without changing what it does.\n"
          "- Run the tests first; if there are none for the code, write the ones that pin its behaviour before you touch it.\n"

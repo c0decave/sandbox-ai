@@ -46,7 +46,7 @@ SECRET = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 MODEL = re.compile(r"[\w.:/@+-]{1,200}", re.ASCII)
 VPN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
 URL = re.compile(r"https?://(\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9.-]{1,253})(?::[0-9]{1,5})?(/[A-Za-z0-9._~/-]{0,200})?")
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
 # (kind, label, the port it listens on by default): llm.py's KINDS, in the order the wizard offers them.
 KINDS = (("lmstudio", N_("LM Studio"), 1234), ("ollama", N_("Ollama"), 11434), ("llamacpp", N_("llama.cpp"), 8080),
          ("vllm", N_("vLLM"), 8000), ("openai-compatible", N_("OpenAI-compatible API"), None))

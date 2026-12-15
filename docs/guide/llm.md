@@ -50,7 +50,7 @@ one with an identifier of its own is unloaded on the host) and puts them into Op
 Claude Code switch with their own `/model` (Goose and Claude Code: `/model
 MODEL-ID`); Codex gets a profile per model (`codex --profile
 sandbox-ai-llm-SLUG`, since its `/model` offers only its own catalog); Pi,
-oh-my-pi, Mistral Vibe, Letta Code, nanobot and OpenHands are given only the start's model (the start
+oh-my-pi, Mistral Vibe, ZCode, Letta Code, nanobot and OpenHands are given only the start's model (the start
 says so when `--llm-models` names others). The
 proxy takes requests for any model of that server (never another server),
 each with that model's parameters, and the LLM traffic log names the model. A
@@ -175,6 +175,7 @@ AGENT` says which). Every other agent speaks Chat Completions, which every serve
 | Pi | Chat Completions | works | works | works | works | works | works | works | works | works | works |
 | oh-my-pi | Chat Completions | works | works | works | works | works | works | works | works | works | works |
 | Mistral Vibe | Chat Completions | works | works | works | works | works | works | works | works | works | works |
+| ZCode | Chat Completions | works | works | works | works | works | works | works | works | works | works |
 
 (a) OpenRouter's Anthropic-compatible API is documented for Anthropic's models (anthropic/...) only; a start with another model says so
 (b) OpenRouter offers the Responses API as a beta
@@ -194,7 +195,7 @@ AGENT` says which). Every other agent speaks Chat Completions, which every serve
   at a server without their API while the translation is off (`--translate never`); a model whose listing says it has no
   tool calls, no images or no reasoning (every agent: the model only chats, or an image gets the server's error);
   Letta Code, whose context window the server cannot tell it; and the other models of the server, which Pi, oh-my-pi,
-  Mistral Vibe, Letta Code, nanobot and OpenHands do not offer. `llm check NAME --agent AGENT`, `llm show NAME` and
+  Mistral Vibe, ZCode, Letta Code, nanobot and OpenHands do not offer. `llm check NAME --agent AGENT`, `llm show NAME` and
   the LLM page of the app and the web say the same.
 - **An older server:** Ollama before 0.14.0, LM Studio before 0.4.1, llama.cpp before b7187 and vLLM before 0.11.1 have no
   Messages API (for the Responses API: Ollama 0.13.3, LM Studio 0.3.29, llama.cpp b7793, vLLM 0.10.0): `llm check NAME
@@ -779,6 +780,7 @@ Sessions table when it is selected; the web: LLM status in its row).
 
 - **Shown:** the latest limits per provider and key (an `--llm` server by its name, a plan as `login`, a key by 8 hex digits of a salted hash - never the key); exit status 1 when none was seen. The same in the line of `llm status`, the Limit / left column of the Connections page and the LLM servers page of the app and the web interface.
 - **Two kinds:** a per-minute bucket (an API key's requests and tokens: it refills as it is used) and a window that resets at a time (a plan's 5 h and weekly windows, a key's monthly limit).
+- **A bar per account and window:** in a terminal each window is a text bar - `[########----] 63 %  5h  resets in 2 h 10 min (14:20)`, with what is left (`7,500 of 10,000 requests left`, `USD 1.5 of USD 10 left`), `(warn)` from the warn share, `(reached)` at 100 % (the bar is full, the number says more) and `(old: 5 h ago)` for a reading older than an hour; a per-minute bucket is one smaller line below (`per minute: tokens/min 30,000 of 40,000 left`), no bar. `--json` keeps what it had and adds `models` (the usage model of each account at the warn share of your setting) and `now`. The desktop app shows the same on the Monitor page (**Usage limits**, below Model spend: a box per account, a bar per window, the reset as "resets in 2 h 10 min" with the time in the tooltip, "as of 12 min ago" for the age of the reading; amber at the warn share, red at 100 %; an LLM server of OpenRouter, Melious, OpenAI ... without a reading yet says to use it once or to allow polling) and, in the header beside Emergency stop, as one small indicator of the most used window ("Claude 5h 63 %", all accounts in its tooltip; a click opens the section; hidden until a window has a share; **Poll now**, also on the right click, runs `sandbox-ai llm limits --poll` for the providers you allowed in Settings > Usage limits and says in the status line what each answered - disabled, with the reason in its tooltip, while nothing is allowed; the section is never smaller than two accounts' bars, asks the page for three, and a long account name or age is cut with "…", whole in its tooltip). The web interface has the same on its Monitor page (**Usage limits**, between the runs and the history): a card per account - plan logins included, not only LLM servers - with a bar per window, what is left, the reset, the age of the reading and its level in colour and in words at the warn share you configured; it only reads (`sandbox-ai llm limits --json` on the host, nothing is asked of a provider) and no key is ever on the page. A window that resets at a time but says only what is left (no limit, no share), a balance and the per-minute buckets are lines, not bars - and no provider gives a daily or weekly allowance of an API key in its headers: only a plan (Claude, Codex), OpenRouter's key limit, OpenCode Go and Melious (polled) have bars; OpenAI, Anthropic and xAI API keys have per-minute buckets only, DeepSeek reports a balance only (a line), and Groq's daily request limit and Mistral's daily and monthly limits are windows with a bar.
 
 - **Passive, on by default** (`usage_limits`, `"passive"`): the proxy reads the headers of the answers that pass - Anthropic's `anthropic-ratelimit-*` (an API key's buckets; a Claude plan's `-unified-5h-` and `-7d-` utilisation), OpenAI's and Groq's `x-ratelimit-*`, Codex's `x-codex-*` windows on a ChatGPT login, Mistral's `x-ratelimit-*-minute` - into one record per account: the share used, what is left, when each window resets, a plan's credits. One line a minute per account goes into the spend log; `limits.json` of the state directory keeps the latest and a history of at most one point a minute.
 - **You are told** at 80 % of a window (`"warn"`), when it is reached and when it has reset: the app's popup, the Activity page (kind `limits`), the desktop and the phone channels (`limits`). A refused request (429) says which limit it was (a bucket, a window, the organization's spend limit) and when it resets; the per-minute buckets are told only then.
@@ -824,7 +826,7 @@ sandbox-ai claude --llm melious --no-provider-defaults           # Melious has b
 | Mistral | `https://api.mistral.ai/v1` (native; Codex: via translation) | none: via translation | `MISTRAL_API_KEY` | - |
 | Melious | `https://api.melious.ai/v1` (Codex: via translation) | `https://api.melious.ai` | `MELIOUS_API_KEY` (`sk-mel-...`) | HTTP 429 `billing_error` |
 
-Codex, OpenCode, OpenCode 2, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code, Pi, oh-my-pi and Mistral Vibe get the OpenAI URL, Hermes
+Codex, OpenCode, OpenCode 2, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe and ZCode get the OpenAI URL, Hermes
 its own `openrouter` provider at OpenRouter (with a placeholder shaped like an OpenRouter
 key: Hermes checks the prefix) and a `custom` one elsewhere; the dry run (`-n`) shows
 the URL as `agent_url`. Only the provider's host is opened, only below its path

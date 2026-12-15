@@ -117,7 +117,7 @@ starts a new conversation and leaves the memory and checkpoints behind.
 
 The conversation goes on by itself where the agent has a "continue the last
 one" of its own (`sandbox-ai resume`: Claude Code, Codex, OpenCode, OpenCode 2,
-Hermes, Qwen Code, Goose, Pi, oh-my-pi, Mistral Vibe; Letta Code goes on with the project's last one
+Hermes, Qwen Code, Goose, Pi, oh-my-pi, Mistral Vibe, ZCode; Letta Code goes on with the project's last one
 anyway). DeepSeek Harness, OpenHands and nanobot have none: their sessions go
 along in the HOME and are listed in their own session list there, to be chosen.
 

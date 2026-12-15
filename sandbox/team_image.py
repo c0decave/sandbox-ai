@@ -32,13 +32,13 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 BASE_AGENTS = ("claude", "codex", "opencode")  # Containerfile.team
-LAYERS = ("dsh", "goose", "hermes", "letta", "nanobot", "omp", "opencode2", "openhands", "pi", "qwen", "vibe")  # their order
+LAYERS = ("dsh", "goose", "hermes", "letta", "nanobot", "omp", "opencode2", "openhands", "pi", "qwen", "vibe", "zcode")  # their order
 AGENTS = (*BASE_AGENTS, *LAYERS)
 BASE_IMAGE = "localhost/team-sandbox:latest"
 NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "dsh": "DeepSeek Harness",
          "goose": "Goose", "hermes": "Hermes", "letta": "Letta Code", "nanobot": "nanobot", "opencode2": "OpenCode 2",
          "openhands": "OpenHands", "pi": "Pi", "omp": "oh-my-pi", "qwen": "Qwen Code",
-         "vibe": "Mistral Vibe"}
+         "vibe": "Mistral Vibe", "zcode": "ZCode"}
 IMAGE = re.compile(r"(?:localhost/)?team-((?:[a-z0-9]+-)*?[a-z0-9]+)-sandbox(?::latest)?")
 BODY_START = "RUN python3 -m pip --version && uv --version"  # the end of the common base in every agent's file
 BODY_END = "ENV HOME=/root"

@@ -156,7 +156,7 @@ def test_the_llm_page_offers_the_providers_and_fills_the_form_from_the_preset(tm
     # table says "via translation" there, never "cannot")
     assert claude[:2] == ["Messages", "via translation"] and codex[:2] == ["Responses", "via translation"]
     assert opencode == ["Chat Completions", "ok", None]
-    assert len(result["agents"]) == 14
+    assert len(result["agents"]) == 15
     assert result["openrouter"] == {"url": "https://openrouter.ai/api/v1", "secret": "OPENROUTER_API_KEY",
                                     "anthropic": True}
 

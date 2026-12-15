@@ -208,7 +208,10 @@ BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's 
                 # and its plan (the session's files and its project file, read in the session's directory)
                 "session_copy", "session_move", "session_transfer_plan",
                 # a session's state: duplicated, imported (an archive read and checked, the launcher's dry run)
-                "session_duplicate", "session_import", "session_state_json", "session_new_from"}
+                "session_duplicate", "session_import", "session_state_json", "session_new_from",
+                # the Files page's "Open in the session's browser": `sandbox-ai browser open` (a process, over SSH for
+                # a host) and the running sessions that can have a browser (the registry, Podman) - in its threads only
+                "browser_open", "browser_targets"}
 # (approvals_snapshot and questions read the registry with live_runs: files and /proc only, never Podman.)
 # (host_statuses(cached=True) reads what `sandbox-ai hosts list` kept, without SSH: the Hosts page lists it at once.)
 # Slow, but on the GUI thread on purpose (each call site says so with a comment "on the GUI thread on purpose"):
@@ -251,6 +254,8 @@ BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "de
                     "why_view": {"why_text", "why_record"},
                     # tor_read.read: `sandbox-ai tor status START --json` on a start's host (tor_view, the Sessions row)
                     "tor_view": {"read"}, "tor_read": {"read"},
+                    # usage_read.read: `sandbox-ai llm limits [--poll] --json` and a host's LLM servers (usage_view's feed)
+                    "usage_read": {"read"},
                     "wizard_llm": {"list_endpoints", "add_and_check", "list_models", "detect", "read_providers"},
                     "PR": {"host_documents"}, "presets": {"host_documents"},
                     # chromium.check: a child process tries Chromium's namespaces (up to its timeout)
@@ -310,7 +315,10 @@ HELPER_MODULES = {"backend.py", "widgets.py", "files.py", "project_store.py", "w
                   "tor_read.py",
                   # (Unlock… everywhere: its commands run in the pages' threads only, BLOCKING_HELPERS["unlock_offer"];
                   # the unlock a password was typed for in the asker's thread)
-                  "unlock_offer.py"}
+                  "unlock_offer.py",
+                  # (`sandbox-ai llm limits --json` on a host and the poll: in the usage view's threads only,
+                  # BLOCKING_HELPERS["usage_read"])
+                  "usage_read.py"}
 
 
 def call_name(node):

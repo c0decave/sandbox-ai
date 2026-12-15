@@ -71,8 +71,9 @@ def parsed(agent, *options):
 def test_the_newer_agents_have_their_switch_or_the_reason_why_not():
     assert {agent: s.AGENT_THINKING[agent][0] for agent in ("opencode2", "pi", "nanobot")} == {
         "opencode2": "off", "pi": "on", "nanobot": "on"}
-    assert set(s.THINKING_NONE) == {"qwen", "openhands", "letta"}
-    for agent, words in (("qwen", "Ctrl+O"), ("openhands", "a click unfolds it"), ("letta", "Ctrl+T")):
+    assert set(s.THINKING_NONE) == {"qwen", "openhands", "letta", "zcode"}
+    for agent, words in (("qwen", "Ctrl+O"), ("openhands", "a click unfolds it"), ("letta", "Ctrl+T"),
+                         ("zcode", "shows or folds")):
         assert "has no setting for it" in s.THINKING_NONE[agent] and words in s.THINKING_NONE[agent]
         assert "yet" not in s.THINKING_NONE[agent]  # checked in the source, not "not mapped yet"
         with pytest.raises(ValueError, match="no setting for it"):

@@ -26,6 +26,7 @@ IMAGE_SIZES = {
     "qwen": (450 * MB, 1300 * MB), "goose": (500 * MB, 1500 * MB), "openhands": (1500 * MB, 4000 * MB),
     "nanobot": (700 * MB, 1800 * MB), "letta": (600 * MB, 1700 * MB), "pi": (350 * MB, 1000 * MB),
     "omp": (400 * MB, 1200 * MB), "vibe": (600 * MB, 1700 * MB),
+    "zcode": (1500 * MB, 3500 * MB),  # (the pnpm store, the built workspace and every platform's optional packages: a guess)
     "team": (900 * MB, 2800 * MB), "cairn": (800 * MB, 2200 * MB), "artex": (700 * MB, 1800 * MB),
     "browser": (900 * MB, 2400 * MB), "torbrowser": (500 * MB, 1400 * MB), "vpn": (150 * MB, 450 * MB),
     "tor": (120 * MB, 350 * MB), "ssh": (120 * MB, 330 * MB)}

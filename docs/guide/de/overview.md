@@ -33,14 +33,14 @@ einen Start. **Start** drücken und unter **Freigaben** beantworten, was der Age
 die Tour der Seite, auf der Sie sind.
 
 
-Linux-Starter, die jeden der vierzehn Agenten (**Claude Code**, **Codex**, **OpenCode** und die anderen oben) in zwei
+Linux-Starter, die jeden der fünfzehn Agenten (**Claude Code**, **Codex**, **OpenCode** und die anderen oben) in zwei
 Sandbox-Schichten ausführen, mit standardmäßig gesperrtem Netz:
 
 ```text
 Host-Benutzer → rootless Podman-Pod oder Bubblewrap → Firejail → Agent
 ```
 
-`sandbox-ai AGENT` (jeder der vierzehn Agenten) führt den Host-Starter `sandbox/agent_sandbox.py` aus; in
+`sandbox-ai AGENT` (jeder der fünfzehn Agenten) führt den Host-Starter `sandbox/agent_sandbox.py` aus; in
 die Sandbox wird nur `sandbox/runtime.py` eingeblendet, schreibgeschützt, als
 deren Bootstrap. Vor dem Agentstart prüft ein Guard, dass Firejail
 zusätzliche Mount- und PID-Namespaces angelegt, alle fünf Capability-Mengen
@@ -65,7 +65,7 @@ statt nur versprochen:
 - **Fragen statt Scheitern.** Eine Verbindung, die die Optionen nicht erlauben,
   wird zur Frage auf Ihrem Desktop (`sandbox-ai approvals`), mit der fragenden
   Sandbox; Sie erlauben sie einmal, für den Lauf oder für das Projekt.
-- **Ihr Agent, wie er ist.** Jeder der vierzehn Agenten mit eigenem
+- **Ihr Agent, wie er ist.** Jeder der fünfzehn Agenten mit eigenem
   Login, Plugins und MCP-Servern, im Terminal, in einer abkoppelbaren
   tmux-Sitzung oder in der [Desktop-App](interfaces.md#desktop-app).
 

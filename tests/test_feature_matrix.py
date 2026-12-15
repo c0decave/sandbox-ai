@@ -169,7 +169,7 @@ class Matrix:
             # and plugin for oh-my-pi (session/omp, at /etc/omp).
             seen.managed = {agent: {str(p.relative_to(session / agent)): p.read_text()
                                     for p in (session / agent).rglob("*") if p.is_file()}
-                            for agent in ("dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe")}
+                            for agent in ("dsh", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe", "zcode")}
             # --nested-containers: the engines' configuration inside (session/containers).
             seen.containers = {p.name: p.read_text() for p in (session / "containers").glob("*")}
             seen.firewall = seen.files["firewall.nft"]

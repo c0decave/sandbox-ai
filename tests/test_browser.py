@@ -449,8 +449,17 @@ def test_record_and_starts_listing(tmp_path):
                      "vnc": str(tmp_path / "runs" / "claude-1234abcd.browser-vnc" / "vnc.sock"),
                      "cdp": "http://127.0.0.1:9222", "bidi": None,
                      "container": "agent-claude-1234abcd-service-browser",
-                     "tor": False, "opens": None, "host_ports": []}
+                     "tor": False, "opens": None, "host_ports": [], "workspaces": ["/work"],
+                     "workspaces_why": None,
+                     "workspace_mounts": [{"host": found["workspace_mounts"][0]["host"], "sandbox": "/work"}]}
+    assert os.path.isabs(found["workspace_mounts"][0]["host"])
     assert st.record_browser({"browser": found}) == found
+    # (a damaged mount entry is dropped, the rest kept; a record without the key stays as it is)
+    assert st.record_browser({"browser": {**found, "workspace_mounts": [{"host": "rel", "sandbox": "/x"}, 3,
+                                                                       {"host": "/h\n", "sandbox": "/w"},
+                                                                       found["workspace_mounts"][0]]}}) == found
+    assert "workspace_mounts" not in st.record_browser({"browser": {k: v for k, v in found.items()
+                                                                    if k != "workspace_mounts"}})
     agent = checked("--browser", "--browser-control", "agent")
     agent.control_dir = a.control_dir
     assert b.record(agent, "pod")["vnc"] is None  # nothing for you to see: the app offers no Browser button
@@ -486,7 +495,8 @@ def test_a_start_with_the_browser(tmp_path, monkeypatch):
     assert seen["config"]["services"] == [{"name": "browser", "ready": 9222, "timeout": 90, "ca": True}]
     assert seen["config"]["env"]["SANDBOX_AI_BROWSER_CDP"] == "http://127.0.0.1:9222"
     assert seen["browser.json"] == {"kind": "chromium", "control": "both", "screen": "1280x800x24", "display": ":42",
-                                    "screen_max": "2560x1600x24", "cdp_port": 9222, "profile": "fresh", "tor": False}
+                                    "screen_max": "2560x1600x24", "cdp_port": 9222, "profile": "fresh", "tor": False,
+                                        "workspaces": ["/work"]}
     assert seen["record"]["browser"]["vnc"] == str(seen["vnc"] / "vnc.sock") and seen["vnc_mode"] == "0o700"
     assert not seen["vnc"].exists()  # gone with the run
     with pytest.raises(ValueError, match="Podman backend"):

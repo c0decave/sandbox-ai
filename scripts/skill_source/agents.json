@@ -181,5 +181,18 @@
     ],
     "helper": "vibe --prompt=\"TASK\"",
     "example_kits": "skills (in `~/.agents/skills`)"
+  },
+  "zcode": {
+    "title": "ZCode",
+    "memory": "`~/.zcode/AGENTS.md` (your user-level instructions, in your system prompt in every session)",
+    "skills": "~/.agents/skills",
+    "mcp_live": "required",
+    "mcp_in_place": false,
+    "skill_reload": [
+      "restart",
+      null
+    ],
+    "helper": "zcode --prompt=\"TASK\"",
+    "example_kits": "skills (in `~/.agents/skills`)"
   }
 }

@@ -546,7 +546,7 @@ def parser():
                                   allow_abbrev=False)
     showing.add_argument("name", nargs="?", metavar="NAME", help="a running start (sandbox-ai list)")
     agents = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
-              "pi", "omp", "vibe")
+              "pi", "omp", "vibe", "zcode")
     showing.add_argument("-a", "--agent", choices=agents, metavar="AGENT",
                          help="the agent of the start (default: the project file's, else claude): " + ", ".join(agents))
     showing.add_argument("-p", "--project", metavar="DIR", help="the project folder (default: here)")
@@ -581,7 +581,7 @@ def project_agent(directory):
     except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
     agent = document.get("agent") if isinstance(document, dict) else None
-    return agent if agent in ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe") else None
+    return agent if agent in ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode") else None
 
 
 def main(argv, out=print):

@@ -360,7 +360,7 @@ The agents can report to their makers: usage statistics, error reports,
 feedback and bug reports with your conversation, shared sessions,
 OpenTelemetry exports, update checks. In sandbox-ai this is **always off, for
 every agent** - Claude Code, Codex, OpenCode, Hermes Agent, Qwen Code, DeepSeek
-Harness, Goose, OpenCode 2, OpenHands, nanobot, Letta Code, Pi, oh-my-pi and Mistral Vibe; the lead, the agents `--with` and helpers - and nothing
+Harness, Goose, OpenCode 2, OpenHands, nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe and ZCode; the lead, the agents `--with` and helpers - and nothing
 turns it on: there is no `--telemetry on` (since 0.1.95). Each agent's own
 switches are set (checked in Claude Code 2.1.322, Codex 0.169 and OpenCode
 1.19.5; Hermes, Qwen Code, DSH, Goose and the agents of 0.1.97 pin theirs in their own configuration,
@@ -454,7 +454,7 @@ sandbox-ai claude --telemetry strict    # nothing but the model's calls
   out, and the start says so). Hermes has its own guard (its section). Images
   built before 0.1.96 do not have the guard yet: `sandbox-ai build claude codex
   opencode qwen goose dsh team` (or `build all`) again; OpenCode 2, Pi and Letta
-  Code built before 0.1.97: `sandbox-ai build opencode2 pi letta`; oh-my-pi and Mistral Vibe have the guard from their first build. Left, and said plainly:
+  Code built before 0.1.97: `sandbox-ai build opencode2 pi letta`; oh-my-pi, Mistral Vibe and ZCode have the guard from their first build. Left, and said plainly:
   starting the program behind the guard by its own path (`node .../cli.js`, the
   binary in `/usr/local/lib/sandbox-ai/real/`) skips the guard - the managed
   configurations and the proxy still hold for Claude Code, Codex and OpenCode,

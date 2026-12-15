@@ -42,6 +42,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import signal
@@ -49,6 +50,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 
 MOUNT = Path("/sandbox-browser")
 HOME = Path("/tmp/home")
@@ -56,6 +58,9 @@ RESTARTS = 20
 RESTART_WINDOW = 600
 OPEN_REQUEST = "open.url"  # browser.OPEN_REQUEST: in MOUNT/vnc, written by the launcher only
 OPEN_URL = re.compile(r"https?://[!-~]{1,4000}")
+# A file of the session's workspace (`sandbox-ai browser open`, the app's Files page): file:/// and a path of printable
+# ASCII (everything else percent-encoded) - no host, no other scheme. Judged by file_url_path.
+FILE_URL = re.compile(r"file://(/[!-~]{0,3990})")
 # A profile kept from an earlier run (session, a folder) carries the lock of that run's browser, whose host name (the
 # pod's) differs: the browser would refuse it as "in use on another computer".
 # A page the start opens on (browser.config "start_url": Cairn's board, --cairn): a page of the pod's loopback only,
@@ -238,9 +243,70 @@ FIREFOX_TOR = {True: {"network.dns.blockDotOnion": False, "media.peerconnection.
                        "media.peerconnection.ice.proxy_only_if_behind_proxy": False, "geo.enabled": True}}
 
 
-def take_open_request(folder):
-    """The URL the launcher left in FOLDER (OPEN_REQUEST), taken (removed), or None: none there, or not an http(s)
-    URL of printable ASCII."""
+def open_roots(cfg):
+    """The folders a file may be opened from (config "workspaces": the session's workspaces, mounted read-only at the
+    paths the agent sees): plain absolute paths only - never "/", nothing relative or unnormalised, which would widen
+    the gate. [] for a browser without them (an older one, --hide, nothing to mount)."""
+    found = cfg.get("workspaces") if isinstance(cfg, dict) else None
+    if not isinstance(found, list):
+        return []
+    return list(dict.fromkeys(root for root in found if isinstance(root, str) and root.startswith("/") and root != "/"
+                              and not root.startswith("//") and "\0" not in root and posixpath.normpath(root) == root))
+
+
+def file_url_path(url, roots, realpath=os.path.realpath):
+    """(URL, None) for a file:/// URL of a path below one of ROOTS, normalised - the path decoded and encoded again; a
+    query and a fragment follow as given -, else (None, why). Where the path ends is where a browser says it does: at
+    the first ? or #. The path (percent-decoded) has no NUL or control character, no backslash (Chromium reads it as
+    a slash), no encoded slash, no "." or ".." segment and no empty one, is UTF-8, and lies below a root (the root itself
+    too) by its name AND once its links are resolved (REALPATH: the container's own - a link of the agent's in the
+    workspace to /etc or the browser's profile is refused; None: not looked at, the launcher's second look: the host has
+    no /work). A file that is not there is the browser's own error page, not a way out."""
+    if not isinstance(url, str):
+        return None, "not a text"
+    found = FILE_URL.fullmatch(url)
+    if not found:
+        return None, "not a file:/// URL of printable ASCII (no host, no other scheme)"
+    roots = [root for root in roots or [] if isinstance(root, str) and root.startswith("/") and root != "/"
+             and not root.startswith("//") and posixpath.normpath(root) == root]
+    if not roots:
+        return None, "its browser has no workspace mounted (a file opens from a workspace of the session only)"
+    rest = found[1]
+    cut = min([i for i in (rest.find("?"), rest.find("#")) if i >= 0] or [len(rest)])
+    encoded, tail = rest[:cut], rest[cut:]
+    if re.search(r"%(?![0-9A-Fa-f]{2})", encoded):
+        return None, "a broken percent-encoding in the path"
+    if re.search(r"%(?:2[fF]|5[cC])", encoded):
+        return None, "an encoded slash or backslash in the path"
+    try:
+        path = urllib.parse.unquote_to_bytes(encoded).decode("utf-8")
+    except UnicodeDecodeError:
+        return None, "the path is not UTF-8"
+    if any(ord(c) < 32 or ord(c) == 127 for c in path) or "\\" in path:
+        return None, "a control character or backslash in the path"
+    segments = path.split("/")[1:]
+    if any(part in (".", "..") for part in segments) or any(not part for part in segments[:-1]):
+        return None, "a . or .. or empty segment in the path"
+
+    def below(value, folder):
+        return value == folder or value.startswith(folder + "/")
+    if not any(below(path.rstrip("/") or "/", root) for root in roots):
+        return None, "the path is outside the session's workspaces"
+    if realpath is not None:
+        try:
+            real = realpath(path)
+            real_roots = roots + [realpath(root) for root in roots]
+        except (OSError, ValueError, RuntimeError):
+            return None, "the path cannot be resolved"
+        if not any(below(real, root) for root in real_roots):
+            return None, "the path leads outside the session's workspaces (a link)"
+    return "file://" + urllib.parse.quote(path, safe="/-._~!$&'()*+,;=:@") + tail, None
+
+
+def take_open_request(folder, roots=None):
+    """The URL the launcher left in FOLDER (OPEN_REQUEST), taken (removed), or None: none there, or neither an http(s)
+    URL of printable ASCII nor - with ROOTS (open_roots) - a file URL that file_url_path takes (the URL as it
+    returns it; a refusal is said on standard error, the container's log)."""
     path = Path(folder) / OPEN_REQUEST
     try:
         if path.is_symlink():
@@ -252,6 +318,11 @@ def take_open_request(folder):
     except OSError:
         return None
     url = data.decode("ascii", "replace").strip()
+    if url[:5].lower() == "file:":
+        taken, why = file_url_path(url, roots)
+        if taken is None:
+            print(f"sandbox-ai browser: a file was not opened: {why}", file=sys.stderr)
+        return taken
     return url if OPEN_URL.fullmatch(url) else None
 
 
@@ -640,7 +711,7 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
                 stopped = True
                 if cfg.get("profile") == "fresh":
                     empty_profile(profile)
-            url = take_open_request(Path(mount) / "vnc")
+            url = take_open_request(Path(mount) / "vnc", open_roots(cfg))
             if url and cfg["kind"] == "chromium" and browser is not None and browser.poll() is None:
                 # Chromium's own singleton hands the URL to the running browser (a new tab) and ends.
                 proven()

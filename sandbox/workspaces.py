@@ -1493,8 +1493,16 @@ def frozen(found, root=CGROUP_ROOT, wait=2.0, group=None):
                 path.write_text("0")
 
 
+def restart_browser(record, sandbox_path, out=print):
+    """The session's browser, when it has SANDBOX_PATH mounted (browser_live.restart_without), made again without it: a
+    mount stays in a running container, and an agent-driven Chromium would still read the removed folder there."""
+    if not isinstance(record.get("browser"), dict):
+        return False  # (the usual case: nothing else is loaded)
+    return module("browser_live").restart_without(record, sandbox_path, out=out)
+
+
 def remove(record, value, force=False, out=print, runner=run_helper, finder=finder_default, using=users, taken=None,
-           unmounter=None):
+           unmounter=None, browser=None):
     taken = taken or copies
     with locked(record):
         entry = matching(record, value)
@@ -1575,6 +1583,11 @@ def remove(record, value, force=False, out=print, runner=run_helper, finder=find
     out(f"removed {entry['sandbox']} ({shown(entry.get('remote') or entry['host'])}) from {shown(record.get('run'))}"
         f"{' and from the session options' if kept else ''}; what the agent may still hold in a namespace of its own "
         "(a copy no table shows) only a restart takes away for sure")
+    try:  # (the folder is gone from the sandbox: what the browser's container still mounts of it goes too)
+        (browser or restart_browser)(record, entry["sandbox"], out)
+    except Exception as exc:  # noqa: BLE001 (best effort after the removal: said, never an error of the removal)
+        out(f"  warning: the session's browser may still have {shown(entry['sandbox'])} mounted ({shown(exc, 300)}): "
+            "sandbox-ai browser stop, then browser start")
     module("intro").refreshed(record, out)
 
 

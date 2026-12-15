@@ -2,6 +2,8 @@
 network, processes - grouped by project, with the host's totals, each run's trend, history charts, the warnings and
 what to do about them (raise a limit, stop an idle run). Each run's model spend too (sandbox-ai spend): its cost in
 the list, the chosen run's cost so far with a bar per budget, and Raise budget (sandbox-ai spend raise, asked first).
+Below it the Usage limits: a bar per account (Claude plan, Codex, API keys, LLM servers) and window - what is used, what
+is left, when it resets (usage_view.py; `sandbox-ai llm limits`).
 
 It reads what sandbox-ai's collectors recorded (monitor.py, a thread of each run's launcher): `sandbox-ai top --json`
 every INTERVAL_MS while the page is shown (none while it is hidden; one read at a time), and `sandbox-ai stats usage
@@ -30,12 +32,14 @@ from .files import printable, printable_text
 from .host_choice import LOCAL, HostChooser, host_label, on_host, valid_host
 from . import i18n
 from .i18n import N_, tr
+from .usage_view import ROOM_CLICK, UsageSection
 from .widgets import (ask_first, background, explanation, list_menu, outcome, plain_label, safe_tooltip, set_enabled,
                       table, fill)
 
 INTERVAL_MS = 10000      # a look at what runs now (the collectors sample every 10 s)
 HISTORY_MS = 60000       # the history at most this often
 READ_SECONDS = 60        # one look may take that long (SSH)
+USABLE_RUNS = 120        # the runs' list keeps at least this height (about six rows) when the usage section asks for room
 SPARK_ROLE = Qt.ItemDataRole.UserRole + 41
 ROW_ROLE = Qt.ItemDataRole.UserRole + 42
 LIMIT_ROLE = Qt.ItemDataRole.UserRole + 43  # a CPU or memory cell's limit (its sparkline is scaled to it)
@@ -398,6 +402,12 @@ class MonitorPage(QWidget):
         spend_buttons.addStretch()
         spend_layout.addLayout(spend_buttons)
         split.addWidget(spend)
+        # The usage limits of the plans and API keys in use: a bar per account and window (usage_view.py).
+        self.usage = UsageSection(sai, self.host)
+        self.room_wish = None  # (the room the section asked for before the page was laid out)
+        self.usage.room_wanted.connect(self.make_room)
+        split.addWidget(self.usage)
+        self.split = split
         warnings = QGroupBox(tr("Warnings"))
         warnings_layout = QVBoxLayout(warnings)
         self.warnings = table([tr(title) for title in WARNING_COLUMNS], stretch=3, compact=[0, 1, 2])
@@ -414,7 +424,7 @@ class MonitorPage(QWidget):
         buttons.addStretch()
         warnings_layout.addLayout(buttons)
         split.addWidget(warnings)
-        split.setSizes([320, 200, 90, 160])
+        split.setSizes([300, 190, 90, 130, 150])
         layout.addWidget(split, 1)
         # A right click on a run also leads to its terminal tab (opened when there is none) and to its row on the
         # Sessions page (go_terminal, go_session: given by the window; this page alone has neither).
@@ -454,6 +464,7 @@ class MonitorPage(QWidget):
         self.shown_shape, self.tree_items = None, []
         fill(self.warnings, [])
         self.shown_warnings = None
+        self.usage.host_changed()
         self.chart.set_points([], (tr("CPU"), tr("Memory")), "")
         self.show_charts()
         self.host_line.setText("")
@@ -466,10 +477,71 @@ class MonitorPage(QWidget):
         self.timer.start()
         if not event.spontaneous():
             self.refresh()
+        if self.room_wish is not None:  # (measured again once laid out: what the wish was made of undercounts)
+            QTimer.singleShot(0, lambda: self.room_wish is not None and self.make_room(
+                max(self.room_wish, self.usage.room_ask())))
 
     def hideEvent(self, event):  # noqa: N802
         super().hideEvent(event)
         self.timer.stop()
+
+    def make_room(self, wanted):
+        """The Usage limits section WANTED px high (its room for the accounts it has): taken from the parts of the split
+        that have the most to spare, in proportion to what they have (the runs, the history, ...), none below its own
+        minimum and none squeezed to it - the runs keep USABLE_RUNS px, the others half of what they have at least - never
+        from the section itself and never more than it has: a section the user made bigger stays, and a page too small
+        for it gives what it can (the section scrolls). Before the page is laid out the wish waits for it (showEvent)."""
+        index = self.split.indexOf(self.usage)
+        sizes = self.split.sizes()
+        if index < 0:
+            return
+        if not self.isVisible() or sum(sizes) < 400 or self.usage.height() < 20:
+            self.room_wish = wanted
+            return
+        self.room_wish = None
+        need = int(wanted) - sizes[index]
+        if need <= 0:
+            return
+        spare = {}
+        for i in range(len(sizes)):
+            if i == index:
+                continue
+            part = self.split.widget(i)
+            floor = max(part.minimumSizeHint().height(), part.minimumHeight(), sizes[i] // 2,
+                        min(sizes[i], USABLE_RUNS if i == 0 else 0))
+            spare[i] = max(0, sizes[i] - floor)
+        total = sum(spare.values())
+        if not total:
+            return
+        take = min(need, total)
+        given = {i: take * spare[i] // total for i in spare}
+        for i in sorted(spare, key=lambda i: -spare[i]):  # (what the rounding left: to the parts with the most to spare)
+            if sum(given.values()) >= take:
+                break
+            if given[i] < spare[i]:
+                given[i] += 1
+        for i, amount in given.items():
+            sizes[i] -= amount
+            sizes[index] += amount
+        self.split.setSizes(sizes)
+
+    def show_usage(self):
+        """The Usage limits section in sight (the header's indicator leads here): given the room for all its accounts (up
+        to ROOM_CLICK, then it scrolls) when it has less, and its first bar focused for the keyboard. A page never shown
+        has read nothing yet: the room is asked for when the first reading is in (it would ask for none now), and again
+        once the page is laid out (what is measured before it undercounts)."""
+        self.usage.scroll.setFocus()
+        if self.usage.feed.data is None and not self.usage.boxes:
+            self.usage.feed.changed.connect(self.click_room, Qt.ConnectionType.SingleShotConnection)
+        else:
+            self.click_room()
+        self.usage.feed.refresh(user=True)
+
+    def click_room(self):
+        if not self.usage.boxes and self.usage.feed.data is None:
+            return
+        self.make_room(self.usage.room_for(min(len(self.usage.boxes), ROOM_CLICK)))
+        QTimer.singleShot(0, self, lambda: self.make_room(self.usage.room_for(min(len(self.usage.boxes), ROOM_CLICK))))
 
     # -- reading --
 

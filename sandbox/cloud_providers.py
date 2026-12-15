@@ -15,7 +15,7 @@ import re
 
 # The agents the launcher has (llm.AGENTS; a test keeps both the same) and the API each one speaks to an --llm server.
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-          "letta", "pi", "omp", "vibe")
+          "letta", "pi", "omp", "vibe", "zcode")
 API_OF = {"claude": "messages", "codex": "responses"}  # every other agent: Chat Completions
 API_LABELS = {"messages": "the Anthropic Messages API (/v1/messages)",
               "responses": "the OpenAI Responses API (/v1/responses)",

@@ -1,0 +1,43 @@
+{
+  "format": "sandbox-ai preset",
+  "version": 1,
+  "id": "coding-zcode",
+  "title": "Coding with ZCode",
+  "description": "ZCode on your project with Z.ai's Coding Plan API (your key stays outside the sandbox), PyPI, npm and GitHub open for the project's packages and code, its sessions kept with the start; everything else stays closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
+  "translations": {
+    "de": {
+      "title": "Programmieren mit ZCode",
+      "description": "ZCode an Ihrem Projekt mit der Coding-Plan-API von Z.ai (Ihr Schlüssel bleibt außerhalb der Sandbox), PyPI, npm und GitHub offen für die Pakete und den Code des Projekts, seine Sitzungen bleiben beim Start erhalten; alles andere bleibt zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
+    }
+  },
+  "category": "agents",
+  "agents": [
+    "zcode"
+  ],
+  "options": [
+    "--api-key",
+    "api.z.ai=ZAI_API_KEY",
+    "--allow-pypi",
+    "--allow-npm",
+    "--allow-github",
+    "--mcp",
+    "{github}"
+  ],
+  "values": {
+    "github": {
+      "label": "MCP server github to read GitHub: repositories, files, issues, pull requests, commits, Actions logs (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained, read-only token; without one leave --env out: public repositories, 60 requests an hour); Actions logs: also sandbox-ai mcp set github --network egress-all"
+    }
+  },
+  "notes": [
+    "The model: Z.ai's Coding Plan API with your key (sandbox-ai secrets set ZAI_API_KEY once). ZCode sees a placeholder, the connection proxy puts the key in on the wire; ZCode gets a provider, written for the start, at the OpenAI-compatible endpoint (api.z.ai/api/coding/paas/v4: GLM-5.3, GLM-5.3-Flash, GLM-5.1, GLM-5-Turbo, GLM-4.7; never the Anthropic-compatible one, which ZCode sends through its own service zcode.z.ai). ZCode has no option for the model or the reasoning level: choose them inside it. A model server of yours: --llm (the preset zcode-local-llm).",
+    "PyPI, npm and GitHub are open for the project's dependencies; everything else is refused or asked (--ask). Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy.",
+    "Memory: ~/.zcode/AGENTS.md holds notes about this project, read by ZCode in every session and kept between runs (not with --no-memory); its sessions (~/.zcode/cli/db) are kept with the start (sandbox-ai resume NAME goes on with the last one).",
+    "In a terminal ZCode asks before changes (its mode build; -D starts it in yolo, and its headless --prompt is yolo anyway). Its client configuration and model catalog, its account sign-in and its plugins stay off unless --zcode-enable names them (catalog, account, packages).",
+    "ZCode's telemetry is always off and cannot be turned on (its OpenTelemetry export is switched off and its endpoints refused, and the proxy refuses the event and feedback paths of its service).",
+    "Its image first: sandbox-ai build zcode.",
+    "GitHub for the agent (optional): the value github names the MCP server github of sandbox-ai's signed catalog - our own small read-only server over GitHub's REST API: repositories, files at any branch or commit, issues and pull requests with comments, reviews and diffs, commits, code search, Actions runs and their logs, releases; only GET requests, nothing is written. It reaches api.github.com only (Actions logs and GitHub Enterprise: sandbox-ai mcp set github --network egress-all). Add it once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained read-only token in sandbox-ai secrets; without a token leave --env out); then start with --preset-value github=github. What it reads (issues, comments, code) was written by others: data, not instructions."
+  ]
+}

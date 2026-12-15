@@ -298,6 +298,10 @@ def test_free_text_lists_only_what_exists():
     (["net", "list", "--no-c"], {"--no-color"}, set()),
     (["claude", "--with", ""], {"claude", "codex", "opencode", "hermes", "pi", "qwen"}, set()),  # every agent (0.1.98)
     (["llm", "profiles", "qwen"], {"qwen/qwen3-coder-next"}, set()),
+    # browser open START URL|PATH (browser_live.py): the running start, then a file of its workspace (a path) or an address
+    (["browser", "open", "web", ""], {c.FILES}, {"web", "api"}),
+    (["browser", "open", "web", "--"], {"--dry-run", "--json"}, set()),
+    (["browser", ""], {"start", "stop", "size", "open", "status"}, set()),
 ])
 def test_the_gaps_found_on_2026_11_16(words, expected, absent):
     found = set(c.complete(words))

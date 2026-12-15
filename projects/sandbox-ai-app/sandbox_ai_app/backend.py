@@ -44,11 +44,11 @@ from .i18n import N_
 
 # Fallbacks only, for the moments before an installation is loaded; SandboxAI reads the real values from
 # sandbox-ai's own modules (the launcher's parser, approvals.ID, secret_store.NAME and LIMIT, ...).
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
 # A team's members: sandbox-ai's team.AGENTS - every agent since 0.1.98 (OpenHands, nanobot, Letta Code, OpenCode 2
 # and Pi too; a test keeps both the same).
 TEAM_AGENTS = ("claude", "codex", "opencode", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta",
-               "opencode2", "pi", "omp", "vibe")
+               "opencode2", "pi", "omp", "vibe", "zcode")
 LOGIN_AGENTS = ("claude", "codex", "opencode")  # `sandbox-ai login AGENT` of a sandbox-ai without login.AGENTS
 # The agents `sandbox-ai login` takes in this release (login.py's AGENTS): DSH, Goose, nanobot and Letta Code have no
 # login command, on no host - a terminal with `sandbox-ai login goose` would only fail there.
@@ -117,7 +117,7 @@ GROUPS = {
               "--api-key", "--publish",
               "--hermes-enable", "--qwen-enable", "--goose-enable", "--openhands-enable", "--nanobot-enable", "--letta-enable",
               "--opencode2-enable",
-              "--pi-enable", "--omp-enable", "--vibe-enable"],
+              "--pi-enable", "--omp-enable", "--vibe-enable", "--zcode-enable"],
     "Login": ["--copy-auth", "--no-auth", "--auth-file", "--auth-from-session", "--import-codex-auth"],
     "Display & terminal": ["--gui", "--gui-vnc", "--gui-screen", "--gui-wayland", "--browser", "--browser-control",
                            "--browser-profile", "--browser-tor-security", "--audio", "--tmux", "--no-tmux"],
@@ -6399,6 +6399,59 @@ class SandboxAI:
         if not valid_run(start):
             raise ValueError("invalid start")
         return self.agents_json(host, ["browser", "stop", "--json", "--", start], timeout=300)
+
+    def browser_open(self, host, start, path):
+        """`sandbox-ai browser open START PATH --json` on HOST (browser_live.open_target): PATH - a file or folder of
+        one of the start's workspaces, as the host knows it (or an http(s) address) - in the running start's browser.
+        Its JSON ({"ok", "path", "url", "notes", "message"}) when it was handed over; AgentsRefused with its "code"
+        (no-browser: browser_start gives one; restart-browser: an older browser without the workspace, stop and start it;
+        no-workspace; refused) when it refuses; HostTooOld for a sandbox-ai there without the command. PATH goes after
+        "--": a name that starts with a dash is a name, never an option; no shell sees it."""
+        if not valid_run(start) or not isinstance(path, str) or not path or len(path) > 4000 or \
+                any(ord(c) < 32 or ord(c) == 127 for c in path):
+            raise ValueError("invalid start or path")
+        return self.agents_json(host, ["browser", "open", "--json", "--", start, path], timeout=120)
+
+    def browser_targets(self):
+        """[{"start": the session's name, "run", "workspaces": [(host folder, resolved; its path in the sandbox)],
+        "browser": {"kind", "control", "files": True (its workspaces are mounted: a file opens there) | False (none:
+        "why") | None (an older browser, started without them)} or None (it has none now), "can_start": a browser can
+        be added while it runs}] of the sessions running on this machine that can have a browser: Podman, an agent's
+        sandbox on this machine's engine, not paused. What the Files page's "Open in the session's browser" offers."""
+        found = []
+        try:
+            runs = self.runs()
+            ids = self.session_ids()
+        except Exception as _exc:  # noqa: BLE001 - what can be read
+            applog.swallowed("backend", "SandboxAI.browser_targets: nothing is offered then", _exc)
+            return found
+        workspaces = self.module("workspaces")
+        for start, run in sorted(runs_of_starts(runs, ids).items()):
+            record = runs.get(run)
+            if not isinstance(record, dict) or record.get("kind") not in (None, "agent") or \
+                    record.get("backend") != "podman" or record.get("podman_url") or run_state(record) != "running":
+                continue
+            try:
+                listed = workspaces.listing(record) if record.get("directory") else \
+                    [{"host": record.get("workspace"), "sandbox": "/work", "kind": "dir"}]
+            except (OSError, ValueError, KeyError, TypeError):
+                listed = [{"host": record.get("workspace"), "sandbox": "/work", "kind": "dir"}]
+            pairs = [(os.path.realpath(os.path.expanduser(item["host"])), item["sandbox"]) for item in listed
+                     if isinstance(item, dict) and item.get("kind", "dir") == "dir" and isinstance(item.get("host"), str)
+                     and isinstance(item.get("sandbox"), str) and item["host"] and item["sandbox"].startswith("/")]
+            have = record.get("browser") if isinstance(record.get("browser"), dict) else None
+            browser = None
+            if have is not None:
+                # (None: an older browser, or one of the first build whose record names no host folder: it is restarted)
+                mounted = have.get("workspaces") if isinstance(have.get("workspaces"), list) and \
+                    isinstance(have.get("workspace_mounts"), list) else None
+                browser = {"kind": have.get("kind"), "control": have.get("control"),
+                           "files": None if mounted is None else bool(mounted),
+                           **({"why": printable(str(have.get("workspaces_why") or ""))[:300]}
+                              if mounted is not None and not mounted else {})}
+            found.append({"start": start, "run": run, "workspaces": pairs, "browser": browser,
+                          "can_start": have is None and "browser" in (record.get("components_live") or [])})
+        return found
 
     def tor_status(self, host, start, circuits=False):
         """`sandbox-ai tor status START [--circuits] --json` on HOST (tor_live.py): what the tor of the running start says

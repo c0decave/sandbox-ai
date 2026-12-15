@@ -51,7 +51,7 @@ Bezeichner wird auf dem Host entladen) und trägt sie in OpenCode (`/models`), Q
 und DSH (seine Web-Oberfläche) ein; Hermes, Goose und Claude Code wechseln mit
 ihrem eigenen `/model` (Goose und Claude Code: `/model MODELL-ID`); Codex bekommt
 ein Profil je Modell (`codex --profile sandbox-ai-llm-SLUG`, denn sein `/model`
-bietet nur seinen eigenen Katalog); Pi, oh-my-pi, Mistral Vibe, Letta Code, nanobot und OpenHands
+bietet nur seinen eigenen Katalog); Pi, oh-my-pi, Mistral Vibe, ZCode, Letta Code, nanobot und OpenHands
 bekommen nur das Modell des Starts (der Start sagt es, wenn `--llm-models`
 andere nennt). Der Proxy nimmt Anfragen für jedes Modell
 dieses Servers an (nie für einen anderen Server), jede mit den Parametern ihres
@@ -183,6 +183,7 @@ check NAME --agent AGENT` sagt, was zutrifft). Jeder andere Agent spricht Chat C
 | Pi | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
 | oh-my-pi | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
 | Mistral Vibe | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
+| ZCode | Chat Completions | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert | funktioniert |
 
 (a) OpenRouters Anthropic-kompatible API ist nur für Anthropics Modelle (anthropic/...) dokumentiert; ein Start mit einem anderen Modell sagt das
 (b) OpenRouter bietet die Responses-API als Beta an
@@ -203,7 +204,7 @@ check NAME --agent AGENT` sagt, was zutrifft). Jeder andere Agent spricht Chat C
   Codex an einem Server ohne ihre API bei abgeschalteter Übersetzung (`--translate never`); ein Modell, dessen Liste
   keine Tool-Aufrufe, keine Bilder oder kein Reasoning meldet (jeder Agent: das Modell chattet nur, oder ein Bild bekommt
   den Fehler des Servers); Letta Code, dem der Server sein Kontextfenster nicht sagen kann; und die anderen Modelle des
-  Servers, die Pi, oh-my-pi, Mistral Vibe, Letta Code, nanobot und OpenHands nicht anbieten. `llm check NAME --agent
+  Servers, die Pi, oh-my-pi, Mistral Vibe, ZCode, Letta Code, nanobot und OpenHands nicht anbieten. `llm check NAME --agent
   AGENT`, `llm show NAME` und die LLM-Seite der App und des Webs sagen dasselbe.
 - **Ein älterer Server:** Ollama vor 0.14.0, LM Studio vor 0.4.1, llama.cpp vor b7187 und vLLM vor 0.11.1 haben keine
   Messages-API (für die Responses-API: Ollama 0.13.3, LM Studio 0.3.29, llama.cpp b7793, vLLM 0.10.0): `llm check NAME
@@ -842,6 +843,7 @@ wenn er gewählt ist; das Web: LLM-Zustand in seiner Zeile).
 
 - **Gezeigt:** die neuesten Limits je Anbieter und Schlüssel (ein `--llm`-Server unter seinem Namen, ein Plan als `login`, ein Schlüssel als 8 Hex-Ziffern eines gesalzenen Hashs - nie der Schlüssel); Exit-Status 1, wenn keines gesehen wurde. Dasselbe in der Zeile von `llm status`, der Spalte Limit / Rest der Seite Verbindungen und der Seite LLM-Server von App und Weboberfläche.
 - **Zwei Arten:** ein Minuten-Kontingent (Anfragen und Tokens eines API-Schlüssels: es füllt sich, während es gebraucht wird) und ein Fenster, das zu einer Zeit zurückgesetzt wird (die 5-Stunden- und Wochenfenster eines Plans, das Monatslimit eines Schlüssels).
+- **Ein Balken je Konto und Fenster:** im Terminal ist jedes Fenster ein Textbalken - `[########----] 63 %  5h  resets in 2 h 10 min (14:20)` -, mit dem, was übrig ist (`7,500 of 10,000 requests left`, `USD 1.5 of USD 10 left`), `(warn)` ab der Warnschwelle, `(reached)` bei 100 % (der Balken ist voll, die Zahl nennt mehr) und `(old: 5 h ago)` bei einer Messung, die älter als eine Stunde ist; ein Minuten-Kontingent ist eine kleinere Zeile darunter (`per minute: tokens/min 30,000 of 40,000 left`), ohne Balken. `--json` behält, was es hatte, und fügt `models` (das Nutzungsmodell jedes Kontos bei der Warnschwelle Ihrer Einstellung) und `now` hinzu. Die Desktop-App zeigt dasselbe auf der Seite Monitor (**Nutzungslimits**, unter Modellkosten: ein Kasten je Konto, ein Balken je Fenster, der Reset als „Reset in 2 h 10 min" mit der Uhrzeit im Tooltip, „Stand: vor 12 Min." für das Alter der Messung; gelb ab der Warnschwelle, rot bei 100 %; ein LLM-Server von OpenRouter, Melious, OpenAI ... ohne Messung sagt, dass man ihn einmal nutzen oder das Abfragen erlauben soll) und in der Kopfzeile neben Notaus als kleine Anzeige des am stärksten genutzten Fensters („Claude 5h 63 %", alle Konten im Tooltip; ein Klick öffnet den Abschnitt; verborgen, bis ein Fenster einen Anteil hat; **Jetzt abfragen**, auch per Rechtsklick, führt `sandbox-ai llm limits --poll` für die Anbieter aus, die Sie unter Einstellungen > Nutzungslimits erlaubt haben, und nennt in der Statuszeile, was jeder geantwortet hat - gesperrt, mit dem Grund im Tooltip, solange nichts erlaubt ist; der Abschnitt ist nie kleiner als die Balken zweier Konten, bittet die Seite um Platz für drei, und ein langer Kontoname oder ein langes Alter wird mit „…" gekürzt, ganz im Tooltip). Die Weboberfläche hat dasselbe auf ihrer Seite Systemmonitor (**Nutzungslimits**, zwischen den Läufen und dem Verlauf): eine Karte je Konto - auch Plan-Anmeldungen, nicht nur LLM-Server - mit einem Balken je Fenster, dem, was übrig ist, dem Reset, dem Alter der Messung und ihrer Stufe in Farbe und in Worten bei der Warnschwelle, die Sie eingestellt haben; sie liest nur (`sandbox-ai llm limits --json` auf dem Host, bei keinem Anbieter wird etwas abgefragt), und kein Schlüssel liegt je auf der Seite. Ein Fenster, das zu einer Zeit zurückgesetzt wird, aber nur sagt, was übrig ist (kein Limit, kein Anteil), ein Guthaben und die Minuten-Kontingente sind Zeilen, keine Balken - und kein Anbieter nennt in seinen Headern ein Tages- oder Wochenkontingent eines API-Schlüssels: Balken haben nur ein Plan (Claude, Codex), das Schlüssellimit von OpenRouter, OpenCode Go und Melious (abgefragt); die API-Schlüssel von OpenAI, Anthropic und xAI haben nur Minuten-Kontingente, DeepSeek meldet nur ein Guthaben (eine Zeile), und das Tageslimit für Anfragen bei Groq sowie die Tages- und Monatslimits von Mistral sind Fenster mit Balken.
 
 - **Passiv, standardmäßig an** (`usage_limits`, `"passive"`): Der Proxy liest die Header der Antworten, die vorbeikommen - Anthropics `anthropic-ratelimit-*` (die Kontingente eines API-Schlüssels; die Auslastung `-unified-5h-` und `-7d-` eines Claude-Plans), `x-ratelimit-*` von OpenAI und Groq, die `x-codex-*`-Fenster von Codex mit einer ChatGPT-Anmeldung, `x-ratelimit-*-minute` von Mistral - in einen Eintrag je Konto: der genutzte Anteil, was übrig ist, wann jedes Fenster zurückgesetzt wird, das Guthaben eines Plans. Eine Zeile je Minute und Konto geht in das Spend-Log; `limits.json` im Statusverzeichnis hält das Neueste und einen Verlauf von höchstens einem Punkt je Minute.
 - **Sie werden benachrichtigt** bei 80 % eines Fensters (`"warn"`), wenn es erreicht ist und wenn es zurückgesetzt wurde: Popup der App, Seite Aktivität (Art `limits`), Desktop und Telefonkanäle (`limits`). Eine abgelehnte Anfrage (429) nennt das Limit (Kontingent, Fenster, das Ausgabenlimit der Organisation) und wann es zurückgesetzt wird; die Minuten-Kontingente werden nur dann gemeldet.
@@ -886,7 +888,7 @@ sandbox-ai claude --llm melious --no-provider-defaults           # Melious hat b
 | Mistral | `https://api.mistral.ai/v1` (nativ; Codex: über Übersetzung) | keine: über Übersetzung | `MISTRAL_API_KEY` | - |
 | Melious | `https://api.melious.ai/v1` (Codex: nicht dokumentiert) | `https://api.melious.ai` | `MELIOUS_API_KEY` (`sk-mel-...`) | HTTP 429 `billing_error` |
 
-Codex, OpenCode, OpenCode 2, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code, Pi, oh-my-pi und Mistral Vibe bekommen die
+Codex, OpenCode, OpenCode 2, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe und ZCode bekommen die
 OpenAI-URL, Hermes bei OpenRouter seinen eigenen Anbieter `openrouter` (mit einem Platzhalter in der
 Form eines OpenRouter-Schlüssels: Hermes prüft das Präfix) und sonst `custom`; der Probelauf (`-n`)
 zeigt die URL als `agent_url`. Nur der Host des Anbieters wird geöffnet, nur unterhalb seines Pfads

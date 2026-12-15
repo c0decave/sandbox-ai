@@ -163,6 +163,18 @@ def test_a_pull_counts_its_layers():
     assert not any("Copying blob" in line for line in lines)
 
 
+def test_a_slow_pull_says_how_long_it_took_once():
+    """Live 0.2.81: a pull of more than SLOW seconds said "pulling the image of X: done in 5.2 s" twice (the step's
+    own end, then the pull's): every pull that took longer, never a quick one."""
+    for step, slow in ((0.1, False), (2.0, True)):
+        clock, lines = Clock(), []
+        assert P.stream(["podman", "pull", "x"], "pulling the image of gitleaks", P.Progress(out=lines.append, clock=clock),
+                        popen=fake_popen(PULL, clock=clock, step=step)) == 0
+        done = [line for line in lines if "pulling the image of gitleaks: done in" in line]
+        assert len(done) == 1, (slow, lines)
+        assert lines[-1] == done[0]
+
+
 def test_the_podman_wrapper_picks_build_and_pull_and_passes_everything_else(tmp_path):
     assert P.subcommand(["podman", "--remote", "--url", "unix:///x", "build", "--tag", "a", "."]) == (4, "build")
     assert P.subcommand(["podman", "--cgroup-manager=cgroupfs", "pull", "img"]) == (2, "pull")

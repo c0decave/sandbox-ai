@@ -85,6 +85,12 @@
       "evidence": null,
       "tests": "tests/test_cairn_relay_harnesses.py: the command line, the answer, the refusals; tests/test_cairn_real_dispatcher.py: real Cairn completes a project with a stand-in of it",
       "limits": ["conclusion"]
+    },
+    "zcode": {
+      "status": "untested",
+      "evidence": null,
+      "tests": "tests/test_cairn_relay_harnesses.py: the command line, the answer, the refusals; tests/test_cairn_real_dispatcher.py: real Cairn completes a project with a stand-in of it",
+      "limits": ["conclusion"]
     }
   }
 }

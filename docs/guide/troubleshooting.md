@@ -32,7 +32,7 @@ python3 -m pytest tests/test_agent_sandbox_live.py --agent-live -q
 scripts/live_check.sh [--list] [--only NAME] [--build] [--host NAME] [--llm NAME]
 # Every live suite that needs no login, with a report (on the host, not in a sandbox):
 scripts/live_check.py [--backend podman|bwrap] [--vpn-profile NAME] [--build] [--quick]
-# Hermes, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code, OpenCode 2, Pi, oh-my-pi, Mistral Vibe, Cairn and the sandbox's browser with
+# Hermes, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code, OpenCode 2, Pi, oh-my-pi, Mistral Vibe, ZCode, Cairn and the sandbox's browser with
 # your Podman: their images built, each against a scripted model on this host (no provider, no key), one MCP tool,
 # its switches' hosts, no telemetry; prints a report
 scripts/live_check_agents.sh [--no-build] [hermes|qwen|dsh|goose|openhands|nanobot|letta|opencode2|pi|cairn|browser ...]

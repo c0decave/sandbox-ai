@@ -144,6 +144,7 @@ sandbox-ai browser start NAME firefox --profile session --keep   # kept for its 
 sandbox-ai browser status NAME                    # what it has; browser stop NAME ends it
 sandbox-ai browser size NAME 1920x1080            # its display itself at that size (not only scaled)
 sandbox-ai browser start NAME --size 1600x1000    # the same, once it runs (the default is 1280x800)
+sandbox-ai browser open NAME ./report.html        # a file of its workspace (or an http(s) address) in its browser
 ```
 
 Without KIND it takes the browser the session predefines - its own `--browser`
@@ -163,6 +164,41 @@ and what helps: paused (resume it first), Bubblewrap or a run of an older
 sandbox-ai (the restart that gives it), the image missing (`sandbox-ai build
 browser`, offered on a terminal and in the app), the DevTools port in use in the
 sandbox already (a program of the agent listens there).
+
+**Open a file in it.** The browser has the start's workspaces mounted
+**read-only** at the paths the agent sees (`/work`, `/workspaces/NAME`) - the
+same files, on the same network and firewall, so nothing new reaches it (not with
+`--hide`, which hides files from the agent that the browser would see: it gets no
+workspace then, also when the run's `--hide` list is not empty; a workspace
+added with `workspace add` after the browser started is not in it until you stop
+and start it). **`workspace remove` reaches the browser:** a mount cannot be
+taken from a running container (and an agent-driven Chromium could still read
+the removed folder), so a browser that has the folder mounted is made again
+without it - `browser stop` and `browser start` with the settings it had - and
+one line says that it was restarted and its tabs closed; where it cannot be
+started again (the run cannot take one while it runs, the image is gone) it
+stays stopped and the line says why. `sandbox-ai browser open NAME PATH`
+(also `--dry-run`, `--json`) opens a file or folder of them there: PATH is a path
+on this machine, the agent's path (`/work/a.html`) or a `file:///` URL of that;
+an http(s) address opens as well. Anything outside the workspaces is refused
+(`..`, a link that leads out, control characters, `file:///etc/passwd`), first
+by the launcher and again by the browser's runtime, which resolves links in the
+container. Chromium opens a new tab; Firefox and Tor Browser are started again
+on it (their open tabs close). A page in a workspace runs scripts in the
+sandbox's browser, never in yours; behind Tor Browser what a page loads comes
+through Tor. The file:/// form gets the same look on this machine as a path (a link out, a
+file that is not there). A browser of an older sandbox-ai has no workspace - nor
+one whose record does not name the host folder of its mounts, or whose mount at a
+path is another folder than the run has there now (removed, added again): the
+refusal says `sandbox-ai browser stop NAME`, then `browser start NAME`. The app's Files page
+has it in the menu of a file: **Open in the session's browser** (and **Open in
+the system browser**: your own default browser, outside the sandbox, with your
+profile - for a file of this machine; the status line warns for HTML). It hands
+over only what a browser renders - a page (HTML, XHTML, SVG), an image, a PDF,
+text (JSON, XML, CSS, JS, plain text), sound and video a browser plays - and only
+a regular file with no executable or set-ID bit: the system would run or install
+anything else (`.command` and `.terminal` open in Terminal, `.jar`, `.pkg`,
+`.dmg`); for those the entry is disabled and its tooltip says why.
 
 **Where 127.0.0.1 is.** The browser shares the pod's network namespace: 127.0.0.1
 in it is the sandbox's own loopback - what the agent, Cairn (its board at

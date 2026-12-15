@@ -14,7 +14,7 @@ Saved prompts for your agents: **instructions** the agent is told for every turn
 
 - **Instructions**: a system or extra instruction for every turn of the start. `sandbox-ai AGENT --instructions NAME|FILE`.
 - **Task**: the first prompt of the start, the message the agent works on. `sandbox-ai AGENT --prompt NAME|TEXT`. A `NAME` of the library resolves; any other text stays the text, as before.
-- The built-in templates (read-only): Code review, Security audit, Pentest assessment, Refactoring, Documentation, each as instructions and as a task. `sandbox-ai prompts list` shows them and yours.
+- The built-in templates (read-only): Code review, Security audit, Pentest assessment, Refactoring, Documentation, each as instructions and as a task; and Persistent assessment review (instructions: evidence-based completion - a task ledger outside the conversation, status changes only on evidence, incomplete coverage said; for any agent and model, e.g. a local GLM through `--llm`). `sandbox-ai prompts list` shows them and yours.
 
 ## Use them
 
@@ -45,7 +45,7 @@ sandbox-ai prompts agents                                      # which agents ca
 | Letta Code | a new agent | `--system-custom` (a conversation that goes on with an earlier agent keeps that agent's prompt) |
 | Mistral Vibe | yes (its system prompt) | an agent profile of sandbox-ai's (`~/.vibe/agents/sandbox-ai.toml`, chosen by `VIBE_DEFAULT_AGENT`) whose `system_prompt_id` is a prompt file (`~/.vibe/prompts/sandbox-ai-system.md`), both read-only; Vibe's project context, `AGENTS.md`, skills and tool sections still follow, and sandbox-ai's note stays the skill `sandbox-ai-run`. Appended, the instructions are in that skill (Vibe lists its name and description in its system prompt and loads the text when the model asks); the first prompt is the positional argument (`vibe -- TEXT`) |
 | DeepSeek Harness | its persona | `personaPrefix` without the fixed opener; its guidance on its tools stays (text with `{{` is refused: DSH reads it as a variable) |
-| OpenCode 2, Hermes, Goose, OpenHands, nanobot | no | appended, and the start says so |
+| OpenCode 2, Hermes, Goose, OpenHands, nanobot, ZCode | no | appended, and the start says so |
 
 ## Your own, templates, import and export
 

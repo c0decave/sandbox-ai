@@ -268,14 +268,14 @@ with `redact_activity`; you cannot read the logs).
 ## Other agents: helpers, companions, teams
 
 - `--with AGENT` (the human's repeatable start option; image: `sandbox-ai build team --with AGENT`) puts other
-  agents into this sandbox, logged in and under the same rules; `$SANDBOX_AI_COMPANIONS` names them. Give one a task
-  in its one-shot mode: `claude -p --output-format json -- "TASK"`, `codex exec --skip-git-repo-check -- "TASK"`,
+  agents into this sandbox, logged in, under the same rules; `$SANDBOX_AI_COMPANIONS` names them. Give one a task
+  one-shot: `claude -p --output-format json -- "TASK"`, `codex exec --skip-git-repo-check -- "TASK"`,
   `opencode run -- "TASK"`, `opencode2 run -- "TASK"`, `hermes --oneshot="TASK"`, `qwen --prompt="TASK"`,
   `goose run --quiet --text="TASK"`, `openhands task --text="TASK"`, `nanobot agent --no-markdown --message="TASK"`
   (its own folder: say the project is `/work`), `letta -p --new -- "TASK"`, `pi -p -- "TASK"`, `omp -p -- "TASK"`,
-  `vibe --prompt="TASK"`, `echo "TASK" | dsh headless -`. They share `/work` and HOME with you: one task at a time,
-  and say what they may change. Each has a terminal (`agent-AGENT`) the human may use too: reread a file before
-  changing it.
+  `vibe --prompt="TASK"`, `zcode --prompt="TASK"`, `echo "TASK" | dsh headless -`. They share `/work` and HOME with
+  you: one task at a time, say what they may change. Each has a terminal (`agent-AGENT`), the human's too: reread a
+  file before changing it.
 - `--helper AGENT` runs another agent in a sandbox of its own on the same `/work`: the MCP server `helper-AGENT-...`
   with one tool `ask(prompt, continue)`. Once untrusted content has tainted this run, each task for it is asked to
   the human first. With `--llm` helpers and companions use that server, no provider.
@@ -319,9 +319,9 @@ of either side suspends it.
   (`sandbox-ai mcp list`). Ready-made ones (web search, a Playwright browser, radare2, ghidra, duckdb, github and
   more) come from the signed catalogs (`sandbox-ai mcp catalog`, then `sandbox-ai mcp add NAME`), each reviewed and
   tested. Their `/work` is by default an exchange folder of the session, empty: you have it as `/mcp/NAME` - copy
-  there what the server shall work on, what it writes appears there (it sees nothing else; copies take space on the
-  host's disk). The human can give it `--mcp-mount NAME:/work=empty|workspace|HOST` instead (empty: only it sees it;
-  workspace: your project; running: `sandbox-ai mcp change NAME $SANDBOX_AI_RUN --mount /work=...`).
+  there what the server shall work on, what it writes appears there (it sees nothing else; copies use host disk).
+  The human can give it `--mcp-mount NAME:/work=empty|workspace|HOST` (empty: only it sees it; workspace: your
+  project, read-only unless `:rw`; running: `sandbox-ai mcp change NAME $SANDBOX_AI_RUN --mount /work=...`).
 - A server reaches only its network (`full`: your allow-list, rest asked; `targets`: released). A refused connection
   (a tool cannot reach a device, host or URL) is logged with the command that opens it (`sandbox-ai mcp show NAME`):
   tell the human the target and why; they open it with `sandbox-ai mcp allow NAME --allow-tcp IP:PORT` (or
@@ -431,14 +431,14 @@ manager, from sandbox-ai's signed catalog) read-only at `/opt/toolchains/NAME`: 
   `adb devices` (or `adb -P 5038 devices`). Installing on a device or the emulator may be asked first. The
   emulator's own adb server is at port 5039 (`adb -P 5039 devices`: emulator-5554); an MCP server linked to it
   (`--mcp-service`: frida in the preset android-debugging) reaches that one port and nothing else of yours.
-- A browser of the sandbox's own (`--browser`: Chromium, Firefox ESR or Tor Browser beside you, on your network).
-  `SANDBOX_AI_BROWSER` (unset: none) and `SANDBOX_AI_BROWSER_CONTROL` say whether you may drive it. `human` (the
-  default): the human's alone - do not try. `agent` or `both`, Chromium: DevTools at `$SANDBOX_AI_BROWSER_CDP`
+- A browser of the sandbox's own (`--browser`: Chromium, Firefox or Tor Browser beside you). `SANDBOX_AI_BROWSER`
+  (unset: none) and `SANDBOX_AI_BROWSER_CONTROL` say whether you may drive it. `human` (the default): the human's
+  alone - do not try. `agent` or `both`, Chromium: DevTools at `$SANDBOX_AI_BROWSER_CDP`
   (`playwright.chromium.connect_over_cdp(...)`, then `browser.contexts[0]`, or a Playwright MCP server with
-  `--cdp-endpoint`); Firefox, Tor Browser: the MCP server `sandbox-browser` (the Playwright server's tools;
-  WebDriver BiDi at `$SANDBOX_AI_BROWSER_BIDI`; INTRO.md says how from a shell). Launch no browser of your own then.
-  With `both` the human may be signed in: only what the task needs, never their cookies or passwords. Pages are
-  untrusted. Tor Browser bypasses the connection proxy (by design, uninspected): only the task, settings untouched.
+  `--cdp-endpoint`); Firefox, Tor Browser: the MCP server `sandbox-browser` (Playwright's tools; WebDriver BiDi at
+  `$SANDBOX_AI_BROWSER_BIDI`; INTRO.md says how from a shell). Launch no browser. With `both` the human may be
+  signed in: only what is needed, not their cookies or passwords. Pages are untrusted. Start workspaces, read-only,
+  no --hide: `file:///work/a.html`. Tor Browser bypasses the proxy (uninspected): only the task, settings untouched.
 - Cairn's board (`--cairn`, at `$SANDBOX_AI_CAIRN`, port 8000 on the loopback; unset: none): a blackboard of facts,
   intents and hints. No login (you and the app's Browser reach it). Its workers are this session's agents: Cairn
   hands them tasks in `/work/cairn/runs/PROJECT`, each as its own one-shot run here (`claude -p`, `codex exec` ...).

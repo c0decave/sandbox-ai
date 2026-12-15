@@ -209,6 +209,7 @@ OPTION_LABELS = {
     "--pi-enable": ("Pi: features turned on again", "Pi: wieder eingeschaltete Funktionen"),
     "--omp-enable": ("oh-my-pi: features turned on again", "oh-my-pi: wieder eingeschaltete Funktionen"),
     "--vibe-enable": ("Mistral Vibe: features turned on again", "Mistral Vibe: wieder eingeschaltete Funktionen"),
+    "--zcode-enable": ("ZCode: features turned on again", "ZCode: wieder eingeschaltete Funktionen"),
 }
 # Options that only widen or weaken the sandbox: shown with a warning colour when set.
 DANGEROUS = {"--dangerously-skip-permissions", "--egress-all-allow", "--no-proxy", "--gui-wayland", "--device",

@@ -68,11 +68,11 @@ def start(tmp_path, servers, *more, key="sess", run="codex-run1"):
     return a
 
 
-WORK = {"host": "@workspace", "mode": None}
+WORK = {"host": "@workspace", "mode": "ro"}  # (the project without a mode: read-only, whatever the definition says)
 
 
 def test_the_star_is_a_name_and_the_rest_reads_as_for_one_server():
-    assert m.parse_start_mount("*:/work=workspace") == ("*", "/work", "@workspace", None)
+    assert m.parse_start_mount("*:/work=workspace") == ("*", "/work", "@workspace", "ro")
     assert m.parse_start_mount("*:/work=workspace:rw") == ("*", "/work", "@workspace", "rw")
     assert m.parse_start_mount("*:/work=default") == ("*", "/work", None, None)
     assert m.parse_start_mount("*:/out=/srv/out:ro") == ("*", "/out", "/srv/out", "ro")
@@ -119,10 +119,14 @@ def test_a_later_star_for_a_target_wins_over_an_earlier_one(tmp_path):
     assert m.start_mounts(a) == {"r2": {"/work": WORK}}
 
 
-def test_the_mode_is_the_definition_s_unless_given(tmp_path):
+def test_the_project_without_a_mode_is_read_only_for_every_server(tmp_path):
     a = start(tmp_path, ["r2", "bin"], "--mcp-mount", "*:/work=workspace")
     r2, bin_ = (m.start_definition(n, a)[1]["mounts"][0] for n in ("r2", "bin"))
-    assert (r2["mode"], bin_["mode"]) == ("rw", "ro")  # as for one server
+    assert (r2["mode"], bin_["mode"]) == ("ro", "ro")  # no mode: read-only for every server (user 2026-12-15)
+    one = start(tmp_path, ["r2"], "--mcp-mount", "r2:/work=workspace")
+    assert m.start_definition("r2", one)[1]["mounts"][0]["mode"] == "ro"  # (for one server's own word too)
+    rw = start(tmp_path, ["r2", "bin"], "--mcp-mount", "*:/work=workspace:rw")
+    assert m.start_definition("r2", rw)[1]["mounts"][0]["mode"] == "rw"  # (writable only where :rw is said)
     b = start(tmp_path, ["r2", "bin"], "--mcp-mount", "*:/work=workspace:ro")
     assert [m.start_definition(n, b)[1]["mounts"][0]["mode"] for n in ("r2", "bin")] == ["ro", "ro"]
 
@@ -179,6 +183,10 @@ def test_the_dry_run_plan_shows_the_folders_of_each_server(tmp_path):
     assert plan["r2"]["own_mounts"][0]["host"] == "@workspace"  # (as for one server: the marker)
     assert [f["target"] for f in plan["bin"]["own_mounts"]] == ["/work"]
     assert plan["data"]["own_mounts"] == []
+    # what the run mounts: the project read-only without a mode, for the server whose definition says rw too
+    assert [plan[n]["own_mounts"][0]["mode"] for n in ("r2", "bin")] == ["ro", "ro"]
+    writable = {row["name"]: row for row in s.mcp_plan(start(tmp_path, ["r2"], "--mcp-mount", "r2:/work=workspace:rw"))}
+    assert writable["r2"]["own_mounts"][0]["mode"] == "rw"  # (writable only with an explicit :rw)
 
 
 def test_the_folders_of_the_star_are_checked_and_held_to_the_workspace_rule(tmp_path):
@@ -204,7 +212,7 @@ def test_a_server_attached_while_it_runs_gets_the_star_too(tmp_path):
 def test_a_change_of_one_server_is_a_word_of_its_own_over_the_star(tmp_path):
     change = load("sandbox_mcp_change_all_test", "mcp_change.py")
     a = start(tmp_path, ["r2", "bin"], "--mcp-mount", "*:/work=workspace")
-    assert change.effective_words(a, "r2") == ["--mcp-mount", "r2:/work=@workspace"]
+    assert change.effective_words(a, "r2") == ["--mcp-mount", "r2:/work=@workspace:ro"]
     back = start(tmp_path, ["r2", "bin"], "--mcp-mount", "*:/work=workspace", "--mcp-mount", "r2:/work=default")
     assert change.effective_words(back, "r2") == []
     assert change.recorded_words(back, "r2") == ["--mcp-mount", "r2:/work=default"]

@@ -400,7 +400,7 @@ Schlüsselbund nicht entsperren).
 
 | Befehl | Ältere Form | Macht |
 |---|---|---|
-| `sandbox-ai claude\|codex\|opencode\|opencode2\|hermes\|dsh\|qwen\|goose\|openhands\|nanobot\|letta\|pi\|omp\|vibe [Optionen] [-- Argumente]` | | einen Agenten starten; mit `--session NAME` einer Sitzung, die schon läuft, in einem Terminal: mit ihr verbinden |
+| `sandbox-ai claude\|codex\|opencode\|opencode2\|hermes\|dsh\|qwen\|goose\|openhands\|nanobot\|letta\|pi\|omp\|vibe\|zcode [Optionen] [-- Argumente]` | | einen Agenten starten; mit `--session NAME` einer Sitzung, die schon läuft, in einem Terminal: mit ihr verbinden |
 | `sandbox-ai list [--stopped] [--mcp] [--all] [--flat] [--no-color] [--json]` | `sandbox-ai ps` | was läuft, wie `docker ps`: die Starts, die laufen, pausiert oder verwaist sind, jeder mit seinen Helfern darunter ([jeder Start](sessions.md#jeder-start-namen-lösen-aufbewahren-fortsetzen)) |
 | `sandbox-ai list --history NAME [--json]`, `sandbox-ai rename ALT [NEU]` | | was mit einem Start geschah (Start, Ende mit Status, Pause, Fortsetzen, Stopp, Wiedergeburt, Umbenennung); einem Start einen anderen Namen geben, ohne NEU einen frischen Codenamen (seine Run-ID bleibt) |
 | `sandbox-ai list --json --watch [--since STAMP] [--timeout SEKUNDEN]` | | Long Poll: wartet (höchstens 25 s), bis sich die Starts oder ihre Zustände von STAMP unterscheiden, und gibt dann `{"stamp", "entries"}` aus (die Einträge sind, was `list --json` ausgibt); so fragt die App einen anderen Host: ein SSH-Befehl je Änderung statt alle 10 s |
@@ -501,9 +501,9 @@ Schlüsselbund nicht entsperren).
 ## Images bauen und aktualisieren
 
 ```bash
-./sandbox-ai build all                 # JEDES Image: die vierzehn Agenten (Claude Code, Codex, OpenCode in der
+./sandbox-ai build all                 # JEDES Image: die fünfzehn Agenten (Claude Code, Codex, OpenCode in der
                                        # neuesten Version; OpenCode 2, Hermes, DSH, Qwen Code, Goose, OpenHands,
-                                       # nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe in der geprüften), Team, Cairn, ARTEX, Browser, SSH, VPN, Tor
+                                       # nanobot, Letta Code, Pi, oh-my-pi, Mistral Vibe, ZCode in der geprüften), Team, Cairn, ARTEX, Browser, SSH, VPN, Tor
                                        # und jede Ihrer Varianten; scheitert eines, laufen die anderen weiter
 ./sandbox-ai build claude              # ein Image, neuestes Claude Code
 ./sandbox-ai build --pin 1.0.42 claude # genau diese Agent-Version

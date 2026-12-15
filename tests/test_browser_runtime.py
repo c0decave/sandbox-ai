@@ -166,7 +166,7 @@ def start_arguments(live, run, option, session_options=("--backend", "podman")):
     gets them: --tmux-socket-dir, --state-dir and --start-id of the session -, checked as a start checks --browser."""
     directory = live.sessions.session_dir("web")
     a = L.parse_args(["claude", *session_options, *option, "--tmux-socket-dir", str(directory / "tmux"),
-                      "--state-dir", str(directory / "home"), "--start-id", "web"])
+                      "--state-dir", str(directory / "home"), "--start-id", "web", "--workspace", str(live.folder)])
     a.run_id, a.control_dir = "session-web", run
     L.check_browser(a)
     B.prepare(a, NS, run=live.podman)

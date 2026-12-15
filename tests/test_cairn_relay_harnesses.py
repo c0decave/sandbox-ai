@@ -50,6 +50,7 @@ EXPECTED = {
     "pi": ["pi", "-p", "--model", "m1", "--", PROMPT],
     "omp": ["omp", "-p", "--model", "m1", "--", PROMPT],
     "vibe": ["vibe", "--auto-approve", "--model", "m1", "--prompt=" + PROMPT],
+    "zcode": ["zcode", "--mode", "yolo", "--model", "m1", "--prompt=" + PROMPT],
 }
 ENVIRONMENT = {"opencode": {"OPENCODE_PERMISSION": '{"*":"allow"}'}, "hermes": {"HERMES_YOLO_MODE": "1"},
                "dsh": {"DSH_PERMISSION_MODE": "danger-full-access"}, "goose": {"GOOSE_MODE": "auto"}}

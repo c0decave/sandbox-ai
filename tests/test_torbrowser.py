@@ -213,7 +213,8 @@ def test_config_plan_and_record():
     cfg = b.config(a)
     assert cfg == {"kind": "torbrowser", "control": "human", "screen": b.SCREEN, "display": b.DISPLAY,
                    "screen_max": "2560x1600x24",
-                   "cdp_port": None, "profile": "fresh", "tor": True, "socks_port": 9150, "security": "standard"}
+                   "cdp_port": None, "profile": "fresh", "tor": True, "socks_port": 9150, "security": "standard",
+                   "workspaces": ["/work"]}
     assert b.start_url(a) is None  # no page of the pod's loopback (Cairn, OpenHands' Canvas): it does not reach them
     a.agent = "openhands"
     assert b.start_url(a) is None and "start_url" not in b.config(a)

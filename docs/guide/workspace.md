@@ -68,7 +68,7 @@ What the agent sees (mounts), how it logs in, and the kits, memory and plugins i
 #   /work = app, /workspaces/shared-lib, /workspaces/notes
 ```
 
-**A workspace added while the sandbox runs.** `sandbox-ai workspace add [RUN] DIR [--ro] [--name NAME]` mounts DIR at `/workspaces/<name>` without a restart; `workspace list` shows the run's workspaces; `workspace remove [RUN] DIR|NAME` takes an added one away.
+**A workspace added while the sandbox runs.** `sandbox-ai workspace add [RUN] DIR [--ro] [--name NAME]` mounts DIR at `/workspaces/<name>` without a restart; `workspace list` shows the run's workspaces; `workspace remove [RUN] DIR|NAME` takes an added one away (a session browser that has the folder mounted is made again without it, its tabs closed - said in one line).
 
 - **Checks:** DIR gets the checks of `--workspace` at a start. Given with a warning: HOME, the temporary or run directory, sandbox-ai's own folders, a private location, a file the launcher reads inside it, a directory that holds one of your PATH directories (a `.venv/bin`; nothing checks those after the run, a start does). Refused: a link a sandbox may have planted, an overlap with the run's workspaces, mounts and HOME, the administrator's policy.
 - **Read-only** with `--ro` and whenever `--workspace-ro` or the security mode keeps further workspaces read-only.
@@ -171,6 +171,7 @@ The agent reads one line at its start that names the file, where its harness rea
 | Pi | a section of its system prompt |
 | oh-my-pi | a section of its system prompt |
 | Mistral Vibe | a skill (`sandbox-ai-run`) beside the kits' |
+| ZCode | a skill (`sandbox-ai-run`) beside the kits' |
 | nanobot | an always-loaded skill |
 | Letta Code | a mod of sandbox-ai's |
 
@@ -444,7 +445,7 @@ OpenCode 2 takes a kit's skills, agents and commands as OpenCode does; the other
 
 - The first start of an agent creates its default kit from sandbox-ai's templates: an example skill (`sandbox-example`, which explains the sandbox to the agent), a memory template and, for Claude, the official Anthropic marketplace and sandbox-ai's demo plugin. Edit or delete them; an existing default kit is never changed again, a deleted example stays deleted.
 - **Built-in skill `sandbox-ai`** in every sandbox (shipped in `sandbox/builtin/AGENT`, updated with sandbox-ai): how to work in the sandbox, what is shared, how network, security mode (also one changed while it runs), proxy, privacy check, canaries, hardware, displays, toolchains, MCP servers, other agents (also those added while it runs), bridges and sessions behave, and which start option or `sandbox-ai` command the human needs for what (the table at its end; every command line in it parses with sandbox-ai's own parsers). A skill named `sandbox-ai` in one of your kits replaces it.
-- The fourteen agents' copies and example skills are written from one source, `scripts/skill_source/` (shared text once, each agent's facts in `agents.json`, its own section in `agents/AGENT.md`), by `scripts/gen_skills.py` (`--check` lists a copy that differs). The generated files are committed, at most 560 lines and 54 KiB each (an agent reads it at every start: short and precise).
+- The fifteen agents' copies and example skills are written from one source, `scripts/skill_source/` (shared text once, each agent's facts in `agents.json`, its own section in `agents/AGENT.md`), by `scripts/gen_skills.py` (`--check` lists a copy that differs). The generated files are committed, at most 560 lines and 54 KiB each (an agent reads it at every start: short and precise).
 
 ```bash
 sandbox-ai claude                             # default kit only
@@ -692,7 +693,7 @@ What each agent makes of an addition while it runs (from its documentation or so
 | OpenCode, OpenCode 2 | restart the agent | restart the agent | OpenCode 2: restart the sandbox |
 | Hermes | type `/reload-skills` (the conversation's skill index: `/new` or a restart) | - | - |
 | DeepSeek Harness, Qwen Code, nanobot, Letta Code | by themselves | - | - |
-| Goose, oh-my-pi, Mistral Vibe | restart the agent | - | - |
+| Goose, oh-my-pi, Mistral Vibe, ZCode | restart the agent | - | - |
 | OpenHands | start a new conversation (a resumed one keeps its skills) | - | - |
 | Pi | type `/reload` | - | - |
 
@@ -727,6 +728,7 @@ What is read, per agent (its own folder; `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `HER
 | Pi (`~/.pi/agent`) | `skills/`, `prompts/`, `AGENTS.md`; `extensions/` modules (`.js`, `.mjs`) into the kit's hooks | |
 | oh-my-pi (`~/.omp/agent`) | `skills/`, `AGENTS.md` | |
 | Mistral Vibe (`~/.vibe`) | skills (into `~/.agents/skills`), `AGENTS.md` | |
+| ZCode (`~/.zcode`) | skills (into `~/.agents/skills`), `AGENTS.md` | |
 
 - **Nothing is imported unless named**, and listing changes nothing. Hooks, plugins, marketplaces and MCP servers run programs of this machine: they are shown with their commands, never imported (a kit's hook is added with `add-hook`; a marketplace with `import-marketplace`). A plugin module goes into the kit's hooks, which run only after `sandbox-ai kits trust-hooks`; a skill's, command's or subagent's own `hooks:` are taken out (a skill keeps them as `hooks.disabled.yaml`, which nothing runs). Skills that hold scripts say so.
 - **Symlinks:** an entry that is a symlink counts only when it leads to a place inside the same agent folder; one that leads out is listed as refused and never opened. Inside a part nothing is followed. The kit limits apply (5000 files, 64 MiB, 16 levels; a single file 1 MiB).

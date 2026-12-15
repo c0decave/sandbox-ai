@@ -1803,7 +1803,7 @@ FILE_ACTIONS = {"write": "modified", "create": "created", "delete": "deleted", "
 OWN_FILES = ("/root/.claude/", "/root/.claude.json", "/root/.codex/", "/root/.local/share/opencode/",
              "/root/.local/state/", "/root/.cache/", "/root/.npm/", "/root/.config/opencode/", "/root/.bun/",
              "/root/.local/share/claude/", "/root/.hermes/", "/root/.dsh/", "/root/.qwen/",
-             "/root/.config/goose/", "/root/.local/share/goose/", "/root/.openhands/", "/root/.nanobot/", "/root/.letta/", "/root/.pi/", "/root/.omp/", "/root/.vibe/",
+             "/root/.config/goose/", "/root/.local/share/goose/", "/root/.openhands/", "/root/.nanobot/", "/root/.letta/", "/root/.pi/", "/root/.omp/", "/root/.vibe/", "/root/.zcode/",
              "/tmp/claude-", "/tmp/.X", "/tmp/tmux-")
 
 

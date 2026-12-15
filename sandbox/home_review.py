@@ -78,6 +78,10 @@ WATCHED = (
     # plugins, prompts and instructions
     ".vibe/config.toml", ".vibe/.env", ".vibe/hooks.toml", ".vibe/tools", ".vibe/skills", ".vibe/agents",
     ".vibe/plugins", ".vibe/prompts", ".vibe/AGENTS.md", ".vibe/trusted_folders.toml",
+    # ZCode: its provider file (models, keys), runtime configuration (MCP servers, hooks, plugins), credentials, skills
+    # and instructions
+    ".zcode/v2/provider_config.json", ".zcode/v2/credentials.json", ".zcode/cli/config.json", ".zcode/skills",
+    ".zcode/plugins", ".zcode/AGENTS.md",
 )
 # Python runs these at every start of an interpreter (site-packages of the user).
 PYTHON_STARTUP = re.compile(r"\.local/lib/python[0-9.]+/site-packages/(?:[^/]+\.pth|sitecustomize\.py|usercustomize\.py)")

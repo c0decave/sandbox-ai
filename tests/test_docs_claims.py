@@ -17,7 +17,7 @@ from docs_text import docs  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 s = fm.s
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot",
-          "letta", "pi", "omp", "vibe")
+          "letta", "pi", "omp", "vibe", "zcode")
 DOCS = ("README.md", "README_DE.md", "QUICKSTART.md", "QUICKSTART_DE.md")
 AGENT_LINE = re.compile(r"^(?:\./)?sandbox-ai (" + "|".join(AGENTS) + r") (.*)$")
 
@@ -119,7 +119,7 @@ def test_show_thinking_help_and_readmes_name_every_agent_it_refuses():
     """--show-thinking is refused for every agent in THINKING_NONE (Qwen Code, OpenHands, Letta Code: no such setting
     in their pinned releases): --help and both READMEs said it was refused for Qwen Code only, then for the agents of
     0.1.97 as "none mapped yet"; OpenCode 2, Pi and nanobot have their switch since 0.1.98 and are named with it."""
-    names = {"qwen": "Qwen Code", "openhands": "OpenHands", "letta": "Letta Code"}
+    names = {"qwen": "Qwen Code", "openhands": "OpenHands", "letta": "Letta Code", "zcode": "ZCode"}
     switches = {"opencode2": "session.thinking", "pi": "hideThinkingBlock", "nanobot": "showReasoning"}
     assert set(names) == set(s.THINKING_NONE) and not set(names) & set(s.AGENT_THINKING)
     assert set(switches) <= set(s.AGENT_THINKING)

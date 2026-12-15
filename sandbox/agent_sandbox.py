@@ -226,6 +226,10 @@ PROVIDERS = {
     # MISTRAL_API_KEY, its default provider). Its account hosts (console, auth, chat on mistral.ai) open with
     # --vibe-enable account; the usage events on the API and the experiments are refused (telemetry_rules).
     "vibe": ["api.mistral.ai"],
+    # ZCode's maker's provider: Z.ai's API (the Coding Plan's OpenAI-compatible endpoint, the key of --api-key
+    # api.z.ai=NAME). zcode.z.ai (the client configuration, the catalog, the sign-in, remote sessions) and the account
+    # hosts open only with --zcode-enable catalog/account; its event and feedback paths are refused (telemetry_rules).
+    "zcode": ["api.z.ai"],
 }
 # --frontier: OpenAI and Anthropic endpoints for any agent (e.g. OpenCode).
 FRONTIER = PROVIDERS["codex"] + PROVIDERS["claude"]
@@ -253,7 +257,8 @@ DANGER_ARGS = {"codex": ["--dangerously-bypass-approvals-and-sandbox"],
                "dsh": [], "qwen": ["--yolo"], "goose": [], "openhands": [], "nanobot": [], "letta": ["--yolo"],
                "pi": [],  # Pi asks before nothing (no approvals): -D changes nothing
                "omp": [],  # oh-my-pi's approval mode is yolo (tools.approvalMode): -D changes nothing
-               "vibe": ["--auto-approve"]}  # Mistral Vibe's policy is accept-edits (asks before commands)
+               "vibe": ["--auto-approve"],  # Mistral Vibe's policy is accept-edits (asks before commands)
+               "zcode": ["--mode", "yolo"]}  # ZCode's terminal client asks before changes (its mode build; --prompt is yolo already); yolo is its allow-all mode
 # --model and --effort: the effort levels each agent takes, its own flag's (the table of cloud models lists the same
 # per agent and, per model, those the model takes: a test keeps both the same); OpenCode sets the effort per model in
 # its own configuration. AGENT_MODELS (below): the names each agent knows for sure, the table's; any other model name
@@ -279,7 +284,9 @@ AGENT_EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"),
                  # oh-my-pi: its --thinking (omp.EFFORTS).
                  "omp": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
                  # Mistral Vibe: its --thinking (vibe.EFFORTS).
-                 "vibe": ("off", "low", "medium", "high", "xhigh", "max")}
+                 "vibe": ("off", "low", "medium", "high", "xhigh", "max"),
+                 # ZCode: a model's reasoning levels are in its provider file; no option sets one.
+                 "zcode": ()}
 AGENT_MODELS = {agent: ids.get(agent, ()) for ids in (cloud_model_ids(),) for agent in AGENT_EFFORTS}
 # --show-thinking on|off: whether the agent shows its model's thinking (reasoning) in the terminal, through the
 # agent's own switch as its pinned release has it (checked in each release; without the option the agent's own
@@ -333,7 +340,9 @@ THINKING_NONE = {"qwen": "Qwen Code 0.26.4 has no setting for it: its thinking i
                  "openhands": "OpenHands' Agent Canvas 1.34.0 has no setting for it: each message's thinking is "
                               "folded (Thinking), and a click unfolds it",
                  "letta": "Letta Code 0.34.36 has no setting for it: its thinking is folded in the terminal "
-                          "(Thought for ...), and Ctrl+T unfolds it in the session"}
+                          "(Thought for ...), and Ctrl+T unfolds it in the session",
+                 "zcode": "ZCode 4.0.0 has no setting for it: its terminal client shows or folds the "
+                          "thinking itself"}
 MODEL_NAME = r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}"
 DANGER_ENV = {"codex": {}, "claude": {"IS_SANDBOX": "1"},
               "opencode": {"OPENCODE_PERMISSION": '{"*":"allow"}'},
@@ -349,7 +358,9 @@ DANGER_ENV = {"codex": {}, "claude": {"IS_SANDBOX": "1"},
               # OpenHands: its confirmation mode off, in the start's settings (openhands.managed_settings).
               "openhands": {},
               # nanobot asks nothing before a tool runs (its exec tool has no approvals): nothing to switch.
-              "nanobot": {}, "letta": {}, "pi": {}, "omp": {}, "vibe": {}}
+              "nanobot": {}, "letta": {}, "pi": {}, "omp": {}, "vibe": {},
+              # ZCode: its headless --prompt is yolo already; -D gives its interactive mode the same (DANGER_ARGS).
+              "zcode": {}}
 # --telemetry: what the agents report to their makers - always off, for every agent (the user's rule since 0.1.95).
 # off (the default): no usage statistics, error reports, feedback uploads, session sharing, OpenTelemetry exports or
 # update checks; strict: also every other call that is not the model's. Nothing turns telemetry on: the opt-out
@@ -433,6 +444,9 @@ TELEMETRY_ENV = {
     # Mistral Vibe: its usage events, experiments, traces and crash reports pinned off by variables (vibe.py:
     # TELEMETRY_ENV), the proxy refusing their hosts and the events' path.
     "vibe": {"off": {**TELEMETRY_TOOLS, **TELEMETRY_GUARD.AGENT_PINS["vibe"]}, "strict": {}},
+    # ZCode: its OpenTelemetry export pinned off by a variable (zcode.py: TELEMETRY_ENV; it starts only with an OTLP
+    # endpoint, which the guard refuses), the proxy refusing the event and feedback paths of its service.
+    "zcode": {"off": {**TELEMETRY_TOOLS, **TELEMETRY_GUARD.AGENT_PINS["zcode"]}, "strict": {}},
 }
 OPENCODE_TELEMETRY_CONFIG = {"share": "disabled", "autoupdate": False}  # in OPENCODE_CONFIG_CONTENT
 # Telemetry is always off also for an agent started from the sandbox's shell, without the launcher's variables and
@@ -490,11 +504,14 @@ AUTH_TARGETS = {"codex": ".codex/auth.json", "claude": ".claude/.credentials.jso
                 # oh-my-pi: no login sandbox-ai takes in; its logins (/login) stay in its database in the sandbox.
                 "omp": ".omp/agent/agent.db",
                 # Mistral Vibe: no login sandbox-ai takes in; the key of its --setup (.env) stays out of the sandbox.
-                "vibe": ".vibe/.env"}
+                "vibe": ".vibe/.env",
+                # ZCode: no login sandbox-ai takes in; the token of its `zcode login` (needs --zcode-enable account)
+                # stays in the sandbox.
+                "zcode": ".zcode/v2/credentials.json"}
 # Agents with no login of their own (NO_LOGIN_AGENTS): no file of the host's is copied in automatically or with
 # --copy-auth - Goose's secrets.yaml holds every provider key `goose configure` kept on the host. Agents without a
 # `sandbox-ai login` command (LOGIN_COMMANDLESS): a missing login is not told to be fixed with one.
-NO_LOGIN_AGENTS = ("opencode2", "goose", "openhands", "nanobot", "letta", "omp", "vibe")
+NO_LOGIN_AGENTS = ("opencode2", "goose", "openhands", "nanobot", "letta", "omp", "vibe", "zcode")
 # --with AGENT: every agent (the team image: Claude Code, Codex and OpenCode, the others its layers: team_image.py).
 TEAM_BASE_AGENTS = ("claude", "codex", "opencode")
 COMPANION_AGENTS = tuple(sorted(AUTH_TARGETS))
@@ -515,9 +532,10 @@ COMPANION_COMMANDS = {
     "pi": 'pi -p -- "TASK"',
     "omp": 'omp -p -- "TASK"',
     "vibe": 'vibe --prompt="TASK"',
+    "zcode": 'zcode --prompt="TASK"',
     "dsh": 'echo "TASK" | dsh headless -',
 }
-LOGIN_COMMANDLESS = ("opencode2", "dsh", "goose", "openhands", "nanobot", "letta", "omp", "vibe")
+LOGIN_COMMANDLESS = ("opencode2", "dsh", "goose", "openhands", "nanobot", "letta", "omp", "vibe", "zcode")
 CAPS = ["SYS_ADMIN", "NET_ADMIN", "SETUID", "SETGID", "SYS_CHROOT",
         "CHOWN", "DAC_OVERRIDE", "FOWNER", "SETPCAP"]
 DEV = Path("/dev")
@@ -800,6 +818,7 @@ SHORT_OPTIONS = {
     "--pi-enable": "-px",
     "--omp-enable": "-oh",
     "--vibe-enable": "-vx",
+    "--zcode-enable": "-zx",
 }
 HELP_EPILOG = """\
 Every option has a short form (shown above). One-letter forms can be bundled
@@ -834,13 +853,13 @@ Examples (more in QUICKSTART.md):
 AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
                 "hermes": "Hermes Agent", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
                 "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi",
-                "omp": "oh-my-pi", "vibe": "Mistral Vibe"}
+                "omp": "oh-my-pi", "vibe": "Mistral Vibe", "zcode": "ZCode"}
 # The features of one agent (--AGENT-enable): in an agent's own --help under "Agent", the other agents' last (they
 # apply to an agent started beside it with --with).
 AGENT_FEATURES = {"hermes": "--hermes-enable", "qwen": "--qwen-enable", "goose": "--goose-enable",
                   "openhands": "--openhands-enable", "nanobot": "--nanobot-enable", "letta": "--letta-enable",
                   "opencode2": "--opencode2-enable", "pi": "--pi-enable", "omp": "--omp-enable",
-                  "vibe": "--vibe-enable"}
+                  "vibe": "--vibe-enable", "zcode": "--zcode-enable"}
 OTHER_FEATURES = "Features of the other agents (for one started beside it with --with AGENT)"
 
 HELP_GROUPS = [  # --help: options by topic, in this order
@@ -1598,8 +1617,8 @@ def build_parser(agent=None):
                         "show_raw_agent_reasoning, OpenCode thinking_mode, OpenCode 2 session.thinking, Hermes "
                         "display.show_reasoning, DSH sandbox-ai's chat, Goose GOOSE_CLI_SHOW_THINKING, Pi "
                         "hideThinkingBlock, oh-my-pi --hide-thinking, Mistral Vibe show_thinking_nodes, nanobot showReasoning); default: the agent's own. Refused for Qwen Code "
-                        "(Ctrl+O unfolds its thinking), OpenHands (a click unfolds it) and Letta Code (Ctrl+T "
-                        "unfolds it), which have no such setting")
+                        "(Ctrl+O unfolds its thinking), OpenHands (a click unfolds it), Letta Code (Ctrl+T "
+                        "unfolds it) and ZCode (its client shows or folds it itself), which have no such setting")
     p.add_argument("--api-key", action="append", default=[], metavar="HOST=NAME[=SECRET]",
                    help="An API key that stays out of the sandbox: the agent gets the variable NAME with a "
                         "placeholder, the connection proxy puts the secret SECRET (default: NAME) of sandbox-ai "
@@ -1708,7 +1727,7 @@ def build_parser(agent=None):
                         "folder that is not there is created; none inside a workspace. It gets an instance of its own, "
                         "shared with the starts that give the same folders; HOST default: the definition's folder "
                         "again (/work: an exchange folder of the session, which you have as /mcp/NAME); /work also "
-                        "takes exchange, empty (a folder only the server sees) and workspace (this start's project); "
+                        "takes exchange, empty (a folder only the server sees) and workspace (this start's project, read-only unless :rw); "
                         "NAME * is every --mcp server whose definition has TARGET (the others are left out; a "
                         "NAME's own word wins; *:TARGET=default takes it back), e.g. *:/work=workspace; repeatable")
     p.add_argument("--mcp-env", action="append", default=[], metavar="NAME:VAR=VALUE|NAME:VAR@SECRET",
@@ -1807,6 +1826,8 @@ def build_parser(agent=None):
                    help=load_omp_module().help_text())
     p.add_argument("--vibe-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
                    help=load_vibe_module().help_text())
+    p.add_argument("--zcode-enable", action="append", default=[], metavar="FEATURE[,FEATURE...]",
+                   help=load_zcode_module().help_text())
     p.add_argument("--config", type=Path, metavar="FILE",
                    help=f"Project configuration (default: {CONFIG_NAME} in the main workspace, if trusted)")
     p.add_argument("--no-config", action="store_true", help=f"Ignore {CONFIG_NAME}")
@@ -3367,7 +3388,7 @@ def parse_args(argv, parser=None):
     # --AGENT-enable: each feature's hosts (and secrets) for the run's agent, or for one --with: they are the run's.
     if "hermes" in team(a):
         load_hermes_module().network_options(agent_view(a, "hermes"))
-    for agent in ("qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe"):
+    for agent in ("qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe", "zcode"):
         if agent in team(a):
             agent_module(agent).network_options(agent_view(a, agent))
     note_opened(a, "feature", before)
@@ -5663,7 +5684,7 @@ def other_agent_llm(a, agent, role, commands=None):
                              *(["--llm-for", f"{other}={model}"] if model else [])])
     choice = llm_for(a).get(agent)
     problem = llm.agent_problem(found, agent)
-    can = [other for other in ("claude", "codex", "opencode", "qwen", "goose", "pi", "omp", "vibe")
+    can = [other for other in ("claude", "codex", "opencode", "qwen", "goose", "pi", "omp", "vibe", "zcode")
            if other != agent and other != a.agent and llm.agent_problem(found, other) is None]
     provider_way = role == "helper" or role == "member"
     if choice == LLM_FOR_PROVIDER and role == "companion":
@@ -6514,7 +6535,7 @@ def mcp_build_offers(a, mcp, missing, ask=None, catalogs=None):
         prefix, entry = pending[name]
         unsigned = (entry.get("_signature") or {}).get("state") != "good"
         given = [f"{target}={value['host']}" + (f":{value['mode']}" if value.get("mode") else "")
-                 for target, value in mounts.get(name, {}).items()]
+                 for target, value in mounts.get(name, {}).items() if value["host"] not in mcp.FOLDER_MARKERS]
         command = (f"sandbox-ai mcp add {name} --build" + (" --unsigned" if unsigned else "")
                    + "".join(f" --mount {printable(value)}" for value in given))
         refused = mcp_mode_refusal(a, name, {"image": MCP_BUILD_PLACEHOLDER,
@@ -6644,8 +6665,8 @@ def mcp_fixes(a, mcp, missing, catalogs=None):
     """The fixes (fixes.py) for the MCP servers MISSING of the start A, by the catalogs: one a signed catalog has
     with its image is added from it; one it lists without a signed image yet (pending) is built here from its
     reviewed source and added UNSIGNED; one of an unsigned catalog is added --unsigned (said so); each with the
-    folders the start gives it (--mcp-mount; a folder it does not give is the server's default: /work the start's
-    workspace, any other a folder of its own - said), the variables its entry requires declared (--env NAME), and
+    folders the start gives it (--mcp-mount; a folder it does not give is the server's default: /work an exchange
+    folder of the session, any other a folder of its own - said), the variables its entry requires declared (--env NAME), and
     refused where the security mode would not take the server. One `mcp add` would refuse otherwise is shown with
     its command and why, not done; one in several catalogs or in none likewise. [] when the catalogs cannot be read, or with a
     remote Podman (--podman-url)."""
@@ -6692,10 +6713,12 @@ def mcp_fixes(a, mcp, missing, catalogs=None):
                                    manual=f"the signature of its catalog ({label}) does not verify"))
             continue
         pending = isinstance(builder.pending_entry(entries, named), tuple)
+        # (only a folder of this machine: the start's own word - workspace, exchange, empty - is that start's, applied
+        # at its start; the server is added with its default and never takes the project for every later start)
         given = [f"{target}={value['host']}" + (f":{value['mode']}" if value.get("mode") else "")
-                 for target, value in mounts.get(name, {}).items()]
-        # A folder the start does not give needs no --mount: `mcp add` gives it its default (/work: the start's
-        # workspace, any other a folder of the server's own), said in the fix. A variable its entry requires is
+                 for target, value in mounts.get(name, {}).items() if value["host"] not in mcp.FOLDER_MARKERS]
+        # A folder the start does not give needs no --mount: `mcp add` gives it its default (/work: an exchange folder of
+        # the session, any other a folder of the server's own), said in the fix. A variable its entry requires is
         # declared with it (--env NAME: read from your environment or the secret NAME when the server starts).
         try:
             terms = mcp.terms_module().checked(entry)
@@ -7929,6 +7952,8 @@ def validate(a):
         load_omp_module().check(a, hooks_active(a), companions(a))
     if a.agent == "vibe" or "vibe" in companions(a) or getattr(a, "vibe_enable", None):
         load_vibe_module().check(a, hooks_active(a), companions(a))
+    if a.agent == "zcode" or "zcode" in companions(a) or getattr(a, "zcode_enable", None):
+        load_zcode_module().check(a, hooks_active(a), companions(a))
     check_telemetry_unproxied(a)
     for note in audit_tool_notes(a):
         print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
@@ -7953,7 +7978,8 @@ UNSWITCHABLE_TELEMETRY = {"hermes": "Hermes", "qwen": "Qwen Code", "dsh": "DeepS
                           "opencode2": "OpenCode 2",
                           "pi": "Pi",
                           "omp": "oh-my-pi",
-                          "vibe": "Mistral Vibe"}
+                          "vibe": "Mistral Vibe",
+                          "zcode": "ZCode"}
 OWN_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16", "100.64.0.0/10",
     "fc00::/7", "fe80::/10", "::1/128"))
@@ -9227,7 +9253,7 @@ def merge_refreshed(agent, stored, sandbox, say=None):
                 merged[key] = sandbox[key]
         if isinstance(sandbox.get("expiry_date"), int) and not isinstance(sandbox["expiry_date"], bool):
             merged["expiry_date"] = sandbox["expiry_date"]
-    elif agent in ("hermes", "dsh", "goose", "openhands", "nanobot", "letta", "opencode2", "omp", "vibe"):
+    elif agent in ("hermes", "dsh", "goose", "openhands", "nanobot", "letta", "opencode2", "omp", "vibe", "zcode"):
         return None
     else:
         for provider, old in stored.items():
@@ -9466,7 +9492,7 @@ def agent_view(a, agent):
     return a if agent == a.agent else companion_view(a, agent)
 
 
-VARIABLE_AGENTS = ("vibe",)  # configured by variables alone: no managed directory (variable_companions)
+VARIABLE_AGENTS = ("vibe", "zcode")  # no managed directory (variable_companions): variables, files in the HOME
 
 
 def managed_companions(a):
@@ -10340,6 +10366,8 @@ def prepare_home(a, home):
             # writes it (Claude Code's settings, OpenCode's provider file; the managed ones are companion_files').
             load_llm_module().prepare_home(companion_llm_view(a, agent), home, replace_private, update_json_defaults,
                                            CLAUDE_STATE_LIMIT)
+    if "zcode" in team(a) and runs_agent(a) and not a.probe:
+        zcode_home(a, home)
     if a.agent == "opencode" and thinking_shown(a) is not None and runs_agent(a):
         opencode_thinking(home, thinking_shown(a))
     if a.agent in HOME_THINKING and thinking_shown(a) is not None and runs_agent(a):
@@ -10348,6 +10376,26 @@ def prepare_home(a, home):
         # A symlink planted in a persistent HOME must not make us create directories elsewhere.
         check_home_path(home, home / name).mkdir(mode=0o700, parents=True, exist_ok=True)
     return copied
+
+
+def zcode_home(a, home):
+    """ZCode's files in the sandbox HOME (it has no variable for either, nor a read-only layer: zcode.py): its provider
+    file for the Z.ai key of --api-key api.z.ai=NAME (an --llm start's was written by llm.prepare_home; a file of your own
+    is kept apart and comes back when a start has none of ours to write) and the --mcp servers in its runtime configuration (the user's other settings kept)."""
+    zcode = load_zcode_module()
+    keys = [name for host, name, _ in api_key_values(a, check=False) if host == zcode.ZAI_HOST]
+    if keys and not getattr(a, "llm", None):
+        load_llm_module().zcode_write_provider(zcode.zai_provider_file(API_KEY_PLACEHOLDER.format(name=keys[0])), home,
+                                               replace_private, "--api-key")
+    elif not keys and not getattr(a, "llm", None):
+        load_llm_module().zcode_drop_provider(home)  # an earlier start's, kept in the HOME: no model of ours this time
+    names = stdio_mcp_names(a) if not getattr(a, "helper_of", None) else []
+    if names:
+        servers = zcode.mcp_servers(names, mcp_bridge_args, mcp_tool_timeouts(a))
+        problem = update_json_defaults(home, zcode.RUNTIME_CONFIG, zcode.runtime_config_apply(servers))
+        if problem:
+            print(f"agent-sandbox: left sandbox ~/{zcode.RUNTIME_CONFIG} unchanged ({printable(problem)}): ZCode "
+                  "does not get the --mcp servers of this start", file=sys.stderr)
 
 
 def replace_private(content, home, relative):
@@ -12135,6 +12183,8 @@ NOTE_PLACES = {"claude": "/etc/claude-code/CLAUDE.md (Claude Code's managed inst
                "omp": "/etc/omp/sandbox-ai.json: a section of oh-my-pi's system prompt (sandbox-ai's extension)",
                "vibe": "~/.agents/skills/sandbox-ai-run (a skill of sandbox-ai's, read-only: its name and description "
                        "are in Vibe's system prompt, the rest it loads when the model asks)",
+               "zcode": "~/.agents/skills/sandbox-ai-run (a skill of sandbox-ai's, read-only: ZCode lists its name and "
+                        "description and loads the rest when the model asks)",
                "opencode2": "OPENCODE_CONFIG_CONTENT's instructions: /sandbox/session/network.md (your AGENTS.md "
                             "stays)",
                "nanobot": "~/.nanobot/workspace/skills/sandbox-ai-network (an always-loaded skill: in its system "
@@ -15129,7 +15179,7 @@ def kit_managed_paths(a):
     return [PurePosixPath(path) for path in paths]
 
 
-ENABLE_AGENTS = ("hermes", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe")
+ENABLE_AGENTS = ("hermes", "qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe", "zcode")
 
 
 def check_enable_agents(a):
@@ -15429,13 +15479,13 @@ def nanobot_note_skill(staging, staged, note):
     return staged if any(source == target for source, _ in staged) else [*staged, (target, dest)]
 
 
-def vibe_note_skill(staging, staged, note):
-    """Mistral Vibe's note (NOTE: the run's network note, the line that names its intro, --llm's loop guard): the skill
-    sandbox-ai-run (vibe.note_skill) beside the kits' skills in STAGING, which are mounted read-only at
+def vibe_note_skill(staging, staged, note, agent="vibe"):
+    """Mistral Vibe's (and ZCode's: AGENT) note (NOTE: the run's network note, the line that names its intro, --llm's loop
+    guard): the skill sandbox-ai-run (vibe.note_skill) beside the kits' skills in STAGING, which are mounted read-only at
     ~/.agents/skills, where Vibe lists skills (its name and description are in its system prompt; the rest it loads when
     the model asks). STAGED ([(staged directory, sandbox path)] of kits.stage) with the skills' mount added when the
     kits had no skill."""
-    vibe, kits = load_vibe_module(), load_kits_module()
+    vibe, kits = agent_module(agent), load_kits_module()
     target = staging / "skills"
     target.mkdir(mode=0o755, exist_ok=True)
     folder = target / vibe.NOTE_SKILL
@@ -15445,7 +15495,7 @@ def vibe_note_skill(staging, staged, note):
     skill = folder / "SKILL.md"
     skill.write_text(vibe.note_skill(note), encoding="utf-8")
     skill.chmod(0o644)
-    dest = f"/root/{kits.LAYOUT['vibe']['skills']}"
+    dest = f"/root/{kits.LAYOUT[agent]['skills']}"
     return staged if any(source == target for source, _ in staged) else [*staged, (target, dest)]
 
 
@@ -15469,10 +15519,10 @@ def prepare_kits(a, home, staging):
     staged, more = kits.stage(a.agent, plan, staging, check, every_kind=every_kind)
     if a.agent == "nanobot" and start_note(a):
         staged = nanobot_note_skill(staging, staged, start_note(a))
-    if a.agent == "vibe" and not getattr(a, "helper_of", None):
+    if a.agent in ("vibe", "zcode") and not getattr(a, "helper_of", None):
         note = joined_text(load_llm_module().goose_loop_text(a) if a.llm else None, start_note(a))
         if note:
-            staged = vibe_note_skill(staging, staged, note)
+            staged = vibe_note_skill(staging, staged, note, a.agent)
     notes += more + kit_source_notes(plan, a)
     a.kit_hooks = kits.stage_hooks(a.agent, kits.sources(a), staging / "hooks", KIT_HOOKS_TARGET)
     notes += kit_hook_notes(a.agent, a.kit_hooks)
@@ -15615,7 +15665,7 @@ def own_environment(a):
     env = {}
     if a.agent == "hermes" and runs_agent(a):
         env.update(load_hermes_module().environment(a))
-    if a.agent in ("dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp") and runs_agent(a):
+    if a.agent in ("dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "zcode") and runs_agent(a):
         env.update(agent_module(a.agent).environment(a))
     if a.agent == "vibe" and runs_agent(a):
         env.update(vibe_environment(a))
@@ -15932,7 +15982,7 @@ def model_effort_args(a):
     # nanobot's: agents.defaults.model in sandbox-ai's settings (nanobot.managed_config);
     # Letta Code's and Pi's with --llm: its provider's model (llm.agent_arguments).
     # OpenCode 2's: its configuration layer's "model" (opencode2.config_content; its TUI has no model option).
-    if model and a.agent not in ("dsh", "goose", "openhands", "nanobot", "opencode2") and not (a.agent in ("letta", "pi", "omp", "vibe") and getattr(a, "llm", None)):
+    if model and a.agent not in ("dsh", "goose", "openhands", "nanobot", "opencode2", "zcode") and not (a.agent in ("letta", "pi", "omp", "vibe") and getattr(a, "llm", None)):
         args += ["--model", model]
     if effort:  # Qwen Code's: model.reasoningEffort in its system settings (qwen.managed_settings)
         if a.agent == "claude":
@@ -16726,7 +16776,7 @@ CGROUP_ROOT = Path("/sys/fs/cgroup")
 # Never ended by the watch: sandbox-ai's own processes (their command lines name an --internal- entry point too).
 MEMORY_PROTECTED = {"kthreadd", "firejail", "tmux: server", "tmux: client", "conmon", "catatonit", "pasta",
                     "pasta.avx2", "slirp4netns", "bwrap", "Xvfb", "x11vnc"}
-AGENT_PROGRAMS = {"claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"}
+AGENT_PROGRAMS = {"claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"}
 
 
 def cgroup_limited(directory):
@@ -19212,6 +19262,7 @@ _opencode2_module = None
 _pi_module = None
 _omp_module = None
 _vibe_module = None
+_zcode_module = None
 # Agents the team image (--with) does not hold: none since 0.1.98 - the others are its layers (team_image.py).
 NOT_IN_TEAM = ()
 
@@ -19337,6 +19388,19 @@ def load_omp_module():
     return _omp_module
 
 
+def load_zcode_module():
+    """zcode.py: ZCode's features, variables, rules, provider file and plan; loaded once (the parser's help reads it)."""
+    global _zcode_module
+    if _zcode_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_zcode", HERE / "zcode.py")
+        with LOADING:
+            if _zcode_module is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _zcode_module = loaded
+    return _zcode_module
+
+
 def load_vibe_module():
     """vibe.py: Mistral Vibe's features, variables, rules and plan; loaded once (the parser's help reads it)."""
     global _vibe_module
@@ -19356,7 +19420,8 @@ def agent_module(agent):
     return {"dsh": load_dsh_module, "qwen": load_qwen_module, "goose": load_goose_module,
             "openhands": load_openhands_module, "nanobot": load_nanobot_module,
             "letta": load_letta_module, "opencode2": load_opencode2_module, "pi": load_pi_module,
-            "omp": load_omp_module, "vibe": load_vibe_module}.get(agent, lambda: None)()
+            "omp": load_omp_module, "vibe": load_vibe_module,
+            "zcode": load_zcode_module}.get(agent, lambda: None)()
 
 
 def agent_managed(a):
@@ -20387,7 +20452,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                           "dsh": load_dsh_module().plan(agent_view(a, "dsh"), dsh_session_browser(a), dsh_web_port(a))
                           if "dsh" in team(a) else None,
                           **{agent: agent_module(agent).plan(agent_view(a, agent)) if agent in team(a) else None
-                             for agent in ("qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe")},
+                             for agent in ("qwen", "goose", "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe", "zcode")},
                           "agent_args": a.agent_args,
                           "firejail_required": True}, indent=2))
         return 0

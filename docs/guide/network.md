@@ -43,6 +43,7 @@ deny**. Only the agent's provider hosts are resolved at start, pinned in
 | DSH | `api.deepseek.com`, `platform.deepseek.com` |
 | Qwen Code | `chat.qwen.ai`, `portal.qwen.ai`, `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com` |
 | Mistral Vibe | `api.mistral.ai` (its account hosts console, auth and chat on mistral.ai: `--vibe-enable account`) |
+| ZCode | `api.z.ai` (the Coding Plan's OpenAI-compatible API; `--zcode-enable catalog\|account\|packages` open `zcode.z.ai`, `cdn-zcode.z.ai`, its login hosts, GitHub and npm for plugins - never its event and feedback paths) |
 | Goose, OpenHands, nanobot, Letta Code, Pi, oh-my-pi | none: their model comes with `--api-key` or `--llm`, which open its host |
 
 Whenever `api.anthropic.com` is allowed, Anthropic's published ingress ranges
@@ -709,6 +710,7 @@ How a failed check behaves:
 | Pi | a section of its system prompt |
 | oh-my-pi | a section of its system prompt |
 | Mistral Vibe | a skill `sandbox-ai-run` (its name and description are in Vibe's system prompt) |
+| ZCode | a skill `sandbox-ai-run` (its name and description are in ZCode's system prompt) |
 | nanobot | an always-loaded skill (in its system prompt every turn) |
 | Letta Code | a mod of sandbox-ai's (a system reminder before the first message of each conversation) |
 
@@ -923,7 +925,7 @@ A package is `ECOSYSTEM:NAME` or `ECOSYSTEM:NAME@VERSION`, the ecosystem one of 
 
 **The copy** lies in `~/.local/share/sandbox-ai/osv-malicious`: `osv-malicious.json` (when it was made, the SHA-256 of each list), its signature and one sorted list per ecosystem, searched in place (no load time, no memory of its own).
 
-- `sandbox-ai packages sync` takes it from the release source (`update_source`, as `sandbox-ai update`; `--source URL` or `--from DIR` for another place). It takes nothing on trust: the signature must be a release key's (in a namespace of its own, so a release's signature is none of a copy's), every list must match its checksum in the signed file and be sorted, and a copy older than the one here is refused.
+- `sandbox-ai packages sync` takes it from the release source (`update_source`, as `sandbox-ai update`; `--source URL` or `--from DIR` for another place; a private source (a Gitea that shows its releases only to a login) is read with `SANDBOX_AI_TOKEN`: every request goes without it first, and only a 404 of the source's own host is asked again with it, to that host and no other). It takes nothing on trust: the signature must be a release key's (in a namespace of its own, so a release's signature is none of a copy's), every list must match its checksum in the signed file and be sorted, and a copy older than the one here is refused.
 - `sandbox-ai packages update` builds or refreshes the copy now: the signed copy if the release source publishes a newer one, otherwise built from OSV's dumps. `packages sync` fetches the signed copy and checks it.
 - **Your own copy** that no release key signed (a mirror in your network, made with `packages build`) is taken only when you name the SHA-256 of its `osv-malicious.json` yourself (`--sha256 HEX`), and is shown as "not signed". Under an administrator's `require_signed_updates` only the signed copy is taken: `--sha256` and `--osv` are refused.
 - `sandbox-ai packages sync --osv` builds the copy on this machine from OSV's own dumps (`osv-vulnerabilities.storage.googleapis.com/ECOSYSTEM/all.zip`, each a whole ecosystem: no package of yours is named; `--osv --from DIR` reads dumps you fetched). Nobody signs those: `sandbox-ai packages`, `sandbox-ai doctor` and the app say "not signed".

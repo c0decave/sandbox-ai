@@ -1,0 +1,27 @@
+{
+  "format": "sandbox-ai preset",
+  "version": 1,
+  "id": "default-zcode",
+  "title": "ZCode (default)",
+  "description": "ZCode on your project with sandbox-ai's defaults and nothing more: only Z.ai's API is reachable, everything else is refused or asked; its telemetry is always off.",
+  "translations": {
+    "de": {
+      "title": "ZCode (Standard)",
+      "description": "ZCode an Ihrem Projekt mit den Voreinstellungen von sandbox-ai und nichts weiter: nur die API von Z.ai ist erreichbar, alles andere wird abgelehnt oder nachgefragt; seine Telemetrie ist immer aus."
+    }
+  },
+  "category": "agents",
+  "agents": [
+    "zcode"
+  ],
+  "options": [
+    "--api-key",
+    "api.z.ai=ZAI_API_KEY"
+  ],
+  "notes": [
+    "The model: Z.ai's Coding Plan API with your key (sandbox-ai secrets set ZAI_API_KEY once). ZCode sees a placeholder, the connection proxy puts the key in on the wire; ZCode has no option for the model or the reasoning level: choose them inside it. A model server of yours: --llm (the preset zcode-local-llm).",
+    "Nothing else is open: package registries, GitHub and every other host are refused or asked (--ask). Its client configuration and model catalog, its account sign-in and its plugins stay off unless --zcode-enable names them. For more: the preset coding-zcode or sandbox-ai net allow during the run.",
+    "Its telemetry is always off and cannot be turned on.",
+    "Its image first: sandbox-ai build zcode (a start builds it when it is missing)."
+  ]
+}

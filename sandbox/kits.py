@@ -50,7 +50,7 @@ def _lazy_regex():
 LazyRegex = _lazy_regex()
 
 HERE = Path(__file__).resolve().parent
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
 TEMPLATES = HERE / "templates"
 # Shipped with sandbox-ai and part of every sandbox: the sandbox-ai skill. An entry of the same name in
 # a kit replaces it (unlike two kits, which may not share a name).
@@ -100,6 +100,8 @@ LAYOUT = {
     "omp": {"skills": ".agents/skills"},
     # Mistral Vibe reads ~/.agents/skills too (its global agents skills folder); the kits' are read-only there.
     "vibe": {"skills": ".agents/skills"},
+    # ZCode reads ~/.agents/skills too (user skills, beside its own ~/.zcode/skills); the kits' are read-only there.
+    "zcode": {"skills": ".agents/skills"},
 }
 # (name in a kit, sandbox HOME path) of the agent's own memory file.
 MEMORY_FILE = {"claude": ("CLAUDE.md", ".claude/CLAUDE.md"), "codex": ("AGENTS.md", ".codex/AGENTS.md"),
@@ -123,7 +125,9 @@ MEMORY_FILE = {"claude": ("CLAUDE.md", ".claude/CLAUDE.md"), "codex": ("AGENTS.m
                # oh-my-pi's user instructions (~/.omp/agent/AGENTS.md): read at every start in every folder.
                "omp": ("AGENTS.md", ".omp/agent/AGENTS.md"),
                # Mistral Vibe's user-level instructions ($VIBE_HOME/AGENTS.md): in its system prompt of every session.
-               "vibe": ("AGENTS.md", ".vibe/AGENTS.md")}
+               "vibe": ("AGENTS.md", ".vibe/AGENTS.md"),
+               # ZCode's user instructions (~/.zcode/AGENTS.md): read at every start.
+               "zcode": ("AGENTS.md", ".zcode/AGENTS.md")}
 # Claude keeps its auto memory per working directory, named after the path with "/" as "-";
 # the first workspace is always /work.
 AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
@@ -134,10 +138,11 @@ AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"
                "letta": "Letta Code",
                "pi": "Pi",
                "omp": "oh-my-pi",
-               "vibe": "Mistral Vibe"}
+               "vibe": "Mistral Vibe",
+               "zcode": "ZCode"}
 MEMORY_DIRS = {"claude": (".claude/projects/-work/memory",), "codex": (), "opencode": (), "opencode2": (), "hermes": (), "dsh": (),
                "qwen": (), "goose": (), "openhands": (), "nanobot": (), "letta": (),
-               "pi": (), "omp": (), "vibe": ()}
+               "pi": (), "omp": (), "vibe": (), "zcode": ()}
 PLUGINS_FILE = "marketplaces.json"
 # The agents whose kits name plugins of Claude's marketplaces (NAME@MARKETPLACE), installed by Claude Code into one
 # plugin store (plugin_store("claude"), `sandbox-ai plugins AGENT`) and given to each sandbox read-only: Claude Code
@@ -1204,6 +1209,9 @@ NO_HOOKS = {
                "or a start can install",
     "vibe": "Mistral Vibe 3.1.5 reads hooks only from hooks.toml files of the user's home and of the project (the "
             "agent can change both) and from plugins; there is no layer a start can install",
+    "zcode": "ZCode 4.0.0 reads hooks only from its configuration files of the user's home and of the project (the "
+             "agent can change both; a project's need a trust step) and from plugins; there is no layer a start can "
+             "install",
 }
 TRUST_VERSION = 1
 

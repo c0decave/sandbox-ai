@@ -158,10 +158,11 @@ AGENT_EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"),
                  "nanobot": ("none", "low", "medium", "high", "xhigh", "max"), "letta": (),
                  "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
                  "omp": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
-                 "vibe": ("off", "low", "medium", "high", "xhigh", "max")}
+                 "vibe": ("off", "low", "medium", "high", "xhigh", "max"),
+                 "zcode": ()}
 # The agents a companion or helper part can be (board.AGENTS; a test keeps both the same).
 AGENT_CHOICES = tuple((agent, agent) for agent in ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen",
-                                                   "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe"))
+                                                   "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode"))
 
 NODE_QUESTIONS = {
     "workspace": (
@@ -198,7 +199,7 @@ NODE_QUESTIONS = {
                  (("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("opencode2", "OpenCode 2"),
                   ("hermes", "Hermes Agent"), ("dsh", "DeepSeek Harness"), ("qwen", "Qwen Code"),
                   ("goose", "Goose"), ("openhands", "OpenHands"), ("nanobot", "nanobot"), ("letta", "Letta Code"),
-                  ("pi", "Pi"), ("omp", "oh-my-pi"), ("vibe", "Mistral Vibe")), needed=True),
+                  ("pi", "Pi"), ("omp", "oh-my-pi"), ("vibe", "Mistral Vibe"), ("zcode", "ZCode")), needed=True),
         Question("model", N_("Model"), N_("The agent's model: pick one it knows (grouped by provider; typing "
                                             "filters them) or type another (Codex: its model name, OpenCode: "
                                             "provider/model); empty: its default."), "model"),
@@ -274,7 +275,7 @@ NODE_QUESTIONS = {
                                         "roles and their own models in the properties."), "choice",
                  # (sandbox-ai's team agents, backend.TEAM_AGENTS: a test keeps both the same)
                  tuple((agent, agent) for agent in ("claude", "codex", "opencode", "hermes", "dsh", "qwen", "goose",
-                                                    "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe"))),
+                                                    "openhands", "nanobot", "letta", "opencode2", "pi", "omp", "vibe", "zcode"))),
     ),
     "companion": (
         Question("agent", N_("Agent"), N_("The agent beside yours in the same sandbox: the same rules, network and "

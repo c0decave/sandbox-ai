@@ -93,6 +93,21 @@ def test_nothing_in_a_file_is_executed_a_shell_line_or_a_template_is_text():
 
 # --- the built-in templates ---------------------------------------------------------------------------------------------
 
+def test_the_persistent_assessment_review_is_a_template_of_instructions():
+    """The user's evidence-first review prompt (2026-12-15) is a built-in to choose for any agent and model (a local GLM
+    through an --llm server too): instructions only, appended, word for word as given."""
+    entry = P.find("Persistent assessment review")
+    assert entry["builtin"] and entry["kind"] == "instructions" and not entry["replace"]
+    text = entry["text"]
+    assert text.startswith("You are a persistent assessment review agent.\nYour objective is evidence-based completion")
+    for line in ("- Maintain a persistent task ledger outside the conversation.",
+                 "- Never equate missing evidence with a negative result.",
+                 "- Require human approval for active testing beyond preapproved boundaries.",
+                 "- Do not claim exhaustive coverage of unknown possibilities."):
+        assert line in text.splitlines()
+    assert text.endswith("Do not mark the assessment complete solely because you have generated a report.")
+
+
 def test_the_templates_are_read_only_checked_and_of_both_kinds():
     found = P.builtins()
     names = [entry["name"] for entry in found]

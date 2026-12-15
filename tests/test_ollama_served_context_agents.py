@@ -108,6 +108,10 @@ def told(agent, a):
         return llm.pi_llm(a)["provider"]["config"]["models"][0].get("contextWindow")
     if agent == "omp":
         return llm.omp_llm(a)["models"]["providers"]["sandbox-ai"]["models"][0].get("contextWindow")
+    if agent == "zcode":
+        document = json.loads(written_home(a)[llm.ZCODE_PROVIDER_FILE])
+        rule = document["config"]["modelConfigRules"]["manualProviderModelRules"][0]
+        return rule["config"]["properties"]["contextWindow"]
     if agent == "openhands":
         return llm.openhands_llm(a).get("max_input_tokens")
     if agent == "nanobot":
@@ -117,7 +121,7 @@ def told(agent, a):
     raise AssertionError(agent)
 
 
-AGENTS = ("claude", "codex", "opencode", "opencode2", "qwen", "goose", "dsh", "pi", "omp", "openhands", "nanobot")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "qwen", "goose", "dsh", "pi", "omp", "zcode", "openhands", "nanobot")
 
 
 @pytest.mark.parametrize("agent", AGENTS)

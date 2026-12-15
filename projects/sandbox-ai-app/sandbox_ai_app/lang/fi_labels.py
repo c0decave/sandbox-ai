@@ -160,4 +160,5 @@ TEXTS = {
     'First prompt (a task of your library, or text)': 'Ensimmäinen kehote (kirjastosi tehtävä tai teksti)',
     'API translation for this start (auto, always, never)': 'API-käännös tälle käynnistykselle (auto, always, never)',
     'Mistral Vibe: features turned on again': 'Mistral Vibe: uudelleen käyttöön otetut toiminnot',
+    'ZCode: features turned on again': 'ZCode: uudelleen käyttöön otetut toiminnot',
 }

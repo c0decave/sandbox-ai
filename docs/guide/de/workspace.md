@@ -68,7 +68,7 @@ Was der Agent sieht (Mounts), wie er sich anmeldet, und die Kits, das Gedächtni
 #   /work = app, /workspaces/shared-lib, /workspaces/notes
 ```
 
-**Ein Workspace, der im Lauf hinzukommt.** `sandbox-ai workspace add [RUN] DIR [--ro] [--name NAME]` mountet DIR ohne Neustart unter `/workspaces/<name>`; `workspace list` zeigt die Workspaces des Laufs; `workspace remove [RUN] DIR|NAME` nimmt einen hinzugefügten weg.
+**Ein Workspace, der im Lauf hinzukommt.** `sandbox-ai workspace add [RUN] DIR [--ro] [--name NAME]` mountet DIR ohne Neustart unter `/workspaces/<name>`; `workspace list` zeigt die Workspaces des Laufs; `workspace remove [RUN] DIR|NAME` nimmt einen hinzugefügten weg (ein Sitzungs-Browser, der den Ordner eingehängt hat, wird ohne ihn neu gemacht, seine Tabs sind zu - eine Zeile sagt es).
 
 - **Prüfungen:** DIR bekommt die Prüfungen von `--workspace` bei einem Start. Mit Warnung gegeben: HOME, das temporäre oder Lauf-Verzeichnis, die eigenen Ordner von sandbox-ai, ein privater Ort, eine vom Launcher gelesene Datei darin, ein Verzeichnis, das eines Ihrer PATH-Verzeichnisse enthält (ein `.venv/bin`; nichts prüft sie nach dem Lauf, ein Start tut es). Abgelehnt: ein Link, den eine Sandbox gelegt haben kann, eine Überlappung mit Workspaces, Mounts und HOME des Laufs, die Richtlinie des Administrators.
 - **Schreibgeschützt** mit `--ro` und immer, wenn `--workspace-ro` oder der Sicherheitsmodus weitere Workspaces schreibgeschützt hält.
@@ -171,6 +171,7 @@ Der Agent liest beim Start eine Zeile, die die Datei nennt, dort, wo sein Harnes
 | Pi | ein Abschnitt seines System-Prompts |
 | oh-my-pi | ein Abschnitt seines System-Prompts |
 | Mistral Vibe | ein Skill (`sandbox-ai-run`) neben denen der Kits |
+| ZCode | ein Skill (`sandbox-ai-run`) neben denen der Kits |
 | nanobot | ein immer geladener Skill |
 | Letta Code | ein Mod von sandbox-ai |
 
@@ -444,7 +445,7 @@ OpenCode 2 nimmt Skills, Agenten und Befehle eines Kits wie OpenCode; die andere
 
 - Der erste Start eines Agenten legt sein Standard-Kit aus den Vorlagen von sandbox-ai an: ein Beispiel-Skill (`sandbox-example`, der dem Agenten die Sandbox erklärt), eine Memory-Vorlage und für Claude der offizielle Anthropic-Marktplatz und das Demo-Plugin von sandbox-ai. Ändern oder löschen Sie sie; ein vorhandenes Standard-Kit wird nie wieder geändert, ein gelöschtes Beispiel bleibt gelöscht.
 - **Eingebauter Skill `sandbox-ai`** in jeder Sandbox (ausgeliefert in `sandbox/builtin/AGENT`, mit sandbox-ai aktualisiert): wie man in der Sandbox arbeitet, was geteilt wird, wie Netz, Sicherheitsmodus (auch einer, der im Lauf geändert wird), Proxy, Datenschutzprüfung, Canaries, Hardware, Displays, Toolchains, MCP-Server, andere Agenten (auch im Lauf hinzugefügte), Bridges und Sitzungen sich verhalten und welche Startoption oder welchen `sandbox-ai`-Befehl der Mensch wofür braucht (die Tabelle an seinem Ende; jede Befehlszeile darin wird von den eigenen Parsern von sandbox-ai geparst). Ein Skill namens `sandbox-ai` in einem Ihrer Kits ersetzt ihn.
-- Die Kopien der vierzehn Agenten und ihre Beispiel-Skills werden aus einer Quelle geschrieben, `scripts/skill_source/` (gemeinsamer Text einmal, die Fakten jedes Agenten in `agents.json`, sein eigener Abschnitt in `agents/AGENT.md`), durch `scripts/gen_skills.py` (`--check` listet eine abweichende Kopie). Die erzeugten Dateien sind eingecheckt, höchstens 560 Zeilen und 54 KiB je Datei (ein Agent liest sie bei jedem Start: kurz und präzise).
+- Die Kopien der fünfzehn Agenten und ihre Beispiel-Skills werden aus einer Quelle geschrieben, `scripts/skill_source/` (gemeinsamer Text einmal, die Fakten jedes Agenten in `agents.json`, sein eigener Abschnitt in `agents/AGENT.md`), durch `scripts/gen_skills.py` (`--check` listet eine abweichende Kopie). Die erzeugten Dateien sind eingecheckt, höchstens 560 Zeilen und 54 KiB je Datei (ein Agent liest sie bei jedem Start: kurz und präzise).
 
 ```bash
 sandbox-ai claude                             # default kit only
@@ -692,7 +693,7 @@ Was jeder Agent aus einer Ergänzung im Lauf macht (aus seiner Dokumentation ode
 | OpenCode, OpenCode 2 | den Agenten neu starten | den Agenten neu starten | OpenCode 2: die Sandbox neu starten |
 | Hermes | `/reload-skills` tippen (der Skill-Index der Unterhaltung: `/new` oder ein Neustart) | - | - |
 | DeepSeek Harness, Qwen Code, nanobot, Letta Code | von selbst | - | - |
-| Goose, oh-my-pi, Mistral Vibe | den Agenten neu starten | - | - |
+| Goose, oh-my-pi, Mistral Vibe, ZCode | den Agenten neu starten | - | - |
 | OpenHands | eine neue Unterhaltung beginnen (eine fortgesetzte behält ihre Skills) | - | - |
 | Pi | `/reload` tippen | - | - |
 
@@ -727,6 +728,7 @@ Was gelesen wird, je Agent (sein eigener Ordner; `CLAUDE_CONFIG_DIR`, `CODEX_HOM
 | Pi (`~/.pi/agent`) | `skills/`, `prompts/`, `AGENTS.md`; `extensions/`-Module (`.js`, `.mjs`) in die Hooks des Kits | |
 | oh-my-pi (`~/.omp/agent`) | `skills/`, `AGENTS.md` | |
 | Mistral Vibe (`~/.vibe`) | Skills (nach `~/.agents/skills`), `AGENTS.md` | |
+| ZCode (`~/.zcode`) | Skills (nach `~/.agents/skills`), `AGENTS.md` | |
 
 - **Nichts wird importiert, wenn nicht genannt**, und das Auflisten ändert nichts. Hooks, Plugins, Marktplätze und MCP-Server führen Programme dieses Rechners aus: Sie werden mit ihren Befehlen gezeigt, nie importiert (der Hook eines Kits wird mit `add-hook` hinzugefügt, ein Marktplatz mit `import-marketplace`). Ein Plugin-Modul geht in die Hooks des Kits, die erst nach `sandbox-ai kits trust-hooks` laufen; die eigenen `hooks:` eines Skills, Befehls oder Subagenten werden herausgenommen (ein Skill behält sie als `hooks.disabled.yaml`, die nichts ausführt). Skills, die Skripte enthalten, sagen es.
 - **Symlinks:** Ein Eintrag, der ein Symlink ist, zählt nur, wenn er an einen Ort im selben Agent-Ordner führt; einer, der hinausführt, wird als abgelehnt gelistet und nie geöffnet. In einem Teil wird nichts verfolgt. Die Kit-Grenzen gelten (5000 Dateien, 64 MiB, 16 Ebenen; eine einzelne Datei 1 MiB).

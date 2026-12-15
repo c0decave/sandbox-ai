@@ -3446,7 +3446,29 @@ const TEXTS = {
   "Both agents then change the same files, and the project's .sandbox-ai.json is shared.": { "de": "Beide Agenten ändern dann dieselben Dateien, und die .sandbox-ai.json des Projekts ist gemeinsam." },
   "Choose the folder the new session works in (an absolute path).": { "de": "Wählen Sie den Ordner, in dem die neue Sitzung arbeitet (ein absoluter Pfad)." },
   "A second session there from this one's state: its configuration, a copy of its HOME with the conversation, its agent memory and its checkpoints; each continues on its own - what one changes, the other does not see. Only what belongs to the working folder is shared while both work in the same one: its files, its project file .sandbox-ai.json and the project's always-approvals and allow-lists. A running session pauses for the snapshot; the copy is not started.": {"de": "Eine zweite Sitzung dort aus dem Zustand dieser: ihre Konfiguration, eine Kopie ihres HOME mit dem Gespräch, ihr Agent-Gedächtnis und ihre Sicherungspunkte; jede setzt für sich fort - was die eine ändert, sieht die andere nicht. Nur was zum Arbeitsordner gehört, wird geteilt, solange beide im selben arbeiten: seine Dateien, seine Projektdatei .sandbox-ai.json und die Immer-Freigaben und Erlaubnislisten des Projekts. Eine laufende Sitzung pausiert für die Aufnahme; die Kopie wird nicht gestartet."},
-  "Memory: {count} files copied as the session's own memory (the project's stays as it is)": {"de": "Gedächtnis: {count} Dateien als eigenes Gedächtnis der Sitzung kopiert (das des Projekts bleibt, wie es ist)"}
+  "Memory: {count} files copied as the session's own memory (the project's stays as it is)": {"de": "Gedächtnis: {count} Dateien als eigenes Gedächtnis der Sitzung kopiert (das des Projekts bleibt, wie es ist)"},
+  "under 1 min": {"de": "unter 1 Min."},
+  "{days} d": {"de": "{days} Tg."},
+  "resets in {duration}": {"de": "Reset in {duration}"},
+  "reset time unknown": {"de": "Reset-Zeit unbekannt"},
+  "has reset ({time})": {"de": "zurückgesetzt ({time})"},
+  "{minutes} min": {"de": "{minutes} min"},
+  "{hours} h": {"de": "{hours} h"},
+  "nearly used up": {"de": "fast aufgebraucht"},
+  "{left} of {limit} left": {"de": "{left} von {limit} übrig"},
+  "{left} left": {"de": "{left} übrig"},
+  "as of {age}": {"de": "Stand: {age}"},
+  "just now": {"de": "gerade eben"},
+  "{age} ago": {"de": "vor {age}"},
+  "may be out of date": {"de": "kann veraltet sein"},
+  "Used so far: USD {usd}": {"de": "Bisher verbraucht: USD {usd}"},
+  "Per minute (refills as it is used): {items}": {"de": "Pro Minute (füllt sich beim Verbrauch wieder auf): {items}"},
+  "No daily, weekly or monthly allowance reported for this account.": {"de": "Für dieses Konto wurde kein Tages-, Wochen- oder Monatskontingent gemeldet."},
+  "No usage limits seen yet. Use an agent or an API once - the connection proxy reads the limits out of the answers - or allow polling in Defaults > Usage limits.": {"de": "Noch keine Nutzungslimits gesehen. Nutzen Sie einmal einen Agenten oder eine API - der Verbindungs-Proxy liest die Limits aus den Antworten - oder erlauben Sie das Abfragen unter Standards > Nutzungslimits."},
+  "Usage limits": {"de": "Nutzungslimits"},
+  "How much of its allowance each plan login and API key has used, per window (5 hours, weekly, daily, monthly): what is left, when it resets and how old the reading is. The bars change colour at the warning share of Defaults > Usage limits.": {"de": "Wie viel seines Kontingents jede Plan-Anmeldung und jeder API-Schlüssel verbraucht hat, je Zeitfenster (5 Stunden, wöchentlich, täglich, monatlich): was übrig ist, wann es zurückgesetzt wird und wie alt die Ablesung ist. Die Balken wechseln die Farbe beim Warnanteil unter Standards > Nutzungslimits."},
+  "{error} (an older sandbox-ai there has no usage limits: sandbox-ai update)": {"de": "{error} (ein älteres sandbox-ai dort kennt keine Nutzungslimits: sandbox-ai update)"},
+  "An older sandbox-ai there gives no usage limits as bars: sandbox-ai update": {"de": "Ein älteres sandbox-ai dort liefert die Nutzungslimits nicht als Balken: sandbox-ai update"}
 };
 
 loadLanguage(LANGUAGE);

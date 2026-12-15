@@ -32271,7 +32271,7 @@ LL_SCOPE_ABSTRACT_UNIX, LL_SCOPE_SIGNAL = 1 << 0, 1 << 1
 UNTRUSTED_HOME = (
     ".claude", ".claude.json", ".claude.json.backup", ".codex", ".config/opencode", ".local/share/opencode",
     ".opencode", ".hermes", ".qwen", ".gemini", ".config/goose", ".local/share/goose", ".local/state/goose",
-    ".openhands", ".nanobot", ".letta", ".pi", ".omp", ".vibe", ".dsh", ".agents", ".cairn", ".config/sandbox-ai",
+    ".openhands", ".nanobot", ".letta", ".pi", ".omp", ".vibe", ".zcode", ".dsh", ".agents", ".cairn", ".config/sandbox-ai",
     ".ssh", ".gnupg", ".git-credentials", ".config/git/credentials", ".netrc", ".npmrc", ".yarnrc.yml", ".pypirc",
     ".config/gh", ".config/hub", ".config/glab-cli", ".aws", ".azure", ".config/gcloud", ".kube", ".docker",
     ".cargo/credentials", ".cargo/credentials.toml", ".local/share/keyrings", ".password-store", ".config/op",

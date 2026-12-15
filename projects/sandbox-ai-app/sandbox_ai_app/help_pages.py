@@ -1008,6 +1008,9 @@ VIEWS.update({
     "vibe": agent_view("vibe", "Mistral Vibe", "Mistral Vibe: Mistral's coding agent with a terminal client, subagents, skills and MCP.",
                        'Mistral Vibe: Mistrals Coding-Agent mit Terminal-Client, Subagenten, Skills und MCP.',
                        "vibe-local-llm"),
+    "zcode": agent_view("zcode", "ZCode", "ZCode: Z.ai's coding agent for GLM models with a terminal client, subagents, skills, plugins and MCP.",
+                        'ZCode: Z.ais Coding-Agent für GLM-Modelle mit Terminal-Client, Subagenten, Skills, Plugins und MCP.',
+                        "zcode-local-llm"),
 })
 
 VIEWS.update({

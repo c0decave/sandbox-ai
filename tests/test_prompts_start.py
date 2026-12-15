@@ -1,4 +1,4 @@
-"""--instructions and --prompt at a start (the prompt library, sandbox/prompts.py): where each of the fourteen agents reads the
+"""--instructions and --prompt at a start (the prompt library, sandbox/prompts.py): where each of the fifteen agents reads the
 user's instructions - appended beside sandbox-ai's own note, or replacing its built-in prompt where the agent has a way
 (verified per agent, prompts.REPLACE) -, that sandbox-ai's note is always there too, and the first prompt in each agent's own
 form. The golden shape of every agent's generated configuration where the instructions land."""
@@ -93,6 +93,8 @@ def test_instructions_are_appended_beside_the_note_where_each_agent_reads_it(hom
     elif agent == "letta":
         assert json.loads(files["letta/sandbox-ai-start.json"])["note"] == P_INTRO().NOTE_PATH
         assert files["agent-note.md"] == TEXT and "--system-custom" not in command
+    elif agent == "zcode":  # a skill of sandbox-ai's (its description in ZCode's system prompt, the text where it is loaded)
+        assert TEXT in s.load_zcode_module().note_skill(s.start_note(a))
     elif agent == "vibe":  # a skill of sandbox-ai's (its description in Vibe's system prompt, the text where it is loaded)
         vibe = s.load_vibe_module()
         assert TEXT in vibe.note_skill(s.start_note(a)) and "VIBE_DEFAULT_AGENT" not in env
@@ -318,7 +320,8 @@ FIRST = {"claude": ["Say hi to the human."], "codex": ["Say hi to the human."],
          "hermes": ["chat", "--query=Say hi to the human."], "qwen": ["--prompt-interactive=Say hi to the human."],
          "goose": ["run", "--interactive", "--text=Say hi to the human."], "openhands": ["task", "--text=Say hi to the human."],
          "letta": ["-p", "--", "Say hi to the human."], "pi": ["--", "Say hi to the human."],
-         "omp": ["--", "Say hi to the human."], "vibe": ["--", "Say hi to the human."], "dsh": ["headless", "Say hi to the human."]}
+         "omp": ["--", "Say hi to the human."], "vibe": ["--", "Say hi to the human."],
+         "zcode": ["--prompt=Say hi to the human."], "dsh": ["headless", "Say hi to the human."]}
 
 
 @pytest.mark.parametrize("agent", AGENTS)
@@ -436,6 +439,8 @@ def landing(a):
                                for source, target in s.vibe_instructions_mounts(a, Path(folder))}
     if a.agent == "vibe" and s.start_note(a):  # (the skill sandbox-ai-run, staged beside the kits': prepare_kits)
         found["skill"] = s.load_vibe_module().note_skill(s.start_note(a))
+    if a.agent == "zcode" and s.start_note(a):  # (the same: a skill beside the kits')
+        found["skill"] = s.load_zcode_module().note_skill(s.start_note(a))
     return found
 
 

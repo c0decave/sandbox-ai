@@ -379,14 +379,24 @@ class ElidedLabel(QLabel):
 
     def contextMenuEvent(self, event):  # noqa: N802
         """Copy the whole text (also Ctrl+C after a click), or show it whole in a window to mark a part."""
-        if not self.text():
+        extra = getattr(self, "menu_extra", None)  # (the entries of the part this label is in: its buttons' commands)
+        if not self.text() and not callable(extra):
+            event.ignore()  # (nothing to copy: the part this label is in answers)
             return
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
-        if callable(getattr(self, "details", None)):  # (what a double click opens: the same by the menu)
-            menu.addAction(tr("Details…"), self.details)
-        menu.addAction(tr("Copy"), self.copy_text)
-        menu.addAction(tr("Show the whole text…"), self.show_whole)
+        if self.text():
+            if callable(getattr(self, "details", None)):  # (what a double click opens: the same by the menu)
+                menu.addAction(tr("Details…"), self.details)
+            menu.addAction(tr("Copy"), self.copy_text)
+            menu.addAction(tr("Show the whole text…"), self.show_whole)
+        if callable(extra):  # (every list's commands are on the right click: after the label's own)
+            if not menu.isEmpty():
+                menu.addSeparator()
+            context_menu(self, extra(), into=menu)
+        if menu.isEmpty():
+            menu.deleteLater()
+            return
         exec_dropped(menu, event.globalPos())
 
     def mouseDoubleClickEvent(self, event):  # noqa: N802

@@ -105,7 +105,7 @@ def launch_log():
 
 
 LOG = launch_log()
-AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe")
+AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode")
 LABEL = "sandbox-ai.agent-version"
 HASH_LABEL = "sandbox-ai.extension-hash"
 BASE_LABEL = "sandbox-ai.base-id"
@@ -426,7 +426,7 @@ def variant_dir(name, agent):
     return own
 
 
-BUILD_TARGETS = ("codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe",
+BUILD_TARGETS = ("codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "omp", "vibe", "zcode",
                  "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser", "ssh")  # what `sandbox-ai build NAME` means
 
 

@@ -86,11 +86,13 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import stat
 import subprocess
 import tempfile
+import urllib.parse
 
 HERE = Path(__file__).resolve().parent
 KINDS = ("chromium", "firefox", "torbrowser")
@@ -547,6 +549,8 @@ def config(a):
              "cdp_port": CDP_PORT if agent_drives(a) else None, "profile": kind, "tor": launcher_tor(a)}
     if is_tor_browser(a):
         found.update({"socks_port": TOR_BROWSER_SOCKS_PORT, "security": security_of(a)})
+    # (where a file may be opened from: its workspaces' paths as mounted, mounts(); the runtime's gate, open_roots)
+    found["workspaces"] = [inside for _, inside in workspace_mounts(a)]
     start = start_url(a)
     return {**found, "start_url": start} if start else found
 
@@ -685,6 +689,46 @@ def read_ca(control_dir):
     return data
 
 
+HIDE_WHY = ("--hide puts an empty file over what the agent must not read, and the browser would see the real one: it "
+            "gets no workspace")
+
+
+def hidden(a):
+    """The --hide globs of this start (its options) and of the RUN (run.json "hide": a browser added while it runs is
+    judged by what the run hides, a start's options may have changed since): any of them, and the browser has no
+    workspace."""
+    return list(getattr(a, "hide", None) or []) + list(getattr(a, "run_hide", None) or [])
+
+
+def workspace_mounts(a, l=None):
+    """[(host folder, sandbox path)] of the workspaces the browser's container gets, read-only, at the paths the agent
+    sees (/work, /workspaces/NAME): so that a file of them opens in it (browser_runtime.file_url_path judges what may).
+    Those of the RUN when it is known (A.browser_workspaces: run.json's workspace_checks, resolved as the start mounted
+    them), else the start's (workspace_targets). Left out: every workspace with --hide (the browser would see what is
+    hidden from the agent), a folder that is none here (a remote one not mounted) and one a Podman bind cannot carry
+    (a comma or a line break in its path). Workspaces added while the run goes (workspace add) are not mounted."""
+    if hidden(a):
+        return []
+    pairs = getattr(a, "browser_workspaces", None)
+    if pairs is None:
+        pairs = (l or launcher()).workspace_targets(a) if getattr(a, "workspaces", None) else []
+    found = []
+    for host, inside in pairs:
+        real = os.path.realpath(os.path.expanduser(str(host)))
+        if not os.path.isdir(real) or any(c in real + inside for c in (",", "\n", "\r")):
+            continue
+        if (real, inside) not in found:
+            found.append((real, inside))
+    return found
+
+
+def workspaces_why(a, l=None):
+    """Why the browser has no workspace (said where a file would open), or None: it has."""
+    if hidden(a):
+        return HIDE_WHY
+    return None if workspace_mounts(a, l) else "there is no workspace folder on this machine to mount"
+
+
 def mounts(a, session, l=None, ca=None):
     """[(host path, container path, mode)] of the browser's container."""
     session = Path(session)
@@ -700,6 +744,8 @@ def mounts(a, session, l=None, ca=None):
     profile = profile_dir(a, l)
     if profile is not None:
         found.append((profile, f"{MOUNT}/profile", "rw"))
+    # The session's workspaces, read-only, where the agent has them: a file of them opens here (open_request).
+    found += [(host, inside, "ro") for host, inside in workspace_mounts(a, l)]
     return found
 
 
@@ -826,12 +872,19 @@ def record(a, pod):
     if not getattr(a, "browser_container", None):
         return None
     kind, _ = parse_profile(getattr(a, "browser_profile", None))
+    mounted = workspace_mounts(a)
     found = {"kind": a.browser, "control": control_of(a), "profile": kind,
              "vnc": str(vnc_dir(a) / VNC_SOCKET) if human_sees(a) else None,
              "cdp": CDP_URL if agent_drives(a) and a.browser not in BIDI_KINDS else None,
              "bidi": BIDI_URL if agent_drives(a) and a.browser in BIDI_KINDS else None,
              "container": f"{pod}-service-{NAME}",
              "tor": launcher_tor(a),  # the app's Browser tab says that it is not Tor Browser
+             # the workspaces it has mounted read-only (sandbox paths): where `browser open` and the Files page may open a
+             # file from; absent in an older browser's record - which has none mounted
+             "workspaces": [inside for _, inside in mounted], "workspaces_why": workspaces_why(a),
+             # ... and the host folder of each, as mounted ([{"host", "sandbox"}]): a file of a folder the run has at that
+             # path now opens only when it is the same folder (browser_live.open_target)
+             "workspace_mounts": [{"host": host, "sandbox": inside} for host, inside in mounted],
              # where 127.0.0.1 is: the page it opens on, the host's ports released (the app's view says it)
              "opens": opens_on(a), "host_ports": released_ports(a)}
     if is_tor_browser(a):  # the app's Browser tab: not inspected, its New identity
@@ -851,13 +904,86 @@ def agent_environment(a):
     return env
 
 
-def request_open(folder, url):
+def file_gate():
+    """browser_runtime.py (the container's own, in which the gate of a file URL lives), loaded from beside this file:
+    the launcher checks a file request with the very function the runtime checks it with."""
+    global _gate
+    if _gate is None:
+        _gate = _module("browser_runtime")
+    return _gate
+
+
+_gate = None
+
+
+def request_open(folder, url, roots=None):
     """URL to the browser of the run whose VNC folder is FOLDER: written into it (OPEN_REQUEST, 0600, replaced at
     once), where its runtime takes it within a second - Chromium opens it in a new tab, Firefox is started again on
-    it. ValueError for anything but an http(s) URL of printable ASCII."""
+    it. ValueError for anything but an http(s) URL of printable ASCII - or, with ROOTS (the sandbox paths of the
+    workspaces its browser has mounted, record()'s "workspaces"), a file:/// URL below one of them (the runtime's own
+    gate, browser_runtime.file_url_path, looked at once more here; its links are resolved in the container)."""
+    if isinstance(url, str) and url[:5].lower() == "file:":
+        taken, why = file_gate().file_url_path(url, roots, realpath=None)
+        if taken is None:
+            raise ValueError(f"a file is not opened in the session browser: {why}")
+        write_request(folder, OPEN_REQUEST, taken + "\n")
+        return
     if not isinstance(url, str) or not OPEN_URL.fullmatch(url):
-        raise ValueError("only an http(s) URL is opened in the session browser")
+        raise ValueError("only an http(s) URL, or a file of a workspace, is opened in the session browser")
     write_request(folder, OPEN_REQUEST, url + "\n")
+
+
+FILE_QUOTE_SAFE = "/-._~!$&'()*+,;=:@"  # (browser_runtime.file_url_path writes the path the same way)
+OPEN_TEXT_LIMIT = 3000
+
+
+def open_file_url(text, pairs, cwd=None, realpath=os.path.realpath):
+    """(file:/// URL, the file's path in the sandbox) of TEXT: a file or folder of one of PAIRS ([(host folder, sandbox
+    path)]: the workspaces its browser has mounted), given as a path of this machine (absolute, or relative to CWD:
+    links followed - what it points to must be in a workspace) or as the path the agent sees (/work/...: its links are
+    followed on the host side too, and must not lead out) or as a file:/// URL of that. ValueError (said as it is) for
+    a control character, a path outside every workspace, a link out of them, a file that is not there."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("nothing to open: give an http(s) address or the path of a file in a workspace")
+    if len(text) > OPEN_TEXT_LIMIT or any(ord(c) < 32 or ord(c) == 127 for c in text):
+        raise ValueError("a path with a control character (or one that is too long) is not opened")
+    roots = [inside for _, inside in pairs]
+    suffix, from_url = "", text[:5].lower() == "file:"
+    if from_url:  # (the agent's path as a URL: the gate judges it, then it is looked at as the path it names)
+        taken, why = file_gate().file_url_path(text, roots, realpath=None)
+        if taken is None:
+            raise ValueError(f"a file is not opened: {why}")
+        encoded = re.split(r"[?#]", taken[len("file://"):], maxsplit=1)[0]
+        text, suffix = urllib.parse.unquote(encoded), taken[len("file://") + len(encoded):]
+    hosts = [(realpath(host), inside) for host, inside in pairs]
+
+    def below(value, folder):
+        return value == folder or value.startswith(folder.rstrip("/") + "/")
+    absolute = text if text.startswith("/") else os.path.join(cwd or os.getcwd(), text)
+    lexical = "/" + posixpath.normpath(absolute).lstrip("/")
+    found = None
+    real = realpath(absolute)
+    for host, inside in ([] if from_url else hosts):  # (a path of this machine: followed to where it really is, then
+        if below(real, host):                          # named as the agent has it)
+            found = (inside + real[len(host):]) if real != host else inside
+            break
+    if found is None:
+        for host, inside in hosts:  # (the agent's own path: its host side must stay in a workspace, links followed)
+            if below(lexical, inside):
+                there = realpath(host + lexical[len(inside):])
+                if not any(below(there, other) for other, _ in hosts):
+                    raise ValueError(f"{lexical} is a link that leads out of the workspaces: it is not opened")
+                found = lexical
+                break
+    if found is None:
+        if any(below(lexical, host) for host in [*(host for host, _ in hosts), *(host for host, _ in pairs)]):
+            raise ValueError(f"{text} is a link that leads out of the workspaces: it is not opened")
+        raise ValueError(f"{text} is not inside a workspace of the session ({', '.join(roots)}); a web address needs "
+                         "http:// or https://")
+    host_side = next(host + found[len(inside):] for host, inside in hosts if below(found, inside))
+    if not os.path.lexists(host_side):
+        raise ValueError(f"no such file: {text}")
+    return "file://" + urllib.parse.quote(found, safe=FILE_QUOTE_SAFE) + suffix, found
 
 
 def write_request(folder, name, text):
