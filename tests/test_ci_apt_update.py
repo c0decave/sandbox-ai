@@ -49,4 +49,8 @@ def test_every_runner_apt_update_of_the_workflows_goes_through_it():
     # (from the checkout's root whatever the step's working directory: the app's jobs run in projects/sandbox-ai-app)
     uses = [line for path in (ROOT / ".github" / "workflows").glob("*.yml") for line in path.read_text().splitlines()
             if "ci_apt_update.sh" in line]
-    assert uses and all('"$GITHUB_WORKSPACE/scripts/ci_apt_update.sh"' in line for line in uses), uses
+    assert uses and all("$GITHUB_WORKSPACE/scripts/ci_apt_update.sh" in line for line in uses), uses
+    # A one-line `run:` that begins with a quote and goes on after it is no YAML at all: GitHub ran no job of the
+    # workflow (CI 0.2.82 (4)). The path has no space: unquoted there.
+    broken = [line for line in uses if re.match(r'\s*-?\s*run:\s*"[^"]*"\s*\S', line)]
+    assert not broken, broken

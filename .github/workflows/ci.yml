@@ -85,7 +85,7 @@ jobs:
           python-version: "3.12"
       - run: "python -m pip install --require-hashes --only-binary :all: -r packaging/requirements-ci.txt"
       # (conntrack: the probes' reports list the lookups' connections - where each went, with which address)
-      - run: "$GITHUB_WORKSPACE/scripts/ci_apt_update.sh" && sudo apt-get install -y --no-install-recommends nftables iproute2 wireguard-tools passt uidmap conntrack
+      - run: $GITHUB_WORKSPACE/scripts/ci_apt_update.sh && sudo apt-get install -y --no-install-recommends nftables iproute2 wireguard-tools passt uidmap conntrack
       # The kernel's WireGuard for the MCP VPN test (a namespace makes no module load of its own).
       - run: sudo modprobe wireguard
       - name: Kill switch in the kernel
@@ -146,7 +146,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: "python -m pip install --require-hashes --only-binary :all: -r packaging/requirements-ci.txt"
-      - run: "$GITHUB_WORKSPACE/scripts/ci_apt_update.sh" && sudo apt-get install -y --no-install-recommends podman passt slirp4netns uidmap
+      - run: $GITHUB_WORKSPACE/scripts/ci_apt_update.sh && sudo apt-get install -y --no-install-recommends podman passt slirp4netns uidmap
       # Ubuntu's AppArmor takes the capabilities of a user namespace an unconfined program makes (the supervisor
       # makes the agent's); a host that runs sandboxes with --nested-containers needs the same.
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -196,7 +196,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: "python -m pip install --require-hashes --only-binary :all: -r packaging/requirements-ci.txt"
-      - run: "$GITHUB_WORKSPACE/scripts/ci_apt_update.sh" && sudo apt-get install -y --no-install-recommends podman passt slirp4netns uidmap
+      - run: $GITHUB_WORKSPACE/scripts/ci_apt_update.sh && sudo apt-get install -y --no-install-recommends podman passt slirp4netns uidmap
       - name: Host settings (user namespaces, NAT modules, a systemd user session for the limits)
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -246,7 +246,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: "python -m pip install --require-hashes --only-binary :all: -r packaging/requirements-ci.txt"
-      - run: "$GITHUB_WORKSPACE/scripts/ci_apt_update.sh" && sudo apt-get install -y --no-install-recommends podman passt slirp4netns uidmap
+      - run: $GITHUB_WORKSPACE/scripts/ci_apt_update.sh && sudo apt-get install -y --no-install-recommends podman passt slirp4netns uidmap
       - name: Host settings (user namespaces, NAT modules, a systemd user session for the limits)
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -307,7 +307,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: "python -m pip install --require-hashes --only-binary :all: -r packaging/requirements-ci.txt"
-      - run: "$GITHUB_WORKSPACE/scripts/ci_apt_update.sh" && sudo apt-get install -y --no-install-recommends podman passt slirp4netns uidmap
+      - run: $GITHUB_WORKSPACE/scripts/ci_apt_update.sh && sudo apt-get install -y --no-install-recommends podman passt slirp4netns uidmap
       - name: Host settings (user namespaces, NAT modules, a systemd user session for the limits)
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
