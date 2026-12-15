@@ -15,6 +15,7 @@ import threading
 import time
 
 import pytest
+from test_proxy import complete_records  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("sandbox_net_killswitch", ROOT / "sandbox/net.py")
@@ -572,7 +573,7 @@ class CutProxy:
     def records(self, until, wait=5.0):
         deadline = time.monotonic() + wait
         while True:
-            found = [json.loads(line) for line in self.log.read_text().splitlines()]
+            found = complete_records(self.log.read_text())
             if any(until(r) for r in found) or time.monotonic() > deadline:
                 return found
             time.sleep(0.05)

@@ -21,7 +21,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from sandbox_ai_app import backend, terminal, ui, widgets  # noqa: E402
 
 from flicker_keep import Keep, describe_keep, run_changing, stage  # noqa: E402
-from flicker_probe import Calls, Probe, describe, fast_timers, settle, sizes_over, spin  # noqa: E402
+from flicker_probe import Calls, Probe, describe, fast_timers, settle, sizes_over, spin, usage_read  # noqa: E402
 from test_approvals_steady import KINDS, fake_run, now  # noqa: E402
 from test_monitor_page import GIB, MEMORY_WARNING, live, register, series  # noqa: E402
 from test_ui import env  # noqa: E402,F401 - the isolated home of the UI tests
@@ -94,6 +94,8 @@ def measure(window, key, change, seconds=SECONDS, calls=None, lists=True, answer
             spin(50)
         assert answered(), f"{key}: the answer to the choice of the row did not come in 60 s"
         settle(300)  # (and what it showed laid out)
+    # The usage limits' first reading (the Monitor's section, GitHub CI 0.2.82: 3 s late there) takes its room once.
+    usage_read(getattr(window, key, None))
     quiet(window)
     if os.environ.get("LIST_VIEWS"):
         from flicker_keep import keep_state
@@ -331,7 +333,7 @@ def test_terminals_list_of_starts(big, env, monkeypatch):  # noqa: F811
     assert not found, report(found, staged)
 
 
-@pytest.mark.parametrize("slow_spend", [False, True])
+@pytest.mark.parametrize("slow_spend", [False, True, "usage"])
 def test_monitor(big, env, monkeypatch, slow_spend):  # noqa: F811
     """30 sandboxes whose samples change at every look (cpu and memory), warnings that come and go, and the host's line.
     SLOW_SPEND: the answer of `spend run` (asked when the row is chosen) comes 1.5 s late, as on a slow machine (GitHub
@@ -339,10 +341,13 @@ def test_monitor(big, env, monkeypatch, slow_spend):  # noqa: F811
     import random
     if slow_spend:
         host_run = backend.SandboxAI.host_run
+        # ("usage": the usage limits' first reading comes 3 s late, as on GitHub CI 0.2.82 - the section it fills takes
+        # its room from the splitter once, which is not the data's flicker either)
+        slow = ("llm", "limits") if slow_spend == "usage" else ("spend", "run")
 
         def late(self, host, *args, **kwargs):
-            if args[:2] == ("spend", "run"):
-                time.sleep(1.5)
+            if args[:2] == slow:
+                time.sleep(3 if slow_spend == "usage" else 1.5)
             return host_run(self, host, *args, **kwargs)
         monkeypatch.setattr(backend.SandboxAI, "host_run", late)
     random.seed(7)

@@ -9114,8 +9114,8 @@ class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamSta
             return False
         # What it needs on the host (an identity, an image variant, a VPN profile, MCP servers) made last, once every
         # check above passed - nothing is made for a start that is refused anyway; then the start goes on.
-        if self.check_prerequisites(then=lambda: self.start(embedded, session, recheck) if held else
-                                    self.start(embedded, session)):
+        if self.check_prerequisites(then=lambda: self.start(embedded, session, recheck if held or
+                                                            self.nothing_made() else True)):
             applog.log("INFO", "board", "the start does not go on now: what it needs on the host is read, made or "
                                         "missing (the prerequisites' lines say which: it goes on by itself once "
                                         "made, not when something is missing)")

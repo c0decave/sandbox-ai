@@ -17,6 +17,7 @@ import threading
 import time
 
 import pytest
+from test_proxy import complete_records  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -91,7 +92,7 @@ class Proxy:
         return socket.create_connection(("127.0.0.1", self.port), timeout=5)
 
     def records(self):
-        return [json.loads(line) for line in self.log.read_text().splitlines()]
+        return complete_records(self.log.read_text())
 
 
 def talk(connection, data):

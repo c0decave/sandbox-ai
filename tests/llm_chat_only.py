@@ -10,6 +10,7 @@ from pathlib import Path
 import socket
 import threading
 import time
+from test_proxy import complete_records  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -179,7 +180,7 @@ class Relay:
         """The connection log's records (at least COUNT of them), parsed."""
         deadline = time.time() + timeout
         while True:
-            lines = [json.loads(line) for line in self.log.read_text().splitlines() if line.strip()]
+            lines = complete_records(self.log.read_text())
             if len(lines) >= count or time.time() > deadline:
                 return lines
             time.sleep(0.05)

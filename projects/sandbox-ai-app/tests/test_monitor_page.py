@@ -43,9 +43,14 @@ def register(env, run, name, workspace, **extra):
 def live(env, run, sample, warnings=(), spark=None):
     path = env / "state" / "sandbox-ai" / "monitor" / "live" / f"{run}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"run": run, "updated": time.time() + 3600, "interval": 10, "source": "cgroup",
-                                "sample": sample, "warnings": list(warnings),
-                                "spark": spark or [[i, 0.1 * i, GIB * i, 0, 0] for i in range(1, 10)]}))
+    # Whole or not at all, as the monitor writes it (monitor.write_json: a temporary file, then os.replace): written in
+    # place, a read in between saw an empty file - a run without its warning for one round, and the Warnings table's
+    # scroll bar went and came back (test_flicker_data's test_monitor on GitHub CI 0.2.82).
+    temporary = path.with_name(f".{path.name}.tmp")  # (hidden, as the monitor's own: never listed as a run)
+    temporary.write_text(json.dumps({"run": run, "updated": time.time() + 3600, "interval": 10, "source": "cgroup",
+                                     "sample": sample, "warnings": list(warnings),
+                                     "spark": spark or [[i, 0.1 * i, GIB * i, 0, 0] for i in range(1, 10)]}))
+    os.replace(temporary, path)
 
 
 def series(env, run, workspace, cpu, mem):
@@ -354,3 +359,15 @@ def test_the_idle_warning_says_what_fits_the_run():
         assert "sandbox-ai mcp stop fetch" in warning_texts(mcp, "fetch")[1]
     finally:
         i18n.set_language("en")
+
+
+def test_the_tests_live_file_is_never_seen_half_written(tmp_path, monkeypatch):
+    """live() writes as the monitor does: a reader never finds the file empty or cut (GitHub CI 0.2.82)."""
+    seen = []
+    real = os.replace
+    monkeypatch.setattr(os, "replace", lambda src, dst: (seen.append((str(src), str(dst))), real(src, dst))[1])
+    live(tmp_path, "claude-x1", {"cpu": 1.0})
+    path = tmp_path / "state" / "sandbox-ai" / "monitor" / "live" / "claude-x1.json"
+    assert seen == [(str(path.with_name(".claude-x1.json.tmp")), str(path))]
+    assert json.loads(path.read_text())["run"] == "claude-x1" and sorted(p.name for p in path.parent.iterdir()) == [
+        "claude-x1.json"]

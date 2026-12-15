@@ -25,6 +25,7 @@ import struct
 import tempfile
 import threading
 import time
+from test_proxy import complete_records  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("sandbox_net_released_holds", ROOT / "sandbox/net.py")
@@ -379,7 +380,7 @@ class Sandbox:
         return status, lines
 
     def records(self, event=None):
-        found = [json.loads(line) for line in self.log.read_text().splitlines() if line.strip()]
+        found = complete_records(self.log.read_text())
         return [r for r in found if event is None or r.get("event") == event]
 
     def close(self):

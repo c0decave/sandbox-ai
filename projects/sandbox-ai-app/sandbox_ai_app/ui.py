@@ -12177,6 +12177,9 @@ class MainWindow(QMainWindow):
         elif key == "monitor":  # the header's usage limits are of the host the page has chosen, and follow its reading
             page.hosts.changed.connect(lambda _host: self.usage_indicator.host_changed())
             page.usage.feed.changed.connect(lambda: self.usage_indicator.adopt(page.usage.feed))
+            # (one branch for the page: a second `elif key == "monitor"` below was never reached - 0.2.82's CI)
+            page.go_terminal = self.go_to_terminal  # a run's right click: its terminal tab, its row on Sessions
+            page.go_session = self.go_to_session
             if page.host() != "local":
                 self.usage_indicator.host_changed()
         elif key == "launch":
@@ -12225,9 +12228,6 @@ class MainWindow(QMainWindow):
             if sandboxes is not None and getattr(sandboxes, "loaded", False):
                 page.set_fleet(sandboxes.fleet())
                 page.set_remote_starts(sandboxes.remote_running())
-        elif key == "monitor":  # a run's right click: its terminal tab, its row on the Sessions page
-            page.go_terminal = self.go_to_terminal
-            page.go_session = self.go_to_session
         elif key == "hosts":
             # ... and leads to them filtered by a host; a host removed there leaves both at once.
             page.host_removed.connect(lambda name: self.sandboxes.forget_host(name))

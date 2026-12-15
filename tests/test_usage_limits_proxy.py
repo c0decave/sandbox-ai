@@ -13,6 +13,7 @@ import socket
 import threading
 
 import pytest
+from test_proxy import complete_records  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -294,7 +295,7 @@ class Relay:
         return [json.loads(line) for line in self.path.read_text().splitlines() if '"event":"limits"' in line]
 
     def connection_records(self):
-        return [json.loads(line) for line in self.log.read_text().splitlines()]
+        return complete_records(self.log.read_text())
 
 
 @pytest.fixture

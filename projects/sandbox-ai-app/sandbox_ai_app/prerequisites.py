@@ -131,7 +131,9 @@ print(f"agent-sandbox: prepared in {took(begun)}; {end}", flush=True)
 """
 # The same check of what a start needs, more often than this within LOOP_SECONDS, is a loop (a bug: in 0.1.95 the
 # check remembered the wrong thing as done and ran again every 0.15 s, and Start did nothing): it is stopped, said.
-LOOP_LIMIT, LOOP_SECONDS = 8, 5.0
+# A loop of the Board's start whose every round ran the launcher (0.2.81: dry run, fix plan, 0.8 s a round, for minutes
+# while the secrets were locked) is slower than 5 s for 8: the window is long enough for that too.
+LOOP_LIMIT, LOOP_SECONDS = 8, 20.0
 
 # A start promised to go on - the tab Preparing the start ended with "the start goes on in a tab of its own", a login's
 # terminal with "the start goes on when it ends with a login" - goes on, or the human is told at once where they look
@@ -2552,6 +2554,13 @@ class Prerequisites:
         if text != self.__dict__.get("prerequisite_said"):
             self.prerequisite_said = text
             applog.log("INFO", self.PREREQUISITE_LOG, text)
+
+    def nothing_made(self):
+        """True while the start goes on from a check that found everything there (or could not read it: the launcher
+        checks it) - nothing was made for it, so the launcher's verdict before is not out of date (user 2026-12-15,
+        0.2.81: a start whose fix plan could not be read for locked secrets was checked again, read again, checked
+        again ... without end). False after something was made: the launcher's refusal is then checked again."""
+        return getattr(self, "prerequisites_done", None) is not None
 
     def prerequisite_loop(self, key, needs):
         """True (and said, as an error the Board shows) when the check of KEY came back LOOP_LIMIT times within

@@ -25,6 +25,7 @@ import threading
 import time
 
 import pytest
+from test_proxy import complete_records  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -470,7 +471,7 @@ class Relay:
     def records(self, count):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
-            found = [json.loads(line) for line in self.log.read_text().splitlines()]
+            found = complete_records(self.log.read_text())
             if len(found) >= count:
                 return found
             time.sleep(0.05)

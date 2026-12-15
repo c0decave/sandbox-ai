@@ -183,6 +183,18 @@ def pki(tmp_path):
     return {"run": session, "ca": tmp_path / "session-ca" / "ca.pem", "server": server, "upstream": trust_upstream}
 
 
+def complete_records(text):
+    """The records of a log the proxy may be writing right now: only its finished lines (0.2.82's CI: the line being
+    written, read half, was "Unterminated string")."""
+    return [json.loads(line) for line in text.split("\n")[:-1] if line.strip()]
+
+
+def test_a_line_still_being_written_is_not_read_yet():
+    assert complete_records('{"a": 1}\n{"b": "hal') == [{"a": 1}]
+    assert complete_records('{"a": 1}\n{"b": 2}\n') == [{"a": 1}, {"b": 2}]
+    assert complete_records("") == []
+
+
 class Proxy:
     def __init__(self, tmp_path, pki, destination_port, config=None, checker=None):
         self.log = tmp_path / "connections.jsonl"
@@ -202,7 +214,7 @@ class Proxy:
         """The log's records once there is one (or one matching UNTIL), at most WAIT seconds later."""
         deadline = time.monotonic() + wait
         while True:
-            found = [json.loads(line) for line in self.log.read_text().splitlines()]
+            found = complete_records(self.log.read_text())
             if (found if until is None else any(until(r) for r in found)) or time.monotonic() > deadline:
                 return found
             time.sleep(0.05)

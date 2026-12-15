@@ -31,6 +31,7 @@ llm = load("sandbox_llm_loops", "sandbox/llm.py")
 safeguards = load("sandbox_safeguards_loops", "sandbox/safeguards.py")
 sys.path.insert(0, str(ROOT / "tests/devtools"))
 import model_mock  # noqa: E402
+from test_proxy import complete_records  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -545,7 +546,7 @@ class Relay:
     def records(self):
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
-            found = [json.loads(line) for line in self.log.read_text().splitlines()]
+            found = complete_records(self.log.read_text())
             if found:
                 return found
             time.sleep(0.05)
