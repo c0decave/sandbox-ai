@@ -22,14 +22,14 @@ import sys
 import weakref
 
 from PySide6.QtCore import QCoreApplication, QEvent, QSize, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QPalette, QShortcut
+from PySide6.QtGui import QColor, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QSplitter, QTabWidget, QToolButton, QVBoxLayout,
     QWidget,
 )
 
 from . import applog
-from . import browser_tabs, button_icons, chromium, host_shell, l10n, terminal_text, theme, vnc_view
+from . import browser_tabs, chromium, host_places, host_shell, l10n, tab_icons, terminal_text, theme, vnc_view
 from .backend import setting as backend_setting
 from .files import printable, printable_text
 from .i18n import N_, tr
@@ -1260,6 +1260,11 @@ class TerminalsPage(QWidget):
         self.command = None
         self.sandbox_problem = ""  # why the last terminal could not be a tab (Chromium's sandbox), until one can
         self.waiting, self.checking = [], False  # tabs asked for while Chromium's sandbox is checked (open())
+        # Server or cloud behind the icon of a tab of another host (host_places): by the host's address, or as its
+        # choice says; a name is resolved in a thread, its tabs told when it is (places_changed)
+        self.places = host_places.Places(self.host_entries, self.app_settings, run=self.look_up,
+                                         changed=self.places_changed)
+        host_places.listen(self.refresh_places)  # (the Hosts page's Edit changed a choice)
         self.show_state()
         self.tabs = QTabWidget()
         inset_close_tabs(self.tabs)  # (the [x] inside its tab)
@@ -1891,8 +1896,9 @@ class TerminalsPage(QWidget):
         view = TerminalView(argv, self.web, cwd, self, env=env)
         view.start_host, view.start_name = start_host, start_name
         view.tab_title = title
+        view.tab_kind = "host_shell" if plain else self.kind_of_tab(argv, title)
         index = self.tabs.addTab(view, title) if at is None else self.tabs.insertTab(at, view, title)
-        self.tabs.setTabToolTip(index, shlex.join(argv))
+        self.tabs.setTabToolTip(index, (shlex.join(argv) if plain else tab_icons.head(view.tab_kind) + shlex.join(argv)))
         self.mark_where(view)
         view.exited.connect(lambda status, v=view: self._ended(v, status))
         view.watch_screen = bool(start_name or view.started_agent)  # (a start's tab: an agent may ask)
@@ -2008,7 +2014,7 @@ class TerminalsPage(QWidget):
     # -- the tabs of running starts, kept for the next start of the app --
 
     def changeEvent(self, event):  # noqa: N802
-        """Another theme (its palette): the remote icons of the tabs drawn again in its text colour."""
+        """Another theme (its palette): the tabs' icons drawn again in its text colour (the host shell's stays red)."""
         super().changeEvent(event)
         if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange) and hasattr(self, "tabs"):
             for index in range(self.tabs.count()):
@@ -2095,20 +2101,65 @@ class TerminalsPage(QWidget):
         bar.setTabTextColor(index, bar.palette().color(bar.foregroundRole()))
 
     def mark_where(self, view):
-        """Where the tab VIEW's command runs, on its tab (user 2026-11-30): another host's tab has the remote icon (a
-        globe, in the theme's text colour) and "On HOST: " before its tooltip; a tab of this machine has no icon."""
+        """What the tab VIEW is and where its command runs, on its tab (user 2026-11-30, 2026-12-15): the icon of its
+        kind (tab_icons: an agent, a shell, a host shell, a browser, a sign-in, the preparation of a start, any other
+        command) with a server or a cloud behind it on another host, in the theme's text colour (a host shell's red);
+        "On HOST: " before its tooltip on another host; its accessible description says kind and place. The icon is
+        set only when it is another one (every look of a page, a change of theme or of a host's place comes here)."""
         index = self.tabs.indexOf(view)
-        if index < 0 or not isinstance(view, TerminalView):  # (a browser's tab keeps its own icon)
+        kind = getattr(view, "tab_kind", None) if not isinstance(view, TerminalView) else (
+            "host_shell" if host_shell.of(view) is not None else getattr(view, "tab_kind", None) or "window")
+        if index < 0 or kind is None:  # (a widget that is no terminal's or browser's tab)
             return
-        host = getattr(view, "start_host", None)
-        if host in (None, LOCAL):
-            self.tabs.setTabIcon(index, QIcon())
+        shell = host_shell.of(view) if isinstance(view, TerminalView) else None
+        host = shell.host if shell is not None else getattr(view, "start_host", None)
+        remote = host not in (None, LOCAL)
+        place = self.places.place(host) if remote else tab_icons.HERE
+        made = tab_icons.icon(kind, place)
+        if self.tabs.tabIcon(index).cacheKey() != made.cacheKey():  # (QIcon copies share it: nothing to set)
+            self.tabs.setTabIcon(index, made)
+        words = tab_icons.description(kind, printable(host) if remote else None, place)
+        if view.accessibleDescription() != words:
+            view.setAccessibleDescription(words)
+        if not remote or shell is not None:  # (a host shell's own tooltip says where it runs)
             return
-        self.tabs.setTabIcon(index, button_icons.icon("remote", theme.colors()["text"]))
         tip = self.tabs.tabToolTip(index)
         prefix = tr("On {host}: ", host=printable(host))
         if not tip.startswith(prefix):
             self.tabs.setTabToolTip(index, prefix + tip)
+
+    def kind_of_tab(self, argv, title):
+        """The kind of the tab (tab_icons.KINDS) that runs ARGV, here or over SSH on a host, titled TITLE."""
+        argv = [str(arg) for arg in argv]
+        words = (remote_words(argv[-1]) or []) if argv and os.path.basename(argv[0]) == "ssh" else argv
+        return tab_icons.kind_of(words, prepare=title == tr("Preparing the start"))
+
+    def host_entries(self):
+        """The hosts of sandbox-ai hosts (names and SSH targets) for host_places; none without sandbox-ai's hosts."""
+        return self.sai.host_entries() if self.sai is not None and self.sai.hosts_supported() else []
+
+    def app_settings(self):
+        return self.sai.settings() if self.sai is not None else {}
+
+    def look_up(self, function, name, done):
+        """A name of a host resolved in a thread (never on the GUI thread); DONE(addresses, error) back on it."""
+        from shiboken6 import isValid
+        background(function, name, done=lambda result, error: done(result, error) if isValid(self) else None,
+                   owner=self, timeout=host_places.LOOKUP_TIMEOUT, what=f"resolving the name of a host: {name}")
+
+    def places_changed(self, host=None):
+        """HOST's place (server or cloud) is known now or was chosen: its tabs drawn again (every tab: HOST None)."""
+        for index in range(self.tabs.count()):
+            view = self.tabs.widget(index)
+            if host is None or getattr(view, "start_host", None) == host or (
+                    isinstance(view, TerminalView) and getattr(host_shell.of(view), "host", None) == host):
+                self.mark_where(view)
+
+    def refresh_places(self):
+        """A host's choice changed (Hosts page › Edit): the icons of every tab again."""
+        from shiboken6 import isValid
+        if isValid(self):
+            self.places_changed(None)
 
     def start_of(self, argv):
         """(host, start name) a terminal of ARGV attaches to: (LOCAL, NAME) for `sandbox-ai attach NAME` here, (HOST,

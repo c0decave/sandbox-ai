@@ -121,6 +121,73 @@ def test_edit_host_changes_what_hosts_set_changes(qapp, env, monkeypatch):
     page.close()
 
 
+def test_edit_host_chooses_server_or_cloud_for_the_icons_of_its_tabs(qapp, env, monkeypatch):
+    """Edit… also has the icon of the host's tabs (user 2026-12-15): Automatic (by its address), Server or Cloud, kept in
+    the app's settings (host_places) - nothing is run on the host for it, and a host on Automatic has no entry."""
+    import sandbox_ai_app.hosts_page as hp
+    from sandbox_ai_app import host_places
+    sai = backend.SandboxAI()
+    if not sai.hosts_supported():
+        pytest.skip("this sandbox-ai has no hosts.py")
+    sai.host_add("ct1", "admin@192.0.2.10", 22, "", "")
+    sai.host_add("ct2", "admin@192.168.1.4", 22, "", "")
+    dialog = hp.EditHostDialog(sai.host_entries()[1])
+    assert [dialog.place.itemData(i) for i in range(dialog.place.count())] == ["auto", "server", "cloud"]
+    assert dialog.place.currentData() == "auto" and dialog.place.accessibleName() == "Icon of its tabs"
+    assert not dialog.place.isEditable() and dialog.place.toolTip()
+    dialog.deleteLater()
+    asked = []
+    monkeypatch.setattr(sai, "host_run", lambda name, *args, timeout=120: asked.append((name, args)) or (0, "{}", ""))
+    chosen = {"ct1": "cloud", "ct2": "server"}
+
+    class Choosing(hp.EditHostDialog):
+        def exec(self):
+            self.place.setCurrentIndex(self.place.findData(chosen[self.windowTitle().split()[-1]]))
+            return QtWidgets.QDialog.DialogCode.Accepted
+    monkeypatch.setattr(hp, "EditHostDialog", Choosing)
+    page = HostsPage(sai, lambda argv, title: None)
+    told = []
+    monkeypatch.setattr(host_places, "notify", lambda: told.append(1))
+    choose(page, "ct1")
+    page.edit()
+    choose(page, "ct2")
+    page.edit()
+    assert backend.app_settings()["host_places"] == {"ct1": "cloud", "ct2": "server"} and len(told) == 2
+    assert [a for a in asked if a[1][:1] == ("hosts",) or "set" in a[1]] == [], "nothing is run for it"
+    seen = []
+
+    class Seeing(hp.EditHostDialog):
+        def exec(self):
+            seen.append(self.place.currentData())
+            self.place.setCurrentIndex(self.place.findData("auto"))
+            return QtWidgets.QDialog.DialogCode.Accepted
+    monkeypatch.setattr(hp, "EditHostDialog", Seeing)
+    choose(page, "ct1")
+    page.edit()
+    assert seen == ["cloud"], "the choice made is the one shown"
+    assert backend.app_settings()["host_places"] == {"ct2": "server"}, "automatic: no entry"
+    page.edit()  # (nothing changed: no new write, no notice)
+    page.close()
+
+
+def test_a_removed_host_takes_its_icon_choice_with_it(qapp, env, monkeypatch):
+    """Remove forgets the host's server/cloud choice (review 2026-12-15): Remove then Add - the way to change an
+    address - starts again from Automatic, never from the old host's choice."""
+    from sandbox_ai_app import host_places
+    sai = backend.SandboxAI()
+    if not sai.hosts_supported():
+        pytest.skip("this sandbox-ai has no hosts.py")
+    sai.save_setting(host_places.SETTING, {"ct1": "cloud", "ct2": "server"})
+    page = HostsPage(sai, lambda argv, title: None)
+    told = []
+    monkeypatch.setattr(host_places, "notify", lambda: told.append(1))
+    page.host_removed.emit("ct1")
+    assert backend.app_settings()["host_places"] == {"ct2": "server"} and told == [1]
+    page.host_removed.emit("ct9")  # (none chosen: nothing written, nobody told)
+    assert told == [1]
+    page.close()
+
+
 def test_a_hosts_defaults_and_a_step_down_in_security_asks_first(qapp, env, monkeypatch):
     """The Defaults tab reads `sandbox-ai defaults show --json` of the chosen host when the page is shown; saving
     writes each change with defaults set/unset there; a lower security mode, fewer canaries, more telemetry or an

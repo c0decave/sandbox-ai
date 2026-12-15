@@ -1,5 +1,6 @@
-"""A terminal tab says where its command runs (user 2026-11-30): a tab of another host has an icon of its own (a
-drawing of the app's, in the theme's text colour) and its host in the tooltip; a tab of this machine has none."""
+"""A terminal tab says where its command runs (user 2026-11-30): a tab of another host has its host in the tooltip and
+a host behind its icon (server or cloud: since 2026-12-15, test_tab_icons.py); a tab of this machine has its icon
+(its kind's) and no host. The old globe stays a drawing of the app's."""
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
@@ -34,12 +35,13 @@ def test_a_tab_of_another_host_has_the_remote_icon_and_its_host_in_the_tooltip(p
     assert page.tabs.tabToolTip(index).startswith("On ct1: ")
 
 
-def test_a_tab_of_this_machine_has_no_icon(page, sai):
+def test_a_tab_of_this_machine_has_its_kinds_icon_and_no_host(page, sai):
     view = open_tab(page, sai.command("attach", "web"), "web")
     index = page.tabs.indexOf(view)
-    assert page.tabs.tabIcon(index).isNull() and not page.tabs.tabToolTip(index).startswith("On ")
+    assert not page.tabs.tabIcon(index).isNull() and not page.tabs.tabToolTip(index).startswith("On ")
     build = open_tab(page, ["sh", "-c", "sleep 30"], "build")
-    assert page.tabs.tabIcon(page.tabs.indexOf(build)).isNull()
+    assert not page.tabs.tabIcon(page.tabs.indexOf(build)).isNull()
+    assert not page.tabs.tabToolTip(page.tabs.indexOf(build)).startswith("On ")
 
 
 def test_the_remote_drawing_is_one_of_the_apps_own():

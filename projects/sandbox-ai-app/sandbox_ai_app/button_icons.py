@@ -10,6 +10,7 @@ texts back beside the icons, at once in every window (set_texts_shown)."""
 from __future__ import annotations
 
 import html
+import math
 import weakref
 
 from PySide6.QtCore import QByteArray, QEvent, QRectF, QSize, Qt, QTimer
@@ -46,6 +47,34 @@ GROUP = ('<circle cx="6" cy="8" r="2.8"/><circle cx="12.5" cy="6.5" r="2.8"/><pa
 BOX = '<rect x="2.5" y="5.5" width="12" height="13" rx="1.5"/><path d="M2.5 9.5h12M6.5 13.5h4"/>'  # a service
 CUBE = '<path d="M9 3l6 3.5v9L9 19l-6-3.5v-9z"/><path d="M3 6.5L9 10l6-3.5M9 10v9"/>'
 
+
+def _gear(teeth=8, outer=10, inner=7.6, hole=3):
+    """A cog on the 24 grid: TEETH teeth (flat tops) between the radii INNER and OUTER, a round hole."""
+    points = []
+    for tooth in range(teeth):
+        for fraction, radius in ((-0.2, inner), (-0.11, outer), (0.11, outer), (0.2, inner)):
+            angle = 2 * math.pi * (tooth + fraction) / teeth
+            points.append(f"{12 + radius * math.sin(angle):.2f} {12 - radius * math.cos(angle):.2f}")
+    return f'<path d="M{" L".join(points)}z"/><circle cx="12" cy="12" r="{hole}"/>'
+
+
+# The drawings of the tabs (TerminalsPage.mark_where, tab_icons.py): what the tab is, each also "with a server or a
+# cloud behind it" (SVGS "tab-KIND-server", "-cloud": another host's tab, the host drawn small behind and to the upper
+# right, cut away round the front drawing so that the two never run into each other at 16 px).
+ROBOT = ('<rect x="4" y="7.5" width="16" height="12.5" rx="3.5"/><path d="M12 7.5V4.2M2 12.5v3M22 12.5v3M9.5 16.8h5"/>'
+         '<circle cx="12" cy="3.2" r="1.2" fill="currentColor" stroke="none"/>'
+         '<circle cx="9" cy="12.6" r="1.35" fill="currentColor" stroke="none"/>'
+         '<circle cx="15" cy="12.6" r="1.35" fill="currentColor" stroke="none"/>')
+PROMPT = '<path d="M4 6l6 6-6 6"/><path d="M12.5 18.5h8"/>'  # (">_": a shell)
+KEY = '<circle cx="7.5" cy="15.5" r="4"/><path d="M10.5 12.5l9-9M16 7l3 3M13.5 9.5l2 2"/>'
+COG = _gear()
+WORLD = ('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.8 5.2 3.8 8.5S14.6 18.1 12 '
+         '20.5M12 3.5C9.4 5.9 8.2 8.7 8.2 12s1.2 6.1 3.8 8.5"/>')
+WINDOW = '<rect x="2.5" y="3.5" width="19" height="17" rx="2"/><path d="M2.5 8.5h19M9 8.5v12"/>'
+SERVER = ('<rect x="3" y="3.5" width="18" height="7.5" rx="1.8"/><rect x="3" y="13" width="18" height="7.5" rx="1.8"/>'
+          '<path d="M7 7.25h.01M7 16.75h.01M11.5 7.25H17M11.5 16.75H17"/>')
+CLOUD = '<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>'
+
 # Every action of the two rows: the page's key of the button -> its drawing.
 SVGS = {
     # Session
@@ -60,9 +89,8 @@ SVGS = {
     "resume": _svg('<path d="M7.5 5l11 7-11 7z"/>'),
     "delete": _svg('<path d="M4 6.5h16M9.5 6.5V4h5v2.5"/><path d="M6 6.5l1 13.5h10l1-13.5"/><path d="M10 10.5v6M14 10.5v6"/>'),
     "resume-with": _svg('<path d="M3.5 5l10 7-10 7z"/>', PLUS),
-    # (a globe: a terminal tab whose command runs on another host - the Terminals page's tab icon)
-    "remote": _svg('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.8 5.2 3.8 8.5S14.6 18.1 12 '
-                   '20.5M12 3.5C9.4 5.9 8.2 8.7 8.2 12s1.2 6.1 3.8 8.5"/>'),
+    # (a globe: the drawing of the browser's tab icon, tab-browser)
+    "remote": _svg(WORLD),
     # (a turning arrow: a running session started again as it is)
     "restart": _svg('<path d="M18.5 9A7.5 7.5 0 1 0 19 14"/><path d="M19 3.5V9h-5.5"/>'),
     # (a turning arrow and a plus: a running session started again with something only a restart gives)
@@ -142,11 +170,46 @@ SVGS = {
     "stop-all": _svg('<rect x="7.5" y="7.5" width="13" height="13" rx="2"/><path d="M3.5 16.5V5.5a2 2 0 0 1 2-2h11"/>'),
 }
 
+def _placed(parts, x, y, scale, width, solid=False):
+    """PARTS drawn SCALE times their size with their corner at (X, Y), their lines WIDTH wide whatever the scale
+    (SOLID: every shape filled: the room the drawing takes)."""
+    return (f'<g transform="translate({x:g} {y:g}) scale({scale:g})" stroke-width="{width / scale:.3g}"'
+            + (' fill="currentColor"' if solid else "") + ">" + "".join(parts) + "</g>")
+
+
+FRONT = dict(x=0.6, y=7.4, scale=0.78, width=2.2)  # the drawing of the tab, at the lower left
+BEHIND = dict(x=8.6, y=0.4, scale=0.66, width=2.3)  # the host's, at the upper right
+CUT = 2.6  # the width of the gap round the front drawing, in 24 grid units
+TAB_KINDS = {"agent": ROBOT, "shell": PROMPT, "host-shell": PROMPT, "browser": WORLD, "login": KEY, "prepare": COG,
+             "window": WINDOW}
+HOSTS = {"server": SERVER, "cloud": CLOUD}
+LAYERS = {}  # key: (what is drawn behind, what is cut away from it round the front drawing): composed drawings
+
+
+def _compose(front, behind):
+    """(the SVG of the front drawing placed at the lower left, the host behind and the cut round the front)."""
+    return (_svg(_placed([front], **FRONT)), _svg(_placed([behind], **BEHIND)),
+            _svg(_placed([front], **{**FRONT, "width": FRONT["width"] + CUT * FRONT["scale"]}, solid=True)))
+
+
+for _kind, _parts in TAB_KINDS.items():
+    SVGS[f"tab-{_kind}"] = _svg(_parts)
+    for _host, _drawing in HOSTS.items():
+        SVGS[f"tab-{_kind}-{_host}"], _back, _cut = _compose(_parts, _drawing)
+        LAYERS[f"tab-{_kind}-{_host}"] = (_back, _cut)
+SVGS["server"], SVGS["cloud"] = _svg(SERVER), _svg(CLOUD)  # (alone: the Hosts page's choice)
+SVGS["robot"] = SVGS["tab-agent"]
+
+
 ICON_ONLY = "QPushButton { padding-left: 5px; padding-right: 5px; min-width: 0px; }"
 _pixmaps = {}  # (key, size, colour, ratio): QPixmap
 _icons = {}  # (key, tint, size, disabled colour): QIcon (a QIcon is shared by value: one for every button of a kind)
 _SHOWN = [False]  # the setting button_texts: the texts beside the icons
 _BUTTONS = weakref.WeakSet()
+
+
+def _renderer(svg, color):
+    return QSvgRenderer(QByteArray(svg.replace("currentColor", color).encode("utf-8")))
 
 
 def pixmap(key, size=SIZE, color=None, ratio=1.0):
@@ -160,11 +223,18 @@ def pixmap(key, size=SIZE, color=None, ratio=1.0):
     side = max(1, int(round(size * ratio)))
     made = QPixmap(side, side)
     made.fill(Qt.GlobalColor.transparent)
-    drawing = QSvgRenderer(QByteArray(SVGS.get(key, "").replace("currentColor", color).encode("utf-8")))
+    drawing = _renderer(SVGS.get(key, ""), color)
     if drawing.isValid():
         painter = QPainter(made)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        drawing.render(painter, QRectF(0, 0, side, side))
+        target = QRectF(0, 0, side, side)
+        if key in LAYERS:  # a host behind the drawing: drawn first, the room of the front one cut out of it
+            behind, cut = LAYERS[key]
+            _renderer(behind, color).render(painter, target)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationOut)
+            _renderer(cut, color).render(painter, target)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        drawing.render(painter, target)
         painter.end()
     made.setDevicePixelRatio(ratio)
     if len(_pixmaps) >= KEPT:

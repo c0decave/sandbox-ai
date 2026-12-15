@@ -873,7 +873,7 @@ class HostShells:
     def mark_tab(self, view, index):
         """The tab INDEX of the host shell VIEW marked as outside the sandbox: its icon, its colour, its tooltip."""
         shell, tabs = of(view), self.page.tabs
-        tabs.setTabIcon(index, button_icons.icon("shell", theme.color("bad")))
+        self.page.mark_where(view)  # (its icon: ">_" in red, a server or a cloud behind it on another host; only if another)
         tabs.tabBar().setTabTextColor(index, QColor(theme.color("bad")))
         title = printable(shell.title())
         # (safe_tooltip: the folder's name is the agent's to choose - markup in it is shown, never drawn)

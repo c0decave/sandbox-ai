@@ -14314,9 +14314,9 @@ TEXTS = {
     'Add a host reached over SSH (sandbox-ai hosts add)': {
         'en': 'Add a host reached over SSH (sandbox-ai hosts add)',
         'de': 'Einen über SSH erreichbaren Host hinzufügen (sandbox-ai hosts add)'},
-    "Change the host's settings (sandbox-ai hosts set)": {
-        'en': "Change the host's settings (sandbox-ai hosts set)",
-        'de': 'Die Einstellungen des Hosts ändern (sandbox-ai hosts set)'},
+    "Change the host's settings: sudo for its updates (sandbox-ai hosts set) and the icon of its tabs (this app's own)": {
+        'en': "Change the host's settings: sudo for its updates (sandbox-ai hosts set) and the icon of its tabs (this app's own)",
+        'de': 'Die Einstellungen des Hosts ändern: sudo für seine Updates (sandbox-ai hosts set) und das Symbol seiner Tabs (eine Einstellung dieser App)'},
     'Edit the host': {
         'en': 'Edit the host',
         'de': 'Host bearbeiten'},
@@ -31456,4 +31456,34 @@ TEXTS = {
     'Usage limits on {host} - click to open': {
         'en': 'Usage limits on {host} - click to open',
         'de': 'Nutzungslimits auf {host} - ein Klick öffnet sie'},
+    '{kind}: ': {
+        'en': '{kind}: ',
+        'de': '{kind}: '},
+    '{kind}, on this computer': {
+        'en': '{kind}, on this computer',
+        'de': '{kind}, auf diesem Computer'},
+    '{kind}, on {host} (a cloud)': {
+        'en': '{kind}, on {host} (a cloud)',
+        'de': '{kind}, auf {host} (eine Cloud)'},
+    '{kind}, on {host} (a server)': {
+        'en': '{kind}, on {host} (a server)',
+        'de': '{kind}, auf {host} (ein Server)'},
+    'Shell in the sandbox': {
+        'en': 'Shell in the sandbox',
+        'de': 'Shell in der Sandbox'},
+    'Icon of its tabs': {
+        'en': 'Icon of its tabs',
+        'de': 'Symbol seiner Tabs'},
+    'Automatic (by its address)': {
+        'en': 'Automatic (by its address)',
+        'de': 'Automatisch (nach seiner Adresse)'},
+    'Server (a machine of the local network)': {
+        'en': 'Server (a machine of the local network)',
+        'de': 'Server (ein Rechner im lokalen Netz)'},
+    'Cloud (a machine on the internet)': {
+        'en': 'Cloud (a machine on the internet)',
+        'de': 'Cloud (ein Rechner im Internet)'},
+    'Behind the icon of a tab that runs on this host: a server or a cloud. Automatic goes by its address: a private, Tailscale or local-network address, a name of the local network or a bare hostname is a server, a public address or a public name a cloud.': {
+        'en': 'Behind the icon of a tab that runs on this host: a server or a cloud. Automatic goes by its address: a private, Tailscale or local-network address, a name of the local network or a bare hostname is a server, a public address or a public name a cloud.',
+        'de': 'Hinter dem Symbol eines Tabs, der auf diesem Host läuft: ein Server oder eine Cloud. Automatisch richtet sich nach seiner Adresse: eine private Adresse, eine Tailscale- oder Adresse des lokalen Netzes, ein Name des lokalen Netzes oder ein einfacher Hostname ist ein Server, eine öffentliche Adresse oder ein öffentlicher Name eine Cloud.'},
 }

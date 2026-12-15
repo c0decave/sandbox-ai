@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import applog
-from . import backend, theme, widgets
+from . import backend, button_icons, host_places, theme, widgets
 from .files import printable, printable_text
 from .host_choice import on_host
 from .i18n import tr
@@ -280,13 +280,31 @@ class EditHostDialog(QDialog):
     """What `sandbox-ai hosts set NAME` changes: whether its update runs with sudo. The rest is shown: changing the
     address or the key is Remove and Add (its host key is learnt anew)."""
 
-    def __init__(self, entry, parent=None):
+    def __init__(self, entry, parent=None, place=host_places.AUTO):
+        """PLACE: what is chosen for the icons of the host's tabs now (host_places: automatic, server, cloud)."""
         super().__init__(parent)
         self.setWindowTitle(tr("Edit {host}", host=printable(entry.get("name", ""))))
         form = QFormLayout(self)
         for label, key in ((tr("SSH"), "ssh"), (tr("Port"), "port"), (tr("Key"), "identity"),
                            (tr("Description"), "description")):
             form.addRow(label, plain_label(printable(str(entry.get(key) or "-"))))
+        # What is behind the icon of a tab that runs on this host: the app's own choice (settings.json host_places)
+        self.place = QComboBox()
+        self.place.setAccessibleName(tr("Icon of its tabs"))
+        self.place.setToolTip(safe_tooltip(tr(
+            "Behind the icon of a tab that runs on this host: a server or a cloud. Automatic goes by its address: a "
+            "private, Tailscale or local-network address, a name of the local network or a bare hostname is a server, "
+            "a public address or a public name a cloud.")))
+        colour = theme.colors()["text"]
+        for value, text, key in ((host_places.AUTO, tr("Automatic (by its address)"), None),
+                                 (host_places.SERVER, tr("Server (a machine of the local network)"), "server"),
+                                 (host_places.CLOUD, tr("Cloud (a machine on the internet)"), "cloud")):
+            if key is None:
+                self.place.addItem(text, value)
+            else:
+                self.place.addItem(button_icons.icon(key, colour), text, value)
+        self.place.setCurrentIndex(max(0, self.place.findData(place)))
+        form.addRow(tr("Icon of its tabs"), self.place)
         self.sudo = QCheckBox(tr("Its sandbox-ai is a system installation: update it with sudo"))
         self.sudo.setChecked(bool(entry.get("update_sudo")))
         form.addRow(self.sudo)
@@ -844,6 +862,7 @@ class HostsPage(QWidget):
     def __init__(self, sai, in_terminal):
         super().__init__()
         self.sai, self.in_terminal = sai, in_terminal
+        self.host_removed.connect(self.forget_place)  # (its tabs' server/cloud choice goes with it)
         layout = QVBoxLayout(self)
         layout.addWidget(explanation(tr("Other machines whose sandbox-ai this app manages over SSH (the web "
                                         "interface, sandbox-ai web, uses the same list).")))
@@ -873,7 +892,7 @@ class HostsPage(QWidget):
                                      self.refresh, tr("Refresh the hosts"))
         self.add_button = button(tr("Add…"), tr("Add a host reached over SSH (sandbox-ai hosts add)"), self.add,
                                  tr("Add a host"))
-        self.edit_button = button(tr("Edit…"), tr("Change the host's settings (sandbox-ai hosts set)"), self.edit,
+        self.edit_button = button(tr("Edit…"), tr("Change the host's settings: sudo for its updates (sandbox-ai hosts set) and the icon of its tabs (this app's own)"), self.edit,
                                   tr("Edit the host"))
         self.remove_button = button(tr("Remove…"), tr("Forget the host (sandbox-ai hosts remove); asked first"),
                                     self.remove, tr("Remove the host"))
@@ -1340,9 +1359,12 @@ class HostsPage(QWidget):
         name = self.host()
         if name in (None, "local"):
             return
-        dialog = EditHostDialog(self.entry(name), self)
+        was = host_places.choice(name, backend.app_settings())
+        dialog = EditHostDialog(self.entry(name), self, place=was)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
             return
+        if dialog.place.currentData() != was:
+            self.save_place(name, dialog.place.currentData())
         sudo = dialog.sudo.isChecked()
         if sudo == bool(self.entry(name).get("update_sudo")):
             return
@@ -1353,6 +1375,26 @@ class HostsPage(QWidget):
         background(self.sai.host_set, name, sudo, owner=self, work=True, source=self.edit_button, timeout=60,
                    done=lambda result, error: warn(self, tr("Edit {host}", host=name), printable_text(str(error)))
                    if error else self.load_hosts(name))
+
+    def forget_place(self, name):
+        """A host left the list: its server/cloud choice goes with it (Remove then Add starts from Automatic)."""
+        if name in host_places.choices(backend.app_settings()):
+            self.save_place(name, host_places.AUTO)
+
+    def save_place(self, name, place):
+        """The icons of host NAME's tabs: PLACE (automatic, server, cloud) is kept in the app's settings, the tabs
+        open look again (host_places.notify)."""
+        chosen = host_places.choices(backend.app_settings())
+        if place in (host_places.SERVER, host_places.CLOUD):
+            chosen[name] = place
+        else:
+            chosen.pop(name, None)
+        try:
+            self.sai.save_setting(host_places.SETTING, chosen)
+        except (OSError, ValueError) as exc:
+            warn(self, tr("Not saved"), printable_text(exc))
+            return
+        host_places.notify()
 
     def remove(self):
         names = [name for name in self.hosts() if name not in (None, "local")]

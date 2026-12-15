@@ -16,7 +16,7 @@ import time
 from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from . import applog, browser_forward, theme, tor_view, vnc_view
+from . import applog, browser_forward, tor_view, vnc_view
 from .files import printable
 from .i18n import tr
 
@@ -139,6 +139,7 @@ class BrowserTabs:
                                       where=browser.get("where"),
                                       forward=browser_forward.of(self.page.sai, instance, browser))  # (another host)
         panel.instance_key, panel.name = instance.key, name
+        panel.tab_kind, panel.start_host = "browser", getattr(instance, "host", None)  # (its tab's icon: tab_icons)
         tor_view.bind_panel(panel, self.page.sai, instance)
         panel.back.clicked.connect(lambda _=False, p=panel: self.to_tabs(p))
         beside = self.terminal_index(instance.key)
@@ -153,11 +154,12 @@ class BrowserTabs:
         tabs = self.page.tabs
         panel.set_in_window(False)
         panel.back.hide()
-        index = tabs.insertTab(index, panel, theme.glyph("browser", theme.colors()["text"], 16), panel.title)
+        index = tabs.insertTab(index, panel, panel.title)
         control = panel.control if panel.control in vnc_view.CONTROL_NOTES else "human"
         tabs.setTabToolTip(index, tr("The browser of {name} (its own container in the sandbox's pod). {control} Right "
                                      "click: Open in its own window, Reconnect, Other browser…, Stop its browser, "
                                      "Close tab", name=printable(panel.name), control=tr(vnc_view.CONTROL_NOTES[control])))
+        self.page.mark_where(panel)  # (a globe, a server or a cloud behind it on another host; "On HOST: " first)
         if activate:
             tabs.setCurrentIndex(index)
             panel.view.setFocus()

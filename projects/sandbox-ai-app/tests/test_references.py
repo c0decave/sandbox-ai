@@ -260,6 +260,8 @@ BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "de
                     "PR": {"host_documents"}, "presets": {"host_documents"},
                     # chromium.check: a child process tries Chromium's namespaces (up to its timeout)
                     "chromium": {"check", "probe"},
+                    # host_places.resolve: the system's resolver (a host's name: server or cloud behind a tab's icon)
+                    "host_places": {"resolve"}, "HP": {"resolve"},
                     # name_fields.read_names: a host's secrets or VPN profiles (`secrets list`, `vpn list` there)
                     "name_fields": {"read_names"}, "NF": {"read_names"},
                     # device_picker.scan: a host's devices (`devices scan --json` there, over SSH for a host)
