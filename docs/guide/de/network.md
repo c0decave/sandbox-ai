@@ -379,7 +379,7 @@ sandbox-ai net allow --allow-host files.example.org --public-only   # only the n
 - **RUN:** die Lauf-ID oder der Name des Starts (`$SANDBOX_AI_RUN` in der Sandbox, `list` zeigt ihn). Er darf fehlen, wenn nur eine Sandbox läuft (oder eine für das aktuelle Verzeichnis).
 - Nur Sie können das tun: Der Control-Socket liegt in `$XDG_RUNTIME_DIR/sandbox-ai/runs/RUN` (Modus `0700`), vor dem Agenten verborgen.
 - `--allow-host`-Namen werden auf dem Host aufgelöst und in `/etc/hosts` eingetragen; der Supervisor trägt die Adressen in Firewall und Proxy ein.
-- Änderungen gelten bis zum Ende der Sandbox; der Befehl gibt die Optionen aus, die sie behalten. Schon offene Verbindungen bleiben nach einem `revoke` offen.
+- Änderungen gelten bis zum Ende der Sandbox; der Befehl gibt die Optionen aus, die sie behalten. Schon offene Verbindungen zu dem, was ein `revoke` zurücknimmt, enden ebenfalls (die des Proxys, binnen einer Sekunde).
 - `--public-only` (mit `--allow-host NAME` allein: kein Wildcard, keine andere Option) öffnet nur die öffentlichen Adressen des Namens, wie eine beantwortete Abfrage: Ein vom Agenten gewählter Name kann auf diesen Host, Ihr Netz oder ein VPN zeigen, und diese Adressen bleiben zu; keine öffentliche wird abgelehnt. Mit `--keep` wird es als Freigabe gemerkt (`approved.json`: die öffentlichen Adressen des Namens bei jedem Start), nicht in der Projektdatei.
 
 **`net show RUN`** beantwortet, was die Sandbox erreichen darf und warum.

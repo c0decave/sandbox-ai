@@ -29321,7 +29321,7 @@ class ApprovalBroker:
             # about what they do not allow: taken back there too, or the destination stayed open.
             if kind == "connect":
                 self.network.change({"op": "revoke", "tcp": [[details["address"], int(details["port"])]]})
-                notes.append("its connections are refused again from now on (one open now stays open until it ends)")
+                notes.append("its connections are refused again from now on, and a connection open now ends too")
             elif kind == "dns":
                 notes.append("the name stays pinned and its addresses open: sandbox-ai net revoke RUN --allow-host "
                              "NAME takes them back")

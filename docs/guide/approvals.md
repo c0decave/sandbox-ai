@@ -76,7 +76,7 @@ The app's Approvals page has two tabs:
   - A stopped session that is resumed or restarted is a new run: what its last run released for the run (hosts, names, addresses, ports; not saved at the stop) is offered in one question, *Release these again for this run? [Y/n/choose]* (the app's and the web interface's Resume and Restart ask the same); without a terminal nothing is released again and a line names `--again`.
   - Kept at the stop instead (the Stop question's list, `sandbox-ai keep`, `net allow --keep`), it is a start option of the project.
 - **Allow always** is that, and every later start of the project gets it.
-- `approvals deny ID`, `approvals ask-again ID`, `net revoke` and Allowed now's *Revoke…* close it for new connections at once (the next one is refused or asked again); a connection open at that moment lives on until it ends. The kill switch holds over everything released, and gives it back when lifted.
+- `approvals deny ID`, `approvals ask-again ID`, `net revoke` and Allowed now's *Revoke…* close it at once: the next connection is refused or asked again, and one open at that moment ends too. The kill switch holds over everything released, and gives it back when lifted.
 
 ```sh
 sandbox-ai approvals list                     # ID  RUN  what is asked (open: waiting for your answer)
@@ -118,7 +118,7 @@ sandbox-ai approvals kinds RUN young-packages=deny new-packages=deny pushes=deny
 - Answer it whenever you get to it: an allow counts at once for the request's next try (for the run: the destination is opened now; once: kept for the next try; a name is pinned for the run), and the next try of the same request waits for that same question again instead of asking a new one.
 - Nothing is refused at once for being unanswered (until 0.1.98 the same request was refused without a question for 2 minutes, and that could not be taken back).
 - Your own answers keep their scope: a deny (`run`, the default) is not asked again in that run.
-- Every answer can be changed while the sandbox runs: on the Approvals page (Allowed, Refused) or with `sandbox-ai approvals allow ID`, `deny ID` and `ask-again ID` on the answered question (for the run, or `--scope always` where that is kept). A deny or ask-again on something you had allowed closes it again: the address is refused from then on, a name is unpinned and its addresses are closed (a connection open at that moment stays open until it ends).
+- Every answer can be changed while the sandbox runs: on the Approvals page (Allowed, Refused) or with `sandbox-ai approvals allow ID`, `deny ID` and `ask-again ID` on the answered question (for the run, or `--scope always` where that is kept). A deny or ask-again on something you had allowed closes it again: the address is refused from then on, a name is unpinned and its addresses are closed (a connection open at that moment ends too).
 
 **Names that do not exist**
 

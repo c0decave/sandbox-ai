@@ -356,7 +356,7 @@ class AllowancesPanel(AllowedSection):
             return
         self.revoke_rows(self.all_revocable(), title=tr("Revoke everything allowed during this run?"),
                          lead=tr("This takes back everything the run was given since its start (a connection open "
-                                 "already stays until it ends). What its start opened stays."))
+                                 "to it now ends too). What its start opened stays."))
 
     def send_revoke(self, chosen, target):
         self.pending = [(row_identity(row), printable(row["destination"])) for row in chosen]

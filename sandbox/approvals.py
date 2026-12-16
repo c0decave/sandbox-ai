@@ -4498,8 +4498,8 @@ def take_name_back(record, question, answer):
     if status == 0:
         LOG.info("approvals", f"{shown(record.get('run'))}: {shown(host)} unpinned and closed again (its allowed "
                               f"lookup, question {shown(question.get('id'), 80)}, was taken back)")
-        return (f"{host} is no longer pinned and its addresses are closed again (a connection open now stays open "
-                "until it ends)")
+        return (f"{host} is no longer pinned and its addresses are closed again (a connection open now to them ends "
+                "too)")
     return (f"{host} stays pinned and its addresses open{why}: sandbox-ai net revoke {record.get('run')} --allow-host "
             f"{host} takes them back")
 

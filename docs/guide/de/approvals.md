@@ -76,7 +76,7 @@ Die Seite Freigaben der App hat zwei Tabs:
   - Eine gestoppte Sitzung, die fortgesetzt oder neu gestartet wird, ist ein neuer Lauf: Was ihr letzter Lauf für den Lauf freigab (Hosts, Namen, Adressen, Ports; beim Stopp nicht gespeichert), wird in einer Frage angeboten, *Diese für diesen Lauf erneut freigeben? [Y/n/choose]* (Fortsetzen und Neu starten der App und der Weboberfläche fragen dasselbe); ohne Terminal wird nichts erneut freigegeben, und eine Zeile nennt `--again`.
   - Stattdessen beim Stopp behalten (die Liste der Stopp-Frage, `sandbox-ai keep`, `net allow --keep`), ist es eine Startoption des Projekts.
 - **Immer erlauben** ist das, und jeder spätere Start des Projekts bekommt es.
-- `approvals deny ID`, `approvals ask-again ID`, `net revoke` und *Zurücknehmen…* von Jetzt erlaubt schließen es für neue Verbindungen sofort (die nächste wird abgelehnt oder erneut gefragt); eine in diesem Moment offene Verbindung lebt weiter, bis sie endet. Der Kill-Switch gilt über allem Freigegebenen und gibt es zurück, wenn er aufgehoben wird.
+- `approvals deny ID`, `approvals ask-again ID`, `net revoke` und *Zurücknehmen…* von Jetzt erlaubt schließen es sofort: die nächste Verbindung wird abgelehnt oder erneut gefragt, und eine in diesem Moment offene endet ebenfalls. Der Kill-Switch gilt über allem Freigegebenen und gibt es zurück, wenn er aufgehoben wird.
 
 ```sh
 sandbox-ai approvals list                     # ID  RUN  what is asked (open: waiting for your answer)
@@ -118,7 +118,7 @@ sandbox-ai approvals kinds RUN young-packages=deny new-packages=deny pushes=deny
 - Beantworten Sie sie, wann Sie dazu kommen: Ein Erlauben gilt sofort für den nächsten Versuch der Anfrage (für den Lauf: das Ziel wird jetzt geöffnet; einmal: für den nächsten Versuch gehalten; ein Name wird für den Lauf festgeschrieben), und der nächste Versuch derselben Anfrage wartet wieder auf dieselbe Frage, statt eine neue zu stellen.
 - Nichts wird sofort abgelehnt, weil es unbeantwortet ist (bis 0.1.98 wurde dieselbe Anfrage 2 Minuten lang ohne Frage abgelehnt, und das ließ sich nicht zurücknehmen).
 - Ihre eigenen Antworten behalten ihren Geltungsbereich: Ein Ablehnen (`run`, der Standard) wird in diesem Lauf nicht erneut gefragt.
-- Jede Antwort lässt sich ändern, solange die Sandbox läuft: auf der Seite Freigaben (Erlaubt, Abgelehnt) oder mit `sandbox-ai approvals allow ID`, `deny ID` und `ask-again ID` auf die beantwortete Frage (für den Lauf oder `--scope always`, wo das gehalten wird). Ein Ablehnen oder Erneut fragen bei etwas, das Sie erlaubt hatten, schließt es wieder: Die Adresse wird ab dann abgelehnt, ein Name entfestgeschrieben und seine Adressen geschlossen (eine in diesem Moment offene Verbindung bleibt offen, bis sie endet).
+- Jede Antwort lässt sich ändern, solange die Sandbox läuft: auf der Seite Freigaben (Erlaubt, Abgelehnt) oder mit `sandbox-ai approvals allow ID`, `deny ID` und `ask-again ID` auf die beantwortete Frage (für den Lauf oder `--scope always`, wo das gehalten wird). Ein Ablehnen oder Erneut fragen bei etwas, das Sie erlaubt hatten, schließt es wieder: Die Adresse wird ab dann abgelehnt, ein Name entfestgeschrieben und seine Adressen geschlossen (eine in diesem Moment offene Verbindung endet ebenfalls).
 
 **Namen, die es nicht gibt**
 

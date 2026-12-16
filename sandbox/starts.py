@@ -2691,10 +2691,11 @@ def storage_check(name=None, dry_run=False):
     plan.sort(key=lambda entry: (-entry["bytes"], entry["key"]))
     total = sum(entry["bytes"] for entry in plan)
     threshold = int(settings["storage_threshold_gb"] * (1 << 30))
+    now = time.time()  # (one moment: the check's time is the time its sizes are kept under, the next one's "since")
     if not dry_run and not view:
-        storage.remember(sizes)
+        storage.remember(sizes, now=now)
     actions = said  # (what the rules did before, and now; kept unsaid with DRY_RUN or NAME)
-    result = {"time": iso(time.time()), "dry_run": dry_run, "name": name, "settings": settings,
+    result = {"time": iso(now), "dry_run": dry_run, "name": name, "settings": settings,
               "plan": plan, "total": total, "threshold": threshold, "above": total >= threshold,
               "growth_limit": limit, "grew": [{"name": n, "bytes": b} for n, b in grew],
               "starts": [{"id": key, **value} for key, value in grown.items()],

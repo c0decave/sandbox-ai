@@ -924,7 +924,7 @@ class AllowedSection(QWidget):
         layout = QVBoxLayout(self)
         self.revoke = QPushButton(tr("Revoke…"))
         self.revoke.setAccessibleName(tr("Revoke"))
-        self.revoke.setToolTip(tr("The sandbox may no longer reach it (a connection open already stays until it ends). "
+        self.revoke.setToolTip(tr("The sandbox may no longer reach it (a connection open to it now ends too). "
                                   "A name takes all its addresses back; a group, everything in it shown."))
         self.revoke.clicked.connect(self.revoke_selected)
         # Opens the run's network to every address for this run: asked first (what it does), refused by the strict

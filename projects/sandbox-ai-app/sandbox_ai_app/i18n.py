@@ -343,9 +343,9 @@ TEXTS = {
     'Revoke everything allowed during this run?': {
         'en': 'Revoke everything allowed during this run?',
         'de': 'Alles zurücknehmen, was in diesem Lauf erlaubt wurde?'},
-    'This takes back everything the run was given since its start (a connection open already stays until it ends). What its start opened stays.': {
-        'en': 'This takes back everything the run was given since its start (a connection open already stays until it ends). What its start opened stays.',
-        'de': 'Das nimmt alles zurück, was der Lauf seit seinem Start bekommen hat (eine schon offene Verbindung bleibt, bis sie endet). Was sein Start geöffnet hat, bleibt.'},
+    'This takes back everything the run was given since its start (a connection open to it now ends too). What its start opened stays.': {
+        'en': 'This takes back everything the run was given since its start (a connection open to it now ends too). What its start opened stays.',
+        'de': 'Das nimmt alles zurück, was der Lauf seit seinem Start bekommen hat (eine jetzt dorthin offene Verbindung endet ebenfalls). Was sein Start geöffnet hat, bleibt.'},
     'Take back everything this run was given since its start (all of it, whatever the filter shows): names, addresses, ports, networks, DNS, Git logins, API keys, variables. What its start opened stays.': {
         'en': 'Take back everything this run was given since its start (all of it, whatever the filter shows): names, addresses, ports, networks, DNS, Git logins, API keys, variables. What its start opened stays.',
         'de': 'Alles zurücknehmen, was dieser Lauf seit seinem Start bekommen hat (alles, was der Filter auch zeigt): Namen, Adressen, Ports, Netze, DNS, Git-Logins, API-Schlüssel, Variablen. Was sein Start geöffnet hat, bleibt.'},
@@ -7968,9 +7968,9 @@ TEXTS = {
     'Revoke…': {
         'en': 'Revoke…',
         'de': 'Zurücknehmen…'},
-    'The sandbox may no longer reach it (a connection open already stays until it ends). A name takes all its addresses back; a group, everything in it shown.': {
-        'en': 'The sandbox may no longer reach it (a connection open already stays until it ends). A name takes all its addresses back; a group, everything in it shown.',
-        'de': 'Die Sandbox darf es nicht mehr erreichen (eine schon offene Verbindung bleibt, bis sie endet). Ein Name nimmt alle seine Adressen zurück, eine Gruppe alles darin Angezeigte.'},
+    'The sandbox may no longer reach it (a connection open to it now ends too). A name takes all its addresses back; a group, everything in it shown.': {
+        'en': 'The sandbox may no longer reach it (a connection open to it now ends too). A name takes all its addresses back; a group, everything in it shown.',
+        'de': 'Die Sandbox darf es nicht mehr erreichen (eine jetzt dorthin offene Verbindung endet ebenfalls). Ein Name nimmt alle seine Adressen zurück, eine Gruppe alles darin Angezeigte.'},
     'Allow everything…': {
         'en': 'Allow everything…',
         'de': 'Alles erlauben…'},

@@ -369,3 +369,25 @@ def test_a_compacted_file_whose_trailer_lies_is_not_counted_without_end(tmp_path
         os.close(fd)
     assert data == b"\0" * 10
     assert 1 << 20 <= size < 8 << 20, size
+
+
+def test_a_check_and_its_history_entry_have_one_time(tmp_path, monkeypatch):
+    """The check's time and the time its sizes are kept under in the history are the same moment: they were read from
+    the clock one after the other, and a second that turned between them made the next check's growth "since" a time
+    no check said (CI of 0.2.82: '...:42Z' == '...:43Z')."""
+    import types
+    for name in ("HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(name, str(tmp_path / name.lower()))
+    monkeypatch.delenv("SANDBOX_AI_RUN", raising=False)
+    spec = importlib.util.spec_from_file_location("starts_for_storage_time_test", ROOT / "sandbox/starts.py")
+    starts = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(starts)
+    clock = [1_800_000_000.0]
+
+    def tick():  # every read of the clock a second later
+        clock[0] += 1
+        return clock[0]
+    monkeypatch.setattr(starts, "time", types.SimpleNamespace(**{**vars(time), "time": tick}))
+    result = starts.storage_check()
+    checks = json.loads((tmp_path / "xdg_state_home/sandbox-ai" / st.HISTORY).read_text())["checks"]
+    assert checks[-1]["time"] == result["time"], (checks[-1]["time"], result["time"])

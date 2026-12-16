@@ -92,9 +92,11 @@ def test_deny_for_the_run_and_ask_again(box):
 
 
 @pytest.mark.parametrize("how", ["approvals deny", "approvals ask-again", "net revoke"])
-def test_taking_a_connection_back_closes_every_layer_and_leaves_an_open_connection_open(box, how):
+def test_taking_a_connection_back_closes_every_layer_and_ends_an_open_connection(box, how):
     """`approvals deny ID` (for the run), `approvals ask-again ID` and `net revoke --allow-tcp` close the firewall and
-    the proxy's allow-list for new connections; one open now lives on until it ends - as their notes say."""
+    the proxy's allow-list for new connections, and a connection open now ends too (the proxy's look at the allow-list,
+    close_revoked: review 2026-12-10) - as their notes say. (The test talked on the open connection at once and saw it
+    alive; a slower CI runner saw it ended - CI of 0.2.82 - while the notes and the guide said it lived on.)"""
     _, question = box.attempt(CDN4, 8443, "allow", "run")
     open_one = box.open(CDN4, 8443)
     assert box.talk(open_one) == b"echo:hello\n"
@@ -105,8 +107,11 @@ def test_taking_a_connection_back_closes_every_layer_and_leaves_an_open_connecti
     assert status == 0, lines
     assert not box.firewall(CDN4, 8443) and not box.proxy_allows(CDN4, 8443) and box.show()["tcp"] == []
     if how != "net revoke":
-        assert "one open now stays open until it ends" in "\n".join(lines)
-    assert box.talk(open_one, b"still\n") == b"echo:still\n", "the open connection lives on, as said"
+        assert "a connection open now ends too" in "\n".join(lines), lines
+    deadline = time.monotonic() + 10
+    while box.talk(open_one, b"still\n") and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert box.talk(open_one, b"still\n") == b"", "the open connection ends, as said"
     open_one.close()
     result, asked = box.attempt(CDN4, 8443)
     if how == "approvals deny":

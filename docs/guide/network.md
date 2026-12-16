@@ -378,7 +378,7 @@ sandbox-ai net allow --allow-host files.example.org --public-only   # only the n
 - **RUN:** the run id or the start's name (`$SANDBOX_AI_RUN` in the sandbox, `list` shows it). It may be left out when only one sandbox runs (or one for the current directory).
 - Only you can do this: the control socket lies in `$XDG_RUNTIME_DIR/sandbox-ai/runs/RUN` (mode `0700`), hidden from the agent.
 - `--allow-host` names are resolved on the host and added to `/etc/hosts`; the supervisor adds the addresses to the firewall and the proxy.
-- Changes last until the sandbox ends; the command prints the options that keep them. Connections already open stay open after a `revoke`.
+- Changes last until the sandbox ends; the command prints the options that keep them. Connections already open to what a `revoke` takes back end too (the proxy's, within a second).
 - `--public-only` (with `--allow-host NAME` alone: no wildcard, no other option) opens just the name's public addresses, as an answered lookup does: a name the agent chose may point at this host, your network or a VPN, and those stay closed; none is refused. With `--keep` it is remembered as an approval (`approved.json`: the name's public addresses at every start), not in the project file.
 
 **`net show RUN`** answers what the sandbox may reach, and why.
