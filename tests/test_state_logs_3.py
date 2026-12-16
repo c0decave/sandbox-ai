@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 
 import pytest
 
@@ -704,10 +705,13 @@ def test_a_second_rotation_of_the_same_second_never_replaces_the_first_ones_part
     # the timeline's own rotation (the launcher's), the same way
     timeline_log = tmp_path / "activity.jsonl"
     timeline_log.write_bytes(b'{"kind": "x"}\n' * 4)
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    for second in range(3):  # (whichever second the append falls into)
-        (tmp_path / f"activity.jsonl.{time.strftime('%Y%m%d-%H%M%S', time.gmtime(time.time() + second))}").write_bytes(
-            b"another run's part\n")
+    # (the append's clock held at one second: parts made for the next three seconds missed a runner that stalled
+    # longer - CI of 0.2.82 - and the rotation then went on beside them)
+    now = time.gmtime()
+    stamp = time.strftime("%Y%m%d-%H%M%S", now)
+    (tmp_path / f"activity.jsonl.{stamp}").write_bytes(b"another run's part\n")
+    monkeypatch.setattr(act, "time", types.SimpleNamespace(**{**vars(time), "gmtime": lambda *when: time.gmtime(*when)
+                                                                if when else now}))
     monkeypatch.setattr(act.Path, "exists", lambda self: False)
     assert act.append(timeline_log, [{"kind": "y"}], limit=20) is False
     monkeypatch.undo()
