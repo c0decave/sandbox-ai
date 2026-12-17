@@ -666,7 +666,7 @@ class ActivityPage(QWidget):
         found += canary_sources(canary, known)
         for directory in self.sai.log_directories():
             found.append((tr("Project: {name} (every run)", name=printable(directory.name)),
-                          ["--log-dir", str(directory)], False))
+                          ["--log-dir", str(directory)], None))  # (a folder: after the sessions)
         return found
 
     def refresh_sources(self, select=None):
@@ -728,8 +728,8 @@ class ActivityPage(QWidget):
     def fill_sources(self, select=None):
         current = select or self.source.currentData()
         self.source.blockSignals(True)
-        self.source.clear()
-        widgets.fill_grouped(self.source, self.sources())
+        # (A-Z by the name of the session or run - the last word of its arguments -, not by the "Session:" before it)
+        widgets.fill_session_combo(self.source, [(*entry, str(entry[1][-1])) for entry in self.sources()], current=current)
         if current and self.source.findData(current) < 0 and (self.host() == LOCAL or select is not None or
                                                                current[0] in ("--project", "--log-dir")):
             self.source.addItem(tr("Folder: {path}", path=printable(current[-1])), current)

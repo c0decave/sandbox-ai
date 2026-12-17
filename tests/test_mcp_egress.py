@@ -61,6 +61,9 @@ def verdict(rules, address, proto="tcp", port=443, mark=0, uid=1000, icmp=None, 
     RELEASED: rules of the chain "released" (as egress-watch adds them, without "add rule inet ... released")."""
     ip = ipaddress.ip_address(address)
     loopback = ip.is_loopback
+    # (the addresses and ports the table opens at its start are in sets, 0.2.83: what the `add element` lines hold)
+    targets = {name: [part.strip() for part in found.split(",")] for name, found in
+               re.findall(r"^add element inet \w+ (egress_targets[46]) \{ (.*) \}$", rules, re.M)}
     chain = re.search(r"chain output \{ type filter hook output priority (-?\d+); policy (accept|drop);\n(.*?)\n }",
                       rules, re.S)
     assert chain, rules
@@ -99,6 +102,10 @@ def verdict(rules, address, proto="tcp", port=443, mark=0, uid=1000, icmp=None, 
             elif rest.startswith("meta skuid "):
                 value, _, rest = rest[len("meta skuid "):].partition(" ")
                 matched &= uid == int(value)
+            elif re.match(r"meta nfproto ipv([46]) (ip6?) daddr \. meta l4proto \. th dport @(egress_targets[46])", rest):
+                found = re.match(r"meta nfproto ipv([46]) (ip6?) daddr \. meta l4proto \. th dport @(egress_targets[46])", rest)
+                matched &= ip.version == int(found[1]) and proto == "tcp" and f"{ip} . 6 . {port}" in targets.get(found[3], [])
+                rest = rest[found.end():].strip()
             elif rest.startswith(("ip daddr ", "ip6 daddr ")):
                 family, _, rest = rest.partition(" daddr ")
                 if rest.startswith("{"):

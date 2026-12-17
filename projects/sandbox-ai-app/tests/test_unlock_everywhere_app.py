@@ -875,3 +875,26 @@ def test_the_state_dialogs_offer_unlock_when_the_command_ended_locked_and_run_ag
         assert dialog.unlock_button.isHidden()
     finally:
         dialog.deleteLater()
+
+
+@pytest.mark.parametrize("output", [
+    # the cause itself is the locked store: failure.split puts it into the reason, not the body (review 0.2.83)
+    "sandbox-ai resume: Session failed to start: the secrets are locked (encrypted with the primary password): "
+    "sandbox-ai secrets unlock\nLog: /state/sessions/s1/supervisor.log\n",
+    # a body line says it
+    "sandbox-ai resume: Session failed to start: could not start\n" + STORE_WORDS + "\nLog: /l\n",
+    # a warning below the reason says it
+    "sandbox-ai resume: Session failed to start: could not start\nwarning: " + STORE_WORDS + "\nLog: /l\n"])
+def test_a_failed_start_has_unlock_whether_the_reason_the_body_or_a_warning_says_the_store_is_locked(
+        qapp, sai, cli, wait, monkeypatch, real_boxes, output):
+    lock(cli, "ct1")
+    page = Page(sai)
+    asked, then = typed(monkeypatch, PASSWORD), []
+    widgets.warn(page, "Resume s1", output, unlock=lambda: then.append(1))
+    assert wait(lambda: open_box() is not None)
+    box = open_box()
+    assert "Unlock…" in buttons_of(box)
+    next(b for b in box.findChildren(QPushButton) if b.text() == "Unlock…").click()
+    assert wait(lambda: then)
+    assert [h for h, a, _ in cli.log if a[:2] == ("secrets", "unlock")] == ["ct1"]
+    page.deleteLater()

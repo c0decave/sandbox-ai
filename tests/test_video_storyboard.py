@@ -271,15 +271,15 @@ def english_texts():
 
 
 def app_sections():
-    """The page keys of the app's navigation, read from ui.py's SECTIONS (no Qt needed)."""
-    source = (ROOT / "projects" / "sandbox-ai-app" / "sandbox_ai_app" / "ui.py").read_text()
+    """The page keys of the app's navigation, read from ui_shell.py's SECTIONS (no Qt needed)."""
+    source = (ROOT / "projects" / "sandbox-ai-app" / "sandbox_ai_app" / "ui_shell.py").read_text()
     block = source[source.index("SECTIONS = ("):source.index("PAGES = tuple(")]
     return re.findall(r'\("([a-z]+)", N_\(', block)
 
 
 def test_every_page_of_the_app_has_a_video_of_its_own():
     pages = app_sections()
-    assert pages and list(SB.APP_PAGES) == pages, "APP_NAV follows the app's navigation (ui.py SECTIONS)"
+    assert pages and list(SB.APP_PAGES) == pages, "APP_NAV follows the app's navigation (ui_shell.py SECTIONS)"
     assert CAPTURE.PAGES == pages, "capture_app.py takes a picture of every page"
     videos = SB.series_videos()
     assert [v["page"] for v in videos] == pages, "one video per page, in the app's order"

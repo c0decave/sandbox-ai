@@ -456,11 +456,10 @@ Reviewed, pinned, read-only copies: superpowers, security-audit, hallmark in eve
 others (`sandbox-ai kits list`) only if the start named them (`--kit NAME`).
 
 - **No installs, no `npx` downloads**: a skill's setup (`npm run setup`, `npx playwright install`,
-  `hyperframes skills update`, `go install ffuf`) cannot write into the skill folder and the registries are refused.
-  The tools come from image variants the human builds once: `sandbox-ai images recipe hyperframes --from openhands`
-  (also puppeteer-core for hallmark's render tier) or `sandbox-ai images recipe playwright --from openhands`, then
-  `sandbox-ai build NAME` and `--image-variant NAME`. Check with `command -v hyperframes` or
-  `node -e "require('playwright')"`.
+  `go install ffuf`) cannot write into the skill folder and the registries are refused. The tools come from image
+  variants the human builds once: `sandbox-ai images recipe hyperframes --from openhands` (also puppeteer-core for
+  hallmark's render tier) or `sandbox-ai images recipe playwright --from openhands`, then `sandbox-ai build NAME`
+  and `--image-variant NAME`.
 - **Playwright** (variant `playwright`): use Debian's Chromium (`executablePath: process.env.PW_EXECUTABLE_PATH`;
   the skill's `helpers.launchBrowser()` does) and `require` (CommonJS), not ESM `import`. The signed MCP server
   `playwright` (`--mcp playwright`) is the other way.
@@ -468,9 +467,10 @@ others (`sandbox-ai kits list`) only if the start named them (`--kit NAME`).
   and skip the "usage beacon" steps. Cloud renders and other providers need their hosts and keys: ask first.
 - **security-audit** writes into `~/security-audit-skill/REPO/run-N`: kept with HOME unless the start keeps nothing
   (`--no-keep`, `paranoid`); then ask for a folder in the workspace that git ignores.
-- **superpowers** and **tdd** both teach test-driven development: with tdd named, follow tdd. **ffuf**: only hosts
-  the start allows and systems the human may test. **hallmark**: generated images and Wikimedia photos need their
+- **superpowers** and **tdd** both teach TDD: with tdd named, follow tdd. **hallmark**: images and photos need their
   hosts allowed; its hook is the kit `hallmark-hook` (`sandbox-ai kits trust-hooks hallmark-hook`).
+- **ffuf**, **bughunter**, **specterops**, **osint**, **trailofbits**: only systems the human may test; their tools
+  are not installed. **cloudflare**: developers.cloudflare.com (wrangler: api.cloudflare.com) must be allowed.
 
 ## OpenHands in this sandbox
 

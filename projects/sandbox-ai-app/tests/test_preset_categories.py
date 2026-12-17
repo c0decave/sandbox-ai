@@ -319,7 +319,7 @@ def test_the_board_page_saves_and_updates_the_preset_it_came_from(env, monkeypat
     page = BoardPage(sai, lambda *a, **k: None, lambda: {"board_grid": 20})
     page.directory = str(root / "project")
     assert page.save_preset_button.text() == "Save as preset…"
-    window = (PR.Path(__file__).resolve().parents[1] / "sandbox_ai_app" / "ui.py").read_text()
+    window = (PR.Path(__file__).resolve().parents[1] / "sandbox_ai_app" / "ui_window_chrome.py").read_text()
     assert '"save-preset", tr("Save the board as a preset…"), lambda: self.board.save_as_preset()' in window
     page.board = rich_board(sai, root)
     first = page.save_as_preset({"title": "Mine", "description": "", "category": "testing", "notes": [], "keep": True})

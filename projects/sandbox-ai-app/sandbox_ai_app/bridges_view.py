@@ -257,18 +257,13 @@ class BridgeDialog(QDialog):
     # -- the sessions: this machine's, and those of the user's hosts as they answer --
 
     def fill_sessions(self):
-        """Both lists from self.sessions (this machine's first, then each host's), each keeping what was chosen."""
-        entries = sorted(self.sessions.values(), key=lambda e: (BR.peer_host(e["name"]) is not None, e["name"]))
+        """Both lists from self.sessions (A-Z by name), each keeping what was chosen."""
+        entries = list(self.sessions.values())
         for combo in (self.a, self.b):
-            chosen = combo.currentData()
-            combo.blockSignals(True)
-            combo.clear()
-            for entry in entries:
-                combo.addItem(f"{printable(entry['name'])} ({printable(entry.get('agent') or '?')})", entry["name"])
-            index = combo.findData(chosen) if chosen is not None else -1
-            if index >= 0:
-                combo.setCurrentIndex(index)
-            combo.blockSignals(False)
+            # (they run: A-Z by name, a host's with its HOST: before the name)
+            widgets.fill_session_combo(
+                combo, [(f"{printable(entry['name'])} ({printable(entry.get('agent') or '?')})", entry["name"], True,
+                         entry["name"]) for entry in entries])
 
     def read_hosts(self, sai, hosts=None):
         """The user's hosts (HOSTS, or `sandbox-ai hosts` read in the background), then each host's sessions that

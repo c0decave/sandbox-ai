@@ -1,0 +1,13 @@
+This kit of sandbox-ai contains files of https://github.com/trailofbits/skills
+at commit 149d7b21f4067765b82e67029730b42d228ef4b4 (2026-11-12T12:48:47-05:00), unchanged. Only the files of
+plugins/constant-time-analysis/ct_analyzer/ sit in another folder than upstream's (skills/constant-time-analysis/ct_analyzer/,
+where the skill's {baseDir}/ct_analyzer/ paths find them); kit.json names the upstream path of every file.
+Licence of the upstream repository (one LICENSE; no plugin carries a licence of its own): Creative Commons
+Attribution-ShareAlike 4.0 International (CC BY-SA 4.0), https://creativecommons.org/licenses/by-sa/4.0/ - the text is LICENSE.
+Attribution under CC BY-SA 4.0: the skills are the work of Trail of Bits (https://www.trailofbits.com/) and the authors
+named in each plugin's manifest (not vendored), taken from https://github.com/trailofbits/skills; the files are unchanged,
+sandbox-ai only chose which to include.
+ShareAlike: these files, and anything you adapt from them and share, stay under CC BY-SA 4.0 (attribution, the licence
+named, changes marked). sandbox-ai's own source is a separate work and is not under it; this kit's folder is.
+sandbox-ai chose which files to include (kit.json: "files", "left_out") and added README.md, NOTICE,
+kit.json and the agent folders' markers. Security review: docs/skills-review.md.

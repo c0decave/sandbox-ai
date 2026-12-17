@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import pytest
 
@@ -16,6 +17,8 @@ from conftest import read_now  # noqa: E402
 from test_ui import env, window  # noqa: E402,F401 - the fixtures
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "tests"))
+from parts_source import module_source  # noqa: E402
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                 reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
 
@@ -160,7 +163,7 @@ def test_every_bridge_event_of_the_launcher_is_shown_in_german_too():
     summary stays exactly as the launcher wrote it, in German it is translated with the same names and paths."""
     import ast
     written = set()
-    for node in ast.walk(ast.parse((ROOT / "sandbox" / "bridge.py").read_text())):
+    for node in ast.walk(ast.parse(module_source("bridge"))):
         func = getattr(node, "func", None)
         name = getattr(func, "attr", None) or getattr(func, "id", None)
         if isinstance(node, ast.Call) and name in ("event", "both_events", "activity_event"):

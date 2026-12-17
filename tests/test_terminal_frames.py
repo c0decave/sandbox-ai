@@ -53,16 +53,38 @@ def unwrapped(data):
 def torn(deliveries):
     """Deliveries that end inside a frame (after its first row, before its last) with no synchronized update open:
     a terminal may paint there - a frame half erased, the flicker."""
+    return len(torn_frames(deliveries))
+
+
+def torn_frames(deliveries):
+    """The frame number (TOPnnnnn) of each delivery that torn() counts."""
     data = b"".join(deliveries)
-    spans = [(m.start(), data.index(b"END" + m.group(1))) for m in re.finditer(rb"TOP([0-9]{5})", data)
+    spans = [(m.start(), data.index(b"END" + m.group(1)), int(m.group(1))) for m in re.finditer(rb"TOP([0-9]{5})", data)
              if b"END" + m.group(1) in data]
-    count, at = 0, 0
+    found, at = [], 0
     for delivery in deliveries[:-1]:
         at += len(delivery)
         head = data[:at]
-        if any(top < at <= end for top, end in spans) and not head.rfind(BEGIN) > head.rfind(END):
-            count += 1
-    return count
+        inside = [number for top, end, number in spans if top < at <= end]
+        if inside and not head.rfind(BEGIN) > head.rfind(END):
+            found += inside
+    return found
+
+
+def paused_frames(pieces, written):
+    """The frames whose pieces were WRITTEN (the writer's clock after each piece) with a pause of TERMINAL_QUIET or
+    more inside them: there the relay must send what it has (the frame looks complete), on a busy machine too."""
+    data, starts, at = b"".join(pieces), [], 0
+    for piece in pieces:
+        starts.append(at)
+        at += len(piece)
+    piece_at = lambda offset: max(i for i, start in enumerate(starts) if start <= offset)  # noqa: E731
+    paused = set()
+    for m in re.finditer(rb"TOP([0-9]{5})", data):
+        first, last = piece_at(m.start()), piece_at(data.index(b"END" + m.group(1)))
+        if any(written[i + 1] - written[i] >= rt.TERMINAL_QUIET for i in range(first, last)):
+            paused.add(int(m.group(1)))
+    return paused
 
 
 def burst_all(pieces, gaps):
@@ -266,9 +288,12 @@ def test_the_relay_sends_the_recorded_redraw_frame_by_frame(tmp_path):
     script.write_text("import base64, json, os, sys, time, tty\n"
                       "tty.setraw(1)\n"
                       f"doc = json.load(open({str(data)!r}))\n"
+                      "written = []\n"
                       "for piece, gap in zip(doc['pieces'], doc['gaps']):\n"
                       "    time.sleep(gap)\n"
                       "    os.write(1, base64.b64decode(piece))\n"
+                      "    written.append(time.monotonic())\n"
+                      f"open({str(tmp_path / 'written.json')!r}, 'w').write(json.dumps(written))\n"
                       "time.sleep(0.2)\n")
     left, right = socket.socketpair()
     thread = threading.Thread(target=rt.relay_terminal, args=(left, [sys.executable, str(script)]), daemon=True)
@@ -288,4 +313,7 @@ def test_the_relay_sends_the_recorded_redraw_frame_by_frame(tmp_path):
     updates = re.findall(re.escape(BEGIN) + rb"(.*?)" + re.escape(END), received, re.S)
     assert all(update.count(b"TOP") <= 1 for update in updates)
     assert sum(update.count(b"TOP") for update in updates) == len(frames)
-    assert torn(deliveries) == 0
+    # No frame torn that the program wrote as tmux does, its pieces 1-3 ms apart. One it paused in for TERMINAL_QUIET
+    # or more (a busy machine held the writer: the suite of 0.2.83) looks complete to the relay, which sends it then.
+    paused = paused_frames(pieces, json.loads((tmp_path / "written.json").read_text()))
+    assert [number for number in torn_frames(deliveries) if number not in paused] == []

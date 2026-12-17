@@ -52,6 +52,9 @@ UNCONDITIONAL = {
     "ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept",
     f"ct status dnat ip daddr 127.0.0.1 tcp dport {s.PROXY_PORT} accept",
     f"ct status dnat ip6 daddr ::1 tcp dport {s.PROXY_PORT} accept",
+    # (the start's allow-lists, one rule per named set (0.2.83): they accept only what the sets hold, and a start without
+    # allowances adds no element to them - the test below)
+    *s.RUNTIME.set_rules("start", "accept"),
 }
 
 
@@ -68,6 +71,9 @@ def test_every_hook_drops_by_policy_and_the_output_chain_accepts_only_the_known_
         if name == "proxy":
             continue
         assert "accept" not in rules[1:], name
+    elements = [line for line in start_rules(*options, proxy=proxy).splitlines() if " element " in line]
+    assert all(" start_dns" not in line and " start_tcp" not in line and " start_nets" not in line
+               and " start_https" not in line for line in elements), elements
     for rule in table["input"][1:]:
         assert rule in ('iifname "lo" accept', "ct state established,related accept",
                         "ip6 hoplimit 255 icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } "
@@ -90,7 +96,12 @@ def test_the_redirect_takes_every_tcp_connection_but_the_proxys_own_and_the_agen
     assert not [rule for rule in proxy_chain[1:-1] if rule.endswith("accept")]
 
 
+def nameserver_elements(text):
+    """The `add element` lines of the sets of nameservers (port 53) of the firewall TEXT."""
+    return [line for line in text.splitlines() if line.startswith("add element") and " start_dns" in line]
+
+
 def test_a_start_without_dns_options_opens_no_port_53():
     for options in ((), ("--allow-host", "example.org"), ("--offline",)):
-        assert "dport 53" not in start_rules(*options)
-    assert "dport 53" in start_rules("--dns")  # (a deliberate widening: the docs say so)
+        assert not nameserver_elements(start_rules(*options))
+    assert nameserver_elements(start_rules("--dns"))  # (a deliberate widening: the docs say so)

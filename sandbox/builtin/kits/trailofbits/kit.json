@@ -1,0 +1,3374 @@
+{
+ "$comment": "Provenance of the files vendored into this built-in kit (sandbox-ai). Each file is the upstream file at the pinned commit, unchanged (the ct_analyzer files only sit in another folder, see `upstream`): its git blob id matches `git ls-tree -r COMMIT` upstream. The review: docs/skills-review.md.",
+ "name": "trailofbits",
+ "agents": [
+  "claude",
+  "codex",
+  "opencode",
+  "opencode2",
+  "hermes",
+  "dsh",
+  "qwen",
+  "goose",
+  "openhands",
+  "nanobot",
+  "letta",
+  "pi",
+  "omp",
+  "vibe",
+  "zcode"
+ ],
+ "default": "off",
+ "upstream": {
+  "repository": "https://github.com/trailofbits/skills",
+  "commit": "149d7b21f4067765b82e67029730b42d228ef4b4",
+  "committed": "2026-11-12T12:48:47-05:00",
+  "version": null,
+  "license": "CC-BY-SA-4.0"
+ },
+ "skills": {
+  "address-sanitizer": "plugins/testing-handbook-skills/skills/address-sanitizer",
+  "aflpp": "plugins/testing-handbook-skills/skills/aflpp",
+  "agentic-actions-auditor": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor",
+  "algorand-vulnerability-scanner": "plugins/building-secure-contracts/skills/algorand-vulnerability-scanner",
+  "atheris": "plugins/testing-handbook-skills/skills/atheris",
+  "audit-augmentation": "plugins/trailmark/skills/audit-augmentation",
+  "audit-context-building": "plugins/audit-context-building/skills/audit-context-building",
+  "audit-prep-assistant": "plugins/building-secure-contracts/skills/audit-prep-assistant",
+  "burpsuite-project-parser": "plugins/burpsuite-project-parser/skills/burpsuite-project-parser",
+  "cairo-vulnerability-scanner": "plugins/building-secure-contracts/skills/cairo-vulnerability-scanner",
+  "cargo-fuzz": "plugins/testing-handbook-skills/skills/cargo-fuzz",
+  "code-maturity-assessor": "plugins/building-secure-contracts/skills/code-maturity-assessor",
+  "codeql": "plugins/static-analysis/skills/codeql",
+  "constant-time-analysis": "plugins/constant-time-analysis/skills/constant-time-analysis",
+  "constant-time-testing": "plugins/testing-handbook-skills/skills/constant-time-testing",
+  "cosmos-vulnerability-scanner": "plugins/building-secure-contracts/skills/cosmos-vulnerability-scanner",
+  "coverage-analysis": "plugins/testing-handbook-skills/skills/coverage-analysis",
+  "crypto-protocol-diagram": "plugins/trailmark/skills/crypto-protocol-diagram",
+  "cvss-scoring": "plugins/cvss-scoring/skills/cvss-scoring",
+  "devcontainer-setup": "plugins/devcontainer-setup/skills/devcontainer-setup",
+  "diagramming-code": "plugins/trailmark/skills/diagramming-code",
+  "differential-review": "plugins/differential-review/skills/differential-review",
+  "dwarf-expert": "plugins/dwarf-expert/skills/dwarf-expert",
+  "entry-point-analyzer": "plugins/entry-point-analyzer/skills/entry-point-analyzer",
+  "firebase-apk-scanner": "plugins/firebase-apk-scanner/skills/firebase-apk-scanner",
+  "fp-check": "plugins/fp-check/skills/fp-check",
+  "fuzzing-dictionary": "plugins/testing-handbook-skills/skills/fuzzing-dictionary",
+  "fuzzing-obstacles": "plugins/testing-handbook-skills/skills/fuzzing-obstacles",
+  "genotoxic": "plugins/trailmark/skills/genotoxic",
+  "gh-cli": "plugins/gh-cli/skills/gh-cli",
+  "github-triage": "plugins/github-triage/skills/github-triage",
+  "goal-prompt": "plugins/goal-prompt/skills/goal-prompt",
+  "graph-evolution": "plugins/trailmark/skills/graph-evolution",
+  "guidelines-advisor": "plugins/building-secure-contracts/skills/guidelines-advisor",
+  "harness-writing": "plugins/testing-handbook-skills/skills/harness-writing",
+  "interpreting-culture-index": "plugins/culture-index/skills/interpreting-culture-index",
+  "let-fate-decide": "plugins/let-fate-decide/skills/let-fate-decide",
+  "libafl": "plugins/testing-handbook-skills/skills/libafl",
+  "libfuzzer": "plugins/testing-handbook-skills/skills/libfuzzer",
+  "mermaid-to-proverif": "plugins/trailmark/skills/mermaid-to-proverif",
+  "modern-cpp": "plugins/modern-cpp/skills/modern-cpp",
+  "modern-python": "plugins/modern-python/skills/modern-python",
+  "mutation-testing": "plugins/mutation-testing/skills/mutation-testing",
+  "open-sourcing": "plugins/open-sourcing/skills/open-sourcing",
+  "ossfuzz": "plugins/testing-handbook-skills/skills/ossfuzz",
+  "post-patch-validation": "plugins/post-patch-validation/skills/post-patch-validation",
+  "property-based-testing": "plugins/property-based-testing/skills/property-based-testing",
+  "review-walkthrough": "plugins/review-walkthrough/skills/review-walkthrough",
+  "ruzzy": "plugins/testing-handbook-skills/skills/ruzzy",
+  "sarif-parsing": "plugins/static-analysis/skills/sarif-parsing",
+  "second-opinion": "plugins/second-opinion/skills/second-opinion",
+  "secure-workflow-guide": "plugins/building-secure-contracts/skills/secure-workflow-guide",
+  "semgrep": "plugins/static-analysis/skills/semgrep",
+  "semgrep-rule-creator": "plugins/semgrep-rule-creator/skills/semgrep-rule-creator",
+  "semgrep-rule-variant-creator": "plugins/semgrep-rule-variant-creator/skills/semgrep-rule-variant-creator",
+  "sharp-edges": "plugins/sharp-edges/skills/sharp-edges",
+  "slicing-code-context": "plugins/trailmark/skills/slicing-code-context",
+  "solana-vulnerability-scanner": "plugins/building-secure-contracts/skills/solana-vulnerability-scanner",
+  "spec-to-code-compliance": "plugins/spec-to-code-compliance/skills/spec-to-code-compliance",
+  "substrate-vulnerability-scanner": "plugins/building-secure-contracts/skills/substrate-vulnerability-scanner",
+  "taint-trace": "plugins/trailmark/skills/taint-trace",
+  "testing-handbook-generator": "plugins/testing-handbook-skills/skills/testing-handbook-generator",
+  "token-integration-analyzer": "plugins/building-secure-contracts/skills/token-integration-analyzer",
+  "ton-vulnerability-scanner": "plugins/building-secure-contracts/skills/ton-vulnerability-scanner",
+  "trailmark": "plugins/trailmark/skills/trailmark",
+  "trailmark-finding-triage": "plugins/trailmark/skills/trailmark-finding-triage",
+  "trailmark-review-gate": "plugins/trailmark/skills/trailmark-review-gate",
+  "trailmark-structural": "plugins/trailmark/skills/trailmark-structural",
+  "trailmark-summary": "plugins/trailmark/skills/trailmark-summary",
+  "trailmark-variant-neighborhood": "plugins/trailmark/skills/trailmark-variant-neighborhood",
+  "variant-analysis": "plugins/variant-analysis/skills/variant-analysis",
+  "vector-forge": "plugins/trailmark/skills/vector-forge",
+  "vulnerability-triage-brocards": "plugins/vulnerability-triage-brocards/skills/vulnerability-triage-brocards",
+  "writing-lean-proofs": "plugins/writing-lean-proofs/skills/writing-lean-proofs",
+  "wycheproof": "plugins/testing-handbook-skills/skills/wycheproof"
+ },
+ "left_out": [
+  "plugins/c-review/skills/c-review",
+  "plugins/chrome-mcp-troubleshooting/skills/chrome-mcp-troubleshooting",
+  "plugins/code-improver/skills/code-improver",
+  "plugins/code-improver/skills/pr-improver",
+  "plugins/code-improver/skills/skill-improver",
+  "plugins/dimensional-analysis/skills/dimensional-analysis",
+  "plugins/patching-bugs/skills/implement-patch",
+  "plugins/patching-bugs/skills/patching-bugs",
+  "plugins/patching-bugs/skills/prove-patch",
+  "plugins/patching-bugs/skills/reproduce-bug",
+  "plugins/patching-bugs/skills/validate-bug",
+  "plugins/regression-hunt/skills/adjudicate-regression",
+  "plugins/regression-hunt/skills/hunt-regressions",
+  "plugins/regression-hunt/skills/prepare-regression",
+  "plugins/regression-hunt/skills/regression-hunt",
+  "plugins/regression-hunt/skills/replay-regression",
+  "plugins/regression-hunt/skills/report-regressions",
+  "plugins/regression-hunt/skills/reproduce-regression",
+  "plugins/rust-review/skills/rust-review",
+  "plugins/supply-chain-risk-auditor/skills/supply-chain-risk-auditor",
+  "plugins/yara-authoring/skills/yara-rule-authoring",
+  "plugins/zeroize-audit/skills/zeroize-audit",
+  "plugins/git-cleanup, plugins/insecure-defaults",
+  "plugins/*/.claude-plugin/, .claude-plugin/marketplace.json",
+  "plugins/*/hooks/ (fp-check, gh-cli, modern-python)",
+  "plugins/*/commands/, plugins/*/agents/, plugins/*/workflows/",
+  "plugins/zeroize-audit/.mcp.json",
+  "plugins/*/tests/, plugins/*/evals/, plugins/*/evals-extra/",
+  "plugins/*/README.md, plugins/*/pyproject.toml, plugins/*/uv.lock, plugins/*/.gitignore",
+  "plugins/constant-time-analysis/ct_analyzer/tests/test_analyzer.py, tests/test_samples/, plugins/constant-time-analysis/pyproject.toml",
+  ".github/, .claude-plugin/, CLAUDE.md, AGENTS.md, CODEOWNERS, Makefile, .pre-commit-config.yaml, ruff.toml, .gitignore, README.md",
+  "skills/*/assets/trail-of-bits-mark.svg (68 identical logos), skills/*/agents/openai.yaml with icon_small (68)",
+  "skills/*/test_*.py, skills/*/tests/, requirements-test.txt",
+  "skills/*/pyproject.toml, skills/*/uv.lock",
+  "skills/*/.calcifier/recipe.py (cvss-scoring, github-triage)"
+ ],
+ "left_out_reasons": {
+  "plugins/c-review/skills/c-review": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../AGENTS.md, ../../agents/c-review-worker.md, ../../scripts/assemble_findings.py, ../../workflows/c-review.js), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/chrome-mcp-troubleshooting/skills/chrome-mcp-troubleshooting": "macOS-only: it moves Chrome's native-messaging files under ~/Library/Application Support and restarts Chrome with osascript, none of which exists in a sandbox",
+  "plugins/code-improver/skills/code-improver": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../workflows/improve.js), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/code-improver/skills/pr-improver": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../workflows/improve.js), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/code-improver/skills/skill-improver": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../workflows/improve.js), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/dimensional-analysis/skills/dimensional-analysis": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../agents/ (five subagent definitions)), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/patching-bugs/skills/implement-patch": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../references/records.md, ../../schemas/*.json, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/patching-bugs/skills/patching-bugs": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../references/records.md, ../../schemas/*.json, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/patching-bugs/skills/prove-patch": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../references/records.md, ../../schemas/*.json, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/patching-bugs/skills/reproduce-bug": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../references/records.md, ../../schemas/*.json, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/patching-bugs/skills/validate-bug": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../references/records.md, ../../schemas/*.json, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/regression-hunt/skills/adjudicate-regression": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../docs/, ../../references/evidence.md, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/regression-hunt/skills/hunt-regressions": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../docs/, ../../references/evidence.md, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/regression-hunt/skills/prepare-regression": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../docs/, ../../references/evidence.md, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/regression-hunt/skills/regression-hunt": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../docs/, ../../references/evidence.md, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/regression-hunt/skills/replay-regression": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../docs/, ../../references/evidence.md, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/regression-hunt/skills/report-regressions": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../docs/, ../../references/evidence.md, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/regression-hunt/skills/reproduce-regression": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../docs/, ../../references/evidence.md, ../../scripts/*.py), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/rust-review/skills/rust-review": "its SKILL.md points at files and subagents of its plugin outside the skill folder (${CLAUDE_PLUGIN_ROOT}/prompts/ and scripts/, three named plugin subagents), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/supply-chain-risk-auditor/skills/supply-chain-risk-auditor": "it runs `gh auth token` (scripts/sources.py gh_token(), called from collect.py on every run) and sends the login as an Authorization: Bearer header to api.github.com without asking the human; a sandbox may hold a canary credential in ~/.config/gh/hosts.yml and sending it ends the run (found by the review of 0.2.83, 2026-12-16); a vendored file is never edited, so the skill is left out",
+  "plugins/yara-authoring/skills/yara-rule-authoring": "its SKILL.md points at the plugin's README.md for the scripts' documentation (../../README.md#scripts), a file that is not in the kit and that a kit's skills/NAME folder cannot carry (found by the review of 0.2.83, 2026-12-16); a vendored file is never edited, so the skill is left out",
+  "plugins/zeroize-audit/skills/zeroize-audit": "its SKILL.md points at files and subagents of its plugin outside the skill folder (../../../agents/ (eleven subagent definitions), workflows/, tools), which a kit's skills/NAME folder cannot carry (the file would not be found, the named subagents do not exist)",
+  "plugins/git-cleanup, plugins/insecure-defaults": "plugins with no SKILL.md (a slash command and a workflow only): nothing for a skills kit",
+  "plugins/*/.claude-plugin/, .claude-plugin/marketplace.json": "plugin manifests and the marketplace listing: sandbox-ai ships the skills as plain files",
+  "plugins/*/hooks/ (fp-check, gh-cli, modern-python)": "hooks: no vendored kit runs a hook",
+  "plugins/*/commands/, plugins/*/agents/, plugins/*/workflows/": "slash commands, plugin subagents and JavaScript workflows of the plugins (they run only inside Claude Code's plugin system); the skills that cannot work without them are in the list above, the others name them as optional and say what to do by hand",
+  "plugins/zeroize-audit/.mcp.json": "MCP server config: sandbox-ai's MCP catalog is the way to add a server",
+  "plugins/*/tests/, plugins/*/evals/, plugins/*/evals-extra/": "upstream tests and evaluations",
+  "plugins/*/README.md, plugins/*/pyproject.toml, plugins/*/uv.lock, plugins/*/.gitignore": "repository documentation and packaging",
+  "plugins/constant-time-analysis/ct_analyzer/tests/test_analyzer.py, tests/test_samples/, plugins/constant-time-analysis/pyproject.toml": "the analyzer's own unit tests and packaging (its tests/triage_samples/ are kept: the skill points at them)",
+  ".github/, .claude-plugin/, CLAUDE.md, AGENTS.md, CODEOWNERS, Makefile, .pre-commit-config.yaml, ruff.toml, .gitignore, README.md": "CI, repository tooling and documentation",
+  "skills/*/assets/trail-of-bits-mark.svg (68 identical logos), skills/*/agents/openai.yaml with icon_small (68)": "pictures: the Trail of Bits logo; the Codex UI metadata that points at it is left out with it (the 4 openai.yaml files without an icon are kept)",
+  "skills/*/test_*.py, skills/*/tests/, requirements-test.txt": "tests of the scripts",
+  "skills/*/pyproject.toml, skills/*/uv.lock": "development configuration (ruff, pytest) and lockfiles of the plugin's tests; the scripts declare what they need inline (PEP 723) and run with `uv run --no-project`",
+  "skills/*/.calcifier/recipe.py (cvss-scoring, github-triage)": "recipe sources of a build-time tool (Calcifier) that no SKILL.md mentions"
+ },
+ "files": {
+  "LICENSE": {
+   "upstream": "LICENSE",
+   "sha256": "7abe19ec9bb73b36141b999b861d24ad855e808bafe0f81e84cce28556f6c297",
+   "blob": "3b7b82d0da2db857eda1a798dbd908ea136f07b5",
+   "mode": "100644"
+  },
+  "skills/address-sanitizer/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/address-sanitizer/SKILL.md",
+   "sha256": "eb9ea8210fa55d50477fbe52993a704e320c88739c10d619864b6ce377ebce25",
+   "blob": "d63e7624542dff969568452c2e4e072cf75e5b85",
+   "mode": "100644"
+  },
+  "skills/aflpp/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/aflpp/SKILL.md",
+   "sha256": "0a31023527808e68a53b81b89c7a6c10c6f84755a410df820facef44252e518d",
+   "blob": "cdd213aaead14deb5f86ee3712ea1ad08a3df1e6",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/SKILL.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/SKILL.md",
+   "sha256": "b2bdb88d559bc37e6c2c8314e28e7a2eb47e7cdd9da51e77da347d3517326dc0",
+   "blob": "efdeacdf470d5bd1d714ca231d6276f086214971",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/action-profiles.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/action-profiles.md",
+   "sha256": "bbfaf6abe69b57e6289948340aa649482378b53f752a25cba92e7d4a740c4324",
+   "blob": "8b6afc4920e4a71802764e72f3ec7f83f0e530ce",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/cross-file-resolution.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/cross-file-resolution.md",
+   "sha256": "b7d0d31fa24f1b987953ef0c11dc22ad48e81675b34de65c65ff79a74a3e6084",
+   "blob": "1ec95b5505f71def1c5f9895493bf87e719264c5",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/foundations.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/foundations.md",
+   "sha256": "722ee7ea1dc06af8fa8cbb6cacb62f3c7c70139c8ed402752dd12c851a195d0e",
+   "blob": "a8a7397da09643dce6211739602549bf247fa414",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/vector-a-env-var-intermediary.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/vector-a-env-var-intermediary.md",
+   "sha256": "7903992f54409760aae64ddb45bb3c26032223443f746ac6e3d8fd281bda877d",
+   "blob": "77388fc7ae219976adc2cb4ca5719f6664db3ef5",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/vector-b-direct-expression-injection.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/vector-b-direct-expression-injection.md",
+   "sha256": "be6e5baff68d6770665ce6c7b7995c92dfdec3866b96ea21330c94b340499631",
+   "blob": "75e6a7fd961a74937d6e4bdf3b3a611978a8b5dc",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/vector-c-cli-data-fetch.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/vector-c-cli-data-fetch.md",
+   "sha256": "f11d2333f2b3800215311047c0b0ad35a1020c79dbb77614ff66a8c1fef16252",
+   "blob": "630d9e4f14d22fb7adf810176d8436546333f72b",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/vector-d-pr-target-checkout.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/vector-d-pr-target-checkout.md",
+   "sha256": "fc029037bb219aed5e130708eb4911ad235e47f1394e2155b5e40175ddb2d187",
+   "blob": "659d2f60fc9b9b7b2a847e625b5307308e281d86",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/vector-e-error-log-injection.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/vector-e-error-log-injection.md",
+   "sha256": "2c93623d96f49c4ab70bc2dd92e111b2cfca68ff70aaf579efd86812b0df15a9",
+   "blob": "681dd7ae2485c031fd5210cacd42e6b5562cb109",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/vector-f-subshell-expansion.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/vector-f-subshell-expansion.md",
+   "sha256": "d6ede1d6a7769e1b75faed3dfeba7d212e0115fb9ddb09d39145bf65d062ba7f",
+   "blob": "5ca7365843780b0d50cecd22154efcfa99c4c9d8",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/vector-g-eval-of-ai-output.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/vector-g-eval-of-ai-output.md",
+   "sha256": "b9a47a41dd1470cc469cc030cd6cd6059b35741c78ba9f494c1d18b2fd65b686",
+   "blob": "7e2bbfb63819ac5a25a61695fc594493a17207cf",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/vector-h-dangerous-sandbox-configs.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/vector-h-dangerous-sandbox-configs.md",
+   "sha256": "892cb478d91c2e155b4084c5cf707bea5045bb4e2a11c7a5a1131b6212690b86",
+   "blob": "e28e4ace81fb01346a8984100f53c2dac7d2b9e6",
+   "mode": "100644"
+  },
+  "skills/agentic-actions-auditor/references/vector-i-wildcard-allowlists.md": {
+   "upstream": "plugins/agentic-actions-auditor/skills/agentic-actions-auditor/references/vector-i-wildcard-allowlists.md",
+   "sha256": "68a4cd774ad829e535a8ec15ee492caefbae8e46f115f345b7f2bf2fecf88f86",
+   "blob": "881ee57e23a8bb6dee9b00b53838d727a8e3abb0",
+   "mode": "100644"
+  },
+  "skills/algorand-vulnerability-scanner/SKILL.md": {
+   "upstream": "plugins/building-secure-contracts/skills/algorand-vulnerability-scanner/SKILL.md",
+   "sha256": "751082b27bda377339dee7daa38009e98c224e11cf51738288f7ff6d8f670ffb",
+   "blob": "e18375eea4d3cc749021e023922c63dd0580ddaa",
+   "mode": "100644"
+  },
+  "skills/algorand-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/algorand-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md",
+   "sha256": "847a801ca435c23ede46a547511598ea12fa453fe09874128ee612f21142188a",
+   "blob": "53d8b2ded8f610308d3989808c72ce15d4324750",
+   "mode": "100644"
+  },
+  "skills/atheris/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/atheris/SKILL.md",
+   "sha256": "133306875d88bb063636a9165c56141ac8b30d3b993db3740f166693dfeecbb5",
+   "blob": "4127c8954893466acec88622c526590baef187eb",
+   "mode": "100644"
+  },
+  "skills/atheris/examples.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/atheris/examples.md",
+   "sha256": "e5ed1413286ca10ea238b9952a3ef19db13e2f4b24b2aaf18ec908bfaacfc815",
+   "blob": "18b7a103ffc72b373b1bc93afc9347b9cffaa765",
+   "mode": "100644"
+  },
+  "skills/atheris/structured-input.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/atheris/structured-input.md",
+   "sha256": "0f33bf58db91eaabc2bbff2e4eec5c3811ab5a74866ce4698320dfa384d76f4b",
+   "blob": "1a71857f510243b6a8edae51eb6a3699c510d5e0",
+   "mode": "100644"
+  },
+  "skills/audit-augmentation/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/audit-augmentation/SKILL.md",
+   "sha256": "164ab881bfc63e77c782cfc6b67b2bb6887695425d3654c6c4d498004392b1f7",
+   "blob": "b44301785f09d681a6d094972bab64bbe039262e",
+   "mode": "100644"
+  },
+  "skills/audit-augmentation/references/formats.md": {
+   "upstream": "plugins/trailmark/skills/audit-augmentation/references/formats.md",
+   "sha256": "6cd3a692beab075ecf8aff4a2f3b5bfb25372b16be2ac796eb23b9881667ab0d",
+   "blob": "b89a9c49b29bb2bf97c292c3aab96d917cf20522",
+   "mode": "100644"
+  },
+  "skills/audit-context-building/SKILL.md": {
+   "upstream": "plugins/audit-context-building/skills/audit-context-building/SKILL.md",
+   "sha256": "33fa693dc6e166cfa4919e4373cb6578c009d296234c2ae7cb3cd4e79b443765",
+   "blob": "5f25f70751c688685e22f40ddae125d9411d2b77",
+   "mode": "100644"
+  },
+  "skills/audit-context-building/resources/ANALYSIS_FORMAT.md": {
+   "upstream": "plugins/audit-context-building/skills/audit-context-building/resources/ANALYSIS_FORMAT.md",
+   "sha256": "029532945776fb0fcbc866f19cd6114fe4152cd3dea1c0f44b266ec13a2cc6e8",
+   "blob": "edabd5ddabdaf4690b8b86cdd95f4142956cb640",
+   "mode": "100644"
+  },
+  "skills/audit-context-building/resources/DOMAIN_NOTES.md": {
+   "upstream": "plugins/audit-context-building/skills/audit-context-building/resources/DOMAIN_NOTES.md",
+   "sha256": "ca3090f7f8d18f7145b253b283f5d33c36b314cea231aae8466bf23f122e2ed1",
+   "blob": "eea579c744dbd755e1dd60c44b96d0c11bea8068",
+   "mode": "100644"
+  },
+  "skills/audit-context-building/resources/FUNCTION_MICRO_ANALYSIS_EXAMPLE.md": {
+   "upstream": "plugins/audit-context-building/skills/audit-context-building/resources/FUNCTION_MICRO_ANALYSIS_EXAMPLE.md",
+   "sha256": "3351010d83b61bfb34a0359498f153817fdfa6528cead54536b06e035ff2399c",
+   "blob": "4f5f47f497aad03b5de8e4cec5e10b3e209e26ad",
+   "mode": "100644"
+  },
+  "skills/audit-prep-assistant/SKILL.md": {
+   "upstream": "plugins/building-secure-contracts/skills/audit-prep-assistant/SKILL.md",
+   "sha256": "d639b411a315ea9420e40afabe75bbf4b1bfed6ea5c8601a3e963343ac9924f2",
+   "blob": "f0fb3bbe809a395a5bf13ae31048a1c8cee413d4",
+   "mode": "100644"
+  },
+  "skills/burpsuite-project-parser/SKILL.md": {
+   "upstream": "plugins/burpsuite-project-parser/skills/burpsuite-project-parser/SKILL.md",
+   "sha256": "6c34b59d603023bc03b2aa2b6a5788eba6be9b69ff5c4096d19c288cce3dbd13",
+   "blob": "6bd5e5c00fe409b0a6fd1e1e199d65eb71cdb659",
+   "mode": "100644"
+  },
+  "skills/burpsuite-project-parser/scripts/burp-search.sh": {
+   "upstream": "plugins/burpsuite-project-parser/skills/burpsuite-project-parser/scripts/burp-search.sh",
+   "sha256": "f38a7a59ce482981ea4de145ec789d2095c2304b98035b78fd5f0714dcc256af",
+   "blob": "3bd71f6855affbc652e55fa0165a1369cc75fd77",
+   "mode": "100755"
+  },
+  "skills/cairo-vulnerability-scanner/SKILL.md": {
+   "upstream": "plugins/building-secure-contracts/skills/cairo-vulnerability-scanner/SKILL.md",
+   "sha256": "2d843b87efa0775e1147e8fce1493288267b19a3aa86efd65df6eb3085725f97",
+   "blob": "88889ab994ab953744e46c47a5c468b5396566e7",
+   "mode": "100644"
+  },
+  "skills/cairo-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/cairo-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md",
+   "sha256": "615bee673bd545579e6ce01f64e17e85417e698ac779354bb84eaf02ef82dfab",
+   "blob": "c6eae2d9252b4cc5ec6efb64247efb9ea41a056d",
+   "mode": "100644"
+  },
+  "skills/cargo-fuzz/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/cargo-fuzz/SKILL.md",
+   "sha256": "8e8f882604f68c682afde3562ba1bd3828264fd226f427ff7d9ba50617268db1",
+   "blob": "79f9d57933fca6e4da7225488850263f9c29a4eb",
+   "mode": "100644"
+  },
+  "skills/code-maturity-assessor/SKILL.md": {
+   "upstream": "plugins/building-secure-contracts/skills/code-maturity-assessor/SKILL.md",
+   "sha256": "a5e1427ae04cb0ed32b003c332becc0c8adb8e382d8d1d489edc997148b57ab1",
+   "blob": "ba1eba1c849823dfcf1f0b918b13a8642407194b",
+   "mode": "100644"
+  },
+  "skills/code-maturity-assessor/resources/ASSESSMENT_CRITERIA.md": {
+   "upstream": "plugins/building-secure-contracts/skills/code-maturity-assessor/resources/ASSESSMENT_CRITERIA.md",
+   "sha256": "0ffe131842b209de7910cc2ac77fc1e2cdea1e16455bfba79505c8ba8179009f",
+   "blob": "9c3ac7c36b8aae3aedb8ae0a2929d1f506e06dd0",
+   "mode": "100644"
+  },
+  "skills/code-maturity-assessor/resources/EXAMPLE_REPORT.md": {
+   "upstream": "plugins/building-secure-contracts/skills/code-maturity-assessor/resources/EXAMPLE_REPORT.md",
+   "sha256": "47f37a7460cf281cb4ca2aeb3abced762ce4b7dd4db21e7b12772b2202e4fc42",
+   "blob": "bcadb0176e777891c9958dd46c6395b52602a4ce",
+   "mode": "100644"
+  },
+  "skills/code-maturity-assessor/resources/REPORT_FORMAT.md": {
+   "upstream": "plugins/building-secure-contracts/skills/code-maturity-assessor/resources/REPORT_FORMAT.md",
+   "sha256": "28474cce17be996e839353978fc06a830ac3fbd1219efbacc914de567fcdd7dc",
+   "blob": "27ead6db66ddec3dbe476a252ce2b97d2c4fc7e8",
+   "mode": "100644"
+  },
+  "skills/codeql/SKILL.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/SKILL.md",
+   "sha256": "1a6d919ff80f83b262daf650552af6eb6d2c32b19d0c529b70efe0c116b675cf",
+   "blob": "79856ae812a9c6bedbbf0cb410aa474e1091f701",
+   "mode": "100644"
+  },
+  "skills/codeql/references/build-fixes.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/build-fixes.md",
+   "sha256": "e4af17ecbe5a6784e3c011fec1f093ce25e5c852cd92be97caaeaea0be10ca1a",
+   "blob": "6d0f5dd117b47fa502b3bb788cbbcaae94c3ec98",
+   "mode": "100644"
+  },
+  "skills/codeql/references/diagnostic-query-templates.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/diagnostic-query-templates.md",
+   "sha256": "c27a979094f8de6d1d341a838de52952a98385ff75c9439a7e76ba3bb3fbe662",
+   "blob": "0203570f2d055c0639ae343c999d127f471b3ec2",
+   "mode": "100644"
+  },
+  "skills/codeql/references/extension-yaml-format.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/extension-yaml-format.md",
+   "sha256": "c98903da4f21fd94816c520f6fdaba8d12e08b4bd55f85233c487e3baf39a1a6",
+   "blob": "5b180b115d102f96ae0fb2c1528a4d803a5464c6",
+   "mode": "100644"
+  },
+  "skills/codeql/references/important-only-suite.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/important-only-suite.md",
+   "sha256": "9f2fbb57b0e02fe964ad268b11ad88c9598b38314fc008016caa615cf303b3a5",
+   "blob": "9f168e0bae5c3318282cfd6e7b1d554dc985ab2c",
+   "mode": "100644"
+  },
+  "skills/codeql/references/language-details.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/language-details.md",
+   "sha256": "f0857914eeabfb96929c2d1a8f086e92c0a3973cc2ac8460f371fedc2d023818",
+   "blob": "659c0a8bbb50e707e0acc3332f5d5a348168d586",
+   "mode": "100644"
+  },
+  "skills/codeql/references/macos-arm64e-workaround.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/macos-arm64e-workaround.md",
+   "sha256": "72d7c9fc2be8368968516857fe4e32211473b92cc8bc3ef1d28530aaf744d1fe",
+   "blob": "e068c32e44b83d58b55af7b972fd380a7481a6d1",
+   "mode": "100644"
+  },
+  "skills/codeql/references/performance-tuning.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/performance-tuning.md",
+   "sha256": "536473b91e8574c18a3a943df2e4328615bbabbd899c76827d345ff7be986b7d",
+   "blob": "54a0311bd0fb9d7bc4f55fe023ace8d78f5ef226",
+   "mode": "100644"
+  },
+  "skills/codeql/references/quality-assessment.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/quality-assessment.md",
+   "sha256": "2acbb61d487211a0d6342ef86f774de3d4e05496185d337e09cb39810bcae08a",
+   "blob": "cd21ff2b649a105c3a22240db0d0afd8f3b7b251",
+   "mode": "100644"
+  },
+  "skills/codeql/references/ruleset-catalog.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/ruleset-catalog.md",
+   "sha256": "2b139ae593865548a596fb5b78694cb09d4a1959beb5225a5d8a914155a72165",
+   "blob": "2ecb6f3ce361cd69ccff0b2a31753d52a410333a",
+   "mode": "100644"
+  },
+  "skills/codeql/references/run-all-suite.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/run-all-suite.md",
+   "sha256": "bbac653d6e8ea115fa7df47307729745157bb60868939a71167c30cc18dcffb6",
+   "blob": "17e3a3acfabe7521e47378b46003d40cf83c24d6",
+   "mode": "100644"
+  },
+  "skills/codeql/references/sarif-processing.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/sarif-processing.md",
+   "sha256": "abde04ca479a372ed134150cd9cd1fd2b45cd7b4b45386034a2b3f4d415f6f9b",
+   "blob": "726e2f049f7eba3fd0c0b65e3f6da1ae0a235126",
+   "mode": "100644"
+  },
+  "skills/codeql/references/threat-models.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/references/threat-models.md",
+   "sha256": "fd4252f0fc71734ab756ff51bead1b894397bf67382b2337cbe0b0de4672cefd",
+   "blob": "40718e997cc608e11c0af0fac91b03573811543f",
+   "mode": "100644"
+  },
+  "skills/codeql/scripts/build_log.sh": {
+   "upstream": "plugins/static-analysis/skills/codeql/scripts/build_log.sh",
+   "sha256": "83c98d08c85a96b0b46246c14f3ffbe61370f5d184338455c6c288ddcf8df5de",
+   "blob": "6d561e8767279140fd958f622078ca83ebf73438",
+   "mode": "100644"
+  },
+  "skills/codeql/scripts/check_db_quality.py": {
+   "upstream": "plugins/static-analysis/skills/codeql/scripts/check_db_quality.py",
+   "sha256": "fca99a149eb4689730b7d3a3314527a5716823fb5f19b6b79114f4949b726c36",
+   "blob": "7ada3a5881f28bc798511597e1b0ed000c13a6ab",
+   "mode": "100644"
+  },
+  "skills/codeql/scripts/find_databases.sh": {
+   "upstream": "plugins/static-analysis/skills/codeql/scripts/find_databases.sh",
+   "sha256": "a56995c048b322bce45baf4482388a3cdf78dd59d562eca39e169c065f7f9b18",
+   "blob": "889b79b08a8ab6d77a4b6e5008a1764e3ec916e3",
+   "mode": "100755"
+  },
+  "skills/codeql/scripts/generate_suite.sh": {
+   "upstream": "plugins/static-analysis/skills/codeql/scripts/generate_suite.sh",
+   "sha256": "489516c52155c2061ec2a53d8190ebe474f4bdcb53ddc53b1216dc72ff7b1d9f",
+   "blob": "ed845c5b0ccb9728b2c68cf1c0954a152cbf465f",
+   "mode": "100755"
+  },
+  "skills/codeql/scripts/verify_query_suite.py": {
+   "upstream": "plugins/static-analysis/skills/codeql/scripts/verify_query_suite.py",
+   "sha256": "ad1bb120201c9af5ae199d3d36a727ba12d897162f817045e8a8006e691154f8",
+   "blob": "f9d9cb8e2acef3b6cfef31df1168866fee788f4f",
+   "mode": "100644"
+  },
+  "skills/codeql/workflows/build-database.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/workflows/build-database.md",
+   "sha256": "06794bb67182303b0c81d30b3772531537d9f986b7b2cbe2a9ffa4b4f3e230ba",
+   "blob": "f9d820572b76d3d46158248fa6d7feedafcff4cd",
+   "mode": "100644"
+  },
+  "skills/codeql/workflows/create-data-extensions.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/workflows/create-data-extensions.md",
+   "sha256": "f3643e4916e7586c7738c14f781e3919bce35129d75beb00812b963efbbc4673",
+   "blob": "b83d3d229d92f7f114e425898d5f9b3435af5810",
+   "mode": "100644"
+  },
+  "skills/codeql/workflows/run-analysis.md": {
+   "upstream": "plugins/static-analysis/skills/codeql/workflows/run-analysis.md",
+   "sha256": "83b0e0bccdb7f9f3962022b4477bcc888a6728eebcd25495378a860da72930c6",
+   "blob": "ed303f09282c1679fc6cf488a71f0c131e58fe89",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/README.md": {
+   "upstream": "plugins/constant-time-analysis/skills/constant-time-analysis/README.md",
+   "sha256": "69353d95aac7751a89234f28c4f7a758af591e66a1eac32f07f098dc7b9b041c",
+   "blob": "199f4ad3310bac84cf1d0de07268f14f8b23f663",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/SKILL.md": {
+   "upstream": "plugins/constant-time-analysis/skills/constant-time-analysis/SKILL.md",
+   "sha256": "4807f710a234e2520d7e163cc5a0e55785a495b2790dadcd7f0952dd6bff8d07",
+   "blob": "48c41b3b812b5924713c374031b7b328c81d9de0",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/__init__.py": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/__init__.py",
+   "sha256": "b74759da227e85d90cc6929cde54817a0960c716b7f2ae9319ec0c759dc698da",
+   "blob": "1070188b69ef837731fac36d5e9ef15355d603be",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/analyzer.py": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/analyzer.py",
+   "sha256": "68a17ca12f17c05dc0e9e2ff49bf7ddae061eabcec12058f276d89fc23a1ab0c",
+   "blob": "602596466bb5180a93ec803654f06c177ac31cca",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/script_analyzers.py": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/script_analyzers.py",
+   "sha256": "d64df7dd7010c0355ec652df6e72fc1892f17173cb57fedba669d5ecf470613c",
+   "blob": "e136d29b5f478762b6c3a4a9e594851decd57b8e",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/TriageCsharp.cs": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/TriageCsharp.cs",
+   "sha256": "8eac3767f84639f583420411863ec3a2cbe333301fc87d5f5539c64ee19029f9",
+   "blob": "89bd9275ea144fd4747bcb90506994fece3428f5",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/TriageJava.java": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/TriageJava.java",
+   "sha256": "0e0fb546de5e5342633ad9af0545a473a22cf7d0a6f2f7ac110ede852662513f",
+   "blob": "3ecfddd5577e4c76730e1d8b2ef183a80a64824d",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/TriageKotlin.kt": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/TriageKotlin.kt",
+   "sha256": "0c6a402db05ed0c9e2afca621471cc259f74d03237bc6f4e7e8cdecb95de6381",
+   "blob": "5a5f8b9edc1bc71e6dafe0c6664fb2571ecc7955",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/expectations.json": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/expectations.json",
+   "sha256": "72c6f207b83854893a864dff4170d86ebb1f52aa25b4bfafec3322885ec65b26",
+   "blob": "426b9529da09a889c7d2d896c2ad4496448a6fda",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_c.c": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_c.c",
+   "sha256": "66bb57824866acfaa5d01fa6266a605255f5209537677976a7d3b41b721a213f",
+   "blob": "8f0cdf6cfed023e57b77219df1223ff7daac204a",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_cpp.cpp": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_cpp.cpp",
+   "sha256": "01b8d4c5371351059ff0c137bdc23b4fad6dd792982231f0c362887bbdd44f5a",
+   "blob": "ab9cadc23a38b0f6ef4e2bf11b7630925ea43c19",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_go.go": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_go.go",
+   "sha256": "4f1a893d080a1ceed0e3fe9c3757669fba399f5c923cac909c47021f85e5afe3",
+   "blob": "8fd33fbc2f895db8c26c269a9e84b523e99bce41",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_js.js": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_js.js",
+   "sha256": "89d8a7f9c3b0657c2d25d521a5c2b9efbe7f6f502ca3b29037cbc50817fa23fb",
+   "blob": "63cd818d0eaae413b000aa4e6d3ef50096de679c",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_php.php": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_php.php",
+   "sha256": "315070f7b01fa273899945a3954c0826144d3009906165464f10db714ab93e0f",
+   "blob": "9664cec6212828ecfef5b47b18fd88b6ee3dc1a6",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_python.py": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_python.py",
+   "sha256": "ffae16e906e1d5e69edf0adcb5388c83546eb2c9cf8ff9aa737ea6e0420e46db",
+   "blob": "eaaaab7d0243571407b17aa845366c44f7785cb5",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_ruby.rb": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_ruby.rb",
+   "sha256": "841dc6753ab56f8e9424066663225562b35758673883ffb5a3e4fc226b1ee267",
+   "blob": "648ddad5378d0af8f43884640f9209cbf04323ae",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_rust.rs": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_rust.rs",
+   "sha256": "abfe0ed35e14e749ae39dcd16083c05d357681723a30725528e228baba67ccb3",
+   "blob": "342852a5009697285120c97729440f79d9f82e80",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_swift.swift": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_swift.swift",
+   "sha256": "3ac5620dc44ce744435e64d89aa21103728d9dda1d26de39c8c5f049e8d74928",
+   "blob": "1efacc6971842a3f08340bc68838ddff2968940e",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_ts.ts": {
+   "upstream": "plugins/constant-time-analysis/ct_analyzer/tests/triage_samples/triage_ts.ts",
+   "sha256": "78f514d0411bd221e83bd5c0f28d613e40117dbeb0ede679dd8f15e49b9011b4",
+   "blob": "34c59d2f1f87eac4778512774b2796ed0a03d159",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/references/compiled.md": {
+   "upstream": "plugins/constant-time-analysis/skills/constant-time-analysis/references/compiled.md",
+   "sha256": "7c6f69897fc9629c4f26011507685e6cb4b79f1e1881f6f3a23d8e136f1d42fb",
+   "blob": "e02417e3dd7d76c3e5184c9113bc2845e1b769d5",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/references/javascript.md": {
+   "upstream": "plugins/constant-time-analysis/skills/constant-time-analysis/references/javascript.md",
+   "sha256": "77cf536e1a123cf05927deb21a8da26e72308296370af314475c50f59eadd5ac",
+   "blob": "f8454c778831bb8c951bc7f32105fa618fcd6134",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/references/kotlin.md": {
+   "upstream": "plugins/constant-time-analysis/skills/constant-time-analysis/references/kotlin.md",
+   "sha256": "798bc4c6d9ba1195e93d8371780866b09bccf2e096ccfa8aeb20dcc9af0a8c9f",
+   "blob": "a61dff866c83cc30db8aa477e28e63903e213c23",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/references/php.md": {
+   "upstream": "plugins/constant-time-analysis/skills/constant-time-analysis/references/php.md",
+   "sha256": "59dcadfb56202fe6ecaeed933b968c44311adf51366e6cc2720342a880334d33",
+   "blob": "09e64191b6351d7edad703e2a52006bd2798d6da",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/references/python.md": {
+   "upstream": "plugins/constant-time-analysis/skills/constant-time-analysis/references/python.md",
+   "sha256": "6f89ca8a5e54a2aa50e1c39783d2bc0f8b1fdbd6e771700b4b8325069fdc565b",
+   "blob": "6530be6202601e2c3ae32db44d4153a1d2f98e28",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/references/ruby.md": {
+   "upstream": "plugins/constant-time-analysis/skills/constant-time-analysis/references/ruby.md",
+   "sha256": "51f08d9c9d74a1630866ed5b2867e39aa77b5f9f5a3a6153d215b98669b1b5f0",
+   "blob": "6e462470f4ed02882b77a5aaacf733154a4a8de0",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/references/swift.md": {
+   "upstream": "plugins/constant-time-analysis/skills/constant-time-analysis/references/swift.md",
+   "sha256": "419f8a9a3fc0944a064b3d4a9e473a91bd38d907a37b234d819cd8de62441226",
+   "blob": "653f5e14b526bb038a69ebfd50dc7dcd94ac7a43",
+   "mode": "100644"
+  },
+  "skills/constant-time-analysis/references/vm-compiled.md": {
+   "upstream": "plugins/constant-time-analysis/skills/constant-time-analysis/references/vm-compiled.md",
+   "sha256": "dc6b012f43e383ed30047642673e23d91b73cca49efdabcb940550d9edb30a0b",
+   "blob": "fcc61059b9a187d91f1930829cfdca2559138f4a",
+   "mode": "100644"
+  },
+  "skills/constant-time-testing/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/constant-time-testing/SKILL.md",
+   "sha256": "d294126ee90dbb949261145fbf1fb05dbbeb1a986320ba597b746fa4068f0028",
+   "blob": "41cc342315628844f42777cb45dd62081934e745",
+   "mode": "100644"
+  },
+  "skills/cosmos-vulnerability-scanner/CHANGELOG.md": {
+   "upstream": "plugins/building-secure-contracts/skills/cosmos-vulnerability-scanner/CHANGELOG.md",
+   "sha256": "fd4ca29cf7a9c36c5ec22947c43974f38b44b99337b45f9b50255bead0f99b41",
+   "blob": "141ce3cf2d090202086a0da8072f090620628c0c",
+   "mode": "100644"
+  },
+  "skills/cosmos-vulnerability-scanner/SKILL.md": {
+   "upstream": "plugins/building-secure-contracts/skills/cosmos-vulnerability-scanner/SKILL.md",
+   "sha256": "5f12f1ecdcf220726d32b391e5e646807d09d869d4cc92ae105236ecff4b9a42",
+   "blob": "840a45d2d412d32ab064eea845b01d4ef73c76a4",
+   "mode": "100644"
+  },
+  "skills/cosmos-vulnerability-scanner/resources/ADVANCED_VULNERABILITY_PATTERNS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/cosmos-vulnerability-scanner/resources/ADVANCED_VULNERABILITY_PATTERNS.md",
+   "sha256": "c5d8582061f30cae4c17953f8493a8c2e452a67cb3b9449664705fff9cc8e671",
+   "blob": "caec1c884faa83949f5cec48ae12137d9f578a15",
+   "mode": "100644"
+  },
+  "skills/cosmos-vulnerability-scanner/resources/COSMWASM_VULNERABILITY_PATTERNS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/cosmos-vulnerability-scanner/resources/COSMWASM_VULNERABILITY_PATTERNS.md",
+   "sha256": "9df45b35b92cb07bee7aafdd6f1a8742831dcdb9be413f9c353d21cc0c0f02a3",
+   "blob": "65a7b87f0b4360ca965e062a6d39c67a67daa2c5",
+   "mode": "100644"
+  },
+  "skills/cosmos-vulnerability-scanner/resources/DISCOVERY.md": {
+   "upstream": "plugins/building-secure-contracts/skills/cosmos-vulnerability-scanner/resources/DISCOVERY.md",
+   "sha256": "33f3d3c7ccc2816463f8bf60bbe29582ae5a10216e70bb16dae5829a775d847d",
+   "blob": "5d9734bf310be01ef7aaaa093f724d27da12aa6f",
+   "mode": "100644"
+  },
+  "skills/cosmos-vulnerability-scanner/resources/EVM_VULNERABILITY_PATTERNS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/cosmos-vulnerability-scanner/resources/EVM_VULNERABILITY_PATTERNS.md",
+   "sha256": "eb038859445add39e9b9332b38da99d4418fa249e5ca879140652fe031cfe426",
+   "blob": "bb7ba9fad2d4285e421a8832bc0fc6e3dbe44560",
+   "mode": "100644"
+  },
+  "skills/cosmos-vulnerability-scanner/resources/IBC_VULNERABILITY_PATTERNS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/cosmos-vulnerability-scanner/resources/IBC_VULNERABILITY_PATTERNS.md",
+   "sha256": "3462dcadf15038c0e48a48d866c8db688497779f2fafbfe215abcdcd7e40f3c7",
+   "blob": "a836bad0c22223708565eabd886f6f9fb15c9679",
+   "mode": "100644"
+  },
+  "skills/cosmos-vulnerability-scanner/resources/STATE_VULNERABILITY_PATTERNS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/cosmos-vulnerability-scanner/resources/STATE_VULNERABILITY_PATTERNS.md",
+   "sha256": "323863a7d6faae1a36a134d65bd000071606a719602262cca8d88e69e6b1edae",
+   "blob": "9515275263c6f7e3785ad8c1273491326e833078",
+   "mode": "100644"
+  },
+  "skills/cosmos-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/cosmos-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md",
+   "sha256": "e8fa593eabe0ee4f7a7734dd50c67bd83ec87842c3ff87d4b735c88de4ae579c",
+   "blob": "22126e853fe4ee47660852f2f4aca03840900870",
+   "mode": "100644"
+  },
+  "skills/coverage-analysis/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/coverage-analysis/SKILL.md",
+   "sha256": "9f71cfaffec44f159aa333924a25cdbe3eebd221cc7c0b0175fb93794d3ecacc",
+   "blob": "7e171db0ccb636a40c7ae3683f91fee1c6a91272",
+   "mode": "100644"
+  },
+  "skills/crypto-protocol-diagram/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/crypto-protocol-diagram/SKILL.md",
+   "sha256": "11e665a8180bfc5dcac16cb4baa01100f83d6875b2d38dcd54ad6866f9b04dbc",
+   "blob": "f117f3f2402f208e8473ea4c29df7ed748ac01f5",
+   "mode": "100644"
+  },
+  "skills/crypto-protocol-diagram/examples/simple-handshake/expected-output.md": {
+   "upstream": "plugins/trailmark/skills/crypto-protocol-diagram/examples/simple-handshake/expected-output.md",
+   "sha256": "d1b782cf4181e6af43efa74b907a86d2cb3332842027160350518121979b06ed",
+   "blob": "e16993f086a3735dedd005c3ea9a3f65e61ed736",
+   "mode": "100644"
+  },
+  "skills/crypto-protocol-diagram/examples/simple-handshake/protocol.py": {
+   "upstream": "plugins/trailmark/skills/crypto-protocol-diagram/examples/simple-handshake/protocol.py",
+   "sha256": "bb0cdf0534372bfb05ab078dd8d9b163dd3469c03b43caeaf96c121fc8a04318",
+   "blob": "200a254244686a4891f71f317eb81291d3c7c82b",
+   "mode": "100644"
+  },
+  "skills/crypto-protocol-diagram/examples/simple-proverif/expected-output.md": {
+   "upstream": "plugins/trailmark/skills/crypto-protocol-diagram/examples/simple-proverif/expected-output.md",
+   "sha256": "1f8f409ac8c70600f771b24c58b76bd5cb80ab2458be4c08d9d2478536ed6933",
+   "blob": "08eb351f1a3206cd26f5339ecc36a66533c32408",
+   "mode": "100644"
+  },
+  "skills/crypto-protocol-diagram/examples/simple-proverif/model.pv": {
+   "upstream": "plugins/trailmark/skills/crypto-protocol-diagram/examples/simple-proverif/model.pv",
+   "sha256": "ded2b83e2a6fc5b85db40f50d7932b66e397472aa3542ce24eabf6bd9be48b32",
+   "blob": "4ec3ddb0b35aeb87b05a442ac88ad97a61c7c03c",
+   "mode": "100644"
+  },
+  "skills/crypto-protocol-diagram/references/ascii-sequence-diagram.md": {
+   "upstream": "plugins/trailmark/skills/crypto-protocol-diagram/references/ascii-sequence-diagram.md",
+   "sha256": "3eebba0a3fbfe4205f7f165c5030e42b45d0277d4b33fa979469ead0565cd7b1",
+   "blob": "35b812e963d11e318f98be58ec839a6313af4507",
+   "mode": "100644"
+  },
+  "skills/crypto-protocol-diagram/references/mermaid-sequence-syntax.md": {
+   "upstream": "plugins/trailmark/skills/crypto-protocol-diagram/references/mermaid-sequence-syntax.md",
+   "sha256": "a7fad0d407bf498e5fed25fbf0e14431b3c0e178b9c788d9fd9e8cf56ed5c8d8",
+   "blob": "69d5ef07661d78d2efac4ef1a4e03fd37b47432f",
+   "mode": "100644"
+  },
+  "skills/crypto-protocol-diagram/references/protocol-patterns.md": {
+   "upstream": "plugins/trailmark/skills/crypto-protocol-diagram/references/protocol-patterns.md",
+   "sha256": "73b20f76afc1f9e06028e821f1c49bc69ca279ce622a76294a9f7c438966fb96",
+   "blob": "7e7a5fc9040ae41660a05949e41c6c855ca2b50f",
+   "mode": "100644"
+  },
+  "skills/crypto-protocol-diagram/references/spec-parsing-patterns.md": {
+   "upstream": "plugins/trailmark/skills/crypto-protocol-diagram/references/spec-parsing-patterns.md",
+   "sha256": "0be275fc4015a21538985213531800827860c8a3cec8c303c60a5ec0a3a6088d",
+   "blob": "118402aa3dfb38554f49c94461393dad5dd57bd8",
+   "mode": "100644"
+  },
+  "skills/cvss-scoring/SKILL.md": {
+   "upstream": "plugins/cvss-scoring/skills/cvss-scoring/SKILL.md",
+   "sha256": "404f6b4fe6c9a55fa6b0ba590d0f637b61688e3ed671c7fb3f719fab3a0ff5e0",
+   "blob": "4cc7674100691480336d4bec619308e7585996ab",
+   "mode": "100644"
+  },
+  "skills/cvss-scoring/references/examples.md": {
+   "upstream": "plugins/cvss-scoring/skills/cvss-scoring/references/examples.md",
+   "sha256": "45738f285bdc86b0380a06924f30813a00185ec55cf747b835fd9cb6cad5ac53",
+   "blob": "3dcb8a68d383717700143b3e0e8b89225bce5ff8",
+   "mode": "100644"
+  },
+  "skills/cvss-scoring/references/metrics.md": {
+   "upstream": "plugins/cvss-scoring/skills/cvss-scoring/references/metrics.md",
+   "sha256": "6c0ac5d5edb97810b819044b7d9e7c1c5f5a8a8791784e458d8463c0e4167c21",
+   "blob": "ae764bb369de687b01533307fe9b086bfc5d37d8",
+   "mode": "100644"
+  },
+  "skills/devcontainer-setup/SKILL.md": {
+   "upstream": "plugins/devcontainer-setup/skills/devcontainer-setup/SKILL.md",
+   "sha256": "ef698feec8a76cf89f283c07632a2ce92378cb34e030f6c2ca13f312a7393e39",
+   "blob": "7e00563a8557433e768ae46427e768f54d3702eb",
+   "mode": "100644"
+  },
+  "skills/devcontainer-setup/references/dockerfile-best-practices.md": {
+   "upstream": "plugins/devcontainer-setup/skills/devcontainer-setup/references/dockerfile-best-practices.md",
+   "sha256": "78b9bdb7a9596f849ae69fec3042d6c3e6b65e0f3aea953e7656b89b7efedb1c",
+   "blob": "50287dbbe2edf38e1107257aceacca9401b3c0b5",
+   "mode": "100644"
+  },
+  "skills/devcontainer-setup/references/features-vs-dockerfile.md": {
+   "upstream": "plugins/devcontainer-setup/skills/devcontainer-setup/references/features-vs-dockerfile.md",
+   "sha256": "999ac17d8f0172fce5fb00906190a97980b6a1c94d42b4046255992a9aa8c88d",
+   "blob": "e2d9a174a7edc71b074a5522f4aadcac5e99b7fd",
+   "mode": "100644"
+  },
+  "skills/devcontainer-setup/resources/.zshrc": {
+   "upstream": "plugins/devcontainer-setup/skills/devcontainer-setup/resources/.zshrc",
+   "sha256": "0788e061b87afde6d0e7243e1aa2b93952c1fcdc82125278f5ac503142a5bec2",
+   "blob": "cb23cd1d0294ac84da8229cd5d0addb95d07de6f",
+   "mode": "100644"
+  },
+  "skills/devcontainer-setup/resources/Dockerfile": {
+   "upstream": "plugins/devcontainer-setup/skills/devcontainer-setup/resources/Dockerfile",
+   "sha256": "2092f264ab86c8d1b908edce6f2b475ee85d5194f4bad4b408ab9aa11fc5ab46",
+   "blob": "d21abde54a34df4d2c6e625898c61a9010be9f91",
+   "mode": "100644"
+  },
+  "skills/devcontainer-setup/resources/devcontainer.json": {
+   "upstream": "plugins/devcontainer-setup/skills/devcontainer-setup/resources/devcontainer.json",
+   "sha256": "0d3140742a2196b2f2eba1a756cb568c2732f9f09465dec2d9397aef7793e42f",
+   "blob": "d2c185ace804f85ff4d7c4b9962de493618f6567",
+   "mode": "100644"
+  },
+  "skills/devcontainer-setup/resources/install.sh": {
+   "upstream": "plugins/devcontainer-setup/skills/devcontainer-setup/resources/install.sh",
+   "sha256": "022c145aef7e3890203f362460d87159b04f0835866d4610f32f1627de426822",
+   "blob": "038e254ddd05058d324dd2f8e27dfa5d3fdfd5a1",
+   "mode": "100644"
+  },
+  "skills/devcontainer-setup/resources/post_install.py": {
+   "upstream": "plugins/devcontainer-setup/skills/devcontainer-setup/resources/post_install.py",
+   "sha256": "7d37aabd6a6421df6ab6448548e852e5b42d3b3d2b2aa39c9d17c4ea40543419",
+   "blob": "88ebffdfed8d4538db6c82d70e4527242b3cf0cb",
+   "mode": "100644"
+  },
+  "skills/diagramming-code/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/diagramming-code/SKILL.md",
+   "sha256": "1af57963c6d8c68eec1c360f3ee4cfec5be7c163a3c01c701f58a67980fff910",
+   "blob": "a605a8b94a352799104d8999172387c10330b2bd",
+   "mode": "100644"
+  },
+  "skills/diagramming-code/references/diagram-types.md": {
+   "upstream": "plugins/trailmark/skills/diagramming-code/references/diagram-types.md",
+   "sha256": "f87a59e21779510920fe3b76c1f4d17f0776a24fed0193f836e982b622394e73",
+   "blob": "dac2ed0c6ce45337ff83c77080ac25e8b9795dad",
+   "mode": "100644"
+  },
+  "skills/diagramming-code/references/mermaid-syntax.md": {
+   "upstream": "plugins/trailmark/skills/diagramming-code/references/mermaid-syntax.md",
+   "sha256": "5932e0ecb7cfa4d49e5fa54af723880eeecdf1a9419e87ff05ec7021270b53b4",
+   "blob": "ff1a0b42d91523447137c4fa6567996ade45fa56",
+   "mode": "100644"
+  },
+  "skills/diagramming-code/scripts/diagram.py": {
+   "upstream": "plugins/trailmark/skills/diagramming-code/scripts/diagram.py",
+   "sha256": "a619c23ecaaa73f3acf6205b088c70b22a92b065beb35ca0aa3308efa36a3682",
+   "blob": "6d632e63c122b64cfd310d7507910622e6b636c1",
+   "mode": "100644"
+  },
+  "skills/differential-review/SKILL.md": {
+   "upstream": "plugins/differential-review/skills/differential-review/SKILL.md",
+   "sha256": "f9af6a8193fc1a9f8ca3c54bb8d19095a5f20c9472ca6d014488bbde50b67da0",
+   "blob": "536e9258092876017b098f1712a92e7d06bb1480",
+   "mode": "100644"
+  },
+  "skills/differential-review/adversarial.md": {
+   "upstream": "plugins/differential-review/skills/differential-review/adversarial.md",
+   "sha256": "3cb823f38c6e551cbcf5f72325d2bb219dacdad774072519c31d50d92db19800",
+   "blob": "0176d374bc2d9d59f114b647cb21f0685bc7e9f3",
+   "mode": "100644"
+  },
+  "skills/differential-review/methodology.md": {
+   "upstream": "plugins/differential-review/skills/differential-review/methodology.md",
+   "sha256": "16b335d24cf2145e3dc4a37f50056550d29db2efa20e6df78fec95ec1e6fb0b4",
+   "blob": "71d9dc0babf1417ee79ec8d5214ea690d0c2fe6b",
+   "mode": "100644"
+  },
+  "skills/differential-review/patterns.md": {
+   "upstream": "plugins/differential-review/skills/differential-review/patterns.md",
+   "sha256": "52abb18abbc73502a3d3b2f36a7a035adc1db40fd812d1d5424cf065036a06e9",
+   "blob": "71078a725d986c90d014cceff0cc54414ad3b1a1",
+   "mode": "100644"
+  },
+  "skills/differential-review/reporting.md": {
+   "upstream": "plugins/differential-review/skills/differential-review/reporting.md",
+   "sha256": "0016876dc6f158e926448bff1b6f634796757c7afe09dff177cfe30250724fc4",
+   "blob": "cb5e37b4eab89c429bf6f968d3e3482adaa39faa",
+   "mode": "100644"
+  },
+  "skills/dwarf-expert/SKILL.md": {
+   "upstream": "plugins/dwarf-expert/skills/dwarf-expert/SKILL.md",
+   "sha256": "c4623d2d9c5a31c7722a293a96038817631e7d511f256613b4cbfa417c24466a",
+   "blob": "4c89189f2dae6240eef156df3521f0272f07b1c9",
+   "mode": "100644"
+  },
+  "skills/entry-point-analyzer/SKILL.md": {
+   "upstream": "plugins/entry-point-analyzer/skills/entry-point-analyzer/SKILL.md",
+   "sha256": "167dca47592a8bd248916ca06977103cadc6b9492fe701ad6a6464b38fec0aec",
+   "blob": "a9807fe70afc4149acc8b0cd7474096341c129de",
+   "mode": "100644"
+  },
+  "skills/entry-point-analyzer/references/cosmwasm.md": {
+   "upstream": "plugins/entry-point-analyzer/skills/entry-point-analyzer/references/cosmwasm.md",
+   "sha256": "9190d53ca121d77568dffb86800157770c5f4bb7bcfb58db012d564f15b49d69",
+   "blob": "f3244c5058ba91afe07c2462efb53da5746f667f",
+   "mode": "100644"
+  },
+  "skills/entry-point-analyzer/references/move-aptos.md": {
+   "upstream": "plugins/entry-point-analyzer/skills/entry-point-analyzer/references/move-aptos.md",
+   "sha256": "8e1f8231ab23bc5eabee0f351338926e6b2a6bf0c55caef45e2e2f68e435e87e",
+   "blob": "bd2d43182dc0c5a8f37306415b1776b7461893f2",
+   "mode": "100644"
+  },
+  "skills/entry-point-analyzer/references/move-sui.md": {
+   "upstream": "plugins/entry-point-analyzer/skills/entry-point-analyzer/references/move-sui.md",
+   "sha256": "681aa8b377d3c622935aaed4eed890a4412b6407e7208c082afd67769424eeac",
+   "blob": "fa32d883c1305da5e3d9201b3f238a67ac647351",
+   "mode": "100644"
+  },
+  "skills/entry-point-analyzer/references/solana.md": {
+   "upstream": "plugins/entry-point-analyzer/skills/entry-point-analyzer/references/solana.md",
+   "sha256": "688de5e95dce753f99c7907566a0dc28fb7c5900156e4cc8b89417a5e7fc3d80",
+   "blob": "618d2df9126a7d262016c979355529a658518224",
+   "mode": "100644"
+  },
+  "skills/entry-point-analyzer/references/solidity.md": {
+   "upstream": "plugins/entry-point-analyzer/skills/entry-point-analyzer/references/solidity.md",
+   "sha256": "8e075e3de1800f897da8c7cd2ed5468c2e31f50b3722a490677e97fd79578c78",
+   "blob": "1592d0b8cd968ec2f8c3260aad451ce02b332126",
+   "mode": "100644"
+  },
+  "skills/entry-point-analyzer/references/ton.md": {
+   "upstream": "plugins/entry-point-analyzer/skills/entry-point-analyzer/references/ton.md",
+   "sha256": "d2cff4dea2757bd11b222117d7920fbcb9add6a9082027a3fcf054ba699f25c6",
+   "blob": "bef5c75d148b6739b524b599f9577083b8bef34a",
+   "mode": "100644"
+  },
+  "skills/entry-point-analyzer/references/vyper.md": {
+   "upstream": "plugins/entry-point-analyzer/skills/entry-point-analyzer/references/vyper.md",
+   "sha256": "ad1a4c358a36c57e2329e4fe2bc762fac816d0bdc46b1f395b652fd87ef80334",
+   "blob": "766731be111f934b9d94cf78c61157217ec853ad",
+   "mode": "100644"
+  },
+  "skills/firebase-apk-scanner/SKILL.md": {
+   "upstream": "plugins/firebase-apk-scanner/skills/firebase-apk-scanner/SKILL.md",
+   "sha256": "1c63bf5e2a0cfde241eefdc12d20a4df0572d0df96df503a163f7224af137be3",
+   "blob": "6ed04d515e91adea932a12c652142a0a54518266",
+   "mode": "100644"
+  },
+  "skills/firebase-apk-scanner/references/manual-fallback.md": {
+   "upstream": "plugins/firebase-apk-scanner/skills/firebase-apk-scanner/references/manual-fallback.md",
+   "sha256": "2cee4a46c3c3e4685248a6fda92e65983527d322d5f9f68ff474052265212d96",
+   "blob": "ac2817fc31bf83af2cecfb52ef88cbea3be53f2b",
+   "mode": "100644"
+  },
+  "skills/firebase-apk-scanner/references/vulnerabilities.md": {
+   "upstream": "plugins/firebase-apk-scanner/skills/firebase-apk-scanner/references/vulnerabilities.md",
+   "sha256": "7ae89875a6e0f5a0dfc0da6172f1bdfe6d2719e66dcea6b94c62158d5e9ae1fa",
+   "blob": "86270be8574f37004d78c75d9b247fd29982ea39",
+   "mode": "100644"
+  },
+  "skills/firebase-apk-scanner/scanner.sh": {
+   "upstream": "plugins/firebase-apk-scanner/skills/firebase-apk-scanner/scanner.sh",
+   "sha256": "90470b72ed4db246fc49ff9f2a70b1e343bc5f804b9e20817720548feff469f0",
+   "blob": "01b5d12e472ac05548ad9465692c7d36fab80921",
+   "mode": "100755"
+  },
+  "skills/fp-check/SKILL.md": {
+   "upstream": "plugins/fp-check/skills/fp-check/SKILL.md",
+   "sha256": "129223b79b8cb1e7c289c90cbe4ba288d9b210e318a0d1464f319e30329481b3",
+   "blob": "b7e7278cbae101f948f39890e5dcc088248d789d",
+   "mode": "100644"
+  },
+  "skills/fp-check/references/bug-class-verification.md": {
+   "upstream": "plugins/fp-check/skills/fp-check/references/bug-class-verification.md",
+   "sha256": "b687b0fddb945354175b653a86653087110717ffe21f0bb6b8ce95535643fdde",
+   "blob": "3eb666d646b4c6071b82012d4911ba0650665078",
+   "mode": "100644"
+  },
+  "skills/fp-check/references/deep-verification.md": {
+   "upstream": "plugins/fp-check/skills/fp-check/references/deep-verification.md",
+   "sha256": "653ee21c3ab73f8ca6aa0a7c8e51a9195c90bcfa76533cb966c41d16baa52ffa",
+   "blob": "1b2499d03627b0d8a025f115f2137292766abdf7",
+   "mode": "100644"
+  },
+  "skills/fp-check/references/evidence-templates.md": {
+   "upstream": "plugins/fp-check/skills/fp-check/references/evidence-templates.md",
+   "sha256": "340346b9c6b3b43aa7edc71ff09351c910bc8aefec62647d2284bdf637a59e3d",
+   "blob": "c0227e56238eb856d9d4efc6d2bde6c85ebd3339",
+   "mode": "100644"
+  },
+  "skills/fp-check/references/false-positive-patterns.md": {
+   "upstream": "plugins/fp-check/skills/fp-check/references/false-positive-patterns.md",
+   "sha256": "868c4e3f794c95a11c177ff4999c30eb71ebafcbc0e30ab826761b0d17b17a7e",
+   "blob": "7ad448441b882e1f801f31550f9528f7ff7d9310",
+   "mode": "100644"
+  },
+  "skills/fp-check/references/gate-reviews.md": {
+   "upstream": "plugins/fp-check/skills/fp-check/references/gate-reviews.md",
+   "sha256": "de4fd3680496b6f622b25dd5d8459eee1fe95e2cf61aa533c5ff86c548d6acc9",
+   "blob": "b9dd2f4eaf118ca5206ef94ecf12c6b826d4fded",
+   "mode": "100644"
+  },
+  "skills/fp-check/references/standard-verification.md": {
+   "upstream": "plugins/fp-check/skills/fp-check/references/standard-verification.md",
+   "sha256": "09032334d472b0fd796fc13f6d95cf6f0ae98cce34f1aa8dbd0c3fdce2854710",
+   "blob": "c9e5b901ad4b3008950c31f24806f7bacdbf6cfe",
+   "mode": "100644"
+  },
+  "skills/fuzzing-dictionary/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/fuzzing-dictionary/SKILL.md",
+   "sha256": "b71fa7cab36ca466647123efa07c665c1968661f6d5060d9ac0cbb7f7599f7e0",
+   "blob": "17eb319cd9a8ced92444bf8bd534c01d09b21d97",
+   "mode": "100644"
+  },
+  "skills/fuzzing-obstacles/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/fuzzing-obstacles/SKILL.md",
+   "sha256": "7d77500c3e0a2db1ce5fd5dbb0559b802a621c63110dd8fd4664f0bf1634a3b2",
+   "blob": "f3a4cb1215b51a2a91b30e9774f889a4d8e83749",
+   "mode": "100644"
+  },
+  "skills/genotoxic/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/genotoxic/SKILL.md",
+   "sha256": "cfbb30f69e91f2b04a14f426ef4442164edeea8c00041692067121b7baae6e09",
+   "blob": "13e2c0af76bdb1ac80f243f2555f5bd0237d5e2e",
+   "mode": "100644"
+  },
+  "skills/genotoxic/references/graph-analysis.md": {
+   "upstream": "plugins/trailmark/skills/genotoxic/references/graph-analysis.md",
+   "sha256": "6a4a8d1a2438ad67381a51d1da258ca3e1af37ad56158385f878ca86c746ec00",
+   "blob": "eaf22fa78fc44530583b00cf330028f35422227f",
+   "mode": "100644"
+  },
+  "skills/genotoxic/references/mutation-frameworks.md": {
+   "upstream": "plugins/trailmark/skills/genotoxic/references/mutation-frameworks.md",
+   "sha256": "87b17aad65a9a9b1e337e67131c9d288239ca7f7254778b9a4890428d8cef0cd",
+   "blob": "43cd2c6c5657b1fcffc16f0db5d467383d0968a6",
+   "mode": "100644"
+  },
+  "skills/genotoxic/references/triage-methodology.md": {
+   "upstream": "plugins/trailmark/skills/genotoxic/references/triage-methodology.md",
+   "sha256": "f2e377f94794dce6e271c2c17b95cad9e3ac9cb5522654a57e1c664dab23408b",
+   "blob": "c9f54dc58a554e3755cac4a26a7dd66440bfc9f7",
+   "mode": "100644"
+  },
+  "skills/gh-cli/SKILL.md": {
+   "upstream": "plugins/gh-cli/skills/gh-cli/SKILL.md",
+   "sha256": "3810c9ff56ae9a26f4c6c1e0d058a946cd97e800441630208007a0983b9cfc49",
+   "blob": "de7c27e695ef8d18483168a2ca36905dd8529a2b",
+   "mode": "100644"
+  },
+  "skills/github-triage/SKILL.md": {
+   "upstream": "plugins/github-triage/skills/github-triage/SKILL.md",
+   "sha256": "b3289e800b7b5dc9c37c9de2768ca052ec7077dcf184d83d3d0c9f32a9fdd3cf",
+   "blob": "526d882df6fb8eb27a9ea16ccc973772cfe58854",
+   "mode": "100644"
+  },
+  "skills/github-triage/references/reviewing-prs.md": {
+   "upstream": "plugins/github-triage/skills/github-triage/references/reviewing-prs.md",
+   "sha256": "a3666d41acecebd4c9e63b482a8c54e4f4bc9db9795a33b311da9d4c6408b829",
+   "blob": "897913fb6a7dd1477b82339730032c75c0701181",
+   "mode": "100644"
+  },
+  "skills/goal-prompt/SKILL.md": {
+   "upstream": "plugins/goal-prompt/skills/goal-prompt/SKILL.md",
+   "sha256": "684bd98d836f88e7b7ec552cc329e4e4cc1fd51cb0d4ef23e83036992f6ef6cc",
+   "blob": "a93e49d38fa66cf1e07d3d998f1f809322e0bf5c",
+   "mode": "100644"
+  },
+  "skills/goal-prompt/agents/openai.yaml": {
+   "upstream": "plugins/goal-prompt/skills/goal-prompt/agents/openai.yaml",
+   "sha256": "36110300ed7ff12f2659732baa73d66cee4d3b5ee12bb60620a4acecc34e4986",
+   "blob": "88b7a2881d158cf120ad7e374e2488c12ca4fb9f",
+   "mode": "100644"
+  },
+  "skills/goal-prompt/scripts/format_goal_prompt.py": {
+   "upstream": "plugins/goal-prompt/skills/goal-prompt/scripts/format_goal_prompt.py",
+   "sha256": "b0c8841a825ecb96ff3188285fe2af4c8d10756f6ea80b57f87d173bd6b2cbe9",
+   "blob": "ffc4eadd8f7bb0054250130ab25195d05cfad77e",
+   "mode": "100644"
+  },
+  "skills/graph-evolution/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/graph-evolution/SKILL.md",
+   "sha256": "009055f8ad529fd9fa3bfe58c510fae79cf81d8b3d16b31b27a86ec248797618",
+   "blob": "b135d861559c18eba68cd0b381bfacc950fff0ea",
+   "mode": "100644"
+  },
+  "skills/graph-evolution/references/evolution-metrics.md": {
+   "upstream": "plugins/trailmark/skills/graph-evolution/references/evolution-metrics.md",
+   "sha256": "ec26ea932290be3490227025705296126e446743a64b604e11f7a50fd649f722",
+   "blob": "c6bcb13ffa1f51cdb9066e94acdf035be6702456",
+   "mode": "100644"
+  },
+  "skills/graph-evolution/references/report-format.md": {
+   "upstream": "plugins/trailmark/skills/graph-evolution/references/report-format.md",
+   "sha256": "cc44977216b7e90075c6fca845b630d7156e72d88f1234fa3f0026d367d1a0db",
+   "blob": "8f672f2a4e47d786f13b235580a7ab3cb34f8bc9",
+   "mode": "100644"
+  },
+  "skills/graph-evolution/scripts/graph_diff.py": {
+   "upstream": "plugins/trailmark/skills/graph-evolution/scripts/graph_diff.py",
+   "sha256": "4cb00ee257d45e464e7679f654261791b3b21f2c92f7887e5b306b1de62faa55",
+   "blob": "40535b88ef25b1b40b17f7bbf757e703754e370d",
+   "mode": "100644"
+  },
+  "skills/guidelines-advisor/SKILL.md": {
+   "upstream": "plugins/building-secure-contracts/skills/guidelines-advisor/SKILL.md",
+   "sha256": "5bb8ba34d363c419e1769a59d0fcc7444a04dc6d9e59032cb93019befdc2e464",
+   "blob": "c48f4cbf39ae4be33dfbdfbcd3374aede5a932ed",
+   "mode": "100644"
+  },
+  "skills/guidelines-advisor/resources/ASSESSMENT_AREAS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/guidelines-advisor/resources/ASSESSMENT_AREAS.md",
+   "sha256": "951352a5e7c3afa717ed62770ae1b7c152c4792480e3beebefc68f9c96d2a46c",
+   "blob": "9137afeb47421bc77b4087e712c724583d510e0c",
+   "mode": "100644"
+  },
+  "skills/guidelines-advisor/resources/DELIVERABLES.md": {
+   "upstream": "plugins/building-secure-contracts/skills/guidelines-advisor/resources/DELIVERABLES.md",
+   "sha256": "5a9a6e14acb0be5dd8e15440227d5cf659931ec79cca346661f9ef22bc5f21c2",
+   "blob": "a65296a2a2c51b0b842978b710fda4b63142b9b9",
+   "mode": "100644"
+  },
+  "skills/guidelines-advisor/resources/EXAMPLE_REPORT.md": {
+   "upstream": "plugins/building-secure-contracts/skills/guidelines-advisor/resources/EXAMPLE_REPORT.md",
+   "sha256": "4c31c1718afaece6c7ba2c3519373167ca5d81f937fb4356c8d9b45d280833f0",
+   "blob": "8cbe818bde4a8dbc5359addb4706d356aa9fe50d",
+   "mode": "100644"
+  },
+  "skills/harness-writing/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/harness-writing/SKILL.md",
+   "sha256": "8efda12f4ab61a7eef4daae88affc7649695d8db5fb2c2a33a78dab2a3fe36c0",
+   "blob": "7b497d2d41c17466c7d77350ddfe75fab686bff1",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/SKILL.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/SKILL.md",
+   "sha256": "fd777bfc802a216a0cfb15398ce14880e44250850096d19e3e45d58731932163",
+   "blob": "946466ca10d4eed196f5dda55f02ddf490495c55",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/anti-patterns.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/anti-patterns.md",
+   "sha256": "1d409d2823881adcec7caac2842773b5f60afaee7efb9435340e76da739f6be8",
+   "blob": "d2b9a766662d6088ce766bff2a281956e4d389da",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-administrator.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-administrator.md",
+   "sha256": "f445fcfb0ab566b162d0d5c13e01d6dcbca5f04085a0cba04b1863dd729832ea",
+   "blob": "67fd99335178dcf037c9f047194557875981ec9d",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-coordinator.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-coordinator.md",
+   "sha256": "7061a34acb1e1bf33db4e16a088c83b1c0694bc1f152288853d66afb81a8e3e9",
+   "blob": "e732ce1bd40308221e462e85d2def493083fc0a9",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-craftsman.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-craftsman.md",
+   "sha256": "c8ff07851b5635ff7df77dc4f392a9b2eb28fa4ffc34d856f8f7fbe571edd0d3",
+   "blob": "e6c45491951edb6b954f0b8575b8dccaac24e4f1",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-daredevil.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-daredevil.md",
+   "sha256": "51a0a11cd329b81ac50a29ef1fff10e16a35fda1d4df952d59f899b8e52a4eb6",
+   "blob": "211a7eb74ed35c257a12572b3a964223b0537283",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-debater.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-debater.md",
+   "sha256": "6c0bd2313b7a383e4ef999111c35ad9f1ea7f74b60bf4db4ff80952fa64b6d72",
+   "blob": "96eec57c0b832725586a27e34d4f2f1bffb80e11",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-facilitator.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-facilitator.md",
+   "sha256": "eca1764fd0479968ec5aa0587ef0594f5f066151ef210fca0808e3c42e12dd43",
+   "blob": "faa1ddaa57c22de73b0159840e6703177b7f6676",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-influencer.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-influencer.md",
+   "sha256": "5a239694848bdf257349e73fbc1ddd28f7b7b8bc8ce3b7436c3b62de91dd7ef2",
+   "blob": "188b40d9bf8ba0cffbd23cfce24787a6a4328083",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-operator.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-operator.md",
+   "sha256": "cf648a65c9b8bebbac0aefeabde13e19e6377ef77a201433f694af7fe62471d7",
+   "blob": "4e4c9ee69e1ee98a8eb26380b2117cde28dca333",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-persuader.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-persuader.md",
+   "sha256": "0dae3f16a10c378d271c52dd30273f2fc0b7f6d8055eeb19c583f77579764c9d",
+   "blob": "a23c01c5e8b630f550ba8f1457f47cc949a65c57",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-philosopher.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-philosopher.md",
+   "sha256": "303c023fc1eae6668a2d5ccd5984448fcbe4cb7b45b260ed42a96c877091a95a",
+   "blob": "e769f9e3b01ef51ff0edd28992865c2fd65503c8",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-rainmaker.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-rainmaker.md",
+   "sha256": "106524ec470a7e5560ddfd28201bdf3a38f325d39fd4164fcb92395857726c5b",
+   "blob": "95d4fcae0fce7148bb6e5b9696b32863ac212af6",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-scholar.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-scholar.md",
+   "sha256": "2d537ecbd557e797c6d76f1a54b4da586f964b08707cbad60b75418bd288f5ec",
+   "blob": "51c0a116c3e1ef45a0673d5a0562cb2a1c6199ea",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-socializer.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-socializer.md",
+   "sha256": "f7cbf91ad5c8380f735fb465da5bcef896e51bf448e30caae0505574eff3f412",
+   "blob": "f9b1d35d1a575c0b2780d5983246db3c6b149e5e",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-specialist.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-specialist.md",
+   "sha256": "b7a8aff7c3cd25e0906af607a0510c65b46d151230ffcd75dfe43092548aeb5c",
+   "blob": "1131d4c667babc6dd1240c4be0fdccdfe3ec2975",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-technical-expert.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-technical-expert.md",
+   "sha256": "631bccd9d0c2f5cba82e04e8f844ddd420a24ce36b4c654d90951b0294e8228e",
+   "blob": "fdb2ea9c866a3188e1615fdd01ed1890fdadd0df",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-traditionalist.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-traditionalist.md",
+   "sha256": "f8bd3686ceb19a9eb127286507dc4c1c95d40c79e61636f980612df5462f58a5",
+   "blob": "a3c1865734d0dc0d5b7a34843097cf3e118c28d1",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/archetype-trailblazer.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/archetype-trailblazer.md",
+   "sha256": "e9e1f955d596f3195e26814b9ec65acf2bacaa7e36a18e8100ad40583a621447",
+   "blob": "5860d881e5c99c6d56504bd8357335d13931fa23",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/conversation-starters.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/conversation-starters.md",
+   "sha256": "7b4eb68a07a2b074eb2f3aad2dfb10b243d3d029f3e531305b12952da05955dc",
+   "blob": "d1645e56b1cf2c23cbbbf774c9cd772b67bb5557",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/interview-trait-signals.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/interview-trait-signals.md",
+   "sha256": "36d86d19623326f30d61ea97acea0e0ce94d201fe8ced433bfcfe221244a6187",
+   "blob": "7160628356fbda435aa26b316785e26e8ddcdce2",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/motivators.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/motivators.md",
+   "sha256": "81ac045b0ab4d4d0740b20b83150c994ef787ca91a77aeead8ba76bb26228379",
+   "blob": "20c037b1ae7626acab22c8918469d5c977b262a5",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/patterns-archetypes.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/patterns-archetypes.md",
+   "sha256": "dd580b448af3f10d83f6ecfda7ea36d205427aade07aeb641128aa71041dc18d",
+   "blob": "ea3c8c224211eb177a4b0fd182bc29fb7a46e1b0",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/primary-traits.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/primary-traits.md",
+   "sha256": "1279a1d0902ebbad344f1fb1aaa13cfcfd5a0a428610ccad07391b0adfcee50f",
+   "blob": "f49c6a62039310f5dcfd515140d30df6e38bfa9b",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/secondary-traits.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/secondary-traits.md",
+   "sha256": "d4443730129c42c0c9eb0eedfa007cdeb4507e59491d6399669daa754f538371",
+   "blob": "5029b09c42e717e1cd66af235c372f04edfcad17",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/references/team-composition.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/references/team-composition.md",
+   "sha256": "256b77ccfdb2a4988dcbefd2dd5c4bd12eb597be2e17a12e36d8af6228ca2311",
+   "blob": "3dbafda2fc4516d48ae9b6568b60662ac43d24ef",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/scripts/check_deps.py": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/scripts/check_deps.py",
+   "sha256": "db98f79ba2ae48b1957c4e22a2fb3420a4b36acf6747c4bdbfcc4acda8b1ceae",
+   "blob": "b905442a6340b4966938bee4316e4cf661caa176",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/scripts/culture_index/__init__.py": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/scripts/culture_index/__init__.py",
+   "sha256": "7e98c16d427c278698d7414df956bec49d75d9d2bdc79b17998268a4ea9a3844",
+   "blob": "ecb4b23b532ccae253e7f4cfa1b0e9d77b25f664",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/scripts/culture_index/constants.py": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/scripts/culture_index/constants.py",
+   "sha256": "8d35e6a5d22e72ced04885ea5e3a6c830f7c3c9c4a8037e874430bc056e5a7ec",
+   "blob": "b7e9b8500eac003d241be710a0ab0e7a614dd0b5",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/scripts/culture_index/extract.py": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/scripts/culture_index/extract.py",
+   "sha256": "7d890d69baad2622e760023e75eb291ade8414e0a0247d4d39c3a4792ebe5a4d",
+   "blob": "d3010dee5a0bcb5f552465e76758682f45835f32",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/scripts/culture_index/models.py": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/scripts/culture_index/models.py",
+   "sha256": "47d62adc0581facc29dba3f31328f57901d2ad6eab7e71cdc60fd79e2aeed4c0",
+   "blob": "995bbf6499bcec4c9002553763009c42e008672d",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/scripts/culture_index/opencv_extractor.py": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/scripts/culture_index/opencv_extractor.py",
+   "sha256": "0e1b692c919dce97684031e506dc49db5a1a05833acf0b26ee9a1c71305c498a",
+   "blob": "378f4f8e1d921ef3e07be34a972749160435c597",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/scripts/extract_pdf.py": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/scripts/extract_pdf.py",
+   "sha256": "b3978d4d4d4aca8cb76474e9830771da676c14b99fb2b1a6a68da7f5388e8867",
+   "blob": "c85337f184c6e7f4591673ace5b4dfd8edd4ece6",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/templates/burnout-report.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/templates/burnout-report.md",
+   "sha256": "5eafbee230afd8a634cac6eec59467bd58edcd4c228b79cbf271a37a064dbbce",
+   "blob": "af7a8049b9b582b46604589d0643de693c47db9b",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/templates/comparison-report.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/templates/comparison-report.md",
+   "sha256": "860fe1c74bcd7197e7467172eb5043f6ecf2b20453a2e582ea1229b3841632e9",
+   "blob": "1ee5050fff6775690f96a57388e9c4e6491b89c0",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/templates/hiring-profile.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/templates/hiring-profile.md",
+   "sha256": "88659bedba664848f626f4f5268f12af27d0c67bbcb38c8ae7892704ba83083f",
+   "blob": "f059dfe68fb12c4d54560ca251edef68a8ae7500",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/templates/individual-report.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/templates/individual-report.md",
+   "sha256": "9bf72414b88b8d8aa5b8a4f0f47ab382bbd2f5bf394008a5ec7fdf94fe728018",
+   "blob": "84d0f418c9bc612a66e214d1084bf58c26f1a286",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/templates/predicted-profile.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/templates/predicted-profile.md",
+   "sha256": "7a41262b3f8d9a2ae78ce625abc32b4052ab11f2637715da75990205003fa9b2",
+   "blob": "274ba8890551d9c50750567d3480efa1bd33b256",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/templates/team-report.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/templates/team-report.md",
+   "sha256": "285c3aadd95ea640bf8f05e67394fbcf08546d73306c2d1e7b00a0f2717d491a",
+   "blob": "75fd59344bf76b15fae51f00a16f8f663ef9c15b",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/workflows/analyze-team.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/workflows/analyze-team.md",
+   "sha256": "6c3f4197e89fe63ce952d84bbca4dd854d653611da672fe07a7479f3505848d0",
+   "blob": "7272d7d2d5d7cf29f496436e3d692da38d8a90be",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/workflows/coach-manager.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/workflows/coach-manager.md",
+   "sha256": "0a85d1e8313a15ab72dab1fed127eedf295c7872c2922a536b72c7d4db66413c",
+   "blob": "fd8a1f002fffe3cf227390f1a524232743baf6ee",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/workflows/compare-profiles.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/workflows/compare-profiles.md",
+   "sha256": "0565646cb48115b5559b1dd4ed984b932edfb64f796e87ff965091cab58e73b9",
+   "blob": "f21238d80753df53fdeea5c5dd5b931d652c5ccf",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/workflows/define-hiring-profile.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/workflows/define-hiring-profile.md",
+   "sha256": "158c94c591144eeb750791793aa430d27e226f4b5f0d1d93e852d585c44d4ef1",
+   "blob": "5d2f70d160a9d1bab76207e35651fd88ad8a0334",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/workflows/detect-burnout.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/workflows/detect-burnout.md",
+   "sha256": "057ac690ac791325c1a998d1a7a0492aac0bd9f0e6da8fb461ea40edd4cd8353",
+   "blob": "55d96e62f17c5b196dac974708de7df56a6be9a7",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/workflows/extract-from-pdf.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/workflows/extract-from-pdf.md",
+   "sha256": "200cdb731c59ac38f31b5b66e1dd5b70406699d33754d506b401fd8187a876ec",
+   "blob": "17fd556a81d810b811a2255b1200d5e1c796b314",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/workflows/interpret-individual.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/workflows/interpret-individual.md",
+   "sha256": "73b4aac88682763f86632028dbdf770676a7e8de4b7dcd94d62b0a6afc9097f8",
+   "blob": "58a25d9f1b7e0eff627ed483cb41cf2dda191fc1",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/workflows/interview-debrief.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/workflows/interview-debrief.md",
+   "sha256": "4fa70a59ee0f0014b5ed7a76c6ee4837671a6f73b6ae331c4567fea95f857d64",
+   "blob": "526919def0d9937664f6dcb92db5fea06b0cfd53",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/workflows/mediate-conflict.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/workflows/mediate-conflict.md",
+   "sha256": "09253a19ab9dc2bf207cc395400a84c0a977f8eb3e1794d75c846f81827d7232",
+   "blob": "40d8ea86504cd7e03ee5f4c72a665070b32af5aa",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/workflows/plan-onboarding.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/workflows/plan-onboarding.md",
+   "sha256": "82869f576c2260ac0baa05463c916f9583fecbe1fda756d2c78a39dca4491b53",
+   "blob": "dd9b6f1cde12fa68997696135b8c48e4896cb1df",
+   "mode": "100644"
+  },
+  "skills/interpreting-culture-index/workflows/predict-from-interview.md": {
+   "upstream": "plugins/culture-index/skills/interpreting-culture-index/workflows/predict-from-interview.md",
+   "sha256": "f689863698e37244e17f2c2cceb4477b9abcf6725964d0eaf706a0989c107965",
+   "blob": "4ce3a97735a76859ab39e98bc4ac4b0487ba729e",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/SKILL.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/SKILL.md",
+   "sha256": "effc5f0be27d62d7a708fa54cd630ea0fe1a6609a0366797f70c388bc4c6df71",
+   "blob": "f515da195a5beab2e525d56e73352e133a09d6ae",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/ace-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/ace-of-cups.md",
+   "sha256": "28d860f3fd39dac5406720bfef368290c6edcd94b7f0d1b4082ef2aae019f335",
+   "blob": "5cd3f154d51fa19f576b55e53c313cab62d91c84",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/eight-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/eight-of-cups.md",
+   "sha256": "052d9dcc01ade4751b64f030eebcd426e2b2ab70936c23a74375d6851f6e0912",
+   "blob": "0003987797e63b0d1e02e4549ee0a8fe066dc793",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/five-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/five-of-cups.md",
+   "sha256": "01e940a53c713178583a2932b6a870095de33088a581c5d557c2aeba7ce4bf16",
+   "blob": "28be62e5ed94952d6e69635e83e8c94e5ff29ef6",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/four-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/four-of-cups.md",
+   "sha256": "d62d23ecb21a6c83a8067084b78eb8381eac9f9f0a33826205f3c6d9ab8e5e61",
+   "blob": "70d71ab5ed97b70b26835702233ad438e16053ba",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/king-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/king-of-cups.md",
+   "sha256": "31ac9ef71d086129ca8a10c3a01a6ed72e7ec1d2c97bf88080e000a19ec65cac",
+   "blob": "b638f551e42176f7150ae324d520674c2841b00a",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/knight-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/knight-of-cups.md",
+   "sha256": "0994326d74e1898ab15f797e83815300164117c8288f1ba146ebe8931b5705e3",
+   "blob": "d6239ce890024c66976c42fa1d0f73aa443906cc",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/nine-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/nine-of-cups.md",
+   "sha256": "4582d5108dc8ad76279a78074f8d7cc7fb22c159c68c49dc091dbdfd118df4a7",
+   "blob": "b4e91f980d6f21e4208f4e71d135ce607bed2c69",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/page-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/page-of-cups.md",
+   "sha256": "2f5583c906d94e33848e714fbf1211c1fcf02d1e2ccb5f5e4d3ec92e4e34dc85",
+   "blob": "4c0894099aabf18220790d3435b7ff25bb20f231",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/queen-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/queen-of-cups.md",
+   "sha256": "40fa2d0fa5b72659caff71bf7eafa77a2428e5ecfebf69f741ade33232167c3e",
+   "blob": "d7b8b73add79ae5a9c23ec39c9485acc7906f47d",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/seven-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/seven-of-cups.md",
+   "sha256": "852b35c0058d6e929af96ea6a567727803bdba75578310d193c837a29df450a2",
+   "blob": "5100c0d5498b00375b5f39e2d3224c1f48cdb95c",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/six-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/six-of-cups.md",
+   "sha256": "6f2ade658b7681ba77e444932deb7f909e5d3d9618d9cb73b1503305a2726ecb",
+   "blob": "bc3b3849357f012bf7c98280cb9e0f39172ab4bf",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/ten-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/ten-of-cups.md",
+   "sha256": "ac8dc9d3cf2a9d020c35369af76eb8874a8ef21a2911111739fb87f3cb4ea926",
+   "blob": "e0e6717d984325d4789645ced30b2803b5418e10",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/three-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/three-of-cups.md",
+   "sha256": "9c801eb74f5cf5c76e69df620f3fccbf29dd2db50351737d326735fde77d3043",
+   "blob": "244e32077e8c95257c5fc7d35a3f6dc49bcac654",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/cups/two-of-cups.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/cups/two-of-cups.md",
+   "sha256": "b10857cbdc7cca86805bf4a06c38cd504fd2c6577b3549b8b64a00156e92b148",
+   "blob": "41efb4a240818724ebb4b739b25f409a2c6f851e",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/00-the-fool.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/00-the-fool.md",
+   "sha256": "41575fb537544bb1cf50a85e7d3d42cc198ee5f72019b2863de222e1a8ac5116",
+   "blob": "5cc8a091564f3611b9dadd99014a6038f11b8155",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/01-the-magician.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/01-the-magician.md",
+   "sha256": "860c04ab0c9b562284aec2aebbba223900545abc79cd3819713ed3bad9eb7dfd",
+   "blob": "de5b7f804c29c08344f299142c96ab23ae72ed17",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/02-the-high-priestess.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/02-the-high-priestess.md",
+   "sha256": "26a10ab90842bb85a7890d3d9856b383fb33f8b417a70a30c0c0a054088c14c6",
+   "blob": "4c5e69dfa448259fbbfd1f9037b0280330fd2e9c",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/03-the-empress.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/03-the-empress.md",
+   "sha256": "b7be52dff834f93f38e2a2f0e69c8e036043c9119d9ac1f391601db19bcd0ddb",
+   "blob": "f9e24d3622b2fa8a6a5d9eaa82f5e01a36b89bb5",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/04-the-emperor.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/04-the-emperor.md",
+   "sha256": "1b48cba12beed161b3d9337ad3591b5b2200d13f7d8559ecd22fc4f183fb603b",
+   "blob": "ade4e817400f892b902bc4c5192e36c633b1371c",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/05-the-hierophant.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/05-the-hierophant.md",
+   "sha256": "cdc24f287b1eda5074053fd1ea63e8c1deae6db9bf02063713222807416d0144",
+   "blob": "87dfbe7055908465493dac8bb43cbae54da516b5",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/06-the-lovers.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/06-the-lovers.md",
+   "sha256": "9722ff4c624be5b7693b947661135c04b1a76402f7490088c04256a44f40225e",
+   "blob": "985c9144b3886692ef0f61459ff7b629cff5f509",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/07-the-chariot.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/07-the-chariot.md",
+   "sha256": "fd9f65cd6785b54e6417fe1adc49273cce0adb70c2a002fea92a25cdeb27bd6b",
+   "blob": "356624d391e00a10f71e5123bde3862ad1356c4d",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/08-strength.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/08-strength.md",
+   "sha256": "cca5b9f50d8a5d54b552fbe731b43d88c6cceb3c2006b11611f0274975a21d27",
+   "blob": "793369dea877adbddbfaf2ff7de7fbdf22f07736",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/09-the-hermit.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/09-the-hermit.md",
+   "sha256": "9d747c35f2e2c02272917ee1e710ee51269bf8edc9e304d7c4354f354d3f8112",
+   "blob": "bd96cd536bb98c2839d4451224afa5d0fa49a825",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/10-wheel-of-fortune.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/10-wheel-of-fortune.md",
+   "sha256": "52f5250e71884999ab6669bf5dc0b24a0585d0ae6acefcada03300d58e3a181a",
+   "blob": "0c3b585254b6fbda119ef7fac8a58f8c8a18a17f",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/11-justice.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/11-justice.md",
+   "sha256": "3c9967f413166c306cde202ecec98f82ce17eb01c0ee78b70e9f2ecece59fe3d",
+   "blob": "c3d9c49f53b5dea9687ffde08e377467671746c3",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/12-the-hanged-man.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/12-the-hanged-man.md",
+   "sha256": "2843c5b45356afe26adbcd5403af85228f167cdca2fbced6b1ad54e8d556f4ff",
+   "blob": "64c6b894d81a83bbbdab4e5766ea807fd40af1e9",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/13-death.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/13-death.md",
+   "sha256": "f52aac25b735b0f77bf5c8dac58226c88366a75ab4973ae7487498d8d6b3c6b9",
+   "blob": "e98e9db99cddb6ed901bee00687b03ddb63ec6b3",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/14-temperance.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/14-temperance.md",
+   "sha256": "05514fd17d45073655d6a878f0f2a70af48002669c4981433af10405478ad3c8",
+   "blob": "7292715db4b4b13a9263ec05e1c67cd32f673d40",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/15-the-devil.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/15-the-devil.md",
+   "sha256": "534d78dc4904ba055060bb9d0d4bb53eb3f9a957cd247a211a2ef46d47b3d045",
+   "blob": "950170ad80b9c7ad4e4d56ae1115d3e18f22c09f",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/16-the-tower.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/16-the-tower.md",
+   "sha256": "c1ffa1d2b31353604e8171642bd86fa52700b2d9fcf88770391a4b8bcb4a9b05",
+   "blob": "63d8f1169e59ed030d0067a3ab75bb80f9ea33dd",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/17-the-star.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/17-the-star.md",
+   "sha256": "0cc63419420005e0b67d9c6b9cc472734ae1806eb370222d258abe1257d6f303",
+   "blob": "33af9c0df9176310eb6ad070a5ccbc3f3d978924",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/18-the-moon.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/18-the-moon.md",
+   "sha256": "48a5ae8586a1396ca6e7669ae63ae12a96095e724d390d9ae9906c8422ab3733",
+   "blob": "eb4f05c2fbc53ee73a7e83630e0a82b296b310cc",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/19-the-sun.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/19-the-sun.md",
+   "sha256": "10321c73be2c4451404e5ded4c33b1fa6c702602dc101d40e3b31f86c07ad08e",
+   "blob": "12822e0c78793dd14b2984c8101ad03e8f24a9c8",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/20-judgement.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/20-judgement.md",
+   "sha256": "c78b987db4cbc5f521628adcd166b0231dc2ec1ee3c2bdb3e80a4aedec5cec98",
+   "blob": "1a3224456b543d61991d90370f75df13c9df511a",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/major/21-the-world.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/major/21-the-world.md",
+   "sha256": "ccef15a05bcf6d3d8e6720e2f671665ac0994db99aaee64384878847d0e02062",
+   "blob": "129e84c1686aaf0510cf82741339ac7dbfc5c504",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/ace-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/ace-of-pentacles.md",
+   "sha256": "1caba9776a0adcc3f7d3e6daadde15a53e8d46a5297071f5bd21fbec40e65fa4",
+   "blob": "3cd0d3dca2398ef19de77f5b98282b51bd6111a5",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/eight-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/eight-of-pentacles.md",
+   "sha256": "0b3de585f8a1c61466d858ed8d9c20cfc8c9811e8bfabbe41e624bbcc21cba46",
+   "blob": "4a4b6efac20da603b47bec964123b5ae78c7a0ab",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/five-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/five-of-pentacles.md",
+   "sha256": "f87ad3474db7ae1941262639adf31fdf86504e7f9dd0b807b735aaf46425d130",
+   "blob": "a1074390369fef515e559d6a6d8e0e66b9f7a386",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/four-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/four-of-pentacles.md",
+   "sha256": "018c3298cb17bce1bbe47beda6feb34d9095712de7ecf6f20aa35cfb7074487f",
+   "blob": "e8b6f3c72ce108ea7880c76e663ffbb5b4a28257",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/king-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/king-of-pentacles.md",
+   "sha256": "ee2168eb3a385b708bbcbb26f28ded67624a15a196c41ff58119b86a7f925576",
+   "blob": "a144b33fb0686f76cdb82e3c4bb5c51245212d2e",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/knight-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/knight-of-pentacles.md",
+   "sha256": "260d740f2176d5c8810a8a3d0713331e84816a21987f41519a36579c026585a2",
+   "blob": "40697437a3659aff1011be181a845155e4391563",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/nine-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/nine-of-pentacles.md",
+   "sha256": "76bdee95c610950fdf777a353d5b5a675c44c6549840c3bfe80f8dea369535ce",
+   "blob": "eec2d0b181dcb553ffeecc9fbad0e30074044283",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/page-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/page-of-pentacles.md",
+   "sha256": "adf518c7d4b4e10e1f2414986916339fc7990dd01ddc7ccb90986722533ecc88",
+   "blob": "44905dab9f7c16bd7392444312eaeeaa2f3efc3d",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/queen-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/queen-of-pentacles.md",
+   "sha256": "c48f3b2e0cbc6f11cd1e70eedbb694a23d0747be4166eb2a190a9e9e7b98a547",
+   "blob": "4dfb86359647317638353c802459e0a1af8ade9a",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/seven-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/seven-of-pentacles.md",
+   "sha256": "04a5ff396864508c33021d4c47b62d1b17f4a30a5a08523402ffc9974cb841f0",
+   "blob": "d770ff7f7224b667a979c2b4a6b0b6646b372369",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/six-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/six-of-pentacles.md",
+   "sha256": "bb3a9210f5d3b2d9f4b64aab0488ea828dc0644570c3af4438091e1c85bb9fc5",
+   "blob": "2533da64dbf2b84f7512e37ff6d8e2b7142cebb1",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/ten-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/ten-of-pentacles.md",
+   "sha256": "04f25f877dce74a5dd1bffe356f49b8824d30165c63e01792c724f1e6423299a",
+   "blob": "0d560c2aa7ba5352b04125106e8245a398f8bfb0",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/three-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/three-of-pentacles.md",
+   "sha256": "462c3ac0bb6e44f1783f9324982c2fce31835dc3a341ce9a43c3f49a307ff498",
+   "blob": "4f733baa6d4dfbaee0d8f38e09468e9e7f37dd2e",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/pentacles/two-of-pentacles.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/pentacles/two-of-pentacles.md",
+   "sha256": "b3f0d48efe23625b4a903d6c8b1eac3dabd892bf8447f25adc486e2266294464",
+   "blob": "b1590b2509b7ebbc9a94f8c51a60639916f9da40",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/ace-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/ace-of-swords.md",
+   "sha256": "4b0fce4e8fb09df62ffd62cdb09150ff8c03c6e6719626ab418fdb6ea7038f2a",
+   "blob": "5836d5ea9c46b3c07860d1ae667deecf28c32432",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/eight-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/eight-of-swords.md",
+   "sha256": "24e30c870eae818039da9b8f72fb53af1335a351567a1f26c79554b176db1222",
+   "blob": "95129fe56a3568673fd72bc1bf2f6d4b12aeafdc",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/five-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/five-of-swords.md",
+   "sha256": "db3be74d50cdcbac72afcbffdbb5912d867a2792288b77d63a1512a962e18042",
+   "blob": "74cb549601479bda9eb345d5c9641b0a34c177bd",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/four-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/four-of-swords.md",
+   "sha256": "4b0482f235b8f0f9f42655b4217eb39e0a8bc39118f4e4e1a0d0054d098d0d68",
+   "blob": "39f4b18271c5343d471eb75b19bd720dea1bd33d",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/king-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/king-of-swords.md",
+   "sha256": "f84ef817a08822df4ec1dc97dbffd0834d88ddbba0a61fdbdda0c8491ec348a1",
+   "blob": "3279222368953d36ec90b572c4039d523fa66561",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/knight-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/knight-of-swords.md",
+   "sha256": "c09c1ee07d279e676e190172ed236f64da85fbe429fd8dc54956ff0f69f7e71a",
+   "blob": "9bba07f7f9094a464bace9e97676d1bf03cf768f",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/nine-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/nine-of-swords.md",
+   "sha256": "a8a8d683cf8c4027ba2e8cc4cafd060c7e6a20f333bba35e9eb6aa4c49243027",
+   "blob": "ff4d7faf6abb6074ef01fac3c60506c83967a7f0",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/page-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/page-of-swords.md",
+   "sha256": "3aed5fc3d3f31be5ce606cbbcb8be464921abb578b5f56bd602e47caa59ce415",
+   "blob": "a93278122f4965f0eb9a79523a16577ec86bbcd5",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/queen-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/queen-of-swords.md",
+   "sha256": "0b757ae9f04cf6aa3fc3884cb6703e4db83e9998c1d79d155fec6d0208f74252",
+   "blob": "8b2b4395305ebb85216b783de5042c7766b7d644",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/seven-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/seven-of-swords.md",
+   "sha256": "f0bb09b5ee7ffe2c5b8c11699414d257f5b4ecf1b191ac583e4c3891e5f9ed6b",
+   "blob": "74c0164341575223c9b00c6457e9939df2fc08fe",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/six-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/six-of-swords.md",
+   "sha256": "a9dae20e46b5001ab4dc79001d5c79574307b869e0915bc17cad73824227c633",
+   "blob": "0f7de0657eb2f7ab2cf93d94f235adef0b2c00ff",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/ten-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/ten-of-swords.md",
+   "sha256": "0c17b735e0688f0c0cdc27e78b257fb49ac9496b0f0cc023c08a0cbeddbd865f",
+   "blob": "3df9eca8e1ffe95191f32e3504f674317ea5e3cb",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/three-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/three-of-swords.md",
+   "sha256": "2dbf184dc19636aafb143796ada0cc4dc3a5fbb3759a7ce47bb14d0ebe8894b1",
+   "blob": "0b704a0a7362c13a252b801728d2df9714edfd7a",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/swords/two-of-swords.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/swords/two-of-swords.md",
+   "sha256": "a633f81bd06573f81668d1d26d9b2056b6ecce356995d71544cb96c7f268224d",
+   "blob": "ea928e7a20d42a515f32494d3c8ddfb9eaa99e75",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/ace-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/ace-of-wands.md",
+   "sha256": "39e3e3d2a8d8b0d87451aee977bbe83a84b9c86283f0a42e0d5b24dd1e255467",
+   "blob": "623156f6700517fe11e3244ee70209540a79f971",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/eight-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/eight-of-wands.md",
+   "sha256": "f3fa34b26e1051c78650d2bf1d78a252ce01845efb07b68a783dff3cb0b0549c",
+   "blob": "5ed12a10e8bb3f5ad9e5a0d17673d2372378604a",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/five-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/five-of-wands.md",
+   "sha256": "7e5d05f4b2ee9d1f70dd5bceb358ff4b2ac4445425f8ef63697af781bcd772f9",
+   "blob": "1d82ca53c739299ece23a66f88ab6a28cc2d9102",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/four-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/four-of-wands.md",
+   "sha256": "66bd9b79fbb299e68edc0c56c2907f974bdd301c1c69209a573567ae8743302b",
+   "blob": "5746aea9cff15de56a9f4517778206169af7708d",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/king-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/king-of-wands.md",
+   "sha256": "78b9eb4077c37bffa93ee9a6fba829ad456a7d6b459c9e9131fe58b332ab27d7",
+   "blob": "b2e10261211e4daec86b8267090a56a3ca2f1af4",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/knight-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/knight-of-wands.md",
+   "sha256": "f05410f1edfff2d3645f35f41589b69b695dbe640f4c02f549b4c5ad88c97427",
+   "blob": "560b937060d318e0979c389ed7fd939e3cccc332",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/nine-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/nine-of-wands.md",
+   "sha256": "32f4908e9699dc4d038a702f6104cf27bb4332144570103b0e6db2a7fa58215c",
+   "blob": "3aff3c9ceb658c75c264d68f8cb58374e609a4dc",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/page-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/page-of-wands.md",
+   "sha256": "6da5cc15d95cf5d71b8dc3082d250e32d90b77358d20bf531c671c8e6c39e6f8",
+   "blob": "273a2a2ee66391f20413180a5efb19c7f1d87174",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/queen-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/queen-of-wands.md",
+   "sha256": "de284467b8ce9520abb13b7fd3a2f4e76dfd6550940aca7d6664ea8f6fdb0644",
+   "blob": "dd0097b8494af3164bff26a598286462518f3fbd",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/seven-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/seven-of-wands.md",
+   "sha256": "396b64b16a31d73094f564501e5739b6ca27155844d9edd6fd1e686b1d9181b6",
+   "blob": "63f467062b2fd45b51a2156bc7dc0203bb67edad",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/six-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/six-of-wands.md",
+   "sha256": "d96d44e0834a8620d9f9e29e3ffaeba40ecbbbaf47647a366161a24d51715e93",
+   "blob": "4626f455b10abe8b5b0d0fcc4b3108d7b6ebc4c7",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/ten-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/ten-of-wands.md",
+   "sha256": "85a48ee300d19ac5891bbe0787674431cf06393cee053e056936d6a09d6e4690",
+   "blob": "acd3b92f0e4d3629c6813083f60c06c6476ea280",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/three-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/three-of-wands.md",
+   "sha256": "b058a8184bf119f0cc10bbc7a08ca3320984e3b9cbd316eb02c3525b51245450",
+   "blob": "c646c94ea6f9b20a40e6f18e013d760e6e4c9610",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/cards/wands/two-of-wands.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/cards/wands/two-of-wands.md",
+   "sha256": "e91a11e478106f0bf7660dc8cc60ba970742f75dc4b64f761871ff57bdd9d84e",
+   "blob": "78b9b2af7a2d234e40fbeba396a5ff587bbe0408",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/01-first-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/01-first-house.md",
+   "sha256": "fbb8cd604285efddadc10441e11e7e591dccbda7d4ad400deda27537d553580e",
+   "blob": "2de96cc43cef3c0fa61082d0cf7d748663bcf9b9",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/02-second-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/02-second-house.md",
+   "sha256": "ddad48b51cea49cd217777ab09544ade33620146954448790a4329dd0b346ce7",
+   "blob": "cf963c3739c61e4724242eb35e9100de9f732e9a",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/03-third-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/03-third-house.md",
+   "sha256": "5548da8f7f93eb478d8863fed36d24233050a9b67b2e33e0fc17e2e5a8adb044",
+   "blob": "3e5a2ad40f621decaae9842bed1a8adf72322427",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/04-fourth-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/04-fourth-house.md",
+   "sha256": "722f2dd5834a91ceef2c060e966c3caa514ec2afd7204bd6e0a0c5912d2918bc",
+   "blob": "dac1e08f2d52d61b22754e5c8393807daf6f4b39",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/05-fifth-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/05-fifth-house.md",
+   "sha256": "b7e8a9a6d7746152072c23bae63800354744bdd082cf4c23d997a1c602ab4fe9",
+   "blob": "deeac9de8edb22832c2496b23a4fcbd001f6a836",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/06-sixth-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/06-sixth-house.md",
+   "sha256": "7333745972dbff4f31cad1b42afcd4a2f577c2fdd260a6fcd096b2b706f9f7bf",
+   "blob": "52ab2ef5a68b89bb685ff8ebf0bb585c60d25227",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/07-seventh-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/07-seventh-house.md",
+   "sha256": "57ef2f8000be792ce33be64677cc5267a8c83203e3837a20d53ef46908c79472",
+   "blob": "a62f391972f814dd9fdb2c15e7028fff59a2aebc",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/08-eighth-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/08-eighth-house.md",
+   "sha256": "445639105eaf4d2a54106cfd04e263122e8eb2a8d1bf0f8bed4eff161497a446",
+   "blob": "6a236681b135666b9281696dfc95cfa16b90fcf8",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/09-ninth-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/09-ninth-house.md",
+   "sha256": "3f5544ab31da28a839ea4ddd1c16ca3f62ca060c1b4b1da3244547ea8e665d7f",
+   "blob": "76abb887026d8562d1bcd414514e79f3734119cf",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/10-tenth-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/10-tenth-house.md",
+   "sha256": "b391bc246ab26ebf2361d925db4c9edbb07e96bae2a559fc169c36f60fe3c6d4",
+   "blob": "53001bd25d93f5202ffc8ad8d1f0f71360b316f8",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/11-eleventh-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/11-eleventh-house.md",
+   "sha256": "4670d0b6442da70fb3b87277a72b23f2b086af87af54fd2c1aa945cab47f2797",
+   "blob": "6da496d814dad13406b386ae0a8658ce72847d84",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/houses/12-twelfth-house.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/houses/12-twelfth-house.md",
+   "sha256": "56fa05fd28f82eb9c7be0868618b5031b605d03f0a7a06935ea7792c1463ccf0",
+   "blob": "d48d347004a6f4869f0d413bf95b3c6e607b51f9",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/references/INTERPRETATION_GUIDE.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/references/INTERPRETATION_GUIDE.md",
+   "sha256": "2c359d9ef3c8f7014500b25b57e2f420ae38b93bab6006185c01bbf2afbef548",
+   "blob": "4b49ad63e36e2f90b8007c567fbdb0153b26f6d6",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/references/TECHNICAL_CONTEXT_LENSES.md": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/references/TECHNICAL_CONTEXT_LENSES.md",
+   "sha256": "6a2cef145a769eecf30e907d50c53c0445e091c4f3be02fdf73f5d340893fd17",
+   "blob": "b341fa3092ce56c8ca71734e46f0aa7c91f07f23",
+   "mode": "100644"
+  },
+  "skills/let-fate-decide/scripts/draw_cards.py": {
+   "upstream": "plugins/let-fate-decide/skills/let-fate-decide/scripts/draw_cards.py",
+   "sha256": "4dff224dd219ab0ebbee8453d512c52562df306e5ffd0ec040befc47f7f1f5d9",
+   "blob": "e876110de40a0df7daee93b88bc69dbb90135e9e",
+   "mode": "100644"
+  },
+  "skills/libafl/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/libafl/SKILL.md",
+   "sha256": "2f7f261439c2d87a15ddbb8a04a387fb8c211b9f20b00baf28b1466e036fc0d5",
+   "blob": "a959c2a56bfbddc8295f12494b83b6f1074fb3b3",
+   "mode": "100644"
+  },
+  "skills/libfuzzer/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/libfuzzer/SKILL.md",
+   "sha256": "56b2c68b193f7fed4ae00ade6c6395196d44612d140ad51de43d150404dde2eb",
+   "blob": "6ab7664a36232a9b1d7953c286d8643e1e747645",
+   "mode": "100644"
+  },
+  "skills/mermaid-to-proverif/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/mermaid-to-proverif/SKILL.md",
+   "sha256": "705339f9f8e942319a73489d67e02ac4a6f52f7fe69900b8662fb28adb681989",
+   "blob": "d7a69cde8d930744d514fc5104a0ba62df74c6c8",
+   "mode": "100644"
+  },
+  "skills/mermaid-to-proverif/examples/simple-handshake/diagram.md": {
+   "upstream": "plugins/trailmark/skills/mermaid-to-proverif/examples/simple-handshake/diagram.md",
+   "sha256": "04fc49508ead6b829bddfacd28e97f5f0fdb39b94992180874af36760871b6eb",
+   "blob": "4cc585cf7c23b467fe787d0e09d80d3db82dc108",
+   "mode": "100644"
+  },
+  "skills/mermaid-to-proverif/examples/simple-handshake/sample-output.pv": {
+   "upstream": "plugins/trailmark/skills/mermaid-to-proverif/examples/simple-handshake/sample-output.pv",
+   "sha256": "a8e9ad3388a19296b472db72abc9d5807032e106b3e8a4caef0f013383466476",
+   "blob": "237645fdad6b8065c4b66fbe36738d428443a64e",
+   "mode": "100644"
+  },
+  "skills/mermaid-to-proverif/references/crypto-to-proverif-mapping.md": {
+   "upstream": "plugins/trailmark/skills/mermaid-to-proverif/references/crypto-to-proverif-mapping.md",
+   "sha256": "6a74edc1b644d51de628b2f324ed10176b9697155a267f46f203a2c2b9014707",
+   "blob": "d5f16b57de3da4fba4e3e73fd1281d41e0743181",
+   "mode": "100644"
+  },
+  "skills/mermaid-to-proverif/references/proverif-syntax.md": {
+   "upstream": "plugins/trailmark/skills/mermaid-to-proverif/references/proverif-syntax.md",
+   "sha256": "5a481e54cbf5ec718d1342f8443ab654bd36c907736ca5137d61af346d7efa74",
+   "blob": "c3d71471e4711814ab4a2aba9893087b559019c9",
+   "mode": "100644"
+  },
+  "skills/mermaid-to-proverif/references/security-properties.md": {
+   "upstream": "plugins/trailmark/skills/mermaid-to-proverif/references/security-properties.md",
+   "sha256": "5916485d1a36afcfadfcc52243e06fca259d97feb7489a5871f0bc99f15734c9",
+   "blob": "676d43329fde5d7a481487cf9e9946f4fe7fec28",
+   "mode": "100644"
+  },
+  "skills/modern-cpp/SKILL.md": {
+   "upstream": "plugins/modern-cpp/skills/modern-cpp/SKILL.md",
+   "sha256": "a3a886fc425c591202b18165aa587111fafdd9250c37a71bbc48f7285fcd3c3e",
+   "blob": "eeb43ab697f52acd07e01ba986a034deb7638983",
+   "mode": "100644"
+  },
+  "skills/modern-cpp/references/anti-patterns.md": {
+   "upstream": "plugins/modern-cpp/skills/modern-cpp/references/anti-patterns.md",
+   "sha256": "b0c4cdfbcaf90653b603aece91d1695b61592851acd39e93a79c40c92f54b35c",
+   "blob": "db82988372655c6d21925587cd493a09cdc7722a",
+   "mode": "100644"
+  },
+  "skills/modern-cpp/references/compiler-hardening.md": {
+   "upstream": "plugins/modern-cpp/skills/modern-cpp/references/compiler-hardening.md",
+   "sha256": "7965180ea742a1c59db75f4c8df8fa1f5a8cdf67d8d1a30f6b8b9705cdcb3902",
+   "blob": "c3daf165558cb147969133345b6100339a5e7075",
+   "mode": "100644"
+  },
+  "skills/modern-cpp/references/cpp20-features.md": {
+   "upstream": "plugins/modern-cpp/skills/modern-cpp/references/cpp20-features.md",
+   "sha256": "5498d853cdfb0be5e29c3c1bd55121cc166a0e0cb972d7733e8cbd5aa94a99b7",
+   "blob": "bc1465f1e1334ba5a2761cd56d5065d8d5d46b75",
+   "mode": "100644"
+  },
+  "skills/modern-cpp/references/cpp23-features.md": {
+   "upstream": "plugins/modern-cpp/skills/modern-cpp/references/cpp23-features.md",
+   "sha256": "feb1b1b5d80eecdbbde5396c3e0675ddba2c13c4c5d187b3b36d9b716e648015",
+   "blob": "8865cc098ecb49cffccfafbc01c887e7f7add1b3",
+   "mode": "100644"
+  },
+  "skills/modern-cpp/references/cpp26-features.md": {
+   "upstream": "plugins/modern-cpp/skills/modern-cpp/references/cpp26-features.md",
+   "sha256": "9984022424fedfe5ba97b2f17f83007ec14f394d8e7054d559951c7dd04118cb",
+   "blob": "39bf2f945dfbbf6a04bc015a77fbd39460acf21c",
+   "mode": "100644"
+  },
+  "skills/modern-cpp/references/safe-idioms.md": {
+   "upstream": "plugins/modern-cpp/skills/modern-cpp/references/safe-idioms.md",
+   "sha256": "9c46fd20cfc0ea24ce49dfec13cd9f463528a4b4c691b78eb90df84c1682ed9a",
+   "blob": "2a44369870999c70e09f9a5b377ce5ede376ec5c",
+   "mode": "100644"
+  },
+  "skills/modern-python/SKILL.md": {
+   "upstream": "plugins/modern-python/skills/modern-python/SKILL.md",
+   "sha256": "ef774b925eb1d1fc12e4f5ddc3f5ad925ecd795315827447228c70cc44c6170c",
+   "blob": "cf5e416095b166547d383e96515377695827defd",
+   "mode": "100644"
+  },
+  "skills/modern-python/references/dependabot.md": {
+   "upstream": "plugins/modern-python/skills/modern-python/references/dependabot.md",
+   "sha256": "d3678e32472305c0ef136bca99b26c3f75554d63675930e396f26a91a97451ad",
+   "blob": "1d8785f250b817d9691f87a34ade3c3aa50eeb4e",
+   "mode": "100644"
+  },
+  "skills/modern-python/references/migration-checklist.md": {
+   "upstream": "plugins/modern-python/skills/modern-python/references/migration-checklist.md",
+   "sha256": "58c947e6200a91f350c9adc898af7fc6263fda41d36ae81ffd4dd923b3a1015e",
+   "blob": "24b8b478506c48e5266660e70dace65ebd159f03",
+   "mode": "100644"
+  },
+  "skills/modern-python/references/pep723-scripts.md": {
+   "upstream": "plugins/modern-python/skills/modern-python/references/pep723-scripts.md",
+   "sha256": "c348b136613a4fed8f623d6013c0c6413d2c24f2973b2e5f85b80ecc68646045",
+   "blob": "a5c3675430f86b68b3a6999c6e83570554d1913e",
+   "mode": "100644"
+  },
+  "skills/modern-python/references/prek.md": {
+   "upstream": "plugins/modern-python/skills/modern-python/references/prek.md",
+   "sha256": "4be1c181c71aab64ba58573242a1c451d576a5c61ceeb400bb5827f4e1f9532a",
+   "blob": "c5c1d5e626486578badc576c78e704390ece614a",
+   "mode": "100644"
+  },
+  "skills/modern-python/references/pyproject.md": {
+   "upstream": "plugins/modern-python/skills/modern-python/references/pyproject.md",
+   "sha256": "aec906835ec687024700d31e5c146baaabc9524129384304857b3aa81809401b",
+   "blob": "231ab8f908966013975ce0449071b0249df88fff",
+   "mode": "100644"
+  },
+  "skills/modern-python/references/ruff-config.md": {
+   "upstream": "plugins/modern-python/skills/modern-python/references/ruff-config.md",
+   "sha256": "8d247862f1beaf76816ed6775f5a0c8dc96d74c7f2b71bbf1aaedc4937373b17",
+   "blob": "4c93a7d55d2b5288d1fcc5e58dbd51d367931c37",
+   "mode": "100644"
+  },
+  "skills/modern-python/references/security-setup.md": {
+   "upstream": "plugins/modern-python/skills/modern-python/references/security-setup.md",
+   "sha256": "32d6754a87d5006f923706d10446cc617cb22d36cfc30b55d39bd7f4c61d864c",
+   "blob": "fd2571f390608618e33618c46d1c035aafac8f67",
+   "mode": "100644"
+  },
+  "skills/modern-python/references/testing.md": {
+   "upstream": "plugins/modern-python/skills/modern-python/references/testing.md",
+   "sha256": "82e36068fbf28a9615d3c96e5d946e304ce8f89ae1ba7475d20934501d55b0d9",
+   "blob": "26c0f1b169426401def46920f2dce2939662725b",
+   "mode": "100644"
+  },
+  "skills/modern-python/references/uv-commands.md": {
+   "upstream": "plugins/modern-python/skills/modern-python/references/uv-commands.md",
+   "sha256": "348cd69e8c780a0c7d54a2fac3c2956c7efe5630229782753da1685416672cdc",
+   "blob": "d60b398e51a93f330675c1be1141b0d6f6b2be82",
+   "mode": "100644"
+  },
+  "skills/modern-python/templates/dependabot.yml": {
+   "upstream": "plugins/modern-python/skills/modern-python/templates/dependabot.yml",
+   "sha256": "a85ede8ff9cc3a2f63cb1fba24e65c36a5885ecc95722af15157dc5258f28a12",
+   "blob": "205294f75e5b0222d14d4733661c213a2a924275",
+   "mode": "100644"
+  },
+  "skills/modern-python/templates/pre-commit-config.yaml": {
+   "upstream": "plugins/modern-python/skills/modern-python/templates/pre-commit-config.yaml",
+   "sha256": "18efd067e75cba5fc71705c2f90c548a03c3cded4cd2a7f9b4a1d617e115db0d",
+   "blob": "8a163a21f459359c0d72441a092d39daed23aa8d",
+   "mode": "100644"
+  },
+  "skills/mutation-testing/SKILL.md": {
+   "upstream": "plugins/mutation-testing/skills/mutation-testing/SKILL.md",
+   "sha256": "20e6ee2b6cec91bad7572dea966b5fce1e50f9ef8d4bf2e4ba69ac9b679792ff",
+   "blob": "f4e993352968b9b188feb991e7e38a81372d2be3",
+   "mode": "100644"
+  },
+  "skills/mutation-testing/references/blockchain-patterns.md": {
+   "upstream": "plugins/mutation-testing/skills/mutation-testing/references/blockchain-patterns.md",
+   "sha256": "8e556f661dfaa88792eee7c0593bef586b02ce7502f2167cc104e83dfcf967c0",
+   "blob": "1eb8ed763b1eaf14269b994d87ee7e9fa0ff8d45",
+   "mode": "100644"
+  },
+  "skills/mutation-testing/references/equivalent-mutants.md": {
+   "upstream": "plugins/mutation-testing/skills/mutation-testing/references/equivalent-mutants.md",
+   "sha256": "ff4e959ec429133b61010892b213c2fd2a2a2b1b4e7d5424e52fc51f909c3e26",
+   "blob": "f3a48370d8f7579ff43563142cfc008aa12ccebb",
+   "mode": "100644"
+  },
+  "skills/mutation-testing/references/input-formats.md": {
+   "upstream": "plugins/mutation-testing/skills/mutation-testing/references/input-formats.md",
+   "sha256": "59107dd286158a4bfbb486f60640053cc8b249948cb6b8bf5bbf19e59270c06c",
+   "blob": "6e0851198e269a02389e6c711107d10fb890570a",
+   "mode": "100644"
+  },
+  "skills/mutation-testing/references/optimization-strategies.md": {
+   "upstream": "plugins/mutation-testing/skills/mutation-testing/references/optimization-strategies.md",
+   "sha256": "3dda9d912cee153b7340b243cf8823a28b66c03aa34f5516790232075e276614",
+   "blob": "ff8f2735fe145c06d24356e0c1ad175771d3f522",
+   "mode": "100644"
+  },
+  "skills/mutation-testing/references/report-template.md": {
+   "upstream": "plugins/mutation-testing/skills/mutation-testing/references/report-template.md",
+   "sha256": "6cf4e3b89d5cc3e5be380a4429d68f6796c8d57387a080f5c67f76bfff2c086e",
+   "blob": "37c2a45d7809763ecc74a183ff27de52a2106d3b",
+   "mode": "100644"
+  },
+  "skills/mutation-testing/references/severity-classification.md": {
+   "upstream": "plugins/mutation-testing/skills/mutation-testing/references/severity-classification.md",
+   "sha256": "7fe0c245c4599c25fed53f29e5c7048f24e00cba5e5e62eff9ae92728b163b5c",
+   "blob": "955be8ee8b417eac4bd96192b24c193a52783980",
+   "mode": "100644"
+  },
+  "skills/mutation-testing/workflows/analyzing-results.md": {
+   "upstream": "plugins/mutation-testing/skills/mutation-testing/workflows/analyzing-results.md",
+   "sha256": "e3e17d2e66cf0dbaa359c051a00540dcdca86a4c5a18147b8268aed03fccd3f7",
+   "blob": "a7a0d637dc7333f409a9beca97753c0125ae383e",
+   "mode": "100644"
+  },
+  "skills/mutation-testing/workflows/bug-hunter.md": {
+   "upstream": "plugins/mutation-testing/skills/mutation-testing/workflows/bug-hunter.md",
+   "sha256": "db4274ed9634cbe7aadef295d594ad15d163f57e6c66a896a20d80827f791a47",
+   "blob": "120b0381a98b192adbddc8c1641e897caae00e58",
+   "mode": "100644"
+  },
+  "skills/mutation-testing/workflows/configuration.md": {
+   "upstream": "plugins/mutation-testing/skills/mutation-testing/workflows/configuration.md",
+   "sha256": "f5651cd506c9eb843d25a5e468549c3f417370d9b635b779461549e4083224b0",
+   "blob": "379de5d6470f35837ef4024f334fd93a233277cc",
+   "mode": "100644"
+  },
+  "skills/open-sourcing/SKILL.md": {
+   "upstream": "plugins/open-sourcing/skills/open-sourcing/SKILL.md",
+   "sha256": "da8d876edfc13f234cb88a2531da86a5e37d417d63d5c4b174ad18b6a20e0c53",
+   "blob": "39a73ebe36f5521f6d9057a0be7a76279463dbba",
+   "mode": "100644"
+  },
+  "skills/open-sourcing/references/c-cpp.md": {
+   "upstream": "plugins/open-sourcing/skills/open-sourcing/references/c-cpp.md",
+   "sha256": "5ed6e8fbd5cb84e8fef35fd796b86dd9dfc7b237de682a9d99270a8861bac2e5",
+   "blob": "14ce29a2b6447eeaa94a38c812711667943e9c85",
+   "mode": "100644"
+  },
+  "skills/open-sourcing/references/go.md": {
+   "upstream": "plugins/open-sourcing/skills/open-sourcing/references/go.md",
+   "sha256": "ebbf308893bdf4630b63b96abc4351f879aeeeacb68c0e838564f8ccd0f34a38",
+   "blob": "a6e1a6838a7aef3317e4e129028faecca646fe38",
+   "mode": "100644"
+  },
+  "skills/open-sourcing/references/javascript.md": {
+   "upstream": "plugins/open-sourcing/skills/open-sourcing/references/javascript.md",
+   "sha256": "690f9317588cd3613af31df4e7d01f37ef1dede015cdfe3d9296cbbe083da2b6",
+   "blob": "ecc69062ce7e374874f031beb517d1f559d2e601",
+   "mode": "100644"
+  },
+  "skills/open-sourcing/references/licensing.md": {
+   "upstream": "plugins/open-sourcing/skills/open-sourcing/references/licensing.md",
+   "sha256": "c520acae25b07eec233af5a7f8c799a5b7755c102c6e5f2d8fbb5538807647d5",
+   "blob": "54b635a982fef6a1b337e9d2ca713023544d810b",
+   "mode": "100644"
+  },
+  "skills/open-sourcing/references/python.md": {
+   "upstream": "plugins/open-sourcing/skills/open-sourcing/references/python.md",
+   "sha256": "464a91db0a02d1bb9ec731b6e6a7deebc54a3ad7ea0432bb81e82ec381fa9b03",
+   "blob": "7cfaa3a8f76f6537c6b89db7002062d6fbca56e2",
+   "mode": "100644"
+  },
+  "skills/open-sourcing/references/ruby.md": {
+   "upstream": "plugins/open-sourcing/skills/open-sourcing/references/ruby.md",
+   "sha256": "da9744fed9bcfaae5bff7a3bd33889053224120392c0443d868e199b27c2a03b",
+   "blob": "81ba3e66436a48cc09e148af28e9ba6384b43ae4",
+   "mode": "100644"
+  },
+  "skills/open-sourcing/references/rust.md": {
+   "upstream": "plugins/open-sourcing/skills/open-sourcing/references/rust.md",
+   "sha256": "6bc26b2a6d3f201ee39b05f9b0292d06345b51dd3eab424247bf14e58e8dd9c0",
+   "blob": "7446b2e4b7f21eb011e6e9f8276b300c40ce6c08",
+   "mode": "100644"
+  },
+  "skills/open-sourcing/references/trailofbits.md": {
+   "upstream": "plugins/open-sourcing/skills/open-sourcing/references/trailofbits.md",
+   "sha256": "5e2aeb7382f0dad52d94a67f0f0a13a998cc5502190bc8a2207554ab3b0c6b7b",
+   "blob": "e225a3bcce864c95f06af9105f9ddd6c889ec10c",
+   "mode": "100644"
+  },
+  "skills/open-sourcing/scripts/check_readiness.sh": {
+   "upstream": "plugins/open-sourcing/skills/open-sourcing/scripts/check_readiness.sh",
+   "sha256": "19c3eab5f1f158a06ef9a9f56d2dd53e26443b79f64665a865a494baa4174ff4",
+   "blob": "f9a551699cda60a97e9fb644c7abda3ba1ffd0b3",
+   "mode": "100755"
+  },
+  "skills/open-sourcing/scripts/detect_org.sh": {
+   "upstream": "plugins/open-sourcing/skills/open-sourcing/scripts/detect_org.sh",
+   "sha256": "79d4de769a6f6422be017b7978d95c274fff131d929d74ec0524f2bd971e9bcf",
+   "blob": "61d4ed6c3891c26a701cb0bb9585483f85b2b93d",
+   "mode": "100755"
+  },
+  "skills/ossfuzz/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/ossfuzz/SKILL.md",
+   "sha256": "aeb1abbcac5ae5e4a73be4bb923fc9cca20d8d1073630c2e0a1ff37fccbec598",
+   "blob": "4055f467ccb59519b7ad4f38e6cd1bdfc4a86652",
+   "mode": "100644"
+  },
+  "skills/post-patch-validation/SKILL.md": {
+   "upstream": "plugins/post-patch-validation/skills/post-patch-validation/SKILL.md",
+   "sha256": "33b604f4d7d62eab393d710edb98b18505fcbe079c07c9428daa018f29439b54",
+   "blob": "fff1346bc3b8a58caf26e2ad2c9569d4a9f55acd",
+   "mode": "100644"
+  },
+  "skills/post-patch-validation/agents/openai.yaml": {
+   "upstream": "plugins/post-patch-validation/skills/post-patch-validation/agents/openai.yaml",
+   "sha256": "26b1a313e35f8d0e585a01f4922baac69c57d3f8364db2fce853e81465c1aed2",
+   "blob": "834b4c07b909b614ee162c34224f15141e0f292b",
+   "mode": "100644"
+  },
+  "skills/post-patch-validation/references/evidence-model.md": {
+   "upstream": "plugins/post-patch-validation/skills/post-patch-validation/references/evidence-model.md",
+   "sha256": "450175cb31b9d256c5783627bb7a708a9630f71eb5053fa8035f0daedfa9b7f1",
+   "blob": "341229a0788b7fad6e93d85303a619af08ece5c7",
+   "mode": "100644"
+  },
+  "skills/post-patch-validation/scripts/post_patch_validation.py": {
+   "upstream": "plugins/post-patch-validation/skills/post-patch-validation/scripts/post_patch_validation.py",
+   "sha256": "4f3e0d4c8557d8632ea998e634fc6bd18a932ecabb94ceba8c51045a795decf3",
+   "blob": "025667053e4860add7f41fe889ffa2b966ffb77e",
+   "mode": "100755"
+  },
+  "skills/property-based-testing/README.md": {
+   "upstream": "plugins/property-based-testing/skills/property-based-testing/README.md",
+   "sha256": "ffbe30eec09cc64fb1eae836b07ca1d82939bda3f1e6f0dceadcdd78793a3112",
+   "blob": "2c49678009a0e3e796a31dda185935497dec450a",
+   "mode": "100644"
+  },
+  "skills/property-based-testing/SKILL.md": {
+   "upstream": "plugins/property-based-testing/skills/property-based-testing/SKILL.md",
+   "sha256": "9448cacb65c6237a7c22dc59602667177ecae405524079ae9ff92240590b995a",
+   "blob": "1cc39d8d8cba5955bf9c8d7c9a2aef348722a55e",
+   "mode": "100644"
+  },
+  "skills/property-based-testing/references/generating.md": {
+   "upstream": "plugins/property-based-testing/skills/property-based-testing/references/generating.md",
+   "sha256": "c0e72dfc89babe3c32de718b81b94044362c85e776d7475e950dfeaab78bb58e",
+   "blob": "0133ccd27580a6f68d662807832de67cb1d91514",
+   "mode": "100644"
+  },
+  "skills/property-based-testing/references/interpreting-failures.md": {
+   "upstream": "plugins/property-based-testing/skills/property-based-testing/references/interpreting-failures.md",
+   "sha256": "dbae7db8773712ba03268a3d56ea5aa6720af0650a5189580bfd88aa2edc3f9a",
+   "blob": "10aeac48d239da352206b8c49f72ee776e5ca5be",
+   "mode": "100644"
+  },
+  "skills/property-based-testing/references/libraries.md": {
+   "upstream": "plugins/property-based-testing/skills/property-based-testing/references/libraries.md",
+   "sha256": "f7218acf8e668130ef3048983472579d04e12030c5401926f666363e5f69c686",
+   "blob": "6b9964a46c014f5ecee78cd356fb0bdc4cbcd830",
+   "mode": "100644"
+  },
+  "skills/property-based-testing/references/refactoring.md": {
+   "upstream": "plugins/property-based-testing/skills/property-based-testing/references/refactoring.md",
+   "sha256": "6eb5c206f575704791f089608bb06e41d6eed91b9d3c7fb27912f969aed07a18",
+   "blob": "d4be7fb1fd4f00e53fde109254dd6dc937248011",
+   "mode": "100644"
+  },
+  "skills/property-based-testing/references/reviewing.md": {
+   "upstream": "plugins/property-based-testing/skills/property-based-testing/references/reviewing.md",
+   "sha256": "110b08118a1e7b1a2566def6e9d2a0bf43fc2deefce857d2ce3b4382b07bc774",
+   "blob": "a2ca783a7dabaece9e383f0ace972bb4fe2f7881",
+   "mode": "100644"
+  },
+  "skills/review-walkthrough/SKILL.md": {
+   "upstream": "plugins/review-walkthrough/skills/review-walkthrough/SKILL.md",
+   "sha256": "af098bc743979e8130ac5e98db908aec08a13ed5bda1c2288e4e5483c4a108c5",
+   "blob": "fff168a0e0edd2d80843a07e516c749e11da7b1e",
+   "mode": "100644"
+  },
+  "skills/review-walkthrough/agents/openai.yaml": {
+   "upstream": "plugins/review-walkthrough/skills/review-walkthrough/agents/openai.yaml",
+   "sha256": "a992334645ef3124fcb7e71380655f472ab666a63f5fe50899b27fe4da683877",
+   "blob": "66e899d1da6c0dd25b05544f4131df362415bd5f",
+   "mode": "100644"
+  },
+  "skills/review-walkthrough/scripts/render_walkthrough.py": {
+   "upstream": "plugins/review-walkthrough/skills/review-walkthrough/scripts/render_walkthrough.py",
+   "sha256": "4880c7b6da00867c1a813da727e4c6d8b10e0e3f49fa973126c02649f010cdb6",
+   "blob": "d525a2f0981650507341c9844214c4461944d435",
+   "mode": "100644"
+  },
+  "skills/review-walkthrough/template.html": {
+   "upstream": "plugins/review-walkthrough/skills/review-walkthrough/template.html",
+   "sha256": "1f7e456ddc34ea8331c6e9879ad667919a279c180734bdbcc8815cc3deb41742",
+   "blob": "be9522417e8e20030f1361f202e30b566186fc72",
+   "mode": "100644"
+  },
+  "skills/ruzzy/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/ruzzy/SKILL.md",
+   "sha256": "46374463b7ff99b028692ed8d30f1c9f488597597e5a2af4ad3919e2a47d6ce9",
+   "blob": "ab0334dd01e39a3aff253a4ab201b3ba124dcfc7",
+   "mode": "100644"
+  },
+  "skills/sarif-parsing/SKILL.md": {
+   "upstream": "plugins/static-analysis/skills/sarif-parsing/SKILL.md",
+   "sha256": "cc5f008f40ffb8a1ae03ebd32d7234de43e828293955a0bc251b76ba249554fa",
+   "blob": "f61b06f9ad50bace183edb70eb378eb44dbb9756",
+   "mode": "100644"
+  },
+  "skills/sarif-parsing/resources/fixtures/codeql-no-level.sarif": {
+   "upstream": "plugins/static-analysis/skills/sarif-parsing/resources/fixtures/codeql-no-level.sarif",
+   "sha256": "edc92b09e4d8b1247ec87f081c68caa1843d8407063508ad33aab13327ba386a",
+   "blob": "c4d036f932340ee31bfa2f4f467608c662006429",
+   "mode": "100644"
+  },
+  "skills/sarif-parsing/resources/fixtures/levels-on-results.sarif": {
+   "upstream": "plugins/static-analysis/skills/sarif-parsing/resources/fixtures/levels-on-results.sarif",
+   "sha256": "625e8175a3c68d0d11f7e4c14095dddff5056d52a539e3153180cdb37ce50c6b",
+   "blob": "ed758403979df8873e4df00ebf2ac35bc75d75a5",
+   "mode": "100644"
+  },
+  "skills/sarif-parsing/resources/jq-queries.md": {
+   "upstream": "plugins/static-analysis/skills/sarif-parsing/resources/jq-queries.md",
+   "sha256": "f44ec4e219c93504ec69fdeb2c60668ee3934585e5565fffdaa43f6b224b5d6a",
+   "blob": "4350e2ba5ab7f362d63f69bff120e0d988c77c6a",
+   "mode": "100644"
+  },
+  "skills/sarif-parsing/resources/sarif_helpers.py": {
+   "upstream": "plugins/static-analysis/skills/sarif-parsing/resources/sarif_helpers.py",
+   "sha256": "06d8e63849bd2b93baf31b23a33550447eed2ac457c2687f173933039e5ad247",
+   "blob": "a817f0386b5ebabd81d571da95b801d68025b535",
+   "mode": "100644"
+  },
+  "skills/second-opinion/SKILL.md": {
+   "upstream": "plugins/second-opinion/skills/second-opinion/SKILL.md",
+   "sha256": "e274353992ba838ff006322565479dc1fb16adde917765fa271397c2770254e9",
+   "blob": "097c58848b5fec073008f55dc3f20c696f176e89",
+   "mode": "100644"
+  },
+  "skills/second-opinion/references/antigravity-invocation.md": {
+   "upstream": "plugins/second-opinion/skills/second-opinion/references/antigravity-invocation.md",
+   "sha256": "9a81a8c97bb780fbc2a098757c55b0b983e8e0e6e5582116157bdf8b0f59c6e2",
+   "blob": "d959021ac5061ae233378414d0eb690565416ae0",
+   "mode": "100644"
+  },
+  "skills/second-opinion/references/codex-invocation.md": {
+   "upstream": "plugins/second-opinion/skills/second-opinion/references/codex-invocation.md",
+   "sha256": "f0d1b537e143c933fdcd6ec0d10811944b28a14747fc59c15080f898b57c42e6",
+   "blob": "232cf85fd7a7c77e0113b78355c8b373866af938",
+   "mode": "100644"
+  },
+  "skills/second-opinion/references/codex-review-schema.json": {
+   "upstream": "plugins/second-opinion/skills/second-opinion/references/codex-review-schema.json",
+   "sha256": "4f5414f169b0027082cff6727ce7fdde47349d21b135904850492e182a67157f",
+   "blob": "56a70f24a09ad85bcacd6acf583106598bc0df38",
+   "mode": "100644"
+  },
+  "skills/second-opinion/references/gemini-invocation.md": {
+   "upstream": "plugins/second-opinion/skills/second-opinion/references/gemini-invocation.md",
+   "sha256": "9638458e834b4f32fe863a4a03ee52a878c52731b8f0664c34054ecee31cdc07",
+   "blob": "6f900583f0a8add143058f60dfa198744a30ada9",
+   "mode": "100644"
+  },
+  "skills/second-opinion/references/review-input.md": {
+   "upstream": "plugins/second-opinion/skills/second-opinion/references/review-input.md",
+   "sha256": "150bfb6056f14af0b4f71d285347670b7f686397a1409c63a30c946df8b5eb8d",
+   "blob": "e45e63aa0d14b726c191e322d78c212ea5950540",
+   "mode": "100644"
+  },
+  "skills/secure-workflow-guide/SKILL.md": {
+   "upstream": "plugins/building-secure-contracts/skills/secure-workflow-guide/SKILL.md",
+   "sha256": "7c0e7fb45f97c073ec9599cbe0b2acf44f31bbece38636bc5c3fcc9bc7703015",
+   "blob": "607b6699f64e6d0f855d75302f92fecbafab4a6f",
+   "mode": "100644"
+  },
+  "skills/secure-workflow-guide/resources/EXAMPLE_REPORT.md": {
+   "upstream": "plugins/building-secure-contracts/skills/secure-workflow-guide/resources/EXAMPLE_REPORT.md",
+   "sha256": "c55fb9e549a38c9bebc9b23f5f16fb498bd20a8f867868232623a4bd721df340",
+   "blob": "f4904cc02c6a6d59faa87ed08ae5fcb33198a6a0",
+   "mode": "100644"
+  },
+  "skills/secure-workflow-guide/resources/WORKFLOW_STEPS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/secure-workflow-guide/resources/WORKFLOW_STEPS.md",
+   "sha256": "8b048011407a9a123a01ba4548b62a944f8cd5f271e4e0cdfe58b09583bd9291",
+   "blob": "21570960b81dfdd7fd6b22c1ae27a1c1c7128b42",
+   "mode": "100644"
+  },
+  "skills/semgrep-rule-creator/SKILL.md": {
+   "upstream": "plugins/semgrep-rule-creator/skills/semgrep-rule-creator/SKILL.md",
+   "sha256": "6ca2e3b8520ed20af1b0879b7cab318832fcbe89c19c17a9fa347a45a9f28913",
+   "blob": "c938b948a94fc7fa1ff62faaf6ecb020cc291b7a",
+   "mode": "100644"
+  },
+  "skills/semgrep-rule-creator/references/quick-reference.md": {
+   "upstream": "plugins/semgrep-rule-creator/skills/semgrep-rule-creator/references/quick-reference.md",
+   "sha256": "3e87f6e87b7cab07578037c6db1fb7d7cb57be03bbccc793c043720a8c3a435e",
+   "blob": "eda52f624f9c9b0bc6ffd0ca6501975d6c97321c",
+   "mode": "100644"
+  },
+  "skills/semgrep-rule-creator/references/workflow.md": {
+   "upstream": "plugins/semgrep-rule-creator/skills/semgrep-rule-creator/references/workflow.md",
+   "sha256": "3dab347aa2e2c78b5a7a94ebb0d73d92dcb5c7df87d60ea9ee8f2671eba1c7b9",
+   "blob": "30851db589de275e0fddf4813a7b0c4c86675bbf",
+   "mode": "100644"
+  },
+  "skills/semgrep-rule-variant-creator/SKILL.md": {
+   "upstream": "plugins/semgrep-rule-variant-creator/skills/semgrep-rule-variant-creator/SKILL.md",
+   "sha256": "a109645b5cc9577adee97e9446b1d99c9472847216b6c81b561ed44923b20bc3",
+   "blob": "1bac00f1245b74695f4e535d553a60ed5c5df6ef",
+   "mode": "100644"
+  },
+  "skills/semgrep-rule-variant-creator/references/applicability-analysis.md": {
+   "upstream": "plugins/semgrep-rule-variant-creator/skills/semgrep-rule-variant-creator/references/applicability-analysis.md",
+   "sha256": "6908d64fe2e2d84a19ee838a2764b14473ab843d073af3d68961c22e2ecfc7ac",
+   "blob": "87f21ff8d35033e0a482e6abd30710bdfadad6cf",
+   "mode": "100644"
+  },
+  "skills/semgrep-rule-variant-creator/references/language-syntax-guide.md": {
+   "upstream": "plugins/semgrep-rule-variant-creator/skills/semgrep-rule-variant-creator/references/language-syntax-guide.md",
+   "sha256": "ea5d36318718caf999e3f259878b821e2a2722d178751ac5e584a26e5a66a31d",
+   "blob": "c777244a4054e33bc18574b3f39a28cfa2d32e64",
+   "mode": "100644"
+  },
+  "skills/semgrep-rule-variant-creator/references/workflow.md": {
+   "upstream": "plugins/semgrep-rule-variant-creator/skills/semgrep-rule-variant-creator/references/workflow.md",
+   "sha256": "dcf5cf90e3d4a31e6f83c0f07871d08777b64c17533f30307361577813b30071",
+   "blob": "22d6e2a643579062a0395590b2a00e83910bf47d",
+   "mode": "100644"
+  },
+  "skills/semgrep/SKILL.md": {
+   "upstream": "plugins/static-analysis/skills/semgrep/SKILL.md",
+   "sha256": "52162605593f871cf45f48f9cf00b7c2d7e0759ccb7507981088442b7cc5d76c",
+   "blob": "a0ddf79af047e843605121e8d5db17e65a42da01",
+   "mode": "100644"
+  },
+  "skills/semgrep/references/rulesets.md": {
+   "upstream": "plugins/static-analysis/skills/semgrep/references/rulesets.md",
+   "sha256": "e641bf7b2f32cd81b2623759f72a560dd96f6747f1295157f2984fe8ebac3f74",
+   "blob": "b4ae92d1a54c27717fe6a91b66f45371a14ba8e9",
+   "mode": "100644"
+  },
+  "skills/semgrep/references/scan-modes.md": {
+   "upstream": "plugins/static-analysis/skills/semgrep/references/scan-modes.md",
+   "sha256": "99ed0ffb9e9ee68bcb175da469f1310f28f96e356c69c65918a0afc430027d3d",
+   "blob": "e20bfeebfd7fbb9065c4847fb8fd052ad8ec8051",
+   "mode": "100644"
+  },
+  "skills/semgrep/scripts/merge_sarif.py": {
+   "upstream": "plugins/static-analysis/skills/semgrep/scripts/merge_sarif.py",
+   "sha256": "8b6094e18a0e4d36250c72c81903edac914552df7eb2a7eebd1ac449d105f7ba",
+   "blob": "ae73413750630ab3e8ad32a5fda791da5979311c",
+   "mode": "100644"
+  },
+  "skills/semgrep/scripts/run-scans.sh": {
+   "upstream": "plugins/static-analysis/skills/semgrep/scripts/run-scans.sh",
+   "sha256": "ac3d815dbd5cdfa0419596411058378ab659bd243c7dc87495114e773aa40347",
+   "blob": "eef9489240aa68ff3fc9955671c7979dfd71412f",
+   "mode": "100755"
+  },
+  "skills/semgrep/workflows/scan-workflow.md": {
+   "upstream": "plugins/static-analysis/skills/semgrep/workflows/scan-workflow.md",
+   "sha256": "ddb630d34a51a749157140d71fd05044b09301352126f2c169a3119d5eb1d1a4",
+   "blob": "fff7dc9ade6ec4a4b15d856da1c58f8dfe7cb841",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/SKILL.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/SKILL.md",
+   "sha256": "3b69a709c2f8f0cfcf57d40a3186e166f307865cc8ed924be4098e549a121e9c",
+   "blob": "44ea7876d7e5f3b5599c64684eb1a02c1500cb7a",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/auth-patterns.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/auth-patterns.md",
+   "sha256": "1fbf526ca1db7204f9ebb1bf4eb3c48c544676623d23e5d28e01f6f63c355be2",
+   "blob": "c596bd323a98c639ae4b901f246b62ddc5ea7165",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/case-studies.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/case-studies.md",
+   "sha256": "2e81a320728b4597bf84c490176d5bf212f1e6ba6f87aafba61ad1734de35332",
+   "blob": "c94a3d4a4a50b3ddfc7b0e9f2172f732702ee892",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/config-patterns.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/config-patterns.md",
+   "sha256": "1d99f2716f7bef18efe71015ce0c56e0f4961c042faa503d796d6d4d1626fdc6",
+   "blob": "f9e944805682998aa9c99e5e3bbb611e524c74e2",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/crypto-apis.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/crypto-apis.md",
+   "sha256": "8baddc83a1f964d6d8b15678d60a37c93029c18dc162bd7c00895e585ff1a825",
+   "blob": "b3caef97da84df6674015b1352595e519c57dc2c",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/lang-c.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/lang-c.md",
+   "sha256": "d077d711c73749c924eae81c06018b14bbf1ec9b93d71723c472b43df5d7d5ae",
+   "blob": "d1ef9e2449c285bacb73eca7e2f63d237b0a528f",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/lang-csharp.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/lang-csharp.md",
+   "sha256": "8fa9e93d36c0e1397b7ca81307163370fc43cf700215b7c6d7aa1b09fdb91fb4",
+   "blob": "9e490413a10081452ddb9aa7e0be59f52bf5bc87",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/lang-go.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/lang-go.md",
+   "sha256": "839c0e7b4e3fa2f3b37c651e926aa59d69d20bfef5e67f569eedacf11354844d",
+   "blob": "662a215ae18d073dc672d9aeee50ba30e1940ab0",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/lang-java.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/lang-java.md",
+   "sha256": "3b93b6049f7e0e356a1ffebc0b4642f3cef315d90be45b63e15c8c4814f9ebeb",
+   "blob": "f51c5bcce7179a32aa359d9746b6ed4d1e586a44",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/lang-javascript.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/lang-javascript.md",
+   "sha256": "cf72f55d31318666942a8d1d64340befc3c4e7223afc2ca196e6a776ffa4c895",
+   "blob": "11a959f47e36850313f2f66dc770851df0fdc1c6",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/lang-kotlin.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/lang-kotlin.md",
+   "sha256": "c891148c10a4941c3396416a10ac64512eb3a9e13ea5eeaec3902da4b51501dd",
+   "blob": "85d94d2ddacf76d179378a2dc2b63da1d4c0e13a",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/lang-php.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/lang-php.md",
+   "sha256": "7960d9773874cf06c5b470a5ca3ab406d896e66b71e713d809bc1ecfcab63485",
+   "blob": "a21bd39389fdad4e825b9e2b4be25972161cc64d",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/lang-python.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/lang-python.md",
+   "sha256": "36543becc25b4e3f41eaedcab62e9b204657e6742b8ac95e405bcd040d33bf03",
+   "blob": "11ec4fb4b6d3fa8149c2dc9c583a10047951a3fc",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/lang-ruby.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/lang-ruby.md",
+   "sha256": "d9ba749caaccb8a3bb39e2199b2062c0957cf48739218ba8022d49be5cba2088",
+   "blob": "211bf2065dcd31fbf3afc620c793cb9fd286108a",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/lang-rust.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/lang-rust.md",
+   "sha256": "3d14993ea70b2b2df3fc0f388cbd1631470895c27ccbd9d764296d1da8f5b6ee",
+   "blob": "cea48830a03217acf9c53692cc46f226cbddd9c2",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/lang-swift.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/lang-swift.md",
+   "sha256": "a64ab8692db0f3e43526088c63c7fdcb7354d1b24e6fe7ca759aea3260890e04",
+   "blob": "682d30cdbef48935112e0db64c1bce3f4dd8f405",
+   "mode": "100644"
+  },
+  "skills/sharp-edges/references/language-specific.md": {
+   "upstream": "plugins/sharp-edges/skills/sharp-edges/references/language-specific.md",
+   "sha256": "4522b4a37cfd7d3aa689209dfd4569f3b39074bd1f5987a36a6e819f501141b6",
+   "blob": "a7feb9690486a29735bfdd03da90cfd2a43b7d88",
+   "mode": "100644"
+  },
+  "skills/slicing-code-context/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/slicing-code-context/SKILL.md",
+   "sha256": "72ea4b2adc22f0c9d64b1f7846517fb285d8601e30a693126a4d3e133d0e97fe",
+   "blob": "4483ffb03b1402da2f888772a09308baf18cfa54",
+   "mode": "100644"
+  },
+  "skills/slicing-code-context/references/slice-packet.md": {
+   "upstream": "plugins/trailmark/skills/slicing-code-context/references/slice-packet.md",
+   "sha256": "43be7a29cc733b3e8fa643356cb9ff46c07b68f6d5f92e37b67134edef353ae7",
+   "blob": "db79254555b5f1008eed80d09a6bbf6b38432487",
+   "mode": "100644"
+  },
+  "skills/slicing-code-context/scripts/build_slice_packet.py": {
+   "upstream": "plugins/trailmark/skills/slicing-code-context/scripts/build_slice_packet.py",
+   "sha256": "16f29d4dc4b2623e33cde9ecccc66528a15764acf8de3c8f321a84df3fe7a204",
+   "blob": "8b8a601af277105d20e066451c993891ace1d263",
+   "mode": "100644"
+  },
+  "skills/solana-vulnerability-scanner/SKILL.md": {
+   "upstream": "plugins/building-secure-contracts/skills/solana-vulnerability-scanner/SKILL.md",
+   "sha256": "c6c553e84cd3bfbe80850993909c21983484f620662fbfb984f51720b63b38b0",
+   "blob": "291fc7522c2363fe01fe78b59f9e30b9005026ed",
+   "mode": "100644"
+  },
+  "skills/solana-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/solana-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md",
+   "sha256": "15e16aaf36eb2d8edad7586dd59968723327798848ee966baa6fef5edb2abb7e",
+   "blob": "3bc04c1d7c6307038d12c50347c80747413c8a85",
+   "mode": "100644"
+  },
+  "skills/spec-to-code-compliance/SKILL.md": {
+   "upstream": "plugins/spec-to-code-compliance/skills/spec-to-code-compliance/SKILL.md",
+   "sha256": "eb0d91b50a9c06f50baf8763d1e23566897b9fa3e7ffcf13134eee4e1ccaefe5",
+   "blob": "b10d8a081c39dd8f89bdc0559da3074f367ec869",
+   "mode": "100644"
+  },
+  "skills/spec-to-code-compliance/resources/ANALYSIS_FORMAT.md": {
+   "upstream": "plugins/spec-to-code-compliance/skills/spec-to-code-compliance/resources/ANALYSIS_FORMAT.md",
+   "sha256": "802674d5a0622fba7c32d1e480fd236f4bddcd2435841fcf48b17044d5d4d273",
+   "blob": "6740d7d661b8c3c68f38bdb1352fc3eceaa28058",
+   "mode": "100644"
+  },
+  "skills/spec-to-code-compliance/resources/DIVERGENCE_RUBRIC.md": {
+   "upstream": "plugins/spec-to-code-compliance/skills/spec-to-code-compliance/resources/DIVERGENCE_RUBRIC.md",
+   "sha256": "c7192803ae5c489501788ae5be56a5dd36b3f0b64f88982bf41f69a4245303f1",
+   "blob": "483ae02af20ad7eb33a3a10873baec906516ff92",
+   "mode": "100644"
+  },
+  "skills/spec-to-code-compliance/resources/DOMAIN_NOTES.md": {
+   "upstream": "plugins/spec-to-code-compliance/skills/spec-to-code-compliance/resources/DOMAIN_NOTES.md",
+   "sha256": "435459c75d21208ea73a6cda7dfc6910efc468a903f62e20f4837d5bd8b92c4a",
+   "blob": "632684bc8991da4642f0f79872024f190ccc9243",
+   "mode": "100644"
+  },
+  "skills/spec-to-code-compliance/resources/WORKED_EXAMPLE.md": {
+   "upstream": "plugins/spec-to-code-compliance/skills/spec-to-code-compliance/resources/WORKED_EXAMPLE.md",
+   "sha256": "7b9ff43b20ba83e1ce934bc9161b14ce58617b65a9ae9c4583026dbf0299e927",
+   "blob": "20a299e12c94cd0eff78ee95ce232bf4796fcb2a",
+   "mode": "100644"
+  },
+  "skills/substrate-vulnerability-scanner/SKILL.md": {
+   "upstream": "plugins/building-secure-contracts/skills/substrate-vulnerability-scanner/SKILL.md",
+   "sha256": "6d8557b382bf9b437d9431bb31e803de8e137eb1b58dfa0d0e2fb45db285f6a4",
+   "blob": "c9810d51b4cf4a85ebcc87d5276efaa9454bcbc1",
+   "mode": "100644"
+  },
+  "skills/substrate-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/substrate-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md",
+   "sha256": "680d9d93f9cc11731469489ca3579b844e0d0d1ffec6f73520dffdc1c3a8a9b7",
+   "blob": "78f4a69b9b9d4c30de23179d70bf2cd79ec0eca9",
+   "mode": "100644"
+  },
+  "skills/taint-trace/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/SKILL.md",
+   "sha256": "f05d4e3984437c09d469ccc8cfa9dcf65ff448cc3d960dfc2b6f32241c6e6338",
+   "blob": "8d4e1eecd416ebb18088e9c01101a1b392c72ef2",
+   "mode": "100644"
+  },
+  "skills/taint-trace/agents/openai.yaml": {
+   "upstream": "plugins/trailmark/skills/taint-trace/agents/openai.yaml",
+   "sha256": "c0393f65e1bb88de59a4c81a5a19949b501c18fe49ee22c3300e0285a97a765a",
+   "blob": "478619a4a10de2b93551a1660679e8725b7b8d68",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/artifacts.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/artifacts.md",
+   "sha256": "3366525743ec5bc9eeab433e83cb594c8c6b288abebe7b923efd61ef644e7333",
+   "blob": "a3398e0a738410722d98fb88d1c9170599a224cc",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/catalog.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/catalog.md",
+   "sha256": "1c3502249ded08c477005615265c1bf7f8b2b2d179b897fea85d58f376c37171",
+   "blob": "7388f4ab691d2f16af024048e738b2037f1126db",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/checker-framework.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/checker-framework.md",
+   "sha256": "d4e74dbbbe289f5346bca67763adbddfba47b6d222c6aeba7c406aa9bd61e248",
+   "blob": "d57b7c0f3935990281ddb4ca1679ba2642911282",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/clang.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/clang.md",
+   "sha256": "eb03086bf71ccb08cdbc0c3a85bd8258dff697296ae2a91dc8151b9a87debd7a",
+   "blob": "1a9c985cdd1c8a91b12a6656cb48ded769695fe3",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/codeql.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/codeql.md",
+   "sha256": "6aa2c93951a2e09941dc3854b5b8cef25cd96a579594e99f6b8e020b899d1bdc",
+   "blob": "6fd545d9ec59e3f6c158194b6bd10786b6f22a0f",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/graph-evidence.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/graph-evidence.md",
+   "sha256": "8dc3112a3e14048fb9332282e788f1c100e37ed20ca71fc39f9f6aab4c090b5f",
+   "blob": "b1ebb8ead51db3b18da8db9b63ea21c5ae8bcecb",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/infer.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/infer.md",
+   "sha256": "99f7a5d570f11afb74b6996a616491d718b8f78007c56fc806b8bb5614e0909e",
+   "blob": "43813ffa859dfff5391d36799fd087c4a4222a20",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/joern.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/joern.md",
+   "sha256": "54a6268414660bef46a2ca07a9e8190a05a248869ea57586d8932b01a01ef251",
+   "blob": "b9bdf232ead3f562b34b3599533ce965cc9d2574",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/model-quality.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/model-quality.md",
+   "sha256": "df5a3cf23b504c8bd435fba104c79d13ab7566cf7604246c9bc679adcf7411cf",
+   "blob": "ad3bf91909357187f385988d8abc0cf79d5ec0b5",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/opengrep.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/opengrep.md",
+   "sha256": "a61156c8341f077f2c4dda29db5f7be742d3765aff4782663e911107019131a6",
+   "blob": "f6201c812b402a67a2af56301f86920b35247311",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/psalm.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/psalm.md",
+   "sha256": "c63e8535bc5d03234183c92dc8a61d1dfbfe450f73cae1cd40e833c93ec75f1e",
+   "blob": "2996e5e77ecbe06c84c57088be46575e975778cf",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/pysa.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/pysa.md",
+   "sha256": "9ddadc6201581e099c29ea50b56f7e92be44f74a29d6f30bd06db6cb07f4b087",
+   "blob": "f11e9cf4c39f2b2111c6115d9049e1feb4204db9",
+   "mode": "100644"
+  },
+  "skills/taint-trace/references/semgrep.md": {
+   "upstream": "plugins/trailmark/skills/taint-trace/references/semgrep.md",
+   "sha256": "3e2ba513e4aea5155e4514c0b4973ac785b064e9483a2871fba0cb4a2dbe986a",
+   "blob": "3f494c442a80bc522c393312224ef328ac5b3ac2",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/activation.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/activation.py",
+   "sha256": "fb5d869c9c0830776f5691b711f5beb5cd32b92a58c515db13dd7ba39fd58fe3",
+   "blob": "b8e915f2cfed100f480696d8590bf6f2b905c00e",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/catalog.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/catalog.py",
+   "sha256": "dcb5fa13334cd450c63baa63def0052ee6dcb908595ee164a22c0b345a13d62f",
+   "blob": "1d138ebb6667c573c3392141a05a67f0cc83f401",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/contracts.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/contracts.py",
+   "sha256": "066434247de976d8855abebb3aa0d738c751b7ddaa37adfd364af8162e8fab43",
+   "blob": "9bc081bead4df2b546be028da9bf740c1748f35b",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/finding_comparison.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/finding_comparison.py",
+   "sha256": "a1ec0865af0c6e49a05679272b82e423dc7d32a9a099f8340d07358f906e14f0",
+   "blob": "e84e1da2e56e4ac882dea857f7a20f46e200eff8",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/graph_context.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/graph_context.py",
+   "sha256": "684a5ca5401bc9598e76f06946b02f78c10e59b4c9f4db7328567177b06f57d4",
+   "blob": "568bb1a3d76cd3e18119eeb7f338fa86da4a734b",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/joern_fixture.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/joern_fixture.py",
+   "sha256": "416e71f32f81d33f4d3db6dc0fd55b4cd77ae564304e3c2d0440537463ef479a",
+   "blob": "0e44be3531cf0fb8e7e75cf68f2c037432bee977",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/manifest_validation.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/manifest_validation.py",
+   "sha256": "c03094403d7e5641bcd328aa3110d0f4cf36e727d2c762899a02a3760c9cbab1",
+   "blob": "7c486b4d04578f04552aee20c529fc39fa478c6b",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/native.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/native.py",
+   "sha256": "cb0c29e47903b4aae20ceefdb919a6c2ba99400b886b100214f5b21a1b282dfb",
+   "blob": "059bbafd3d35cff19fbf2715ff39d6f74a5d95a3",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/psalm_feature_probes.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/psalm_feature_probes.py",
+   "sha256": "bdd9688ba00418e4493a58116ec4abac29d85a4b250de85faf62cbb3dad07839",
+   "blob": "e9c1e92e95f688f9c1f157c1148802b1ff151946",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/psalm_features.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/psalm_features.py",
+   "sha256": "91e8ebc5ca3de4852d77daab93a626f5b3c20831ca3b6dc0c24c33dcb3ee0f0a",
+   "blob": "ae77a3a4215d11dd2781ee32cb15c1c73a1641f8",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/psalm_version.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/psalm_version.py",
+   "sha256": "00adeb7525aa6ebadacf590a6dd6b18762290185dc9a1cb8754dbca2bdd8a02d",
+   "blob": "3d0dfc76c26b8e37b59c4d4f410f9b5a313fea6b",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/runner.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/runner.py",
+   "sha256": "d4cb8d60e02f69e8163d888fc284d31f020f403ad664d074e14ef718f381e74a",
+   "blob": "de65823dfaa59f098494cb5a654f2637c97155f7",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/runner_artifacts.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/runner_artifacts.py",
+   "sha256": "01468fe5737fdedb23815c8b19d16546ec1c9f6bcd9f3aa35b101717ff4e446c",
+   "blob": "6f2a1dd0aa2dbd2d5829f23ac52fd83a9de3b402",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/runner_config.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/runner_config.py",
+   "sha256": "81260bed5c745ec49bdcfe4578fcdd6914a3f47cf480c0087c7b56f6d78af280",
+   "blob": "2799a82a6634546e6fc629d96af5731201dc7432",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/runner_contracts.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/runner_contracts.py",
+   "sha256": "cc583f231dfb972a872c51e2e46b0eb649ac1291e6c5ad01e120f72fedbd749e",
+   "blob": "56e20bbbca5107e50701b3eb06e86043a0165511",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/runner_probe.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/runner_probe.py",
+   "sha256": "68cc88c432bf633dcbd6c27289f2faa8d8a4e634f37aa571baf306e629a5eed8",
+   "blob": "68603d52eee40aeeedb96a36d8db03abdcb7cc84",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/runner_startup.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/runner_startup.py",
+   "sha256": "0736c69021ee225ac8c622e2f113eaef5084e85c07eb945c259b63bd33fb77f0",
+   "blob": "04331806401856da3ccc60899c8bce7d754d80a4",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/taint_trace.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/taint_trace.py",
+   "sha256": "e5a711606cd057a09cfa7684e3ec5dc46b010954389d50a053327a80dda67dc8",
+   "blob": "cab0b78ad817b31b1512543e178afbd80edd4b07",
+   "mode": "100755"
+  },
+  "skills/taint-trace/scripts/taint_trace.sh": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/taint_trace.sh",
+   "sha256": "7d51cc42fbc41b9eff4472970e068535b03604ad8e8bdb702b487d60592e2dc0",
+   "blob": "86db57a9ebb11b27226a1f15c8768a4ce5c76408",
+   "mode": "100755"
+  },
+  "skills/taint-trace/scripts/trace_artifacts.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/trace_artifacts.py",
+   "sha256": "f451804410ab4fbc0684024ad1c9fafbfdf732b7e759cfd211bce24f8587430a",
+   "blob": "f750ec973c269ab70a2fc6e70cae42b1e474bc85",
+   "mode": "100644"
+  },
+  "skills/taint-trace/scripts/trace_report.py": {
+   "upstream": "plugins/trailmark/skills/taint-trace/scripts/trace_report.py",
+   "sha256": "eab02a6a48b5de2d4737e305b7cf8b71e2d03e424c6ea9fc057d74cf889be525",
+   "blob": "96850e7ec27ecab758842cadd5dcc2935e29419d",
+   "mode": "100644"
+  },
+  "skills/testing-handbook-generator/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/testing-handbook-generator/SKILL.md",
+   "sha256": "84d2022bff1675f77f71a219aa3999b01dc3fcfeff1666965177195ecf808aaa",
+   "blob": "6f2b4fa89c07911cb6a9325c7f7ca0a5a6f7b4f1",
+   "mode": "100644"
+  },
+  "skills/testing-handbook-generator/agent-prompt.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/testing-handbook-generator/agent-prompt.md",
+   "sha256": "504b2f1ff37f118184085c35029b25d7934e85ec445982a9af12586f526e90e4",
+   "blob": "08d3ef246a334302f1ad1a3458b8fb03773c350c",
+   "mode": "100644"
+  },
+  "skills/testing-handbook-generator/discovery.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/testing-handbook-generator/discovery.md",
+   "sha256": "2bc2412af856e91ffacefb85a9f98811fe7238c99b485c03cf206969fee9dfa1",
+   "blob": "9dff30feb501bc0bc2b6cf4db545dd59a21ad4fb",
+   "mode": "100644"
+  },
+  "skills/testing-handbook-generator/templates/domain-skill.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/testing-handbook-generator/templates/domain-skill.md",
+   "sha256": "da2c65ad7d1795f67846d6c5d844c77727b7da7c82ce82bbd387c2d288eb201f",
+   "blob": "df8db893ceb2a6c95b712bc04b28157748a7c6d5",
+   "mode": "100644"
+  },
+  "skills/testing-handbook-generator/templates/fuzzer-skill.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/testing-handbook-generator/templates/fuzzer-skill.md",
+   "sha256": "d83c4f95b97376a5f146e943fbd981cfbb6a9b786c5342edd2c63c4ca2ea5f78",
+   "blob": "52aa87404ce989aa4168d00767e4689a67a0dfff",
+   "mode": "100644"
+  },
+  "skills/testing-handbook-generator/templates/technique-skill.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/testing-handbook-generator/templates/technique-skill.md",
+   "sha256": "565e05f3419c088c852595a918595b844cf2e4db91b9783c3047e431c0802121",
+   "blob": "997e4026dc431fc1e16eac7aba456a296ecc56cb",
+   "mode": "100644"
+  },
+  "skills/testing-handbook-generator/templates/tool-skill.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/testing-handbook-generator/templates/tool-skill.md",
+   "sha256": "4d36ed99022e09df35a948b45d19251ea44089618eef2da24ca01998cff2ebc2",
+   "blob": "50ecf6fd2808f1f7c84b225cbf8ee176e79cdff5",
+   "mode": "100644"
+  },
+  "skills/testing-handbook-generator/testing.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/testing-handbook-generator/testing.md",
+   "sha256": "3f7b53df6bb98679a7da30420d9e85b1f5fbb728faa425d1b176753870935c64",
+   "blob": "771118da081512e181694d567421c0695fabd64a",
+   "mode": "100644"
+  },
+  "skills/token-integration-analyzer/SKILL.md": {
+   "upstream": "plugins/building-secure-contracts/skills/token-integration-analyzer/SKILL.md",
+   "sha256": "4b7f5cb3c52f9b45e2216963a49458e1f23f5a279a0296e702fd9d8df268b301",
+   "blob": "d7b33bae635327d85230f422bc7f5168c871b54c",
+   "mode": "100644"
+  },
+  "skills/token-integration-analyzer/resources/ASSESSMENT_CATEGORIES.md": {
+   "upstream": "plugins/building-secure-contracts/skills/token-integration-analyzer/resources/ASSESSMENT_CATEGORIES.md",
+   "sha256": "bf1313e59c960688cc73bda5b7a98579336a277c521b9b37937aa1cda3a122a7",
+   "blob": "616d2ad3058decb7771569b338f31dd5238e3067",
+   "mode": "100644"
+  },
+  "skills/token-integration-analyzer/resources/REPORT_TEMPLATES.md": {
+   "upstream": "plugins/building-secure-contracts/skills/token-integration-analyzer/resources/REPORT_TEMPLATES.md",
+   "sha256": "77dc2195901cbca8f0a04687e6ac51347520b6320cfe2ca7c39d9725ffae1177",
+   "blob": "67ecf6204cccf7d0f6605ae7974e69323ac952cf",
+   "mode": "100644"
+  },
+  "skills/ton-vulnerability-scanner/SKILL.md": {
+   "upstream": "plugins/building-secure-contracts/skills/ton-vulnerability-scanner/SKILL.md",
+   "sha256": "e02e01228f892ed0a17709bddbac92695194689dda19873e99f1a36c2257bb80",
+   "blob": "7055d4b91d09f21ce4b89913dbd35f107d1f458f",
+   "mode": "100644"
+  },
+  "skills/ton-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md": {
+   "upstream": "plugins/building-secure-contracts/skills/ton-vulnerability-scanner/resources/VULNERABILITY_PATTERNS.md",
+   "sha256": "98e03c8c86113058c4f56bee0b661fe8345b3dcaf583ba4247774e8301f30936",
+   "blob": "a37bfa417f5760230c53e012d883d1e5f4527b95",
+   "mode": "100644"
+  },
+  "skills/trailmark-finding-triage/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-finding-triage/SKILL.md",
+   "sha256": "51c7b9346866b1350295e84fb1cf23f9efee523e67fc5d6cb49631b242ddb4f8",
+   "blob": "05ecc4e193d2bca2b4d6b93c1bd17eb349098d11",
+   "mode": "100644"
+  },
+  "skills/trailmark-finding-triage/references/input-normalization.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-finding-triage/references/input-normalization.md",
+   "sha256": "12ff637d5817f93db5c1b29f2ae6e0789cbf720e3c537576f4be035a02bca99c",
+   "blob": "575aa254dd1f9bc345cb39bd69ed55d2e5a362e9",
+   "mode": "100644"
+  },
+  "skills/trailmark-finding-triage/references/output-format.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-finding-triage/references/output-format.md",
+   "sha256": "69deec7c2510445db418ec9f05a8c29eaee35d6bb94041167814b13b1c85a35d",
+   "blob": "83503812027ca7c374af639bb08d3054bfc47eed",
+   "mode": "100644"
+  },
+  "skills/trailmark-finding-triage/references/query-recipes.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-finding-triage/references/query-recipes.md",
+   "sha256": "1f4ea3a9f3ef97a8b1f387f9c52888a15bcb4e111a84823370a6b593440b6f57",
+   "blob": "ec251694db8df5d511cb53ca01fff457914a8cdc",
+   "mode": "100644"
+  },
+  "skills/trailmark-finding-triage/scripts/evidence_packet.py": {
+   "upstream": "plugins/trailmark/skills/trailmark-finding-triage/scripts/evidence_packet.py",
+   "sha256": "7dbd5cbd10bc34154468f6d9d25941c4b8d7b4612e967beb0d64b7241b3d8c70",
+   "blob": "063603f68e2198964c876bd98abb0504e97a19e3",
+   "mode": "100644"
+  },
+  "skills/trailmark-review-gate/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-review-gate/SKILL.md",
+   "sha256": "fad45861eca1e8fe7c44d20a178816e5fcfc2c00f01835ca8a1991dbd7241a9f",
+   "blob": "96f3216cc3207453bcd0d89e0681f80839882307",
+   "mode": "100644"
+  },
+  "skills/trailmark-review-gate/references/gate-rules.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-review-gate/references/gate-rules.md",
+   "sha256": "dff93b5606f6c2bbae013299925f2f8a48d0349fdb3d7b6dae838241f6d6e9d2",
+   "blob": "9d6d5cbeb9d835405531b0b182b53a9812af5062",
+   "mode": "100644"
+  },
+  "skills/trailmark-review-gate/references/output-format.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-review-gate/references/output-format.md",
+   "sha256": "2d98fcb94cca3a73db481d123262653870a150e139ff29eec9d7905a94d9778f",
+   "blob": "26aaba94935373d71468da24e89afef838bd0179",
+   "mode": "100644"
+  },
+  "skills/trailmark-review-gate/references/review-integration.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-review-gate/references/review-integration.md",
+   "sha256": "13d13913029ec06fa489b294a932ba4e9900929ed4455649756a82e6ed80e146",
+   "blob": "aa734a83d18a5380bccd0902cb232ce802473f3a",
+   "mode": "100644"
+  },
+  "skills/trailmark-structural/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-structural/SKILL.md",
+   "sha256": "7716c9069a3f216f26c69d2324953824b9578b59e0f746accd66c236ebd0b50a",
+   "blob": "b55cf13499b21eba947636eab66460dca655dae7",
+   "mode": "100644"
+  },
+  "skills/trailmark-summary/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-summary/SKILL.md",
+   "sha256": "c6a6b5feb7bc3eda3b45140be8aa01f5a5c5c8cc2454918ad1da98080815bf48",
+   "blob": "6fb854ad418ecef4512cb4b37a60d77b9134b6f1",
+   "mode": "100644"
+  },
+  "skills/trailmark-variant-neighborhood/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-variant-neighborhood/SKILL.md",
+   "sha256": "e49b232b46dce59ea2fd68a1c1dda25d83cee6717cb2921346184665bf7ecb4c",
+   "blob": "11307325968bab473229f596fa973f7ab34f97ab",
+   "mode": "100644"
+  },
+  "skills/trailmark-variant-neighborhood/references/neighborhood-patterns.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-variant-neighborhood/references/neighborhood-patterns.md",
+   "sha256": "2640412ab02ef354b0cbc1da08798f57e016b77a394a249f982df9f14a53f448",
+   "blob": "cf6f46d57d4ee732ad0fad42d644e1dc79f92e70",
+   "mode": "100644"
+  },
+  "skills/trailmark-variant-neighborhood/references/output-format.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-variant-neighborhood/references/output-format.md",
+   "sha256": "f2381c0728c7273fafaaac1882c601491e9850c238e44b60d5106fb3459bf614",
+   "blob": "f6f1fd01f84cfea9b7491facabdbfc7f81e4ffa3",
+   "mode": "100644"
+  },
+  "skills/trailmark-variant-neighborhood/references/ranking.md": {
+   "upstream": "plugins/trailmark/skills/trailmark-variant-neighborhood/references/ranking.md",
+   "sha256": "ed0a957618e25cb77e6003a44351884ba73351b9eb2bab2b0ff5ff6b1661a57f",
+   "blob": "83472b7ef6d86c7d54e288d888579882d318d3f7",
+   "mode": "100644"
+  },
+  "skills/trailmark/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/trailmark/SKILL.md",
+   "sha256": "616e2272ed39e077add3ee7cb55454aa297ce573f1600b09fab1010b27c6f1ae",
+   "blob": "87012bfd6bb21d9449e48e4890a90e694820fd78",
+   "mode": "100644"
+  },
+  "skills/trailmark/references/preanalysis-passes.md": {
+   "upstream": "plugins/trailmark/skills/trailmark/references/preanalysis-passes.md",
+   "sha256": "939cb7f9d0cd9d2d6d899b4c1e26625221b2f1c28a11b397844c338972fae5e5",
+   "blob": "caad18cb45bd7d458fd53a7bc549de6859825339",
+   "mode": "100644"
+  },
+  "skills/trailmark/references/query-patterns.md": {
+   "upstream": "plugins/trailmark/skills/trailmark/references/query-patterns.md",
+   "sha256": "e8e651e753960804e1426b1bc73c0680e594a9905561eca5436e05d609cd4050",
+   "blob": "fa7426372393ae93b285ab3abbf741257626718c",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/SKILL.md": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/SKILL.md",
+   "sha256": "7b6b78e499bcb88d05c68254ffc91ebc28edabf4e9808adcc40e2628ebb9407e",
+   "blob": "8f58f54b1883110f1a38a51c9360d4b9d1b195a8",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/references/reporting.md": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/references/reporting.md",
+   "sha256": "07a1d8f25537ec3da44b7c6e484bf922ab2eeaee733ced6df423df7bea517906",
+   "blob": "61633f837c8a0e918b47af26fd5623224a623620",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/references/root-cause.md": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/references/root-cause.md",
+   "sha256": "b4556f22adadc894b22c8df01d98bb94596d4e035386c780fbca73594014660c",
+   "blob": "243834f6bab0ad7bbc8cdd7a39cba6f565415f27",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/references/searching.md": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/references/searching.md",
+   "sha256": "22834e63e7412220feec9bd1d4cfd9298c17679489ad66d13be450928bf5d158",
+   "blob": "b9427a66ce3005246e4db89a575e250b993837d4",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/references/triage.md": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/references/triage.md",
+   "sha256": "f1f0277096ae41641be311c783f2f7a1c677c2c6b6e8a485986d8d5ed7fa3653",
+   "blob": "80f36ab221ac9b367f0226098bf30910014c4012",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/resources/codeql/cpp.ql": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/resources/codeql/cpp.ql",
+   "sha256": "efd574081969d2bdd19e1756302d843fdbf936968a72de62eb24d66db43efc0c",
+   "blob": "5371f374a1ea7ec0ce95a904f7b39da62957abdd",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/resources/codeql/go.ql": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/resources/codeql/go.ql",
+   "sha256": "d3fa419af29bb15bf81510c54bc1ce0cf55f5b7adbdbf79cc2c8cd922d2365fb",
+   "blob": "7e6efaf65d2791e1958835b4392bf7fc434b4508",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/resources/codeql/java.ql": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/resources/codeql/java.ql",
+   "sha256": "ee4a92a5cbde67304d17a2c5fb739fe9acf1d39ebac9406e3d3a2c1cbbbb19c1",
+   "blob": "88fb0814dd6590d356745011e74aba4c34c4e685",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/resources/codeql/javascript.ql": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/resources/codeql/javascript.ql",
+   "sha256": "b6ceaa3acb6ba6fa89903c14c8fd3aa7cf48316e6b2588dcacae51bb423b3526",
+   "blob": "c40054374b78cbb745a29ddace8e1187f5755099",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/resources/codeql/python.ql": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/resources/codeql/python.ql",
+   "sha256": "135ec55760e1e827065e34b002c6d954b4c4293d07233a93d7ff31d9d97528a9",
+   "blob": "2faaa4b9725c0a9a249df5afe85be256a34d05e0",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/resources/semgrep/cpp.yaml": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/resources/semgrep/cpp.yaml",
+   "sha256": "41f034c9a5967cc3b87bf5880243ed21f633017111489ee843dd5d002271b10a",
+   "blob": "da6f2c5e6b32b640c9e14869a1dfe2cbaa90b2f6",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/resources/semgrep/go.yaml": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/resources/semgrep/go.yaml",
+   "sha256": "8a8257eb8e0a7150cb7dffa2b64813691fd560de24b0f85fa6640ec2bfc6595f",
+   "blob": "61d5ae0ef75140b20ea6c6bc0f5751563e54e024",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/resources/semgrep/java.yaml": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/resources/semgrep/java.yaml",
+   "sha256": "5be3990b052bc9ce5e1aa203d1f3c93cb3cde7d46eba463c24c661fc6b342902",
+   "blob": "a52c86a3664f029eb349e10bc50d1e5c7181050b",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/resources/semgrep/javascript.yaml": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/resources/semgrep/javascript.yaml",
+   "sha256": "2f97e3545fcac449820c2d058bcb9cc36822e238b6249efa3a5dcb4f5f576912",
+   "blob": "4e233ba32e278dc490ddad36e296ddacae070b7e",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/resources/semgrep/python.yaml": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/resources/semgrep/python.yaml",
+   "sha256": "c1ce15574569d45555d582707db030b226763d81b2d521d9e61d6067440948f2",
+   "blob": "70d61aafab24efc30455bf341a173e5f88e0724e",
+   "mode": "100644"
+  },
+  "skills/variant-analysis/resources/variant-report-template.md": {
+   "upstream": "plugins/variant-analysis/skills/variant-analysis/resources/variant-report-template.md",
+   "sha256": "03333c762318a89dd819784a62695f7660713479a5009a15189314400836202f",
+   "blob": "42c78cc4dda57b619ebfdc02cc5f64d047bd67b6",
+   "mode": "100644"
+  },
+  "skills/vector-forge/SKILL.md": {
+   "upstream": "plugins/trailmark/skills/vector-forge/SKILL.md",
+   "sha256": "aca07e846ce5615031e9df0faca3537f4796f72997dcece53c9e389cf9d9d132",
+   "blob": "f939bd28b83dc8952fbf3c3077166d8f90d31846",
+   "mode": "100644"
+  },
+  "skills/vector-forge/references/fault-simulation.md": {
+   "upstream": "plugins/trailmark/skills/vector-forge/references/fault-simulation.md",
+   "sha256": "2e39c262e4cb1f7c8f9737e6ed02d45c3c69c556c7003b077a1aae24d06ea308",
+   "blob": "aad55a8cd664989ec8493983eea70e1439a1a89e",
+   "mode": "100644"
+  },
+  "skills/vector-forge/references/lessons-learned.md": {
+   "upstream": "plugins/trailmark/skills/vector-forge/references/lessons-learned.md",
+   "sha256": "bb92f8744839a60afb2d3c8a5ba3704f0db48fc2dbac019e00946e7f7359026f",
+   "blob": "26745fdc876e3878874d68a57030847944ab2ac0",
+   "mode": "100644"
+  },
+  "skills/vector-forge/references/mutation-frameworks.md": {
+   "upstream": "plugins/trailmark/skills/vector-forge/references/mutation-frameworks.md",
+   "sha256": "ae781ebc35637c0c46cdee448bc8bad98a7e3676007039c7ed1eca7f612e82d9",
+   "blob": "afd9bb22c098a325254d2ff3cb0fa67ae26a3239",
+   "mode": "100644"
+  },
+  "skills/vector-forge/references/report-template.md": {
+   "upstream": "plugins/trailmark/skills/vector-forge/references/report-template.md",
+   "sha256": "9fb727aa0f8f6dde0b4f533a0de0641848cdb0cffff2d47eba9c4335b6da9727",
+   "blob": "b587589856b62b806934fdb1212dd2bdd6777bb0",
+   "mode": "100644"
+  },
+  "skills/vector-forge/references/vector-patterns.md": {
+   "upstream": "plugins/trailmark/skills/vector-forge/references/vector-patterns.md",
+   "sha256": "641edba466cfdf0ae8cd93b5009b6861b1f6aaa593b84fd5abcd5b468a8b91b1",
+   "blob": "b85387b65246f0dd75fb39b83863c1c1c13bd59a",
+   "mode": "100644"
+  },
+  "skills/vulnerability-triage-brocards/SKILL.md": {
+   "upstream": "plugins/vulnerability-triage-brocards/skills/vulnerability-triage-brocards/SKILL.md",
+   "sha256": "b033c02d83f65b19b96c79e70fbf7cee58e51c8cbdd8f81d907ad2351a1433db",
+   "blob": "a0761213e3a0ab76b50c56648a3760f84f93e57c",
+   "mode": "100644"
+  },
+  "skills/vulnerability-triage-brocards/references/brocards-detail.md": {
+   "upstream": "plugins/vulnerability-triage-brocards/skills/vulnerability-triage-brocards/references/brocards-detail.md",
+   "sha256": "f7684195c04041cad159cc0cc0bc9520c81ff23e0ec8b5fb33db3d2aa15cb116",
+   "blob": "f3b50939d59fa3ea5ed39d828efcfbeb97642465",
+   "mode": "100644"
+  },
+  "skills/writing-lean-proofs/SKILL.md": {
+   "upstream": "plugins/writing-lean-proofs/skills/writing-lean-proofs/SKILL.md",
+   "sha256": "fb2ad9c463ac5185a014892ce33202460b3423d64405024b95b534f0d3b4d3e0",
+   "blob": "b81ac8009576ae1c7c74c00563ce64f7e0383a71",
+   "mode": "100644"
+  },
+  "skills/writing-lean-proofs/references/anti-patterns.md": {
+   "upstream": "plugins/writing-lean-proofs/skills/writing-lean-proofs/references/anti-patterns.md",
+   "sha256": "58f1bc88b4882db7a606f606e61adf44b4cb08466e17687619561728e5e91ed3",
+   "blob": "a1b23e44d52c60c05fc1a8343ff54b0ee7b18a58",
+   "mode": "100644"
+  },
+  "skills/writing-lean-proofs/references/library-design.md": {
+   "upstream": "plugins/writing-lean-proofs/skills/writing-lean-proofs/references/library-design.md",
+   "sha256": "23310d7a0f1d7aef86d1c4e333ec97b5569b344bf9f26c61e958ca00d0f23f99",
+   "blob": "a367fb15b8c965ee3181afab030a4a352900ae02",
+   "mode": "100644"
+  },
+  "skills/writing-lean-proofs/references/linting.md": {
+   "upstream": "plugins/writing-lean-proofs/skills/writing-lean-proofs/references/linting.md",
+   "sha256": "0ec7a48f8ffba4de4fe06d3eeb2202ca4c9a3be1bb738a33ada869afade48818",
+   "blob": "8da3d7f2d6b1da5f136ebfcbcfa76438d35f4cc6",
+   "mode": "100644"
+  },
+  "skills/writing-lean-proofs/references/llm-techniques.md": {
+   "upstream": "plugins/writing-lean-proofs/skills/writing-lean-proofs/references/llm-techniques.md",
+   "sha256": "65e4b40ebb78075cc7d383716687983fbb99f2d44933af6f70797e3d3935e112",
+   "blob": "bc2ecd7ca4358ecb47a93661f58555a774ae6511",
+   "mode": "100644"
+  },
+  "skills/writing-lean-proofs/references/naming-conventions.md": {
+   "upstream": "plugins/writing-lean-proofs/skills/writing-lean-proofs/references/naming-conventions.md",
+   "sha256": "0b32766eff8f3ca2c4c72b20337be9ece046aad8e267f2d27b815412eadd7c6d",
+   "blob": "a1a013092df1e24d3439cb3dc5090e78b35e0a26",
+   "mode": "100644"
+  },
+  "skills/writing-lean-proofs/references/performance.md": {
+   "upstream": "plugins/writing-lean-proofs/skills/writing-lean-proofs/references/performance.md",
+   "sha256": "f108a3e8dc1882684759ddbbad0ca5a521c84a80493246256acc82d8250e395b",
+   "blob": "7ae5c32f58defc697a0604a35be604aa121a4848",
+   "mode": "100644"
+  },
+  "skills/writing-lean-proofs/references/proof-style.md": {
+   "upstream": "plugins/writing-lean-proofs/skills/writing-lean-proofs/references/proof-style.md",
+   "sha256": "d631ddb9dc607229e025a53807e8dca63a9865f59e2f67b265d36888a0c39424",
+   "blob": "297af13e77af421d14b8c5bdfe668e01b2596ce1",
+   "mode": "100644"
+  },
+  "skills/writing-lean-proofs/references/tactics.md": {
+   "upstream": "plugins/writing-lean-proofs/skills/writing-lean-proofs/references/tactics.md",
+   "sha256": "68786c8dc7dc4ad0f0743717c72472efb6179d3f78cbbfc16a980e96a6d8db0e",
+   "blob": "7d83ffe68be193a3945f2aef19b0aa1190957ac3",
+   "mode": "100644"
+  },
+  "skills/wycheproof/SKILL.md": {
+   "upstream": "plugins/testing-handbook-skills/skills/wycheproof/SKILL.md",
+   "sha256": "d092dc70fbd0f86d1f755857bf57172a6593cae0bff5d052443fc60b8d675a33",
+   "blob": "0b5dedceb2a3bd2f109321574ff34d7bb363264f",
+   "mode": "100644"
+  }
+ }
+}

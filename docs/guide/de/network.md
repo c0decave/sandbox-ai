@@ -217,7 +217,7 @@ Außerdem:
 | `keep_days` | Gestoppte Starts, die so viele Tage ungenutzt sind, entfernt jeder neue Start und `sandbox-ai gc` (ohne `--older-than`). Ohne Wert: `gc` und sein täglicher Durchlauf nehmen 90 Tage, 14 Tage nachdem das zuerst gesagt wurde. `0` behält sie, bis Sie sie entfernen. |
 | `name_style` | `"codename"` (Standard) oder `"project"`: Starts ohne `--name` heißen `AGENT-PROJEKT-xxxx` wie vor 0.1.78. |
 | `mode` | Der [Sicherheitsmodus](security.md#sicherheitsmodi) jedes Starts, der keinen wählt. |
-| `usage_limits` | Die Limits, die ein Konto oder ein API-Schlüssel noch hat: ein Objekt `{"passive", "warn", "interval", "poll", "subscription", "admin"}` ([Nutzung und Limits](llm.md)). |
+| `usage_limits` | Die Limits, die ein Konto oder ein API-Schlüssel noch hat: ein Objekt `{"passive", "warn", "interval", "show", "poll", "subscription", "admin"}` ([Nutzung und Limits](llm.md)). |
 | `pentest_profile` | Der Name eines [Pentest-Profils](#pentest-profile), das jeder Start ohne `--pentest-profile` anwendet. |
 | `instructions` | Der Name eines [Prompts Ihrer Bibliothek](prompts.md) (oder der absolute Pfad einer `.md`-Datei), den jeder Start ohne `--instructions` bekommt. |
 
@@ -1200,6 +1200,17 @@ erlauben…**.
   Out-of-Band-Callback-Dienste (interactsh, Burp Collaborator: Kategorie `oob-callback`), öffentliche Tunnel (ngrok, serveo,
   trycloudflare ...), Mining-Pools: `sandbox/exfil_hosts.json`, 81 Einträge, je mit Quelle. Abgelehnt, **was die Erlaubnisliste
   auch sagt** - auch unter `--egress-all-allow` oder einem Wildcard - und protokolliert.
+- **Was ein Host ist** (ein Etikett, nie eine Entscheidung): eine Frage, eine Ablehnung im Protokoll, *Abgelehnt*,
+  *Jetzt erlaubt*, `net show` und `sandbox-ai why` sagen, was ein bekannter Host ist, in einem kurzen Zusatz dahinter -
+  `o1.ingest.sentry.io [crash reporting (Sentry)]`. Die Liste ist `sandbox/host_kinds.json`, 116 Einträge mit Quelle:
+  Telemetrie, Analyse, Absturzberichte, Werbung, Tracker, Modellanbieter, Paket-Registrys, Code-Hosts, CDNs,
+  Systemupdates, Anmeldung, Websuche-APIs. Ein Host, den sie nicht kennt, hat keinen Zusatz; **ein Name, den der Agent nur behauptet, auch nicht** - der Name
+  einer Verbindung (ihr TLS-Servername, „named ... by the agent (not verified)“), ein Name auf einer von Ihnen geöffneten
+  Adresse, ein Host-Header: ein Zusatz dort läse sich wie ein Beweis, wer an der Adresse ist; das Verbindungsprotokoll
+  etikettiert nur den Host, den sandbox-ai geprüft hat. Erlaubnisliste,
+  Sicherheitsmodus, Notschalter und Exfiltrationsschutz entscheiden wie ohne sie
+  (`tests/test_host_kinds_decide_nothing.py`); dafür wird nichts nach außen gesendet. Die App und die Weboberfläche
+  nennen die Kategorie in ihrer Sprache.
 
 | Entscheidung | Werte | Standard | Was die Werte tun |
 |---|---|---|---|

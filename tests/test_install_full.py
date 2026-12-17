@@ -11,10 +11,27 @@ import subprocess
 import sys
 import time
 
+import shutil
+
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_install import ROOT, copy_of, environment, install, installed, osv_server  # noqa: E402,F401
+from test_install import room_for_the_osv_build  # noqa: E402
+
+
+@pytest.fixture
+def room(tmp_path):
+    """Where a test that builds the copy from OSV's dumps installs: a place with the 2 GiB free the build asks for
+    (packages.MIN_FREE), as in test_install.py - on a machine whose temporary folders are smaller the build refuses
+    (rightly) and the copy is never made, which is no failure of --full; the test is skipped with its reason."""
+    place = room_for_the_osv_build(tmp_path)
+    if place is None:
+        pytest.skip("no temporary location of this machine has the 2 GiB free that the build from OSV's dumps asks for "
+                    "(packages.MIN_FREE); the check itself is tested in test_packages_cmd.py")
+    yield place
+    if place != tmp_path:
+        shutil.rmtree(place, ignore_errors=True)
 
 
 def full(tmp_path, *args, **extra):
@@ -22,7 +39,8 @@ def full(tmp_path, *args, **extra):
         "osv"), SANDBOX_AI_SOURCE=extra.pop("source"), **extra)
 
 
-def test_full_says_the_plan_first_then_installs_when_nobody_can_be_asked(tmp_path, osv_server):
+def test_full_says_the_plan_first_then_installs_when_nobody_can_be_asked(room, osv_server):
+    tmp_path = room
     result = full(tmp_path, "--full=data", osv=osv_server, source=f"{osv_server}/o/r")
     assert result.returncode == 0, result.stderr
     err = result.stderr
@@ -97,24 +115,26 @@ def test_on_a_terminal_it_asks_once_and_a_no_installs_nothing(tmp_path, osv_serv
     assert not copy_of(tmp_path).exists()
 
 
-def test_on_a_terminal_a_yes_installs(tmp_path, osv_server):
+def test_on_a_terminal_a_yes_installs(room, osv_server):
+    tmp_path = room
     status, said, asked = ask(tmp_path, "y", osv_server, f"{osv_server}/o/r")
     assert status == 0 and asked, said[-600:]
     assert (copy_of(tmp_path) / "osv-malicious.json").is_file()
     assert said.count("install all of this now?") == 1, "asked once"
 
 
-def test_piped_into_bash_the_steps_never_read_the_rest_of_the_script(tmp_path, osv_server):
+def test_piped_into_bash_the_steps_never_read_the_rest_of_the_script(tmp_path, room, osv_server):
     """Review 0.2.80 (e): `curl ... | bash -s -- --full` runs the script from standard input, and the steps of
     `sandbox-ai install --all` inherited that pipe: one that reads its standard input (a question nobody can answer
     there) took the rest of the script, and the installation ended without its last steps. No terminal: the steps
     read nothing (as the plan and the package guard's copy already did)."""
+    # (the shim in tmp_path: the room for the build may be a folder whose programs cannot be run, as /var/tmp here)
     shim, record = tmp_path / "shim", tmp_path / "read-by-the-step"
     shim.mkdir()
     (shim / "python3").write_text('#!/bin/bash\ncase " $* " in *" install --all "*) cat > "$RECORD" ;; esac\n'
                                   'exec /usr/bin/python3 "$@"\n')
     (shim / "python3").chmod(0o755)
-    env = {**environment(tmp_path, SANDBOX_AI_OSV_DUMPS=osv_server, SANDBOX_AI_SOURCE=f"{osv_server}/o/r"),
+    env = {**environment(room, SANDBOX_AI_OSV_DUMPS=osv_server, SANDBOX_AI_SOURCE=f"{osv_server}/o/r"),
            "PATH": f"{shim}:/usr/bin:/bin", "RECORD": str(record)}
     result = subprocess.run(["bash", "-s", "--", "--user", "--from", str(ROOT), "--no-packages", "--no-app-deps",
                              "--no-app-terminal", "--full=data"], input=(ROOT / "install.sh").read_text(),
@@ -122,4 +142,4 @@ def test_piped_into_bash_the_steps_never_read_the_rest_of_the_script(tmp_path, o
     assert result.returncode == 0, result.stderr[-800:]
     assert record.is_file() and record.read_text() == "", "a step read what bash had not run yet: " + \
         record.read_text()[:200]
-    assert (copy_of(tmp_path) / "osv-malicious.json").is_file()
+    assert (copy_of(room) / "osv-malicious.json").is_file()

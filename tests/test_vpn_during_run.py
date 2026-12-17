@@ -16,6 +16,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_vpn import FakeAPI, FakeRunner, certificate, home, wireguard_profile, rt, s, v  # noqa: E402,F401
+from launcher_source import launcher_source  # noqa: E402
+from parts_source import module_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -314,9 +316,9 @@ def test_net_allow_and_answers_use_the_runs_vpn_resolver(monkeypatch):
 
 
 def test_the_run_record_names_the_vpn_container():
-    text = (ROOT / "sandbox" / "agent_sandbox.py").read_text()
+    text = launcher_source()
     assert '"vpn_container": load_vpn_module().container_name(a.vpn_pod)' in text
-    approvals = (ROOT / "sandbox" / "approvals.py").read_text()
+    approvals = module_source("approvals")
     # an answer resolves through the run's VPN when it has one (approvals.answer: the VPN's resolver before this host's)
     assert "vpn_resolver = None if resolver else net().vpn_resolver(record)" in approvals
     assert "resolved = (resolver or vpn_resolver or resolve)(host)" in approvals
@@ -386,7 +388,7 @@ def test_llm_check_through_the_vpn(llm, monkeypatch):
         body = {"/v1/models": {"data": [{"id": "qwen"}]}}.get(path)
         return {"status": 200 if body else 400, "body": base64.b64encode(json.dumps(body or {}).encode()).decode()}
     monkeypatch.setattr(llm, "remember_models", lambda name, names, contexts=None, vision=None: None)
-    monkeypatch.setattr(llm.socket, "create_connection", lambda *a, **k: pytest.fail("connected from the host"))
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: pytest.fail("connected from the host"))
     lines = []
     tunnel = FakeTunnel(answer)
     assert llm.check(found, out=lines.append, tunnel=tunnel)

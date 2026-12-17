@@ -536,8 +536,8 @@ class TrafficPage(QWidget):
             self.status.setText(printable_text(error)[:300])
         current = select or self.source.currentData()
         self.source.blockSignals(True)
-        self.source.clear()
-        widgets.fill_grouped(self.source, self.sources)
+        widgets.fill_session_combo(self.source, [(title, source, running, str(source.get("run") or source["args"][-1]))
+                                                 for title, source, running in self.sources], current=current)
         if select is not None and self.source.findData(select) < 0:
             self.source.addItem(tr("Folder: {path}", path=printable(select["args"][-1])), select)
         self.source.setCurrentIndex(widgets.chosen_index(self.source, current))

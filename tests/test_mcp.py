@@ -1,6 +1,7 @@
 """MCP: demo server protocol, serve/bridge over real Unix sockets, host lifecycle."""
 import importlib.util
 import io
+import hashlib
 import json
 import os
 import re
@@ -14,6 +15,8 @@ import time
 from unittest.mock import Mock
 
 import pytest
+from launcher_source import launcher_source  # noqa: E402
+from mcp_source import mcp_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1991,7 +1994,7 @@ def test_a_server_running_without_the_starts_vpn_is_refused_before_a_restart(tmp
     m.check_running_vpn("web", None)  # nothing to put it behind
     monkeypatch.setattr(m, "load_state", lambda name: {"vpn": "anon"})
     m.check_running_vpn("web", "anon")
-    source = (Path(m.__file__)).read_text()
+    source = mcp_source()
     attach = source[source.index("def attach("):source.index("def net_module(")]
     # The check comes before anything is started or stopped.
     assert attach.index("check_running_vpn(instance_of(a, name), server_vpn(a, name, vpn))") < \
@@ -2371,7 +2374,7 @@ def test_a_dry_run_shows_the_limits_and_the_agent_mounts_its_instance(tmp_path, 
     a = s.parse_args(["codex", "--mcp", "pw", "--mcp-limits", "pw:memory=2g"])
     a.mcp_instances = {"pw": "pw.0123abcd"}
     assert s.mcp_socket_dir(s.mcp_instance(a, "pw")) == s.mcp_socket_dir("pw.0123abcd")
-    source = (ROOT / "sandbox/agent_sandbox.py").read_text()
+    source = launcher_source()
     # Every mount of a server's socket goes through the start's instance (Podman, macOS's volume, Bubblewrap).
     assert source.count("mcp_socket_dir(mcp_instance(a, name))") == 3
     assert "--mcp-limits" in m.forbidden(), "never in an MCP server's own sandbox"
@@ -2475,7 +2478,7 @@ def test_an_instance_of_its_own_for_other_folders(tmp_path, monkeypatch):
     assert both[1]["memory"] == "2g" and both[1]["mounts"][0]["host"] == one
     limits_only = m.instance_for("brain", definition, {"memory": "2g"})[0]
     wanted = {"memory": "2g", "cpus": "4", "pids": 128, "tmp": "64m"}
-    assert limits_only == "brain." + m.hashlib.sha256(json.dumps(wanted, sort_keys=True).encode()).hexdigest()[:8]
+    assert limits_only == "brain." + hashlib.sha256(json.dumps(wanted, sort_keys=True).encode()).hexdigest()[:8]
     a = s.parse_args(["codex", "--mcp", "brain", "--mcp-mount", f"brain:/data={one}:rw"])
     assert m.instance_of(a, "brain") == first and m.instance_of(s.parse_args(["codex", "--mcp", "brain"]),
                                                                   "brain") == "brain"
@@ -2697,7 +2700,7 @@ def test_the_watch_hands_podman_a_cidfile_and_finds_the_container(tmp_path):
     assert m.container_pid(cid, run=run, wait=1, sleep=lambda _s: None) == 4242
     assert seen == [["podman", "inspect", "--format", "{{.State.Pid}}", "a" * 64]]
     assert m.container_pid(tmp_path / "none.cid", run=run, wait=0.01, sleep=lambda _s: None) is None
-    source = (ROOT / "sandbox/mcp.py").read_text()
+    source = mcp_source()
     assert "with_cidfile(command," in source
     line = ["podman", "run", "--rm", "-i", "--network=none", "img"]
     assert m.with_cidfile(line, "/s/1.cid") == (["podman", "run", "--cidfile=/s/1.cid", *line[2:]], "/s/1.cid")

@@ -32,6 +32,31 @@ LIMIT_HOSTS = (*POLL_HOSTS, "api.anthropic.com", "api.openai.com", "chatgpt.com"
 LIMIT = 24  # windows of one account that are shown
 
 
+NO_COLOUR = {"unknown", "reset"}  # (the states of a window that has no colour of its own)
+LEFT_WARN, LEFT_BAD = 30, 5  # the colour by what is left: orange at 30 % or less, red at 5 % or less (limits.LEFT_WARN, LEFT_BAD)
+
+
+def whole(used, show="left"):
+    """The whole number a view says of a window USED percent (limits.shown_whole): what is left - 100 less it, rounded
+    half up, never less than 0 - or, SHOW "used", its complement (the two add up to 100; past the limit the share
+    rounded). None without a number."""
+    used = number(used)
+    if used is None:
+        return None
+    left = max(0, int((100.0 - max(0.0, used) + 0.5) // 1))
+    return int((used + 0.5) // 1) if show == "used" and used > 100 else 100 - left if show == "used" else left
+
+
+def level(state, used):
+    """The colour of a window (limits.window_level): "muted" after its reset or without a share, "bad" when the limit is
+    reached or LEFT_BAD % or less is left, "warn" at LEFT_WARN % or less, else "ok" - decided on the whole number shown."""
+    used = number(used)
+    if state in NO_COLOUR or used is None:
+        return "muted"
+    left = whole(min(100.0, used))
+    return "bad" if state == "full" or left <= LEFT_BAD else "warn" if left <= LEFT_WARN else "ok"
+
+
 def say(word):
     """WORD of a line in the app's language (the word itself without a translation)."""
     return tr(WORDS[word]) if word in WORDS else None
@@ -68,9 +93,11 @@ def expired(window, now):
     return window.get("bucket") == "window" and number(window.get("resets_at")) is not None and window["resets_at"] <= now
 
 
-def line(account, now=None):
-    """The short line of an account or a record: "5h 54%, weekly 8% used; resets 14:20" - the windows that reset first,
-    the per-minute buckets with what is left after them, a balance, the soonest reset."""
+def line(account, now=None, show="left"):
+    """The short line of an account or a record: "5h 46%, weekly 92% left; resets 14:20" (SHOW, the usage_limits setting
+    "show" of the host the account is of: "used" says "5h 54%, weekly 8% used") - the windows that reset first, the per-minute buckets with what is left
+    after them, a balance, the soonest reset."""
+    show = "used" if show == "used" else "left"
     if not isinstance(account, dict):
         return ""
     now = time.time() if now is None else now
@@ -83,7 +110,7 @@ def line(account, now=None):
             parts.append(f"{label} {tr(WORDS['reset'])}")
             continue
         if used is not None:
-            text = f"{label} {l10n.general(round(used))}%"
+            text = f"{label} {l10n.general(whole(used, show))}%"
         elif left is not None:
             text = f"{label} {amount(left)} {tr(WORDS['left'])}"
         else:
@@ -95,7 +122,7 @@ def line(account, now=None):
             soonest = window["resets_at"] if soonest is None else min(soonest, window["resets_at"])
     text = ", ".join(parts)
     if text and any(number(w.get("used_pct")) is not None and not expired(w, now) for w in windows):
-        text += " " + tr(WORDS["used"])
+        text += " " + tr(WORDS[show])
     credits = account.get("credits")
     if isinstance(credits, dict) and number(credits.get("balance")) is not None:
         currency = str(credits.get("currency") or "")[:8]

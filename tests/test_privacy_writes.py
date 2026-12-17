@@ -240,7 +240,8 @@ def test_the_web_and_the_app_list_and_forget_it():
     assert webui.REMEMBERED_ENTRY.fullmatch("privacy:ticket@api.github.com")
     assert not webui.REMEMBERED_ENTRY.fullmatch("privacy:ticket@*.github.com")
     assert '["privacy_warnings", N_("allowed")]' in (pc.ROOT / "sandbox/web/app.js").read_text()
-    backend = (pc.ROOT / "projects/sandbox-ai-app/sandbox_ai_app/backend.py").read_text()
+    from backend_source import backend_source
+    backend = backend_source()
     assert '("privacy-warning", "privacy_warnings")' in backend
 
 

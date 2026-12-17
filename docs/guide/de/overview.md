@@ -41,7 +41,7 @@ Host-Benutzer → rootless Podman-Pod oder Bubblewrap → Firejail → Agent
 ```
 
 `sandbox-ai AGENT` (jeder der fünfzehn Agenten) führt den Host-Starter `sandbox/agent_sandbox.py` aus; in
-die Sandbox wird nur `sandbox/runtime.py` eingeblendet, schreibgeschützt, als
+die Sandbox wird nur `sandbox/runtime.py` (mit seinen Teilen `runtime_NN_topic.py` und zwei kleinen Helfern) eingeblendet, schreibgeschützt, als
 deren Bootstrap. Vor dem Agentstart prüft ein Guard, dass Firejail
 zusätzliche Mount- und PID-Namespaces angelegt, alle fünf Capability-Mengen
 geleert sowie NoNewPrivs und Seccomp aktiviert hat; jede fehlgeschlagene

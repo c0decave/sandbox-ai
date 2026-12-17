@@ -15,6 +15,7 @@ from pathlib import Path
 import types
 
 import pytest
+from launcher_source import launcher_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -308,7 +309,7 @@ def test_a_runs_end_asks_for_the_servers_it_reached(scenario, monkeypatch):
 def test_the_launcher_registers_the_end_of_the_servers_for_every_start_and_a_failed_one():
     """The two places a run's servers can be left behind: its cleanup (callbacks run last first: after its pod) and a
     start that fails before its cleanup exists (its servers came up, its network or hosts did not)."""
-    source = (ROOT / "sandbox" / "agent_sandbox.py").read_text()
+    source = launcher_source()
     assert "cleanup.callback(unless_outlived, a, stop_unused_servers, a)" in source
     assert source.count("stop_unused_servers(a)  #") == 2
 

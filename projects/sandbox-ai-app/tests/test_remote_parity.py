@@ -9,6 +9,7 @@ import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
 from allowed_tree import select  # noqa: E402
+from backend_source import skipped_in_walks  # noqa: E402
 from sandbox_ai_app import backend, widgets  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
@@ -46,7 +47,7 @@ def env(tmp_path, monkeypatch):
     # Every module of the app first: one imported later, while widgets.background is replaced, would keep the
     # stand-in for good (`from .widgets import background`) and run its reads on the GUI thread in later tests.
     for found in pkgutil.iter_modules(sandbox_ai_app.__path__):
-        if found.name not in ("__main__", "main"):
+        if found.name not in ("__main__", "main") and not skipped_in_walks(found.name):
             importlib.import_module(f"sandbox_ai_app.{found.name}")
     for name in MODULES:
         module = importlib.import_module(f"sandbox_ai_app.{name}")
@@ -559,8 +560,10 @@ def test_the_llm_traffic_of_a_session_on_the_host_is_read_there(qapp, sai, monke
     page.started = True
     choose(page.hosts)
     titles = [page.source.itemText(i) for i in range(page.source.count())]
-    assert titles[0].startswith("Session: wild-dromouse") and any("quick-run" in t for t in titles)
+    # (A-Z by name: the run quick-run is the first, the session wild-dromouse is chosen here)
+    assert titles[0].startswith("Run: quick-run") and any(t.startswith("Session: wild-dromouse") for t in titles)
     assert not any("gone-run" in t for t in titles)
+    page.source.setCurrentIndex(next(i for i, t in enumerate(titles) if t.startswith("Session: wild-dromouse")))
     assert not page.other_button.isEnabled(), "Other folder… is this machine's"
     assert wait(lambda: page.model.rowCount() == 1, 15)
     assert commands[-1][0] == "ct1" and commands[-1][1][:4] == ("llm", "traffic", "--session", "wild-dromouse")

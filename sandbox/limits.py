@@ -30,9 +30,9 @@ Standard library only; the modules load it by path.
 """
 import argparse
 import contextlib
-import datetime
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -58,8 +58,10 @@ TIMEOUT = 10
 WATCH_SECONDS = 5.0
 POLL_TICK = 15.0
 NAME_LIMIT = 64
+SHOW_CHOICES = ("left", "used")  # usage_limits "show": the views say what is left of a window, or the share used
+LEFT_WARN, LEFT_BAD = 30, 5      # the colour of a window by what is left: orange at 30 % or less, red at 5 % or less
 
-DEFAULT_SETTINGS = {"passive": True, "warn": 80, "interval": 10, "poll": [],
+DEFAULT_SETTINGS = {"passive": True, "warn": 80, "interval": 10, "show": "left", "poll": [],
                     "subscription": {"claude": False, "codex": False}, "admin": {"anthropic": False, "openai": False}}
 PROVIDER_LABELS = {"anthropic": "Anthropic", "openai": "OpenAI", "openrouter": "OpenRouter", "mistral": "Mistral",
                    "melious": "Melious", "opencode": "OpenCode Go", "deepseek": "DeepSeek", "groq": "Groq",
@@ -105,8 +107,8 @@ def printable(text):
 def check_setting(value, where="usage_limits"):
     """VALUE (the usage_limits default: an object) checked; ValueError names what is wrong. Returns it."""
     if not isinstance(value, dict):
-        raise ValueError(f"{where} is an object: {{\"passive\": true, \"warn\": 80, \"interval\": 10, \"poll\": "
-                         "[\"openrouter\"], \"subscription\": {\"claude\": false, \"codex\": false}, \"admin\": "
+        raise ValueError(f"{where} is an object: {{\"passive\": true, \"warn\": 80, \"interval\": 10, \"show\": "
+                         "\"left\", \"poll\": [\"openrouter\"], \"subscription\": {\"claude\": false, \"codex\": false}, \"admin\": "
                          "{\"anthropic\": false, \"openai\": false}}")
     unknown = sorted(set(value) - set(DEFAULT_SETTINGS))
     if unknown:
@@ -118,6 +120,8 @@ def check_setting(value, where="usage_limits"):
         if key in value and (isinstance(value[key], bool) or not isinstance(value[key], int)
                              or not low <= value[key] <= high):
             raise ValueError(f"{where}: {key} is a whole number from {low} to {high} ({what})")
+    if "show" in value and value["show"] not in SHOW_CHOICES:
+        raise ValueError(f"{where}: show is \"left\" (what is left of a window: the default) or \"used\" (the share used)")
     poll = value.get("poll", [])
     if not isinstance(poll, list) or not all(isinstance(n, str) and 0 < len(n) <= NAME_LIMIT for n in poll):
         raise ValueError(f"{where}: poll is a list of the names of the LLM servers that may be asked their limits")
@@ -422,10 +426,10 @@ def event_text(ev, now=None):
     return f"{who}: the {window} limit is {share} used{when}"
 
 
-def windows_text(account, now=None, say=None):
-    """The short line of an account's windows: "5h 54%, weekly 8% used; resets 14:20" - the windows that reset
-    (5h, weekly, monthly ...) first, the per-minute buckets after them with what is left. SAY maps a fixed word
-    (used, resets, left, reset) to the language shown (the app's)."""
+def windows_text(account, now=None, say=None, show="left"):
+    """The short line of an account's windows: "5h 46%, weekly 92% left; resets 14:20" (SHOW "used": "5h 54%, weekly
+    8% used") - the windows that reset (5h, weekly, monthly ...) first, the per-minute buckets after them with what is
+    left. SAY maps a fixed word (used, resets, left, reset) to the language shown (the app's)."""
     now = time.time() if now is None else now
     say = spoken(say)
     windows = account.get("windows") or []
@@ -435,8 +439,8 @@ def windows_text(account, now=None, say=None):
         if expired(window, now):
             parts.append(f"{label} {say('reset')}")
             continue
-        if window.get("used_pct") is not None:
-            text = f"{label} {window['used_pct']:.0f}%"
+        if finite(window.get("used_pct")) is not None:
+            text = f"{label} {shown_whole(window['used_pct'], show)}%"
         elif window.get("remaining") is not None:
             text = f"{label} {number_text(window['remaining'])} {say('left')}"
         else:
@@ -447,8 +451,8 @@ def windows_text(account, now=None, say=None):
         if window.get("bucket") == "window" and finite(window.get("resets_at")) is not None:
             soonest = window["resets_at"] if soonest is None else min(soonest, window["resets_at"])
     text = ", ".join(parts)
-    if text and any(w.get("used_pct") is not None and not expired(w, now) for w in windows):
-        text += f" {say('used')}"
+    if text and any(finite(w.get("used_pct")) is not None and not expired(w, now) for w in windows):
+        text += f" {say('used' if show == 'used' else 'left')}"
     credits = account.get("credits")
     if isinstance(credits, dict) and credits.get("balance") is not None:
         currency = credits.get("currency") or ""
@@ -470,9 +474,9 @@ def number_text(value):
     return f"{value:,.0f}" if abs(value) >= 1000 else f"{value:.2f}".rstrip("0").rstrip(".")
 
 
-def summary_text(record, now=None, say=None):
+def summary_text(record, now=None, say=None, show="left"):
     """The line of one record (the connection log's "limits"): windows_text of it."""
-    return windows_text(record, now, say)
+    return windows_text(record, now, say, show)
 
 
 # -- what is told ------------------------------------------------------------------------------------------------------
@@ -637,6 +641,7 @@ def percent_window(name, percent, resets, now, scope=None, status=None):
 def next_reset(cadence, now):
     """The next midnight UTC of a daily key limit, Monday's of a weekly one, the 1st's of a monthly one (OpenRouter's
     limit_reset), else None."""
+    import datetime
     moment = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
     day = moment.replace(hour=0, minute=0, second=0, microsecond=0)
     if cadence == "daily":
@@ -779,6 +784,7 @@ def parse_chatgpt(document, now):
 
 
 def month_start(now):
+    import datetime
     moment = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
     return moment.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
@@ -1089,6 +1095,44 @@ def bar_text(percent, width=BAR_WIDTH):
     return "[" + "#" * filled + "-" * (width - filled) + "]"
 
 
+def shown_pct(used, show="left"):
+    """The number a view shows of a window USED percent: what is left (100 less it, never less than 0) or, SHOW "used",
+    the share used as it is (more than 100 past the limit); None without a finite number."""
+    used = finite(used)
+    if used is None:
+        return None
+    return used if show == "used" else max(0.0, 100.0 - used)
+
+
+def left_whole(used):
+    """What is left of a window USED percent as the whole number every view shows: 100 less it, rounded half up (as
+    JavaScript's Math.round does: the web interface says the same), never less than 0; None without a finite number."""
+    used = finite(used)
+    return None if used is None else max(0, math.floor(100.0 - max(0.0, used) + 0.5))
+
+
+def shown_whole(used, show="left"):
+    """The whole number a view says of a window USED percent: what is left (left_whole) or, SHOW "used", its complement
+    (never a second rounding of the share: the two always add up to 100; past the limit the share rounded)."""
+    left = left_whole(used)
+    if left is None:
+        return None
+    return math.floor(used + 0.5) if show == "used" and used > 100 else 100 - left if show == "used" else left
+
+
+def window_level(state, share):
+    """The colour of a window by what is left of it, as the whole number shown (left_whole of SHARE, the share used cut to
+    0..100): "ok" (green), "warn" (orange, LEFT_WARN % or less left), "bad" (red, LEFT_BAD % or less, or the limit
+    reached), "muted" (it has reset, or no share is known). The colour always matches the number: "5 % left" is red,
+    "30 % left" orange. Not the warn share of the setting: that one says when you are told."""
+    if state in ("reset", "unknown") or share is None:
+        return "muted"
+    left = left_whole(share)
+    if state == "full" or left <= LEFT_BAD:
+        return "bad"
+    return "warn" if left <= LEFT_WARN else "ok"
+
+
 def window_state(window, now, warn=80):
     """"reset" (its reset time has passed: what was read is not true any more), "full" (100 % or more), "warn" (WARN % or
     more), "ok", or "unknown" (no share is known)."""
@@ -1111,12 +1155,13 @@ def window_row(window, seen_at, now, warn=80):
     age = None if seen is None else max(0, now - seen)
     window = {**window, "name": str(window.get("name")),  # (a server names them: text, and nothing a terminal acts on)
               "scope": None if window.get("scope") is None else str(window["scope"])}
+    share = None if percent is None else max(0.0, min(100.0, percent))
+    state = window_state(window, now, warn)
     return {"key": printable(window_key(window)), "name": printable(window["name"]),
             "label": printable(window_label(window)),
             "bucket": window.get("bucket"), "scope": None if window["scope"] is None else printable(window["scope"]),
-            "used_pct": percent,
-            "share": None if percent is None else max(0.0, min(100.0, percent)),
-            "state": window_state(window, now, warn), "limit": limit, "remaining": remaining,
+            "used_pct": percent, "share": share, "left_pct": None if share is None else 100.0 - share,
+            "state": state, "level": window_level(state, share), "limit": limit, "remaining": remaining,
             "resets_at": resets,
             "resets_in": None if resets is None else resets - now, "seen_at": seen, "age": age,
             "stale": age is not None and age > STALE_SECONDS}
@@ -1127,13 +1172,14 @@ def window_rank(row):
     return (WINDOW_ORDER.index(name) if name in WINDOW_ORDER else len(WINDOW_ORDER), row["label"])
 
 
-def usage_model(account, now=None, warn=80):
+def usage_model(account, now=None, warn=80, show="left"):
     """ACCOUNT (an entry of the store or of `llm limits --json`'s accounts) as what a bar view draws: {"key", "label",
     "short", "plan", "seen_at", "age", "stale", "bars", "others", "buckets", "rest", "credits", "reached"} - "bars" the
     windows that reset with a share used (5h, weekly, daily, monthly ...), "others" those with only what is left,
     "buckets" the per-minute buckets (they refill: a smaller secondary line), "rest" what is none of these (a bucket
     this version does not know, a window without a number: a line of its own, as every window was before 0.2.82), each
-    a window_row(). Numbers that are not finite are None, so the model is JSON."""
+    a window_row(); "show" SHOW, what the views say of a window (the usage_limits setting: "left" or "used"). Numbers
+    that are not finite are None, so the model is JSON."""
     now = time.time() if now is None else now
     seen = finite(account.get("seen_at"))
     rows = [window_row(w, seen, now, warn) for w in (account.get("windows") or [])[:ACCOUNT_WINDOWS_MAX]
@@ -1151,13 +1197,14 @@ def usage_model(account, now=None, warn=80):
             "buckets": sorted([r for r in rows if r["bucket"] == "minute"], key=window_rank),
             "rest": sorted([r for r in rows if r["bucket"] not in ("window", "minute") or (
                 r["bucket"] == "window" and r["used_pct"] is None and r["remaining"] is None)], key=window_rank),
-            "credits": credits, "reached": json_safe(account.get("reached")) if account.get("status") == "reached" else None}
+            "credits": credits, "reached": json_safe(account.get("reached")) if account.get("status") == "reached" else None,
+            "show": show if show in SHOW_CHOICES else "left"}
 
 
-def usage_models(accounts, now=None, warn=80):
+def usage_models(accounts, now=None, warn=80, show="left"):
     """usage_model() of each of ACCOUNTS (a list of dicts; what is none is left out), those with the most used window first."""
     now = time.time() if now is None else now
-    models = [usage_model(a, now, warn) for a in accounts if isinstance(a, dict)]
+    models = [usage_model(a, now, warn, show) for a in accounts if isinstance(a, dict)]
     return sorted(models, key=lambda m: (-max([r["share"] for r in m["bars"] if r["state"] != "reset"], default=-1),
                                          m["label"]))
 
@@ -1199,15 +1246,20 @@ def left_text(row, scope_word=True):
     return ""
 
 
-def usage_lines(model, now=None):
-    """The text bars of one usage_model(): "[########----]  63 %  5h  resets in 2 h 10 min (14:20)", the windows without a
-    share and the per-minute buckets after them (what is left only)."""
+def usage_lines(model, now=None, show=None):
+    """The text bars of one usage_model(): "[####--------]  37 % left  5h  resets in 2 h 10 min (14:20)" (SHOW "used":
+    "[########----]  63 % used  5h ..."), the windows without a share and the per-minute buckets after them (what is
+    left only). SHOW None: the model's own "show", else "left"; a value that is none of SHOW_CHOICES is "left"."""
     now = time.time() if now is None else now
+    show = show if show is not None else model.get("show")
+    show = show if show in SHOW_CHOICES else "left"
     flags = {"warn": "warn", "full": "reached", "reset": "has reset"}
     lines = []
     for row in model["bars"]:
         gone = row["state"] == "reset"
-        parts = [bar_text(None if gone else row["used_pct"]), "--" if gone else f"{row['used_pct']:.0f} %", row["label"]]
+        number = shown_pct(row["used_pct"], show)
+        parts = [bar_text(None if gone else number), "--" if gone else f"{shown_whole(row['used_pct'], show)} % {show}",
+                 row["label"]]
         if left_text(row):
             parts.append(left_text(row))
         parts.append(resets_text(row, now))
@@ -1219,11 +1271,11 @@ def usage_lines(model, now=None):
     for row in model["others"]:
         lines.append(f"  {row['label']}: {left_text(row)}" + (f", {resets_text(row, now)}" if row["resets_at"] else ""))
     for row in model.get("rest") or []:
-        known = f"{row['used_pct']:.0f} % used" if row["used_pct"] is not None else left_text(row)
+        known = f"{shown_whole(row['used_pct'], show)} % {show}" if row["used_pct"] is not None else left_text(row)
         lines.append(f"  {row['label']}: {known or 'no figures'}"
                      + (f", {resets_text(row, now)}" if row["resets_at"] else ""))
     for row in model["buckets"]:
-        left = left_text(row, False) or (f"{row['used_pct']:.0f} % used" if row["used_pct"] is not None else "")
+        left = left_text(row, False) or (f"{shown_whole(row['used_pct'], show)} % {show}" if row["used_pct"] is not None else "")
         lines.append(f"  per minute: {row['label']} {left}".rstrip() + (f" ({resets_text(row, now)})"
                                                                          if row["resets_at"] and row["state"] != "reset" else ""))
     return lines
@@ -1231,9 +1283,11 @@ def usage_lines(model, now=None):
 
 # -- reading ------------------------------------------------------------------------------------------------------------
 
-def accounts(store=None, name=None, now=None, strict=False):
-    """The accounts of STORE as a list of dicts (sorted), with "key", "label" and "line"; NAME keeps those whose alias or
-    provider is NAME (STRICT: whose alias - the LLM server's name - is)."""
+def accounts(store=None, name=None, now=None, strict=False, show=None):
+    """The accounts of STORE as a list of dicts (sorted), with "key", "label" and "line" (what is left or used: SHOW,
+    else the usage_limits setting); NAME keeps those whose alias or provider is NAME (STRICT: whose alias - the LLM
+    server's name - is)."""
+    show = show if show in SHOW_CHOICES else load_defaults_settings()["show"]
     store = store if store is not None else load()
     now = time.time() if now is None else now
     found = []
@@ -1245,22 +1299,22 @@ def accounts(store=None, name=None, now=None, strict=False):
             continue
         found.append({**account, "key": key, "label": account_label(account.get("provider"), account.get("kind"),
                                                                     account.get("alias")),
-                      "line": windows_text(account, now), "age": age_text(account["seen_at"], now)
+                      "line": windows_text(account, now, show=show), "show": show, "age": age_text(account["seen_at"], now)
                       if account.get("seen_at") else None})
     return found
 
 
-def for_endpoint(name, store=None, now=None):
+def for_endpoint(name, store=None, now=None, show=None):
     """The accounts of the LLM server NAME (its alias in the proxy's records), for `llm status` and the apps; [] without."""
-    return accounts(store, name, now, strict=True)
+    return accounts(store, name, now, strict=True, show=show)
 
 
-def account_lines(account, now=None, warn=80):
+def account_lines(account, now=None, warn=80, show="left"):
     """The lines that show one account (llm limits, llm status)."""
     now = time.time() if now is None else now
     lines = [f"{account['label']}: {account.get('line') or 'no limits seen'}"
              + (f" (seen {account['age']})" if account.get("age") else "")]
-    lines += usage_lines(usage_model(account, now, warn), now)
+    lines += usage_lines(usage_model(account, now, warn), now, show)
     credits = account.get("credits")
     if isinstance(credits, dict) and credits:
         lines.append("  credits: " + ", ".join(f"{k} {v}" for k, v in sorted(credits.items())))
@@ -1278,14 +1332,14 @@ def account_lines(account, now=None, warn=80):
 
 def show(args, out=print, store=None, now=None):
     """sandbox-ai llm limits [NAME] [--json]: 0, or 1 without a limit seen."""
-    found = accounts(store, getattr(args, "name", None), now)
+    settings = load_defaults_settings()
+    found = accounts(store, getattr(args, "name", None), now, show=settings["show"])
     if getattr(args, "json", False):
-        settings = load_defaults_settings()
         # ("models": the usage model of each account at the configured warn share, what the apps draw - the web
         # interface has no Python: it draws these as they are; "now": the time they are as of)
         clock = time.time() if now is None else now
         out(json.dumps(json_safe({"accounts": found, "settings": settings, "polls": (store or load())["polls"],
-                                  "models": usage_models(found, clock, settings["warn"]), "now": clock}), indent=2,
+                                  "models": usage_models(found, clock, settings["warn"], settings["show"]), "now": clock}), indent=2,
                        allow_nan=False))
         return 0 if found else 1
     if not found:
@@ -1293,9 +1347,8 @@ def show(args, out=print, store=None, now=None):
             f"{'on' if load_defaults_settings()['passive'] else 'off'}); sandbox-ai llm limits NAME --poll asks a "
             "provider you allowed")
         return 1
-    warn = load_defaults_settings()["warn"]
     for account in found:
-        for line in account_lines(account, now, warn):
+        for line in account_lines(account, now, settings["warn"], settings["show"]):
             out(printable(line))
     return 0
 

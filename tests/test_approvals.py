@@ -107,7 +107,7 @@ def test_questions_name_the_sandbox_that_asks(run, tmp_path, monkeypatch):
     assert ap.main(["list"], out=lines.append) == 0
     assert lines[0].split() == ["ID", "SANDBOX", "QUESTION"]
     cells = [cell.strip() for cell in lines[1].split("  ") if cell.strip()]
-    assert cells[:2] == ["1-1-1", "claude-1 (~/app)"] and cells[2].startswith("look up pypi.org (allowing opens HTTPS")
+    assert cells[:2] == ["1-1-1", "claude-1 (~/app)"] and cells[2].startswith("look up pypi.org [package registry (PyPI)] (allowing opens HTTPS")
     assert lines[1].index("claude-1") == lines[0].index("SANDBOX"), "columns line up"
     assert lines[-1].startswith("answer: sandbox-ai approvals allow|deny ID")
 
@@ -244,7 +244,7 @@ def test_watch_notifies_once_per_question(run):
     time.sleep(0.2)
     stop.set()
     thread.join(5)
-    assert notes == [f"look up pypi.org ({ap.DNS_RELEASE})\nsandbox-ai approvals allow 1-1-1"]
+    assert notes == [f"look up pypi.org [package registry (PyPI)] ({ap.DNS_RELEASE})\nsandbox-ai approvals allow 1-1-1"]
 
 
 def test_browser_request_round_trip(run, tmp_path):

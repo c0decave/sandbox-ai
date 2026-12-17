@@ -1,0 +1,2214 @@
+{
+ "$comment": "Provenance of the files vendored into this built-in kit (sandbox-ai). Each file is the upstream file at the pinned commit, unchanged: its git blob id matches `git ls-tree -r COMMIT` upstream. The review: docs/skills-review.md.",
+ "name": "specterops",
+ "agents": [
+  "claude",
+  "codex",
+  "opencode",
+  "opencode2",
+  "hermes",
+  "dsh",
+  "qwen",
+  "goose",
+  "openhands",
+  "nanobot",
+  "letta",
+  "pi",
+  "omp",
+  "vibe",
+  "zcode"
+ ],
+ "default": "off",
+ "upstream": {
+  "repository": "https://github.com/SpecterOps/skills",
+  "commit": "8d7ba514c342758b0c31878080be73a431d5e678",
+  "committed": "2026-12-01T10:58:45-08:00",
+  "version": null,
+  "license": "Apache-2.0"
+ },
+ "skills": {
+  "beacon-object-file-development": "plugins/c2-extensions/skills/beacon-object-file-development",
+  "binary-ninja-mcp-analysis": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis",
+  "c2-bof-development": "plugins/c2-extensions/skills/c2-bof-development",
+  "cobalt-strike-beacon-interpreter": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter",
+  "cobalt-strike-ops": "plugins/c2-cobaltstrike/skills/cobalt-strike-ops",
+  "code-review": "plugins/code-review-and-qa/skills/code-review",
+  "codex-activity-report": "plugins/codex-observability/skills/codex-activity-report",
+  "com-proxy-triage": "plugins/tradecraft-windows/skills/com-proxy-triage",
+  "cpp-core-guidelines": "plugins/code-review-and-qa/skills/cpp-core-guidelines",
+  "cwe-code-review": "skills/cwe-code-review",
+  "electron-app-audit": "plugins/payloads/skills/electron-app-audit",
+  "electron-candidate-discovery": "plugins/payloads/skills/electron-candidate-discovery",
+  "electron-install-persistence": "plugins/payloads/skills/electron-install-persistence",
+  "electron-squirrel-repackage": "plugins/payloads/skills/electron-squirrel-repackage",
+  "finding-report": "plugins/report-drafting/skills/finding-report",
+  "ghidra-mcp-analysis": "plugins/reverse-engineering/skills/ghidra-mcp-analysis",
+  "ghostwriter-mcp": "plugins/report-drafting/skills/ghostwriter-mcp",
+  "ghostwriter-oplog": "plugins/report-drafting/skills/ghostwriter-oplog",
+  "git-cleanup": "plugins/workflows-development/skills/git-cleanup",
+  "git-merge": "plugins/workflows-development/skills/git-merge",
+  "git-preflight": "plugins/workflows-development/skills/git-preflight",
+  "iac-attack-surface": "plugins/ops-infrastructure/skills/iac-attack-surface",
+  "linux-process-injection": "plugins/tradecraft-linux/skills/linux-process-injection",
+  "ludus-development": "plugins/ludus/skills/ludus-development",
+  "macos-initial-access": "plugins/tradecraft-mac/skills/macos-initial-access",
+  "mythic-implant-development": "plugins/c2-mythic/skills/mythic-implant-development",
+  "mythic-profiles": "plugins/c2-mythic/skills/mythic-profiles",
+  "mythic-translation-containers": "plugins/c2-mythic/skills/mythic-translation-containers",
+  "nftables-allow-source": "plugins/ops-infrastructure/skills/nftables-allow-source",
+  "nmap-parse": "plugins/ops-reconnaissance/skills/nmap-parse",
+  "oc2-bof-script-development": "plugins/c2-outflankc2/skills/oc2-bof-script-development",
+  "oc2-bot-development": "plugins/c2-outflankc2/skills/oc2-bot-development",
+  "oc2-ops": "plugins/c2-outflankc2/skills/oc2-ops",
+  "openhound-development": "plugins/bloodhound/skills/openhound-development",
+  "openssf-python-review": "skills/openssf-python-review",
+  "opentelemetry-codex": "plugins/codex-observability/skills/opentelemetry-codex",
+  "osint-recon": "plugins/ops-reconnaissance/skills/osint-recon",
+  "owasp-security-code-review": "skills/owasp-security-code-review",
+  "proxychains-tunnel": "plugins/ops-infrastructure/skills/proxychains-tunnel",
+  "readme-generation": "plugins/workflows-development/skills/readme-generation",
+  "scaffold-python": "plugins/workflows-development/skills/scaffold-python",
+  "scaffold-security": "plugins/workflows-development/skills/scaffold-security",
+  "sccm-recon": "plugins/ops-sccm/skills/sccm-recon",
+  "sccm-takeover-relay": "plugins/ops-sccm/skills/sccm-takeover-relay",
+  "sccmhunter-install-local": "plugins/ops-sccm/skills/sccmhunter-install-local",
+  "secret-scan": "plugins/ops-appsec/skills/secret-scan",
+  "security-review": "plugins/ops-appsec/skills/security-review",
+  "shodan": "plugins/ops-reconnaissance/skills/shodan",
+  "source-research": "plugins/workflows-research/skills/source-research",
+  "ssh-ops": "plugins/ops-infrastructure/skills/ssh-ops",
+  "timeline-asciinema": "plugins/report-timeline/skills/timeline-asciinema",
+  "timeline-cobaltstrike": "plugins/report-timeline/skills/timeline-cobaltstrike",
+  "timeline-consolidator": "plugins/report-timeline/skills/timeline-consolidator",
+  "timeline-ghostwriter": "plugins/report-timeline/skills/timeline-ghostwriter",
+  "timeline-markdown-notes": "plugins/report-timeline/skills/timeline-markdown-notes",
+  "timeline-mythic": "plugins/report-timeline/skills/timeline-mythic",
+  "timeline-pdf-notes": "plugins/report-timeline/skills/timeline-pdf-notes",
+  "timeline-workflow": "plugins/report-timeline/skills/timeline-workflow",
+  "webapp-qa": "plugins/code-review-and-qa/skills/webapp-qa",
+  "webapp-review": "plugins/ops-appsec/skills/webapp-review"
+ },
+ "left_out": [
+  ".agents/",
+  ".claude-plugin/",
+  ".codex-plugin/",
+  ".devcontainer/",
+  ".github/",
+  ".githooks/",
+  "agents/",
+  "tools/",
+  "CONTRIBUTING.md",
+  "README.md",
+  "justfile",
+  "plugins/*/README.md",
+  "plugins/*/ownership.json",
+  "plugins/*/assets/",
+  "plugins/*/mcp/",
+  "plugins/*/skills/README.md",
+  "plugins/*/.claude-plugin/",
+  "plugins/*/.codex-plugin/",
+  "plugins/bloodhound/references/",
+  "plugins/bloodhound/scripts/",
+  "plugins/bloodhound/mcp/",
+  "plugins/bloodhound-development/",
+  "plugins/go-review/scripts/",
+  "plugins/go-review/prompts/",
+  "plugins/go-review/agents/",
+  "plugins/go-review/references/",
+  "plugins/go-review/CHANGELOG.md",
+  "skills/README.md"
+ ],
+ "left_out_reasons": {
+  ".agents/ .claude-plugin/ .codex-plugin/": "Claude/Codex plugin marketplace manifests; sandbox-ai ships the skills as plain files, never a plugin install",
+  ".devcontainer/": "a development container config for contributing to the upstream repo",
+  ".github/ .githooks/": "CI workflows and a git hook of the upstream repository",
+  "agents/": "repository-root Codex CLI agent profiles (TOML: model, sandbox_mode, developer_instructions) - not a format any of the kit's agents read as an agent definition",
+  "tools/": "the upstream repository's own maintenance CLI (catalog/inventory generation, link/policy/secret checks, its own tests) - build tooling for the repository, not agent-facing",
+  "CONTRIBUTING.md README.md justfile": "repository documentation and packaging",
+  "plugins/*/README.md plugins/*/ownership.json plugins/*/skills/README.md": "plugin-level documentation and ownership metadata; each skill's own SKILL.md is complete without it",
+  "plugins/*/assets/": "plugin-level icons/logo; decorative, not read by any skill",
+  "plugins/*/mcp/": "MCP server manifests and env examples (bloodhound, report-drafting); sandbox-ai's MCP catalog is the way to add an MCP server",
+  "plugins/*/.claude-plugin/ plugins/*/.codex-plugin/": "plugin manifests the kit does not use (plain skills, no plugin install)",
+  "plugins/bloodhound/references/ plugins/bloodhound/scripts/ plugins/bloodhound/mcp/": "the skill has no references/ of its own; its whole workflow is \"read ../../references/...\", \"search ../../query-indexes/...\" into plugins/bloodhound/references/ (methodology docs, query-indexes, query-snapshots) two levels above the skill - a plugin-level folder sandbox-ai's flat per-kit skills/ cannot place there without editing the vendored SKILL.md; left out incomplete. bloodhound-analysis and openhound-development ship because each carries its own self-contained references/ and only loses optional deep-query links.",
+  "plugins/bloodhound-development/": "installer/dev-bootstrap for SpecterOps's own private bloodhound-enterprise checkout and its private \"bloodhound\" plugin, not available to sandbox-ai's users; bhe-dev-bootstrap's scripts bring up a Docker Compose stack and set a default admin/admin login, bhe-sample-data-ingest downloads BloodHound's sample dataset and fetches from a BHE API, bhe-ui-playwright installs Playwright and a browser - all run-time fetches/installs sandbox-ai kits never do.",
+  "plugins/go-review/scripts/ plugins/go-review/prompts/ plugins/go-review/agents/ plugins/go-review/references/ plugins/go-review/CHANGELOG.md": "the skill folder holds only SKILL.md; everything the workflow runs (scripts/, prompts/clusters/, agents/*.md, references/provenance.md) sits at the plugin level, reached through ${CLAUDE_PLUGIN_ROOT}/${CODEX_PLUGIN_ROOT}/${GO_REVIEW_PLUGIN_ROOT} and \"../../scripts/...\" - env vars and relative paths that only exist inside a real plugin install, not sandbox-ai's flat skills/ kit folder; cannot be fixed without editing the vendored SKILL.md.",
+  "skills/README.md": "an upstream note about the npx-skills standalone-skills convention; not agent-facing"
+ },
+ "left_out_skills": {
+  "go-review": "the skill folder holds only SKILL.md; everything the workflow runs (scripts/, prompts/clusters/, agents/*.md, references/provenance.md) sits at the plugin level, reached through ${CLAUDE_PLUGIN_ROOT}/${CODEX_PLUGIN_ROOT}/${GO_REVIEW_PLUGIN_ROOT} and \"../../scripts/...\" - env vars and relative paths that only exist inside a real plugin install, not sandbox-ai's flat skills/ kit folder; cannot be fixed without editing the vendored SKILL.md.",
+  "azurehound-analysis": "the skill has no references/ of its own; its whole workflow is \"read ../../references/...\", \"search ../../query-indexes/...\" into plugins/bloodhound/references/ (methodology docs, query-indexes, query-snapshots) two levels above the skill - a plugin-level folder sandbox-ai's flat per-kit skills/ cannot place there without editing the vendored SKILL.md; left out incomplete. openhound-development ships because it carries its own references/ (bloodhound-analysis does not: it points at ../../references/ too and is left out, review of 0.2.83).",
+  "bloodhound-ad-analysis": "the skill has no references/ of its own; its whole workflow is \"read ../../references/...\", \"search ../../query-indexes/...\" into plugins/bloodhound/references/ (methodology docs, query-indexes, query-snapshots) two levels above the skill - a plugin-level folder sandbox-ai's flat per-kit skills/ cannot place there without editing the vendored SKILL.md; left out incomplete. openhound-development ships because it carries its own references/ (bloodhound-analysis does not: it points at ../../references/ too and is left out, review of 0.2.83).",
+  "bloodhound-opengraph": "the skill has no references/ of its own; its whole workflow is \"read ../../references/...\", \"search ../../query-indexes/...\" into plugins/bloodhound/references/ (methodology docs, query-indexes, query-snapshots) two levels above the skill - a plugin-level folder sandbox-ai's flat per-kit skills/ cannot place there without editing the vendored SKILL.md; left out incomplete. openhound-development ships because it carries its own references/ (bloodhound-analysis does not: it points at ../../references/ too and is left out, review of 0.2.83).",
+  "bloodhound-query": "the skill has no references/ of its own; its whole workflow is \"read ../../references/...\", \"search ../../query-indexes/...\" into plugins/bloodhound/references/ (methodology docs, query-indexes, query-snapshots) two levels above the skill - a plugin-level folder sandbox-ai's flat per-kit skills/ cannot place there without editing the vendored SKILL.md; left out incomplete. openhound-development ships because it carries its own references/ (bloodhound-analysis does not: it points at ../../references/ too and is left out, review of 0.2.83).",
+  "openhound-github": "the skill has no references/ of its own; its whole workflow is \"read ../../references/...\", \"search ../../query-indexes/...\" into plugins/bloodhound/references/ (methodology docs, query-indexes, query-snapshots) two levels above the skill - a plugin-level folder sandbox-ai's flat per-kit skills/ cannot place there without editing the vendored SKILL.md; left out incomplete. openhound-development ships because it carries its own references/ (bloodhound-analysis does not: it points at ../../references/ too and is left out, review of 0.2.83).",
+  "openhound-jamf": "the skill has no references/ of its own; its whole workflow is \"read ../../references/...\", \"search ../../query-indexes/...\" into plugins/bloodhound/references/ (methodology docs, query-indexes, query-snapshots) two levels above the skill - a plugin-level folder sandbox-ai's flat per-kit skills/ cannot place there without editing the vendored SKILL.md; left out incomplete. openhound-development ships because it carries its own references/ (bloodhound-analysis does not: it points at ../../references/ too and is left out, review of 0.2.83).",
+  "openhound-okta": "the skill has no references/ of its own; its whole workflow is \"read ../../references/...\", \"search ../../query-indexes/...\" into plugins/bloodhound/references/ (methodology docs, query-indexes, query-snapshots) two levels above the skill - a plugin-level folder sandbox-ai's flat per-kit skills/ cannot place there without editing the vendored SKILL.md; left out incomplete. openhound-development ships because it carries its own references/ (bloodhound-analysis does not: it points at ../../references/ too and is left out, review of 0.2.83).",
+  "bhe-dev-bootstrap": "installer/dev-bootstrap for SpecterOps's own private bloodhound-enterprise checkout and its private \"bloodhound\" plugin, not available to sandbox-ai's users; bhe-dev-bootstrap's scripts bring up a Docker Compose stack and set a default admin/admin login, bhe-sample-data-ingest downloads BloodHound's sample dataset and fetches from a BHE API, bhe-ui-playwright installs Playwright and a browser - all run-time fetches/installs sandbox-ai kits never do.",
+  "bhe-sample-data-ingest": "installer/dev-bootstrap for SpecterOps's own private bloodhound-enterprise checkout and its private \"bloodhound\" plugin, not available to sandbox-ai's users; bhe-dev-bootstrap's scripts bring up a Docker Compose stack and set a default admin/admin login, bhe-sample-data-ingest downloads BloodHound's sample dataset and fetches from a BHE API, bhe-ui-playwright installs Playwright and a browser - all run-time fetches/installs sandbox-ai kits never do.",
+  "bhe-ui-playwright": "installer/dev-bootstrap for SpecterOps's own private bloodhound-enterprise checkout and its private \"bloodhound\" plugin, not available to sandbox-ai's users; bhe-dev-bootstrap's scripts bring up a Docker Compose stack and set a default admin/admin login, bhe-sample-data-ingest downloads BloodHound's sample dataset and fetches from a BHE API, bhe-ui-playwright installs Playwright and a browser - all run-time fetches/installs sandbox-ai kits never do.",
+  "phishing-pretext": "SKILL.md says to read ../../references/persuasion-principles.md: the file is the plugin-level plugins/social-engineering/references/persuasion-principles.md, which a kit's flat skills/ folder cannot place and which is not in the kit (found by the review of 0.2.83, 2026-12-16); a vendored file is never edited, so the skill is left out (upstream plugins/social-engineering/skills/phishing-pretext).",
+  "vishing-pretext": "SKILL.md says to read ../../references/persuasion-principles.md: the file is the plugin-level plugins/social-engineering/references/persuasion-principles.md, which a kit's flat skills/ folder cannot place and which is not in the kit (found by the review of 0.2.83, 2026-12-16); a vendored file is never edited, so the skill is left out (upstream plugins/social-engineering/skills/vishing-pretext).",
+  "pretext-brainstormer": "SKILL.md says to read ../../references/persuasion-principles.md: the file is the plugin-level plugins/social-engineering/references/persuasion-principles.md, which a kit's flat skills/ folder cannot place and which is not in the kit (found by the review of 0.2.83, 2026-12-16); a vendored file is never edited, so the skill is left out (upstream plugins/social-engineering/skills/pretext-brainstormer).",
+  "credential-harvest-landing-page-copy": "SKILL.md says to read ../../references/persuasion-principles.md: the file is the plugin-level plugins/social-engineering/references/persuasion-principles.md, which a kit's flat skills/ folder cannot place and which is not in the kit (found by the review of 0.2.83, 2026-12-16); a vendored file is never edited, so the skill is left out (upstream plugins/social-engineering/skills/credential-harvest-landing-page-copy).",
+  "phishing-email-html": "SKILL.md says to read ../../references/persuasion-principles.md: the file is the plugin-level plugins/social-engineering/references/persuasion-principles.md, which a kit's flat skills/ folder cannot place and which is not in the kit (found by the review of 0.2.83, 2026-12-16); a vendored file is never edited, so the skill is left out (upstream plugins/social-engineering/skills/phishing-email-html).",
+  "phishing-campaign-builder": "it only runs the five pretext skills in order (pretext-brainstormer, phishing-pretext, phishing-email-html, credential-harvest-landing-page-copy, vishing-pretext) and has nothing of its own; all five are left out (they point at a plugin-level file that is not in the kit), so it cannot work (upstream plugins/social-engineering/skills/phishing-campaign-builder).",
+  "bloodhound-analysis": "SKILL.md sends the agent to ../../references/docs/*.md, ../../references/query-indexes/ and ../../references/examples/ (plugins/bloodhound/references/, not in the kit; step 4 of its workflow, 'load references before writing attack queries', is built on them) and to seven skills that are left out ($bloodhound-query, $bloodhound-ad-analysis, $azurehound-analysis, $openhound-github, $openhound-jamf, $openhound-okta, $bloodhound-opengraph); the same reason as those seven (found by the review of 0.2.83, 2026-12-16: the earlier note that it is self-contained was wrong) (upstream plugins/bloodhound/skills/bloodhound-analysis).",
+  "cobalt-strike-aggressor-development": "its content is the Cobalt Strike Aggressor function documentation (references/aggressor-functions, 423 files, and bof.md, cobaltstrike.md) converted from Fortra's documentation, copyright Fortra and not openly licensed (one file still ends with 'Copyright (c) Fortra, LLC'): the Apache-2.0 licence of the upstream repository cannot grant Fortra's rights, so sandbox-ai has no licence to redistribute it (the same reason claude-d3js-skill was never vendored); with it go the Sleep manual copied beside it (references/sleep-functions, sleep.md) and the skill's own text (upstream plugins/c2-cobaltstrike/skills/cobalt-strike-aggressor-development).",
+  "cobalt-strike-aggressor-reference": "a stub whose only content is 'use $cobalt-strike-aggressor-development': that skill is left out (Fortra's documentation, not redistributable), so the pointer leads nowhere (upstream plugins/c2-cobaltstrike/skills/cobalt-strike-aggressor-reference).",
+  "cobalt-strike-malleable-c2-development": "its references (references/malleable-c2, 15 files, and references/malleable-postex, 7 files) read like Cobalt Strike's user guide (Fortra): copyright Fortra, no source stated and no licence that allows redistribution (the same reason as the Aggressor function documentation of cobalt-strike-aggressor-development and of claude-d3js-skill); its SKILL.md is only an overview and two links into those references, so without them the skill has no content and is left out whole (decision of the human, 2026-12-16; upstream plugins/c2-cobaltstrike/skills/cobalt-strike-malleable-c2-development)."
+ },
+ "left_out_files": {
+  "decorative plugin/skill icon; not needed by the skill": [
+   "skills/beacon-object-file-development/assets/icon.png",
+   "skills/beacon-object-file-development/assets/icon.svg",
+   "skills/binary-ninja-mcp-analysis/assets/icon.png",
+   "skills/binary-ninja-mcp-analysis/assets/icon.svg",
+   "skills/c2-bof-development/assets/icon.png",
+   "skills/c2-bof-development/assets/icon.svg",
+   "skills/cobalt-strike-ops/assets/icon.svg",
+   "skills/code-review/assets/icon.png",
+   "skills/code-review/assets/icon.svg",
+   "skills/codex-activity-report/assets/icon.png",
+   "skills/codex-activity-report/assets/icon.svg",
+   "skills/com-proxy-triage/assets/icon.png",
+   "skills/com-proxy-triage/assets/icon.svg",
+   "skills/cpp-core-guidelines/assets/icon.png",
+   "skills/cpp-core-guidelines/assets/icon.svg",
+   "skills/electron-app-audit/assets/icon.png",
+   "skills/electron-app-audit/assets/icon.svg",
+   "skills/electron-candidate-discovery/assets/icon.png",
+   "skills/electron-candidate-discovery/assets/icon.svg",
+   "skills/electron-install-persistence/assets/icon.png",
+   "skills/electron-install-persistence/assets/icon.svg",
+   "skills/electron-squirrel-repackage/assets/icon.png",
+   "skills/electron-squirrel-repackage/assets/icon.svg",
+   "skills/finding-report/assets/icon.png",
+   "skills/finding-report/assets/icon.svg",
+   "skills/ghidra-mcp-analysis/assets/icon.png",
+   "skills/ghidra-mcp-analysis/assets/icon.svg",
+   "skills/ghostwriter-mcp/assets/icon.png",
+   "skills/ghostwriter-mcp/assets/icon.svg",
+   "skills/ghostwriter-oplog/assets/icon.png",
+   "skills/ghostwriter-oplog/assets/icon.svg",
+   "skills/git-cleanup/assets/icon.png",
+   "skills/git-cleanup/assets/icon.svg",
+   "skills/git-merge/assets/icon.png",
+   "skills/git-merge/assets/icon.svg",
+   "skills/git-preflight/assets/icon.png",
+   "skills/git-preflight/assets/icon.svg",
+   "skills/iac-attack-surface/assets/icon.svg",
+   "skills/linux-process-injection/assets/icon.png",
+   "skills/linux-process-injection/assets/icon.svg",
+   "skills/ludus-development/assets/icon.png",
+   "skills/ludus-development/assets/icon.svg",
+   "skills/macos-initial-access/assets/icon.png",
+   "skills/macos-initial-access/assets/icon.svg",
+   "skills/mythic-implant-development/assets/icon.png",
+   "skills/mythic-implant-development/assets/icon.svg",
+   "skills/mythic-profiles/assets/icon.png",
+   "skills/mythic-profiles/assets/icon.svg",
+   "skills/mythic-translation-containers/assets/icon.png",
+   "skills/mythic-translation-containers/assets/icon.svg",
+   "skills/nftables-allow-source/assets/icon.png",
+   "skills/nftables-allow-source/assets/icon.svg",
+   "skills/nmap-parse/assets/icon.png",
+   "skills/nmap-parse/assets/icon.svg",
+   "skills/oc2-bof-script-development/assets/icon.png",
+   "skills/oc2-bof-script-development/assets/icon.svg",
+   "skills/oc2-bot-development/assets/icon.png",
+   "skills/oc2-bot-development/assets/icon.svg",
+   "skills/oc2-ops/assets/icon.svg",
+   "skills/openhound-development/assets/icon.png",
+   "skills/openhound-development/assets/icon.svg",
+   "skills/opentelemetry-codex/assets/icon.png",
+   "skills/opentelemetry-codex/assets/icon.svg",
+   "skills/osint-recon/assets/icon.png",
+   "skills/osint-recon/assets/icon.svg",
+   "skills/proxychains-tunnel/assets/icon.png",
+   "skills/proxychains-tunnel/assets/icon.svg",
+   "skills/readme-generation/assets/icon.png",
+   "skills/readme-generation/assets/icon.svg",
+   "skills/scaffold-python/assets/icon.png",
+   "skills/scaffold-python/assets/icon.svg",
+   "skills/scaffold-security/assets/icon.png",
+   "skills/scaffold-security/assets/icon.svg",
+   "skills/sccm-recon/assets/icon.png",
+   "skills/sccm-recon/assets/icon.svg",
+   "skills/sccm-takeover-relay/assets/icon.png",
+   "skills/sccm-takeover-relay/assets/icon.svg",
+   "skills/sccmhunter-install-local/assets/icon.png",
+   "skills/sccmhunter-install-local/assets/icon.svg",
+   "skills/secret-scan/assets/icon.png",
+   "skills/secret-scan/assets/icon.svg",
+   "skills/security-review/assets/icon.png",
+   "skills/security-review/assets/icon.svg",
+   "skills/shodan/assets/icon.png",
+   "skills/shodan/assets/icon.svg",
+   "skills/source-research/assets/icon.png",
+   "skills/source-research/assets/icon.svg",
+   "skills/ssh-ops/assets/icon.png",
+   "skills/ssh-ops/assets/icon.svg",
+   "skills/timeline-asciinema/assets/icon.png",
+   "skills/timeline-asciinema/assets/icon.svg",
+   "skills/timeline-cobaltstrike/assets/icon.png",
+   "skills/timeline-cobaltstrike/assets/icon.svg",
+   "skills/timeline-consolidator/assets/icon.png",
+   "skills/timeline-consolidator/assets/icon.svg",
+   "skills/timeline-ghostwriter/assets/icon.png",
+   "skills/timeline-ghostwriter/assets/icon.svg",
+   "skills/timeline-markdown-notes/assets/icon.png",
+   "skills/timeline-markdown-notes/assets/icon.svg",
+   "skills/timeline-mythic/assets/icon.png",
+   "skills/timeline-mythic/assets/icon.svg",
+   "skills/timeline-pdf-notes/assets/icon.png",
+   "skills/timeline-pdf-notes/assets/icon.svg",
+   "skills/timeline-workflow/assets/icon.png",
+   "skills/timeline-workflow/assets/icon.svg",
+   "skills/webapp-qa/assets/icon.png",
+   "skills/webapp-qa/assets/icon.svg",
+   "skills/webapp-review/assets/icon.png",
+   "skills/webapp-review/assets/icon.svg"
+  ],
+  "prebuilt .exe/.dll binaries (Koppeling NetClone + its NuGet dependencies); unreviewable, never vendored": [
+   "skills/com-proxy-triage/assets/koppeling-netclone/CommandLine.dll",
+   "skills/com-proxy-triage/assets/koppeling-netclone/NetClone.exe",
+   "skills/com-proxy-triage/assets/koppeling-netclone/NetClone.exe.config",
+   "skills/com-proxy-triage/assets/koppeling-netclone/PeNet.Asn1.dll",
+   "skills/com-proxy-triage/assets/koppeling-netclone/PeNet.dll",
+   "skills/com-proxy-triage/assets/koppeling-netclone/System.Security.Cryptography.Pkcs.dll",
+   "skills/com-proxy-triage/assets/koppeling-netclone/Validation.dll",
+   "skills/com-proxy-triage/assets/koppeling-netclone/Xunit.SkippableFact.dll",
+   "skills/com-proxy-triage/assets/koppeling-netclone/xunit.abstractions.dll",
+   "skills/com-proxy-triage/assets/koppeling-netclone/xunit.core.dll",
+   "skills/com-proxy-triage/assets/koppeling-netclone/xunit.execution.desktop.dll"
+  ]
+ },
+ "files": {
+  "LICENSE": {
+   "upstream": "LICENSE",
+   "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+   "blob": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+   "mode": "100644"
+  },
+  "skills/beacon-object-file-development/SKILL.md": {
+   "upstream": "plugins/c2-extensions/skills/beacon-object-file-development/SKILL.md",
+   "sha256": "b9dafdccdfeb603cdfff2b86b7d71413ddef807563db9addd199d6c7636da6d2",
+   "blob": "fa5252768d9ca2d4f0114d6b3377e7887458172a",
+   "mode": "100644"
+  },
+  "skills/beacon-object-file-development/agents/openai.yaml": {
+   "upstream": "plugins/c2-extensions/skills/beacon-object-file-development/agents/openai.yaml",
+   "sha256": "32837972ecae0688701c01498a00a5dbb5998acdbc4519bfa819fdf694950725",
+   "blob": "803939124df7f5fe75a6136b507fdd5e83ac67cf",
+   "mode": "100644"
+  },
+  "skills/binary-ninja-mcp-analysis/SKILL.md": {
+   "upstream": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis/SKILL.md",
+   "sha256": "0361b161c43f4a28cdac0195ae5d3fc8aaf8308f17a12d4ab037444b97e9cbe9",
+   "blob": "b15a4605fd5d82e011caaf6bc71cdbf52cd7e068",
+   "mode": "100644"
+  },
+  "skills/binary-ninja-mcp-analysis/agents/openai.yaml": {
+   "upstream": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis/agents/openai.yaml",
+   "sha256": "ab2d6e9ff7528aa4de3ffb854407b75439b020b3e8f44878dc72396d7c7ee402",
+   "blob": "c11a4ab37dae9ecc334458282a622d1bc6283502",
+   "mode": "100644"
+  },
+  "skills/binary-ninja-mcp-analysis/references/INDEX.md": {
+   "upstream": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis/references/INDEX.md",
+   "sha256": "381b93eff34c6a774fb82a79058ede013c3baed41c0595d653f3ff7f717b75a6",
+   "blob": "aaa1a704c40db8cb4e81ca7cacd9ec44f56e7a54",
+   "mode": "100644"
+  },
+  "skills/binary-ninja-mcp-analysis/references/annotations.md": {
+   "upstream": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis/references/annotations.md",
+   "sha256": "6d5cbb4854afb7d868fb05637b4d8ba71c20b3a13d2eaeb1818fdab32c53a2e1",
+   "blob": "10f8b7f187e194f2bef613af5886f63ab87b40d6",
+   "mode": "100644"
+  },
+  "skills/binary-ninja-mcp-analysis/references/bnil-hlil.md": {
+   "upstream": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis/references/bnil-hlil.md",
+   "sha256": "6529f8dec4e1b052e0ee6d8827d2a4715859f2be71ef05b0fda4721d1bf0056d",
+   "blob": "135e85e71501f950c049cd99abbc7684f62c9945",
+   "mode": "100644"
+  },
+  "skills/binary-ninja-mcp-analysis/references/bnil-llil.md": {
+   "upstream": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis/references/bnil-llil.md",
+   "sha256": "f2a77f4fa806de092e9f11797102e96d0f559cb1fcd2502a7d6e07c6d12f03dd",
+   "blob": "cd43374208bb789b6e35ca5e59cecd293eed0143",
+   "mode": "100644"
+  },
+  "skills/binary-ninja-mcp-analysis/references/bnil-mlil.md": {
+   "upstream": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis/references/bnil-mlil.md",
+   "sha256": "ad6abc7d1888db40e928feb5f338d83fa4713f027a1d096ceda70fb27faf8209",
+   "blob": "921251852fb600a694b71e31a25ecb995cc78a70",
+   "mode": "100644"
+  },
+  "skills/binary-ninja-mcp-analysis/references/bnil-overview.md": {
+   "upstream": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis/references/bnil-overview.md",
+   "sha256": "1a23549ac20f69fed1b8a0bbd561f9f9d05be2c1d25bfa4a4762704bd0cfb9e8",
+   "blob": "d5c82eaf5aa350261f617458767bf0d4d2037d33",
+   "mode": "100644"
+  },
+  "skills/binary-ninja-mcp-analysis/references/concepts.md": {
+   "upstream": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis/references/concepts.md",
+   "sha256": "62c29fc134177ba6a2dfa804fcc4d07f749ce5fa2ce3ccfb676b3394b64ad91b",
+   "blob": "2934999657353e724530b32b383a62fe29108cfc",
+   "mode": "100644"
+  },
+  "skills/binary-ninja-mcp-analysis/references/cookbook.md": {
+   "upstream": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis/references/cookbook.md",
+   "sha256": "78320332b6278192104d449bd0d3ab995fc7fbfb059e7bf747c91a8b88f9e1e5",
+   "blob": "a311e3629d0da49f8957ce11d3cdeaa421be0e48",
+   "mode": "100644"
+  },
+  "skills/binary-ninja-mcp-analysis/references/mcp-tools.md": {
+   "upstream": "plugins/reverse-engineering/skills/binary-ninja-mcp-analysis/references/mcp-tools.md",
+   "sha256": "80df0baafa6c41a597a4e33bbf74c3cd159c21c40ca683f0673c39196ed03cdc",
+   "blob": "c238f163dec98c967c048be7f164a42de4167c70",
+   "mode": "100644"
+  },
+  "skills/c2-bof-development/SKILL.md": {
+   "upstream": "plugins/c2-extensions/skills/c2-bof-development/SKILL.md",
+   "sha256": "8ec02eed42d184b9d81ac58a9b003b1ad9bd6a7d15c49621e58bc191231752f7",
+   "blob": "7912e013db92014c232ddf36f12b41db2b9a5319",
+   "mode": "100644"
+  },
+  "skills/c2-bof-development/agents/openai.yaml": {
+   "upstream": "plugins/c2-extensions/skills/c2-bof-development/agents/openai.yaml",
+   "sha256": "b893556e879f6da88a05e6abf95e74f2db7fd8e55a6250e6d9e243e14b8da9f1",
+   "blob": "35d72913643aa39effc1c95a9ec41e192f368e28",
+   "mode": "100644"
+  },
+  "skills/c2-bof-development/references/api.md": {
+   "upstream": "plugins/c2-extensions/skills/c2-bof-development/references/api.md",
+   "sha256": "d5c18a2236cc11a66784990a3ad4eead0e4fc2fffaf82000fe07d861fdfc4a91",
+   "blob": "60517ff0338a5078afed8a6d4ad68723bd0d5afe",
+   "mode": "100644"
+  },
+  "skills/c2-bof-development/references/building.md": {
+   "upstream": "plugins/c2-extensions/skills/c2-bof-development/references/building.md",
+   "sha256": "113df7c53579a30fc0cb6d824fce1942445da62723a19b1bd453900bb39eb04b",
+   "blob": "3f29593059303550292317be265419cbdc9a6d0b",
+   "mode": "100644"
+  },
+  "skills/c2-bof-development/references/dynamic-function-resolution.md": {
+   "upstream": "plugins/c2-extensions/skills/c2-bof-development/references/dynamic-function-resolution.md",
+   "sha256": "e9e13b8b2cc2e5a368be19eab926e5c7afeed9a9871f61f5ebd43e787b1b0ca0",
+   "blob": "e9a717ffb3a37fe262e3c26562ba09ef2b2da3d8",
+   "mode": "100644"
+  },
+  "skills/c2-bof-development/scripts/boflint.py": {
+   "upstream": "plugins/c2-extensions/skills/c2-bof-development/scripts/boflint.py",
+   "sha256": "3dd4ac55795c6f859bd8d88546cb8597d672e49e52e8c0669573652acf13fc1e",
+   "blob": "c2c5c681e416eb548de8a7be4af566f1c4253b63",
+   "mode": "100755"
+  },
+  "skills/cobalt-strike-beacon-interpreter/LICENSE": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/LICENSE",
+   "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+   "blob": "261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/SKILL.md": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/SKILL.md",
+   "sha256": "47efd3d0645ca9fc07cdb772499c3a303fc78db18d9e365b68ed7183a31af1d2",
+   "blob": "bf3ca275783707380c23f0f4bbcf47be64f143d2",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/agents/openai.yaml": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/agents/openai.yaml",
+   "sha256": "dab167759056efe4665e4ba39ea6d1afdd6756803102dfa5eb811931a4ae8e14",
+   "blob": "998931f86a76639779c3f5aacf65aee58001cdd9",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/assets/interpreter_demo.c": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/assets/interpreter_demo.c",
+   "sha256": "18508bfcf03671ba84717904887772473201bd7b5e31acb322fec4edac3652d1",
+   "blob": "728c582d6317259fbe3b223cffee1e5b93cdbc98",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/compatibility.md": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/compatibility.md",
+   "sha256": "0e7fb6460123520be6b7d14c30ddb63458da5dd34dd0efe21782268adaae97c9",
+   "blob": "82534fa065c156bf5b0e56a1cb9b222ffc23d80a",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/advapi.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/advapi.h",
+   "sha256": "42bb5aed5396fc06b18b76c0c806ecd8e09aeec90bf08b00404e0c8c4e778bf9",
+   "blob": "a8c5dadd45e54462e7104697a732ac75a15b0343",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/beacon.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/beacon.h",
+   "sha256": "a935a537954946f3f2410370eb727b6e098b9e9a0b1200a7ad8049132bd15faa",
+   "blob": "fe03604bbde588edbad3ba4cf81927be480d949f",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/combaseapi.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/combaseapi.h",
+   "sha256": "2b61bd2589e96c03b03567ce05bf2a1ed88b11259094585989715f1786ad0a6b",
+   "blob": "0f30e9ea9444bc82348a7123dc04808fb33f77a0",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/dnsapi.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/dnsapi.h",
+   "sha256": "948f7fafc3df8f42a74605260a7f49fea4f2d8311345278f23dc9df7f896d170",
+   "blob": "471f9133a3fe0a699c97befb931afba403ff280f",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/file.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/file.h",
+   "sha256": "d2d6c21cdba4e3b73efafb1f50c36f3f973611686648a0e3f516857d98de9ff3",
+   "blob": "3623f6f6d4deb6413fa664c2fea9a2bd7039ced5",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/internal.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/internal.h",
+   "sha256": "362bd2c0bcff2ed0b32e75ce0779ba47dfbd0810a7cace212216c1d1c6371481",
+   "blob": "04aec50055f174236b54a20aff19b11ad88e2371",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/iphlpapi.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/iphlpapi.h",
+   "sha256": "ef5bff85788e4cc9009b2c7f4665263d8694e984694409ad08c5e5df0846b4da",
+   "blob": "4c77e9db75c7b74c4adcccd6bd4da7fd928679f9",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/ipifcons.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/ipifcons.h",
+   "sha256": "7afa55555e8d2146fe3bd0e7e74bf161f334b2a0fa0f5248cca439e80297b08f",
+   "blob": "d0dcfb9ef1ec19c90f638774edfbb8ee189911a7",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/iprtrmib.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/iprtrmib.h",
+   "sha256": "26df7483589c00ea4446d076d7f7d1c7f518949eef7a5601a02de92be0b28a1d",
+   "blob": "6a1d3f9688c88ec751a0756548fd27fa1441b92b",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/iptypes.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/iptypes.h",
+   "sha256": "f315f7cd6f0a514a899d3e77cd9da2c729d290946e8089cf0a59386ac0299128",
+   "blob": "50245952bcb98829f41eeb498df473fb0ae4a909",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/limits.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/limits.h",
+   "sha256": "afe20fa8fdab2f9960a59bcc3cf595f2efc319dd1d97cb26f82c5b89067bebcc",
+   "blob": "1460ad3af373c3a0f51e068c0d384de46f108993",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/msvcrt.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/msvcrt.h",
+   "sha256": "ba0e87a0ae9bde3b8e75cba8753873e667ef4dd25dace99bdfa533e341e3e6dd",
+   "blob": "4464b312dda057de73d3f4df1b5547c3abeaa7fa",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/netapi32.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/netapi32.h",
+   "sha256": "a9d16635993e94fd53e817f6d5d9196d4c7b184137aae70a9f98a8f3b61b4033",
+   "blob": "e40a4b3649fde8bb7b7fdf4ba8526bbc2c51784f",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/ntapi.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/ntapi.h",
+   "sha256": "21c1038087e835f03baa00c952dc8e96386eb7586a07e5a7a6cc440bd481423a",
+   "blob": "00fc4d13d773f328fad1076695bc0c78fd9a5e8a",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/ntsecapi.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/ntsecapi.h",
+   "sha256": "d3adff6a2653f3991c26ec17636ce3f922c190262582af8753d1ab93c5d3d5b4",
+   "blob": "c63931b4b26596d9c312ac0420ae9cc23d202f33",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/oaidl.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/oaidl.h",
+   "sha256": "a0ac67f67d56cf0e21df3a5188615d63b411cad2b353974b012a2365be738da4",
+   "blob": "77aa3ffb12c23e340f8d6f713dfc6e607c721b7e",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/oleauto.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/oleauto.h",
+   "sha256": "100d5bb81a0ce63ac700ff57ebf6d2ce4acf7c4f4af6c01415df36659becef5c",
+   "blob": "63b683c185072e729b33eda438f189fdef83954c",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/psapi.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/psapi.h",
+   "sha256": "b8f29b4289621ef439c2c4393f555ce15992a5b59dc69fbd0db7d8e4a85e47ae",
+   "blob": "e06705a4b02b1fd43146881e25c06c26b9cdafd0",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/secur32.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/secur32.h",
+   "sha256": "dc2ff44127b94fe59bf38be990c155ede51dbfb3b4af93674be0395de3c09f93",
+   "blob": "4fdc53eb1dc068eac766bdf486bb7210c8646152",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/shlwapi.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/shlwapi.h",
+   "sha256": "d177657931313502d46b31b1ad0bf7839b65906f7cf756ae048c86407b550b9f",
+   "blob": "398bb7227145658aa547c4191876fa5c23a4fb0a",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/tcpmib.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/tcpmib.h",
+   "sha256": "88acb7737135dc967d9acb0a991b1a7429a67bdd2e46133d0fe74762179940a2",
+   "blob": "01ca70d18032f663a1d2099e1cd7771b0711db1a",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/tlhelp32.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/tlhelp32.h",
+   "sha256": "ff85a4bf9c212b66dc16c6ac9ae19cfae450029abe2202ce6ab1ce56c111d461",
+   "blob": "f08ee76186fc7a1d21ed8a7844827bfa5e8cab42",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/udpmib.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/udpmib.h",
+   "sha256": "d1bd688f911c6ac9fb359c89b90d42a14d32f871d5abb124b02300357d8d8f12",
+   "blob": "8fe754a17d5b14d80924987d11763899920fa827",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/version.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/version.h",
+   "sha256": "1dd956d47e6bef21ec459414f1a9455802e039d8f1a4b9c038dd69c63fc4c24d",
+   "blob": "8b959b0f090e1a5fc111d6a317090053eceac125",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/winbaseapi.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/winbaseapi.h",
+   "sha256": "25c8c093d4c4ef9ed137529c77aa657c8c04e1e24590f00d955af102959e6d71",
+   "blob": "b0caa855ac7bbae5e9f8be4206697d2a72aeb561",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/wincrypt.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/wincrypt.h",
+   "sha256": "5529b001a1aa37516eb9a9d03769f7b6d6f310de4d8a961eea5b0cddb39c7a1c",
+   "blob": "9f8613d3ebda2ffe01d1bab12f2f9a9857f3e21f",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/windows.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/windows.h",
+   "sha256": "f8bd82c15818980aacdc3772e8080b6eff32f615e5091bf3418c1eecd4e55361",
+   "blob": "ab96ed94da003b56de4bf347b23971ddc6e5f2e2",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/winerror.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/winerror.h",
+   "sha256": "bf78e9679e6a4cd6b987f494f9045239156154dde8156b6bdb4fb3c90b3f35cb",
+   "blob": "95c5ecfa8a522fdb2c71e295fa9d6c75e0591950",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/winnt.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/winnt.h",
+   "sha256": "db058d247e5a0b8d1095b748c5e9a2ebf2f901ed7095c93a55323acee22f4429",
+   "blob": "3202f3cf28e18daefb1a6eab2163e682ba572986",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/winreg.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/winreg.h",
+   "sha256": "5a29a07cc68f3db633c614dfa2e5b3ecd5ac39067d75381242ac6bdf146cfaee",
+   "blob": "eabe3ed1106f692f79c8f6f13224f48bbad2921c",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/winsock2.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/winsock2.h",
+   "sha256": "bb3bb4a138f84a4ee6184c9b78c5d83a7c13076f1eba00a41124bd703c7fdc8a",
+   "blob": "18b7dad29b25e3f442c7118ea65846074c4016ca",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/wintypes.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/wintypes.h",
+   "sha256": "97a1d81ea8e4c7199f2197203c77cb89b429ccccf991b30e388d9cb3821d5cbe",
+   "blob": "31e67050ac7317f4d31043a1c6832e845d15f86c",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/ws2_32.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/ws2_32.h",
+   "sha256": "cbb7158fe87117488714cda87cccd8d4d7d962546e7f4eb2a03df43ab4a9f8b1",
+   "blob": "f828d2a6e925abfa178af96a485ca5ddffde710b",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/wtsapi32.h": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/interpreter-includes/wtsapi32.h",
+   "sha256": "a82b39da2205f77ba0b78139a2026d05f9bc22a9b9a45d1e0b7dd67c2f35cda8",
+   "blob": "8fb5bb0b81740e1638f240119a8f63af98dc8a27",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/provenance.json": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/provenance.json",
+   "sha256": "8a00aa7205b05c717016b61d31a85ee8f77d2690a542a6ab2f05903de7e52d88",
+   "blob": "9b6e0312e57b086c40ba7f4ffe6ef0498c26b6ba",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-beacon-interpreter/references/validation.md": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-beacon-interpreter/references/validation.md",
+   "sha256": "44a1cb651f1e532ee994e2e7ebb82dd3c75971679f2bf064cfe7057305dc2019",
+   "blob": "25550d1db2431e0d627d0167fc77d9982aee258c",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-ops/SKILL.md": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-ops/SKILL.md",
+   "sha256": "6c86aa4d1b5197ef697c502786c3f4cc0d7dbbe19dac9bab78680e5777837ae7",
+   "blob": "3c3f92412c61bb92dd3dc8d88324d76094d79d4d",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-ops/agents/openai.yaml": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-ops/agents/openai.yaml",
+   "sha256": "9042c9ee365e56c392ad2240dadadf1c2e6ff06f4865f3d9d14ca9243f0b76c0",
+   "blob": "b276ed28b28e2e8350bdbd2a0784d9181276ba98",
+   "mode": "100644"
+  },
+  "skills/cobalt-strike-ops/references/builtin-commands.md": {
+   "upstream": "plugins/c2-cobaltstrike/skills/cobalt-strike-ops/references/builtin-commands.md",
+   "sha256": "3659855f88535ab9c193858ff8591a77d1a376b0f5ea8e208a7d60dbaa7527de",
+   "blob": "ec6be18679dd6397ad674d84729b3fcbd0673b5a",
+   "mode": "100644"
+  },
+  "skills/code-review/SKILL.md": {
+   "upstream": "plugins/code-review-and-qa/skills/code-review/SKILL.md",
+   "sha256": "b4063c5f42cb57e1e137f9dadb596153221328dbe9140b51b7a663d6eb6e68b2",
+   "blob": "658a51aa412c94c2c78499a46909914e660e47cd",
+   "mode": "100644"
+  },
+  "skills/code-review/agents/openai.yaml": {
+   "upstream": "plugins/code-review-and-qa/skills/code-review/agents/openai.yaml",
+   "sha256": "03e3ff5950f8b202b2f65a09418694b7060176a10fdc41164093f3d1522ca03a",
+   "blob": "49230853ad7f4f9f8fff67e37bc31ae70b83ffd9",
+   "mode": "100644"
+  },
+  "skills/codex-activity-report/SKILL.md": {
+   "upstream": "plugins/codex-observability/skills/codex-activity-report/SKILL.md",
+   "sha256": "500d9c92c144469c07c5b6640cb9db30d1af831db9b6138760eabb6d904cacbb",
+   "blob": "d82a8b5342c3b438538149822e646991efcada44",
+   "mode": "100644"
+  },
+  "skills/codex-activity-report/agents/openai.yaml": {
+   "upstream": "plugins/codex-observability/skills/codex-activity-report/agents/openai.yaml",
+   "sha256": "2ed667cd6329c3f792009f81ec018c5fe274ee779428934044f297dd46dd9a0a",
+   "blob": "85ef5742f7061c3b2c7b14f05d4657c78d5da14b",
+   "mode": "100644"
+  },
+  "skills/codex-activity-report/references/log-sources.md": {
+   "upstream": "plugins/codex-observability/skills/codex-activity-report/references/log-sources.md",
+   "sha256": "2c7603e5e94d020a7c2bb34d4b854e2c38537c2851f9fe01fc770091a7b1915f",
+   "blob": "34400eda60395879591c799185850a1bab0a5ae1",
+   "mode": "100644"
+  },
+  "skills/codex-activity-report/scripts/generate_codex_activity_report.py": {
+   "upstream": "plugins/codex-observability/skills/codex-activity-report/scripts/generate_codex_activity_report.py",
+   "sha256": "8c3077381915853da49b411979dc6d1b050cae492174e387e950dfa31719aeb8",
+   "blob": "569b555348956f852954b1dae4cea0f9515d2092",
+   "mode": "100755"
+  },
+  "skills/com-proxy-triage/SKILL.md": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/SKILL.md",
+   "sha256": "c485f53dbb2c4b1bc40bfb01c1ce5092af49ab21bf996d70d4c113c63fec4b61",
+   "blob": "27bcf390865957ec08a847cef9e169e95ad7d80e",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/agents/openai.yaml": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/agents/openai.yaml",
+   "sha256": "7ab14ee0f6f59769d5f23772f58fc219edeff7d0f246a7c64345a6ef2d00bf19",
+   "blob": "f2661b6b82e990dbcce739c98fe54ac3dfcb5a87",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/assets/apps.json": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/assets/apps.json",
+   "sha256": "40fb401bac4e35c894fa369ed7273530a6e83fc15891b5ba121e4a554f27d580",
+   "blob": "9554294d4998734cdbbe029663717e7b656593bc",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/assets/theif-main-template.cpp": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/assets/theif-main-template.cpp",
+   "sha256": "f1d19299add52abdc23fe75937676528fb82ac936bca3ec124ecaa8df1977c21",
+   "blob": "20186809994a63b06491ba1bc8ff48c16b8fb39a",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/references/workflow.md": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/references/workflow.md",
+   "sha256": "6f7384459128a4403cbdcd4504a7ce8b4d1d1118f8bae921be0021fc7e8f16ab",
+   "blob": "71c19c902e26e1b1cb1c95902f56efb9dd7454b6",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/scripts/Build-KoppelingPayload.ps1": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/scripts/Build-KoppelingPayload.ps1",
+   "sha256": "6464fc31da26b54ceeaf42e35af67c18c40abe3d86d13602cc9885620f12b70a",
+   "blob": "1f7e3ad8aad2fced7afc0875928a16edbfcfbada",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/scripts/Build-LoadLibraryProxy.ps1": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/scripts/Build-LoadLibraryProxy.ps1",
+   "sha256": "36d2035ea1f1294dc66761b09b0113f3d70dc32c85f8c4494dbe3a0e506f5925",
+   "blob": "307ca49c928ed07e6b1783a1ed4c6e007435fcc5",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/scripts/ComHijackApp.Common.ps1": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/scripts/ComHijackApp.Common.ps1",
+   "sha256": "bd585d17239f7e9ea06a87fba7d027135bd3d53c2acc89647343ef094afc3caa",
+   "blob": "4284e4c26044df8695c3325481fb3af4ca709d30",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/scripts/ComHijackHost.Common.ps1": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/scripts/ComHijackHost.Common.ps1",
+   "sha256": "95ba1d509f5b12b6d5c081c84b9d9808e8172986aaae736a426d02c22b443268",
+   "blob": "355b6e7cb19f0844683323d7b15b617524fc9569",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/scripts/Get-ComHijackOverlap.ps1": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/scripts/Get-ComHijackOverlap.ps1",
+   "sha256": "f9e625e60baa83bfde99dbd2c3beb80108a9c4b7d9cd4d41b9687f6431f296f9",
+   "blob": "a02b086dda34dd3b7b533787ca95811a69eed1e6",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/scripts/Initialize-ComHijackHost.ps1": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/scripts/Initialize-ComHijackHost.ps1",
+   "sha256": "bb7ec8a2b44ce71f85bf15efdfd4d5f9d65655a743a34e78e0e48957ebc9727b",
+   "blob": "206da43920184c7d5ef92ecd2bf2e7c82f8f0143",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/scripts/Invoke-ComHijackApp.ps1": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/scripts/Invoke-ComHijackApp.ps1",
+   "sha256": "5e873cc4333b105f4f382c7dbe7780d5a40cd1ff958bfdccf030a8467aafc535",
+   "blob": "cc7219563a637b84461bfe2a440a67387fe2d01b",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/scripts/Invoke-ComHijackProbe.ps1": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/scripts/Invoke-ComHijackProbe.ps1",
+   "sha256": "74f2f762edb62719fe836e7c16c19b8beac812206111b0dae049a88c63a761d4",
+   "blob": "d71afb74859ef4a7c1cf93069bbbc200c0db5a0e",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/scripts/Invoke-ComHijackSurvey.ps1": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/scripts/Invoke-ComHijackSurvey.ps1",
+   "sha256": "1860dcd2cd2dbdeb037d38d61a91b7d8f8e7bb0f5ef5302c13cae4455925bbcb",
+   "blob": "75b4ef7a3976fed1e49d67e44cdd7e7aa8562894",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/scripts/Refresh-ComProxyDatabaseSnapshot.ps1": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/scripts/Refresh-ComProxyDatabaseSnapshot.ps1",
+   "sha256": "d09d4a319f6ff7de9f1e50c0d48e2e567a1d84105ecd614b51fcc4d1f69d919b",
+   "blob": "46a942a9078f587fe0703f00251c98ca577f5bfc",
+   "mode": "100644"
+  },
+  "skills/com-proxy-triage/scripts/Watch-InProcServer32Misses.ps1": {
+   "upstream": "plugins/tradecraft-windows/skills/com-proxy-triage/scripts/Watch-InProcServer32Misses.ps1",
+   "sha256": "e38e527efc643542fc004a6c968ad82b6b72fb44b49ea5196ce8924647dcd5ac",
+   "blob": "ada091062848a9c6299a333df0047a3ca21d8f2c",
+   "mode": "100644"
+  },
+  "skills/cpp-core-guidelines/SKILL.md": {
+   "upstream": "plugins/code-review-and-qa/skills/cpp-core-guidelines/SKILL.md",
+   "sha256": "bd6bbb159e7278984ac5919ea4e6020ac73868b6a4425d7810872bdcc686b2c9",
+   "blob": "1257bc27a5df19fe24635815505d8cc6f50a5570",
+   "mode": "100644"
+  },
+  "skills/cpp-core-guidelines/agents/openai.yaml": {
+   "upstream": "plugins/code-review-and-qa/skills/cpp-core-guidelines/agents/openai.yaml",
+   "sha256": "042030afff9d527f63d41c2f50b70e84f6e327b07310bad5da8705e780632122",
+   "blob": "777f9939edebe6752785e67cad9bb5321710e327",
+   "mode": "100644"
+  },
+  "skills/cpp-core-guidelines/references/core-guidelines-condensed.md": {
+   "upstream": "plugins/code-review-and-qa/skills/cpp-core-guidelines/references/core-guidelines-condensed.md",
+   "sha256": "bc9a89eebf066780d22807f79532fca8414fa5ab21694b1479eaf14734edcc3e",
+   "blob": "1d2ed058064c9bd66d762e944aabaf163db7a71f",
+   "mode": "100644"
+  },
+  "skills/cwe-code-review/SKILL.md": {
+   "upstream": "skills/cwe-code-review/SKILL.md",
+   "sha256": "2dc91b8451bab9822ddabdb20fc69988766dfe66ea9dc94074db0e4c9b5208d2",
+   "blob": "dc719d1c644eb5fef848c50acf00ef81a6e46711",
+   "mode": "100644"
+  },
+  "skills/cwe-code-review/agents/openai.yaml": {
+   "upstream": "skills/cwe-code-review/agents/openai.yaml",
+   "sha256": "b592f520437affd321344395df1d0f9d0dc044b1df5438d49518012ed2fc5c01",
+   "blob": "a4b349c0b09636bef39a7f4f3a10bbb909bf6cf9",
+   "mode": "100644"
+  },
+  "skills/cwe-code-review/references/cwe-catalog-metadata.json": {
+   "upstream": "skills/cwe-code-review/references/cwe-catalog-metadata.json",
+   "sha256": "a5555cc9adbe5ff2efd4f2d60f2dfe0fe184693a8adfb985bb0b19aafb6e33da",
+   "blob": "db29fa34cec3fd86ef4834295c5f5d2697b44f73",
+   "mode": "100644"
+  },
+  "skills/cwe-code-review/references/cwe-catalog-summary.md": {
+   "upstream": "skills/cwe-code-review/references/cwe-catalog-summary.md",
+   "sha256": "b8aa7861100fa166ecf1ed9f7d65b0a3e6091c1766c8e13d52bf0794a1adf980",
+   "blob": "2185239ed80d2ea4e1f32b349ef86fae02068dbd",
+   "mode": "100644"
+  },
+  "skills/cwe-code-review/references/cwe-records.jsonl": {
+   "upstream": "skills/cwe-code-review/references/cwe-records.jsonl",
+   "sha256": "5fd2aaad016950d6762743bac87df4bfbff5f136b741b377c930a8b1b69fb31c",
+   "blob": "4a6f040b1600676b3173147c7e39b1b0de700c27",
+   "mode": "100644"
+  },
+  "skills/cwe-code-review/references/cwe-review-views.md": {
+   "upstream": "skills/cwe-code-review/references/cwe-review-views.md",
+   "sha256": "2b18f2ac91629030fd6a90e20338e52d404d4ebe2b089c7f0bb3d0c31816ff7d",
+   "blob": "bd1adbf80fe8dafc404196e593f815bf4d9f1b5e",
+   "mode": "100644"
+  },
+  "skills/cwe-code-review/references/cwe-schema-guide.md": {
+   "upstream": "skills/cwe-code-review/references/cwe-schema-guide.md",
+   "sha256": "4971df86e1695dad898abd9ea763e2237b6f00679793f68ec8aef44396fade10",
+   "blob": "81ae07bd781e1d09d006be3bd1cf1a32aad5af78",
+   "mode": "100644"
+  },
+  "skills/cwe-code-review/references/cwe-weakness-index.md": {
+   "upstream": "skills/cwe-code-review/references/cwe-weakness-index.md",
+   "sha256": "ae31827d85ead190c1cd1b40b7dba72b9644d8e81f46149c32b1613b77b8cb29",
+   "blob": "f563577a02a8f55f15a7c082f407d3656ab56d1d",
+   "mode": "100644"
+  },
+  "skills/cwe-code-review/scripts/build_cwe_references.py": {
+   "upstream": "skills/cwe-code-review/scripts/build_cwe_references.py",
+   "sha256": "ac67f7e1d1d5360215a3d55e45f8af7672c0d0afa64886e8d8e29ef37dfb5ede",
+   "blob": "92f6ec313960cc3dda7e340b75f72f0010a22d19",
+   "mode": "100755"
+  },
+  "skills/cwe-code-review/scripts/cwe_lookup.py": {
+   "upstream": "skills/cwe-code-review/scripts/cwe_lookup.py",
+   "sha256": "a08a21f540562a1bac397b56aca630d495ff6f7e9526d698a87cdf29e51aea96",
+   "blob": "f527db3ffee39ae06460419e0ab023441205ed29",
+   "mode": "100755"
+  },
+  "skills/electron-app-audit/SKILL.md": {
+   "upstream": "plugins/payloads/skills/electron-app-audit/SKILL.md",
+   "sha256": "c04cfae4966db5c340b8c76cb7ef8b27ee6e3ab2824252642cc604e10066095e",
+   "blob": "720fc29c1eb3545feaff1e58e8d0fdff9b26251f",
+   "mode": "100644"
+  },
+  "skills/electron-app-audit/agents/openai.yaml": {
+   "upstream": "plugins/payloads/skills/electron-app-audit/agents/openai.yaml",
+   "sha256": "6bbf7ad2a33ea87bd637e2d4f393b591418a8e0803624cd2ca7940dc72f598c5",
+   "blob": "968320366b9dac7fa064054d973a35a3a80f249a",
+   "mode": "100644"
+  },
+  "skills/electron-candidate-discovery/SKILL.md": {
+   "upstream": "plugins/payloads/skills/electron-candidate-discovery/SKILL.md",
+   "sha256": "afe1f973741d425c808803093a37fb8abc9c5d1bf17466f95d533e4572f37da6",
+   "blob": "e0c9157c7bbe9caa14001822d488dbef28f9524d",
+   "mode": "100644"
+  },
+  "skills/electron-candidate-discovery/agents/openai.yaml": {
+   "upstream": "plugins/payloads/skills/electron-candidate-discovery/agents/openai.yaml",
+   "sha256": "8d5042cf3fc9cacd02d07247c37abd5036c0994c483605a24349deb28bd91ada",
+   "blob": "10107d257a23e39bc0bea6f63b3ccf43514740f1",
+   "mode": "100644"
+  },
+  "skills/electron-install-persistence/SKILL.md": {
+   "upstream": "plugins/payloads/skills/electron-install-persistence/SKILL.md",
+   "sha256": "c3de1706344c9f2722c4c24dfc37ed046b289cac4f9224f5f21951e216147567",
+   "blob": "b784078c68ea5e80776970f7fac3320c505a6aff",
+   "mode": "100644"
+  },
+  "skills/electron-install-persistence/agents/openai.yaml": {
+   "upstream": "plugins/payloads/skills/electron-install-persistence/agents/openai.yaml",
+   "sha256": "1b98f2f9883ebcdc950b54fc63b48786e08c46abe6c48f79d685117f32aff94e",
+   "blob": "49f3568bf7c390bf6d2ffcb375393664efaf7f95",
+   "mode": "100644"
+  },
+  "skills/electron-squirrel-repackage/SKILL.md": {
+   "upstream": "plugins/payloads/skills/electron-squirrel-repackage/SKILL.md",
+   "sha256": "4b6d69ba0a004494cec637bd4b1f97ed0e646ad7e2bc15c3a859739b9154d367",
+   "blob": "b1452a795f8a7c1bf5052ced71c6336e39c7d2d5",
+   "mode": "100644"
+  },
+  "skills/electron-squirrel-repackage/agents/openai.yaml": {
+   "upstream": "plugins/payloads/skills/electron-squirrel-repackage/agents/openai.yaml",
+   "sha256": "005c4bf30be0f9a531147d12f075ab0136b137cc0dcde9208ae0ca387b27b679",
+   "blob": "a33fdb8101076eae4db162819ba12cb966e7db91",
+   "mode": "100644"
+  },
+  "skills/finding-report/SKILL.md": {
+   "upstream": "plugins/report-drafting/skills/finding-report/SKILL.md",
+   "sha256": "12a6ac8426c914fe68255a9de74683583517ce26e855e9505e1fe8d6c94e2a19",
+   "blob": "e900495baaa92765dcaafadc2e566e18d356b4c5",
+   "mode": "100644"
+  },
+  "skills/finding-report/agents/openai.yaml": {
+   "upstream": "plugins/report-drafting/skills/finding-report/agents/openai.yaml",
+   "sha256": "c6c1f42bda5a125a9cb5ad25dbf7437f6b4db477789814bee2aa202960a83700",
+   "blob": "795c23f683e1d589784dea8320133420c7b594b8",
+   "mode": "100644"
+  },
+  "skills/ghidra-mcp-analysis/SKILL.md": {
+   "upstream": "plugins/reverse-engineering/skills/ghidra-mcp-analysis/SKILL.md",
+   "sha256": "ca636e1bb07df43cddaf7c589087cfff16e98cd0120ca8d7e018e938f1440e1e",
+   "blob": "d63fe53974ae57cba394a1f4d0635547639bcf0b",
+   "mode": "100644"
+  },
+  "skills/ghidra-mcp-analysis/agents/openai.yaml": {
+   "upstream": "plugins/reverse-engineering/skills/ghidra-mcp-analysis/agents/openai.yaml",
+   "sha256": "7650bb52e7b62f17cdc80016f56686b600a29df6f840ab129c9106c7d52c9fb8",
+   "blob": "0248af5ba029e3fe47c831e611bbb02705692247",
+   "mode": "100644"
+  },
+  "skills/ghidra-mcp-analysis/references/workflow.md": {
+   "upstream": "plugins/reverse-engineering/skills/ghidra-mcp-analysis/references/workflow.md",
+   "sha256": "38a1664c5f95c189d927782e8b95e06d3b51231ba8442ece1227913cdd2d5191",
+   "blob": "96ce33119f99727d40a9bf1f12e35ba9c3349447",
+   "mode": "100644"
+  },
+  "skills/ghostwriter-mcp/SKILL.md": {
+   "upstream": "plugins/report-drafting/skills/ghostwriter-mcp/SKILL.md",
+   "sha256": "2a1023a4d679ee5a1d35f94c7034874e54a1536c2dd2e4c66a275f1dafdde75b",
+   "blob": "f43c08a76621621f799982b3c676623024b6660d",
+   "mode": "100644"
+  },
+  "skills/ghostwriter-mcp/agents/openai.yaml": {
+   "upstream": "plugins/report-drafting/skills/ghostwriter-mcp/agents/openai.yaml",
+   "sha256": "c914d8a4a098cbe9eef146333c33e9586b7084882bec88814da137e25226ba03",
+   "blob": "ceb40e4923afa8fcd49c647b163222f9af1d683b",
+   "mode": "100644"
+  },
+  "skills/ghostwriter-oplog/SKILL.md": {
+   "upstream": "plugins/report-drafting/skills/ghostwriter-oplog/SKILL.md",
+   "sha256": "5f1369b6d8165644c569da8bf3325e18a6964abfe7c618c1b6a11f451b6a807b",
+   "blob": "4526faa808973ed24f360a4c52472b92028e98f2",
+   "mode": "100644"
+  },
+  "skills/ghostwriter-oplog/agents/openai.yaml": {
+   "upstream": "plugins/report-drafting/skills/ghostwriter-oplog/agents/openai.yaml",
+   "sha256": "0d53a9509a0b49d4354278cce8c7c9d90200d8edfaac521e03cb56f601fc4a8c",
+   "blob": "96236ce3a0fed3d19a104cc4c6baaf73a30d89dc",
+   "mode": "100644"
+  },
+  "skills/git-cleanup/SKILL.md": {
+   "upstream": "plugins/workflows-development/skills/git-cleanup/SKILL.md",
+   "sha256": "e27c30c7769534b24ec523539632bc69e93f84e53870831e4f89319662f9b17d",
+   "blob": "e162620d806930f843bd9f52abc7c13201c4b5bc",
+   "mode": "100644"
+  },
+  "skills/git-cleanup/agents/openai.yaml": {
+   "upstream": "plugins/workflows-development/skills/git-cleanup/agents/openai.yaml",
+   "sha256": "a4e629b903bacd0dc8ce569e3f7f306707ffd7a620915e41b39b9f9b3813e6ef",
+   "blob": "2cfcbff011b9de11f004aaa117f494f19a0a6083",
+   "mode": "100644"
+  },
+  "skills/git-merge/SKILL.md": {
+   "upstream": "plugins/workflows-development/skills/git-merge/SKILL.md",
+   "sha256": "2b6d2d5bc8501268031364ff69ea2e81498cd2ddef1ecd3478aefca249a50514",
+   "blob": "d98e41e1e63f45ae41f44062bb45eaefa1f8e634",
+   "mode": "100644"
+  },
+  "skills/git-merge/agents/openai.yaml": {
+   "upstream": "plugins/workflows-development/skills/git-merge/agents/openai.yaml",
+   "sha256": "875908cd852114654eb8c8999ea4968247d40b98dfdeb8faa0a961b292934c7b",
+   "blob": "9d3aa02b1e1525d146b8be763dc28b43d9ade8f7",
+   "mode": "100644"
+  },
+  "skills/git-preflight/SKILL.md": {
+   "upstream": "plugins/workflows-development/skills/git-preflight/SKILL.md",
+   "sha256": "87ede80a74ea596fa4e7585df89367c1fe3aadeb5bdc5c3d59917ceb82a84169",
+   "blob": "0329ef8373b8b658eee3a7388c63b983baf6df10",
+   "mode": "100644"
+  },
+  "skills/git-preflight/agents/openai.yaml": {
+   "upstream": "plugins/workflows-development/skills/git-preflight/agents/openai.yaml",
+   "sha256": "1eb49828256ad41bc25e9c102de4d60d60f5a9cedaf6dd74f18aa106a156c008",
+   "blob": "844637b4097d7540eea2fb30171a32d88b52c501",
+   "mode": "100644"
+  },
+  "skills/iac-attack-surface/SKILL.md": {
+   "upstream": "plugins/ops-infrastructure/skills/iac-attack-surface/SKILL.md",
+   "sha256": "f7be736dd69dce9a6210d945665079c0837743d2a9c30348876546bbcc96b0cb",
+   "blob": "16d6d18ce7dc259b2bc29c9642e2ca6959ea67bd",
+   "mode": "100644"
+  },
+  "skills/iac-attack-surface/agents/openai.yaml": {
+   "upstream": "plugins/ops-infrastructure/skills/iac-attack-surface/agents/openai.yaml",
+   "sha256": "5ade4f0c3cfc2fcd3e06abcefeb56f0982bd4b539918e03a3cbae545ad127c05",
+   "blob": "191c334dec6db07b5e850fa05afc79fc30282da5",
+   "mode": "100644"
+  },
+  "skills/linux-process-injection/SKILL.md": {
+   "upstream": "plugins/tradecraft-linux/skills/linux-process-injection/SKILL.md",
+   "sha256": "88b66a64894ce4095efef50772ad50d63e2d072a626c0491654b3fb361419e3f",
+   "blob": "073e250b5692b1d139054fbbced18491248d8b6c",
+   "mode": "100644"
+  },
+  "skills/linux-process-injection/agents/openai.yaml": {
+   "upstream": "plugins/tradecraft-linux/skills/linux-process-injection/agents/openai.yaml",
+   "sha256": "a7ea71497a08e7e822d4e52dbfdce5998ffe57e8f70ab25b4a176c22b61574f3",
+   "blob": "c5beb6cb7c701855f6125e43c08d53f6d2428ffc",
+   "mode": "100644"
+  },
+  "skills/linux-process-injection/references/capability-matrix.md": {
+   "upstream": "plugins/tradecraft-linux/skills/linux-process-injection/references/capability-matrix.md",
+   "sha256": "135b25a8ad64438c7bc60468629857fe7c6a8e4778a1acf982291dcdeaf70af6",
+   "blob": "6bd82e6837753b205a2c9940f318e6d44dbbfcf7",
+   "mode": "100644"
+  },
+  "skills/ludus-development/SKILL.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/SKILL.md",
+   "sha256": "93c57925423f4809763c375f0362686a0c4619f49537877d379c206f5d888c03",
+   "blob": "8aa324c3ba7ec42b4bff59402fe56fe96950d12f",
+   "mode": "100644"
+  },
+  "skills/ludus-development/agents/openai.yaml": {
+   "upstream": "plugins/ludus/skills/ludus-development/agents/openai.yaml",
+   "sha256": "1e9e018c859f35a3f22823337b87638dc37c155f12ed111001a818b10f70027d",
+   "blob": "0c823bb6555bf17be2f76dc1674bd6e1f28092bd",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/INDEX.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/INDEX.md",
+   "sha256": "04baf567a37b0591370d618da198664a3d48c60d34e21016ce87c412701dde63",
+   "blob": "652f6bd1dc09a204bcd2c5468a0d04cc80f88535",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/admin-notes.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/admin-notes.md",
+   "sha256": "b6b776fb6bb727277d820e1fd9f9b1948cbc8dab3a71ab9bd7eef49241744e36",
+   "blob": "0ab13aee565f6175bb9a705da7d65a9e53d75298",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/api.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/api.md",
+   "sha256": "4b5fedfdc5cee33e82b484ce6ec98f49b36b7818166a47d57f8d576306295dcb",
+   "blob": "cc0ac4ac002cbfb7b6a5fab2063f5eff4eee2408",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/cli.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/cli.md",
+   "sha256": "5c6cf3e1812027543b7d362ee02968a79f6ba56e9bc895b8ebbab356991c7952",
+   "blob": "190f1dbb9d6b569d0deb9ec2b35d036062b8a459",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/configuration.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/configuration.md",
+   "sha256": "0d323587b0bc9c12f2de06d27f0edbfe5b646c645ea42a7d69302b797c840ed8",
+   "blob": "cd1ee1ba918c273e1c762c2e88809caf3ea222ef",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/deploy-azure.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/deploy-azure.md",
+   "sha256": "a96f9b56421bb97d6da215117999cd5b1f1cf35cb441f56c1c2e6b2d4a7589c0",
+   "blob": "b9b74e0a2eba8535a7ed010b8656810a3e251d71",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/deploy-bare-metal.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/deploy-bare-metal.md",
+   "sha256": "185c76ae322dcfbc1e41fd517753fddbfc19c454dc50f9d69a3ca48af705b3f8",
+   "blob": "3f5cc5cdd4b60c4664cf111ae686569a1b53fa71",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/deploy-google-cloud.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/deploy-google-cloud.md",
+   "sha256": "9b7387e55f85ef0e191d57ba77a24853eeee7692a0a47673966b02ba76fd4f2d",
+   "blob": "403279f54c61346471a781d07f82b30f4d02a375",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/deploy-hyper-v.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/deploy-hyper-v.md",
+   "sha256": "bffc0ea84f0f6eb76652eb7d32e4fd0c3c40dcf1e5cc4bd8a6faf604ede56685",
+   "blob": "dba385188ceb0e2c22453351394455148a6a6be5",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/deploy-proxmox.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/deploy-proxmox.md",
+   "sha256": "1e3bc03311ab0d94f13228a5cda4d67aa368239789bbd8abd2fe5d2462f6efec",
+   "blob": "3dffcff7b322ea44dcd8d26865dc5e4acf4ddbfe",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/deploy-tags.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/deploy-tags.md",
+   "sha256": "6d6bcca11bb29ba05da4c23d05242485b6d2244e0c0a91cceb1cf2bc70758a77",
+   "blob": "37cb99602d6651eabfb086110b64627beb02b6b4",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/deploy-vmware-fusion.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/deploy-vmware-fusion.md",
+   "sha256": "41fb6a876eb1edbaa95bdafc96bed429cb10deff4f098fb4d790ba05ef1af8de",
+   "blob": "4fedd96aa5faec1862fbab6aa4af5e2e65313187",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/developers.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/developers.md",
+   "sha256": "fef3de027bb814c66d62be87d87864833c77487e68d56b6eb31120a2e71e581d",
+   "blob": "6089afe42ed69863c19a9ff09e35c1a628429818",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/dns.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/dns.md",
+   "sha256": "6e8e951f474b4d8bd2a4023182654bf6401b1ce04a28e5b1a4d3bd2a78a433f6",
+   "blob": "027e81c11f3d9cef0a2d0ac48a48063511832488",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/enterprise.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/enterprise.md",
+   "sha256": "0bc3e457fb2af4e62cd6cda52fa74d5f5c7ca92fabddbfb684cbd97882e89141",
+   "blob": "bb6687c044c50e6ff1f54bca6294ab1c500ab733",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-adcs.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-adcs.md",
+   "sha256": "9c0e98919a9c56143cf0404e738ecaf537a6f6a1379f78b7aaefa87b03249ffa",
+   "blob": "1c19481bdf8840f9b2b971300d84acbb7bb1e4a1",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-basic-ad.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-basic-ad.md",
+   "sha256": "5175e91a7b528b667b44a46013f2187bf3850a8a22a4c403c75950d598b8b2ae",
+   "blob": "3409a423e74268d8c7aac960d54691fee00f2786",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-elastic.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-elastic.md",
+   "sha256": "223741fdf6557edcca32e0950bd756f60f87d2228f0def23d429e4206dab7089",
+   "blob": "c71504ecbad815285d0a01e85acbb7d734288ff4",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-goad-nha.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-goad-nha.md",
+   "sha256": "2e05c0b16fedbf3449f729eb0125faa02ed17768626383df778f6421bf01aab5",
+   "blob": "089d8e8144d547bc30f5cf7b70036f1ac17d5782",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-goad-sccm.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-goad-sccm.md",
+   "sha256": "9c412c042c2c7c2d68788fe1a9e432e5f2221b6292a70c2cb48c7e56e1515f03",
+   "blob": "0f4ed9d18be041765065bdba75f448487a473f75",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-goad.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-goad.md",
+   "sha256": "a053a089f038a5a606ecc1999aa8e53e4b666b7fff75087e85b7d77e14e9ad25",
+   "blob": "90f26c704c15640cbe364afc78b33279dab41793",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-malware-lab.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-malware-lab.md",
+   "sha256": "dc8ab5d508ff7c5d9982014caa0d90c8e45d3bc4a405fee86450b69b3c7751fe",
+   "blob": "e89ff9c4be934a34f9963b8e81b613eccfc7a4ab",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-pivot-lab.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-pivot-lab.md",
+   "sha256": "7ae189392edcc8372a4f474ad985dfd69dd24eacd66453e5e7f768f0ee2ec2f7",
+   "blob": "81105a101264ec1b8dd07c33a89aa03a3f058a18",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-sccm.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-sccm.md",
+   "sha256": "a67c51c61113ba9c75afa8474f2c106e13d593d5c851f76bd645829a7b456fdd",
+   "blob": "759342599ecd773f0266a260458f93a17c6fa6f3",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-splunk.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-splunk.md",
+   "sha256": "085efcb02b90a23c52b594f9dbd1eb386ed64d32be80348243d5cf454fde74ea",
+   "blob": "9b5d9c755772d00401e465fd86f5636a2f4f6f28",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-vulhub.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-vulhub.md",
+   "sha256": "26f74a53f9e6caf5de85be0cf38449fe20f241f96c41e3e2d356b21b3a58d5fd",
+   "blob": "9573cef85590f7456d6b2f445e1cd0f849a7b711",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/env-workshops.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/env-workshops.md",
+   "sha256": "0dcb838c107308761700a7117280b82b56bb5f64dbb36fa1da2af6e4ada0b91e",
+   "blob": "77100ecdf499951610b1dc830f22b34aadd36d41",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/file-share.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/file-share.md",
+   "sha256": "23dc00ab99b812c4066550a6312d10676fd8139c0f65d6d8ed81b937024adcb3",
+   "blob": "2f814224f5b50cda2b6d82674b92fe9b88b163e1",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/introduction.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/introduction.md",
+   "sha256": "c0832540183f734e58ccdd930100c47e38f3a19b51ae34e7a299d08bec16a55f",
+   "blob": "bea24f7a8379bdb2a92004826628b9b57a6fc691",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/networking.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/networking.md",
+   "sha256": "1ca1b5e134627d81cf9096e419665c384594615c218034fa328af58c45560850",
+   "blob": "6706d67d6413d538da32ffcf7ef445733a92c1a0",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/nexus-cache.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/nexus-cache.md",
+   "sha256": "87609ff341c0cedce8da80f3cecc524743a1e4b6dce78712ea928dc1768625ae",
+   "blob": "3787021cd1a71b75c6d22867c0a2637092b62efb",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/passwords.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/passwords.md",
+   "sha256": "eeef75f2061e8066ad89385e100394ee2d57ef80854c0224db4ced763948da5a",
+   "blob": "f72f3b619fd2847986f1ab796b51674c9dc18738",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/quick-start-deploy.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/quick-start-deploy.md",
+   "sha256": "4f1e8265ea73b460e8d69dd817bf6149d2c2522a58bb337af01d6df34ec92f44",
+   "blob": "e045fae811d4496df8c4b4c66d55e02385465f8f",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/quick-start-install.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/quick-start-install.md",
+   "sha256": "7a07844832a5ece3564c5006c8d783a9bd39b03b6fa17fbba73137c828034e81",
+   "blob": "d45da583e43a403d462d945c42cc060f42bb228e",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/quick-start-local-cli.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/quick-start-local-cli.md",
+   "sha256": "f9d6b76f3b02792c8fda45985a12242991d887199b232ce44dc3d9348e141644",
+   "blob": "5744c6f348739a48e9472442a3abcaaa5b64d041",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/quick-start-templates.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/quick-start-templates.md",
+   "sha256": "455264a411803a506e3472f0d3bf7c79beab97a2830078efa7eb49b92949d208",
+   "blob": "ad5a0ad34a5ebb7c8141dfa9fa83fd821eb537b1",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/quick-start-testing.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/quick-start-testing.md",
+   "sha256": "91c0e66a1e65d33c1de931c7362b862f493ca576a3d0fd510420c053b8dab0ff",
+   "blob": "f3c2faff2bee7ab8c57c14e9c225c8c3d3e75f60",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/quick-start-user-setup.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/quick-start-user-setup.md",
+   "sha256": "fbdee2eb4961f681584303ca6c0ff13eeb702951792332e5cce69c32c3b44aa0",
+   "blob": "38c676ba7b6610756866e79abeb9c6f81fc216d2",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/range-config-schema.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/range-config-schema.md",
+   "sha256": "e2285d899d56d6ebb18618ec31e6dcf7bc8c01cca8d6ed059dbf164fed901f66",
+   "blob": "e76e51bbb082bb52f90e5ec835ee5f8b9b866af5",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/roles.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/roles.md",
+   "sha256": "35f0048eee22a941f10280a8b4ba3d931cc897cd257a23d4a1660be2eb229e89",
+   "blob": "734db429411bb484d0a8e10ae478afb4bd9a2562",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/security.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/security.md",
+   "sha256": "37de9c0076f654dd4491ae20cb983abfe8dc3b26400be8c5a1cec18e232696e1",
+   "blob": "645059fb8cbdcdf60fb7d77dcf62b76ac956939f",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/sharing.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/sharing.md",
+   "sha256": "185dacc5bbd371f7633aaac745c015a13a504301cc66b47033a58b1a57b606c7",
+   "blob": "e83af6e42f7b95477dfc2d5f2c6d1d5270e53bde",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/snapshots.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/snapshots.md",
+   "sha256": "79767158852a09a82c21df34cd44950aa79b49c0a30854ec2e2fa711785ccbc1",
+   "blob": "05570275fe187236892a2965ddbfe7efbae5e0a0",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/storage.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/storage.md",
+   "sha256": "2abb359c91fbd330e783838008be90a36e24fb7c36cf36754d583b8939a0eb81",
+   "blob": "715caec2b49b36197ce74e4843d4c92999d7c835",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/templates.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/templates.md",
+   "sha256": "3af614d6b8155be69f7a20c5731cd39961cad583a738dcb701c50cc76d4e9d55",
+   "blob": "71a9f0314034d14c2956855ca6867bd61f83f11e",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/troubleshooting.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/troubleshooting.md",
+   "sha256": "e33fc97990ca91fa199f47a99759b40e093be4bbe03fdf59c634716a6f793b5d",
+   "blob": "c965495cabc929e81e97adfbd9b2d31dbe8d50c7",
+   "mode": "100644"
+  },
+  "skills/ludus-development/references/updating.md": {
+   "upstream": "plugins/ludus/skills/ludus-development/references/updating.md",
+   "sha256": "8ef6c5f4049ffabce88fb28759cf6abbbe30e23ca2596ae2ab9e6e921faeb9ec",
+   "blob": "cc88cf17add6a92966c8f66654413dc4605723e5",
+   "mode": "100644"
+  },
+  "skills/macos-initial-access/SKILL.md": {
+   "upstream": "plugins/tradecraft-mac/skills/macos-initial-access/SKILL.md",
+   "sha256": "bd53e95be966681531ac62173c7c6335f72fb4e9b4c3cbde0ed5fa0c13e78bb8",
+   "blob": "7d5a0208350e15f14525068cc1fccbfd9c5b7931",
+   "mode": "100644"
+  },
+  "skills/macos-initial-access/agents/openai.yaml": {
+   "upstream": "plugins/tradecraft-mac/skills/macos-initial-access/agents/openai.yaml",
+   "sha256": "ca47a2cb49fd0162d8707bb21fed1f3e97922e1657c7a2abc4b3e320bbb108e1",
+   "blob": "114d6a759bbb5be1aa325d2d35ae57cc749660f1",
+   "mode": "100644"
+  },
+  "skills/macos-initial-access/references/app-bundles.md": {
+   "upstream": "plugins/tradecraft-mac/skills/macos-initial-access/references/app-bundles.md",
+   "sha256": "72e347ebf7fa383d4451e3c2edd9f6d75278c8db90529bec88e9c351dcedd41b",
+   "blob": "9c34a253fac98d66a23211763d6320f90e4f19fe",
+   "mode": "100644"
+  },
+  "skills/macos-initial-access/references/disk-images.md": {
+   "upstream": "plugins/tradecraft-mac/skills/macos-initial-access/references/disk-images.md",
+   "sha256": "22a0c3eff20d496be8db58a5bf55b5ab8cb94175c66357a4606f674560252838",
+   "blob": "15b149d444f2eaeca5650102072d9396eb583f0f",
+   "mode": "100644"
+  },
+  "skills/macos-initial-access/references/installer-packages.md": {
+   "upstream": "plugins/tradecraft-mac/skills/macos-initial-access/references/installer-packages.md",
+   "sha256": "5d9a18520581be98ce77101ffa0d5e4489809ebb98ba9ee72b4ae45eef4f53b1",
+   "blob": "468aaa1891944c9d686a558c7c380ad291a2aa2d",
+   "mode": "100644"
+  },
+  "skills/macos-initial-access/scripts/image-to-icns.py": {
+   "upstream": "plugins/tradecraft-mac/skills/macos-initial-access/scripts/image-to-icns.py",
+   "sha256": "c3934afc70f9f5f0801620f185d75842879f812066cdbab1261fd39a7dacc640",
+   "blob": "d091651d0495caaa25a826008c17c983d1234552",
+   "mode": "100755"
+  },
+  "skills/mythic-implant-development/SKILL.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/SKILL.md",
+   "sha256": "94995fa882b1e5c74d1ed268db512690f2ec0888377444f55c5fb535ef50219e",
+   "blob": "d0cad88da691094fa9e39589c6df4798307b2211",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/agents/openai.yaml": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/agents/openai.yaml",
+   "sha256": "69431a7b436ef059f70a6a6962942e9402bffe570c803a039339ce0b05f99ebd",
+   "blob": "d96202ab0537ab270a6b11694155391c6714343f",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/agent-message-format.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/agent-message-format.md",
+   "sha256": "9d64a608116ba97dcc8ae3b12ee0337c928541c399c9049e719b04a5712e2f96",
+   "blob": "4116cc65172e47ad59b22952041a3c60205ff811",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/c2-profile-definition.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/c2-profile-definition.md",
+   "sha256": "14ee4432853fbf3e28abf43b58a28a37c7edac2b78bd41b02b645c3cd521289f",
+   "blob": "f34c01f0b8681bfb3f064055e4939f527577f391",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/commands.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/commands.md",
+   "sha256": "5e2f54332b6fd214bafdb02a93fe77f37b3f013daa88a15af2df5252a27601bf",
+   "blob": "e8cb73f3eee8a0200d2547c74b00b2bd90880a48",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/container-syncing.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/container-syncing.md",
+   "sha256": "02b2e158ef20129d021e5e56ea105fcd3e5833e1d010a3dbda095fbd7435e449",
+   "blob": "b9c01351f63abf91053432d5a78efe46fe08459d",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/create-tasking.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/create-tasking.md",
+   "sha256": "f1cbcb5b7ed0b2d82bca700a66b242bffb6662df7e14506aed247405b22c0c96",
+   "blob": "1d9c3cd9609e93c704bada6b028c4234a76f1437",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/file-downloads.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/file-downloads.md",
+   "sha256": "df23ddb2545da3b62266a42834d8a35381d4a8719c27b01f43a03df77ee5541e",
+   "blob": "d30cf67d8be43dc5f5b2a6774abeb4484431bb29",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/file-uploads.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/file-uploads.md",
+   "sha256": "079cfef6e922a45009cf90469904535e57f8a2e78b544c88c453c088009d8cc9",
+   "blob": "75ca4d2732f9d09bb580f17a9bf15bd356901cb4",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/get-tasking.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/get-tasking.md",
+   "sha256": "5115cd9d93842b5b4ecefce95b2c94c88100edc98b7290632b3dfe6ef24660df",
+   "blob": "31c1add5449151487a2df0b3e482656a2cb7bf47",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/index.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/index.md",
+   "sha256": "e6a420f95bed725633e384a4ad55be5a55a27875650226d7393047f32f1d8e88",
+   "blob": "fd48b7b8f492eb1d2899cd40ada51985383da5e9",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/initial-checkin.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/initial-checkin.md",
+   "sha256": "77e2ad9a5761c0d46a921027c6d645e2a8fa69a788bb6199be38f67c48dfb6c4",
+   "blob": "3c3c2aaa05a0f4878e5f9aaf4112e780004fe7cb",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/opsec-checking.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/opsec-checking.md",
+   "sha256": "b1cfcf62cb225a63e680285aad681fb4adc9b83e8256c2a27b384da3476971b5",
+   "blob": "392947f8df25eb0544fcd259a424e90a85810a68",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/p2p-connections.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/p2p-connections.md",
+   "sha256": "234c50bab7790f25348467380247e58e89f76bd9290e056a4de23466e69c3d2d",
+   "blob": "ddf5c1420f6be43d54a2b7e5e4be96217925adaf",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/payload-type-definition.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/payload-type-definition.md",
+   "sha256": "837996126670525682ab9e1f2a7015798d9fcd70588d1bc8709d11ce8861a49d",
+   "blob": "96de5c20649cad27511bcab6b5732c6107e44209",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/post-response.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/post-response.md",
+   "sha256": "a85f4998c4c06281919f0a50abb220b92b1a23259ea679ef7656024a40dfe007",
+   "blob": "1410727a08d8ab662c170250c451f5ef09aea1b8",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/project-layout.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/project-layout.md",
+   "sha256": "f5bcdd20efad3a3eee3f39ee8791e0188f30dc25123ebe1c70cb4a26233fb39f",
+   "blob": "46d9e46e22807073053434e1bb7cf74e29507a19",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/rpfwd.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/rpfwd.md",
+   "sha256": "4f13ff3fe0dda2b1da7720b9cb95d0c5fe463d140350c55f294b7d23bfbae623",
+   "blob": "6aa1db56dd8c3bb1c0d92aa48e73bf17055e7d8e",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/socks.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/socks.md",
+   "sha256": "edc2cfbd0de46138c4e8dea5626d28f4175025ec7bf31359b09613f358cfdc8e",
+   "blob": "345e8295cf2c85676deed905b06fddee968ae220",
+   "mode": "100644"
+  },
+  "skills/mythic-implant-development/references/translation-containers.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-implant-development/references/translation-containers.md",
+   "sha256": "166edfa2bac9a134a1ab91807d0f7c0d1a84c836438010798080845195588d93",
+   "blob": "ce6549565422275ce6c405d81b2c482cf88527d3",
+   "mode": "100644"
+  },
+  "skills/mythic-profiles/SKILL.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-profiles/SKILL.md",
+   "sha256": "ed3d0d03f0fa761c4271a9b83ce74ed201c8a8807c6f08ee7ef4253fe0087be0",
+   "blob": "96ca3d0565f12280952c45ee22baf7b987d922b7",
+   "mode": "100644"
+  },
+  "skills/mythic-profiles/agents/openai.yaml": {
+   "upstream": "plugins/c2-mythic/skills/mythic-profiles/agents/openai.yaml",
+   "sha256": "6cd321b4ca721f6ad22a1b7e1a5d62355598c981adaa2a68a12bb82f9640159a",
+   "blob": "263030126a4ae0d5c115d813bb378a5d61904c2e",
+   "mode": "100644"
+  },
+  "skills/mythic-profiles/references/developer-series.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-profiles/references/developer-series.md",
+   "sha256": "14f55d9fc092b45752a68a93527fd05666b5d1695dd5e1a09bb9f72d969e4c43",
+   "blob": "6eb9689bcbd0f865e3b314e61e9ff41b5688e04a",
+   "mode": "100644"
+  },
+  "skills/mythic-profiles/references/profile-development.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-profiles/references/profile-development.md",
+   "sha256": "93c60d125c9c5069c2086433caaf04b685293e9b237ff5eda956b3102c818708",
+   "blob": "7980ba81a2fec365f02e929be7eed739d33055e6",
+   "mode": "100644"
+  },
+  "skills/mythic-profiles/references/remote-development.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-profiles/references/remote-development.md",
+   "sha256": "f60e955c2fce43831695758db922cffc3d114da73f6095a324618fb91a9764b0",
+   "blob": "b595b0ec4b24e0b3339a8bddd49b1a283c140ae1",
+   "mode": "100644"
+  },
+  "skills/mythic-profiles/references/third-party-service-profiles.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-profiles/references/third-party-service-profiles.md",
+   "sha256": "5d7317717a3bc8a8feb9b35e5a5c118358a2059299aa04f177c0e718cf4746de",
+   "blob": "0373a8a4c7416e300836183434b3e42dc299e6e4",
+   "mode": "100644"
+  },
+  "skills/mythic-translation-containers/SKILL.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-translation-containers/SKILL.md",
+   "sha256": "d88a1d4786edd71d19a8ab6082d0bb6179198e25ccb01e76833659db57aacb87",
+   "blob": "dfb2de682f3bc770597826c029949bc437a00ec5",
+   "mode": "100644"
+  },
+  "skills/mythic-translation-containers/agents/openai.yaml": {
+   "upstream": "plugins/c2-mythic/skills/mythic-translation-containers/agents/openai.yaml",
+   "sha256": "c151a2da9f2ad985c36962d41cbcddd05349c6703662ffe2dad35f47caddd475",
+   "blob": "c8bb3e4b93a7692bd0081f3e7956042d8d1a3956",
+   "mode": "100644"
+  },
+  "skills/mythic-translation-containers/references/translation-workflow.md": {
+   "upstream": "plugins/c2-mythic/skills/mythic-translation-containers/references/translation-workflow.md",
+   "sha256": "82272a9909db2fa77f638ebe6a50fd0e3768ed11506076c51ae090d4485b85b5",
+   "blob": "d5aaef43ad61c931b51fc14b24c0615c90e7ceec",
+   "mode": "100644"
+  },
+  "skills/nftables-allow-source/SKILL.md": {
+   "upstream": "plugins/ops-infrastructure/skills/nftables-allow-source/SKILL.md",
+   "sha256": "202a058a0991bbe4e2b2a573a25b2a63515c907fda860bbb059382f9657733bd",
+   "blob": "65f95cd0fbd53d4a6c11581ae80200354904440c",
+   "mode": "100644"
+  },
+  "skills/nftables-allow-source/agents/openai.yaml": {
+   "upstream": "plugins/ops-infrastructure/skills/nftables-allow-source/agents/openai.yaml",
+   "sha256": "638dea7ffdeaa3bbab911c52ad61c59517a626fa6060ef4754089f8578fa105f",
+   "blob": "c56cae4846085d19476c3643a958ee843b7c5676",
+   "mode": "100644"
+  },
+  "skills/nmap-parse/SKILL.md": {
+   "upstream": "plugins/ops-reconnaissance/skills/nmap-parse/SKILL.md",
+   "sha256": "601661530f115b90dfaa11d708a8b889ec031c7c1f5e076e2d79943c1ad4c0a9",
+   "blob": "123c3d781564b66d749d2c01ce8a51b32d9671b8",
+   "mode": "100644"
+  },
+  "skills/nmap-parse/agents/openai.yaml": {
+   "upstream": "plugins/ops-reconnaissance/skills/nmap-parse/agents/openai.yaml",
+   "sha256": "9740f1bd7ea804283ef4d61020d7f0ccfc640b90d2dd78893208d749a8c73478",
+   "blob": "4ebcc87d777edde1958127ffaabfa1769661063f",
+   "mode": "100644"
+  },
+  "skills/oc2-bof-script-development/SKILL.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bof-script-development/SKILL.md",
+   "sha256": "344c630754ff41e83a10c4c318bf035a69351f1524840baea1a181877cbd7d85",
+   "blob": "d055cfc8208845c07b678f24fc3a4ed35c10249e",
+   "mode": "100644"
+  },
+  "skills/oc2-bof-script-development/agents/openai.yaml": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bof-script-development/agents/openai.yaml",
+   "sha256": "2a2b2e19895f40be188bf9482832b9a17376792317addc9cec7e29bcaa0842ff",
+   "blob": "f27164c8fe1f1a8381bd4dfb453a6e1fbeaddd5a",
+   "mode": "100644"
+  },
+  "skills/oc2-bof-script-development/references/bof-port-v2-to-v3.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bof-script-development/references/bof-port-v2-to-v3.md",
+   "sha256": "90e60504f85d26b2b966966938b1e7e46ecc6154e7b9a9adb4ea06f0713b0155",
+   "blob": "90f5cda92cff8e07d54d1d3ff12c649a670d3073",
+   "mode": "100644"
+  },
+  "skills/oc2-bof-script-development/references/v2/bof-authoring.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bof-script-development/references/v2/bof-authoring.md",
+   "sha256": "2496e51a296a0f62a3a6a83a9d0a32e68d14d1f5eb6dec93ce9f60b6e7fa44e7",
+   "blob": "64357e800866ac451cea2833748666fde571c710",
+   "mode": "100644"
+  },
+  "skills/oc2-bof-script-development/references/v2/bof-examples.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bof-script-development/references/v2/bof-examples.md",
+   "sha256": "deb9b303eb1a14a1a18ffedd4f1dc5c5a4161f9e310eaa5b34039ec7857c976e",
+   "blob": "70624a6690432bd8cb205d99908e80333d5629ec",
+   "mode": "100644"
+  },
+  "skills/oc2-bof-script-development/references/v2/bof-runtime-api.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bof-script-development/references/v2/bof-runtime-api.md",
+   "sha256": "fa7126cc4183dcbb6b88f84bccca997934b49dc53a286da88c8b9a475ff633b6",
+   "blob": "361db2f84dbc47109d08a17e6f93d8ec13685cf0",
+   "mode": "100644"
+  },
+  "skills/oc2-bof-script-development/references/v3/bof-authoring.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bof-script-development/references/v3/bof-authoring.md",
+   "sha256": "f9c599cc4b1438b0dfa233fd765a27f9617deba4e1aa83812a0396e273929dac",
+   "blob": "cdae6214d3f005261419fa485ff76b4f9648bfcf",
+   "mode": "100644"
+  },
+  "skills/oc2-bof-script-development/references/v3/bof-examples.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bof-script-development/references/v3/bof-examples.md",
+   "sha256": "4da32896bf0655c7f76746e2c0f1b9cc8e7cea6c5d914a9eba69c9f928621cdf",
+   "blob": "35182a23f3bf9a1d8c16c47b294db4c1092321ec",
+   "mode": "100644"
+  },
+  "skills/oc2-bof-script-development/references/v3/bof-runtime-api.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bof-script-development/references/v3/bof-runtime-api.md",
+   "sha256": "067af4a956f7287f7d3c99cc820f778be615782b5b4614d83a97052e507ec312",
+   "blob": "5a34008a114e99dbf4d892499a87517c72133908",
+   "mode": "100644"
+  },
+  "skills/oc2-bot-development/SKILL.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bot-development/SKILL.md",
+   "sha256": "00c7405484b437c3e632d98a61feff6c63662837f2a7b01c8c9b3a6064774663",
+   "blob": "ca076be0cf29ca24ee86d8d1b087044c579898e5",
+   "mode": "100644"
+  },
+  "skills/oc2-bot-development/agents/openai.yaml": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bot-development/agents/openai.yaml",
+   "sha256": "5ee2eeaad48eddd3d2d38a18f0a552ca0528a2ca016948599c6c83505af59e14",
+   "blob": "8acfde57769a81e96fb40c68eaffed75cbdcf42b",
+   "mode": "100644"
+  },
+  "skills/oc2-bot-development/references/bot-development.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bot-development/references/bot-development.md",
+   "sha256": "46dc57bdf2714dce47cc8352fef7d609c7e6d29c4c07984052e4b2452046c236",
+   "blob": "85a113daa3f2a9e7756460079fcc1d55cda61999",
+   "mode": "100644"
+  },
+  "skills/oc2-bot-development/references/bot-examples.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bot-development/references/bot-examples.md",
+   "sha256": "b7cee84df10b8e32c85bdd08caffa911164251eeee85dbe655cf60d8b93716bf",
+   "blob": "a8e201d237005f5de95e197a1422fa0760e9919a",
+   "mode": "100644"
+  },
+  "skills/oc2-bot-development/references/bot-runtime-api.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-bot-development/references/bot-runtime-api.md",
+   "sha256": "32b834ea9aa4e2584f10bd1fac843660203dcd876ca5e49da7c554375edc294e",
+   "blob": "264f98227938fce60979f14cee72a26930f6e0a2",
+   "mode": "100644"
+  },
+  "skills/oc2-ops/SKILL.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-ops/SKILL.md",
+   "sha256": "45f4c8edb293b3a526106deab96cac60e17573d69f52aa4e49fe4ffe373dd8ff",
+   "blob": "4975fe81d390572e20bbc976d60a78d009e6319d",
+   "mode": "100644"
+  },
+  "skills/oc2-ops/agents/openai.yaml": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-ops/agents/openai.yaml",
+   "sha256": "6469fda1e1544b9b448c7beb77d15fc2f10afb3635581ac943462399d952f181",
+   "blob": "83a10e94acd0f179372f2a80961e48bc19a89f12",
+   "mode": "100644"
+  },
+  "skills/oc2-ops/references/builtin-commands.md": {
+   "upstream": "plugins/c2-outflankc2/skills/oc2-ops/references/builtin-commands.md",
+   "sha256": "2abe89e751b7c6cba63db1b5e90d82fbe76f6476636e7e18d1a2166b4d293300",
+   "blob": "ac02ca7e2f3e781626e1efe1dbe35bf8ab55ef03",
+   "mode": "100644"
+  },
+  "skills/openhound-development/SKILL.md": {
+   "upstream": "plugins/bloodhound/skills/openhound-development/SKILL.md",
+   "sha256": "eb61ea56bcd86c2764f770be8ffbea600a5d2bc57be18f3f29cb308f78bdd05b",
+   "blob": "44fa73b087bb3f177cb9ae8394c6822e63d3484d",
+   "mode": "100644"
+  },
+  "skills/openhound-development/agents/openai.yaml": {
+   "upstream": "plugins/bloodhound/skills/openhound-development/agents/openai.yaml",
+   "sha256": "f94d13843458519b5c303ac80da5f1973adbeff102cf6e1bd768cbfac3be8a00",
+   "blob": "9d39de71dd36918e56ae35898dd078352dd2660d",
+   "mode": "100644"
+  },
+  "skills/openhound-development/references/add-asset.md": {
+   "upstream": "plugins/bloodhound/skills/openhound-development/references/add-asset.md",
+   "sha256": "7eb268c862f95e0ff6394754783b713ea09e6d9987c685702a1029681c0267dc",
+   "blob": "11790b98d2edba8dc52dc2f607d6d92b23efbb5e",
+   "mode": "100644"
+  },
+  "skills/openhound-development/references/architecture.md": {
+   "upstream": "plugins/bloodhound/skills/openhound-development/references/architecture.md",
+   "sha256": "959a797ed2d447e5675025169b4fe26e7ca5c850d9ce575f0ab9b41f14846a14",
+   "blob": "1edf9bed00eaccb7b217511556b31f12a52f3bef",
+   "mode": "100644"
+  },
+  "skills/openhound-development/references/graph-schema.md": {
+   "upstream": "plugins/bloodhound/skills/openhound-development/references/graph-schema.md",
+   "sha256": "431458243d94cc940bfed0e667e151df76467ae848598b9614ec30c9ec095431",
+   "blob": "e55f5365f401d997fa6961d35bd1deec35115f41",
+   "mode": "100644"
+  },
+  "skills/openhound-development/references/multi-auth.md": {
+   "upstream": "plugins/bloodhound/skills/openhound-development/references/multi-auth.md",
+   "sha256": "11bd94e9d01b7e84e847603b6c3c706ed4def873e8a44223cab0cdcf8d4a69c1",
+   "blob": "0aa0a4d12cc572883690c55f149ff371e8d2547f",
+   "mode": "100644"
+  },
+  "skills/openhound-development/references/plan-collector.md": {
+   "upstream": "plugins/bloodhound/skills/openhound-development/references/plan-collector.md",
+   "sha256": "687f82865452cce1eea819ea54af11406617ac304794b889f32cecbb5dd79f07",
+   "blob": "49b57c8727c347c6e48a0972acef87f98f5415d5",
+   "mode": "100644"
+  },
+  "skills/openhound-development/references/preproc-lookup.md": {
+   "upstream": "plugins/bloodhound/skills/openhound-development/references/preproc-lookup.md",
+   "sha256": "c1f16d4e7e9377778c564db9c5f0d2e0c004ab7b5f4d64f38c0e141f1259c408",
+   "blob": "e9e60eac5e9bcdaa49b64439b1d152831287a0e6",
+   "mode": "100644"
+  },
+  "skills/openhound-development/references/register-extension.md": {
+   "upstream": "plugins/bloodhound/skills/openhound-development/references/register-extension.md",
+   "sha256": "22cc68fe567bba4bc09c8a8ef029a587014e51a8ce55d279c3aaeeb988b2aee5",
+   "blob": "eecf12a5d9d3ec55fa68b505a6681abcc4f56a12",
+   "mode": "100644"
+  },
+  "skills/openhound-development/references/source-collection.md": {
+   "upstream": "plugins/bloodhound/skills/openhound-development/references/source-collection.md",
+   "sha256": "47ec808067da028cdc75215ada2d69fb70fecd0071846e489943af32407b8eae",
+   "blob": "bbc55a85de059482255624cb427428d33af308d9",
+   "mode": "100644"
+  },
+  "skills/openhound-development/references/validate-extension.md": {
+   "upstream": "plugins/bloodhound/skills/openhound-development/references/validate-extension.md",
+   "sha256": "719b36413191665b92ceb66a785cd3abe7e0bd42adff78155586dc29a8832147",
+   "blob": "41555b0f84011cae3375fda57cf6e535e4a47632",
+   "mode": "100644"
+  },
+  "skills/openssf-python-review/SKILL.md": {
+   "upstream": "skills/openssf-python-review/SKILL.md",
+   "sha256": "4f29a8edf9d50b71c2b989b7dd63da43d9ca210997b2912b44b8937bd65e5833",
+   "blob": "a5d7494f11fc30118a5c0d891b5e3234ebddd03b",
+   "mode": "100644"
+  },
+  "skills/openssf-python-review/agents/openai.yaml": {
+   "upstream": "skills/openssf-python-review/agents/openai.yaml",
+   "sha256": "3bd3e049e355089ab729bc1a96c6ad9215bf4df5aa1fca211a937b300032552d",
+   "blob": "d21833bfad55ef74f26f93788eab95287c857c2d",
+   "mode": "100644"
+  },
+  "skills/openssf-python-review/references/large-python-project-triage.md": {
+   "upstream": "skills/openssf-python-review/references/large-python-project-triage.md",
+   "sha256": "4d859226adc37cfcbeafa022c0d936749e43ae9c1e311300da2c164aeaf03f78",
+   "blob": "020005041b2421e487447c99bd21651960d47948",
+   "mode": "100644"
+  },
+  "skills/openssf-python-review/references/openssf-python-rule-index.md": {
+   "upstream": "skills/openssf-python-review/references/openssf-python-rule-index.md",
+   "sha256": "b61e87ab32bdbbbc6030f8384974bb218d303f1b122ccf692b7f644b68575365",
+   "blob": "0a3c389c232fc0f6b37b53072774571c60a041fa",
+   "mode": "100644"
+  },
+  "skills/openssf-python-review/references/python-state-and-availability-surfaces.md": {
+   "upstream": "skills/openssf-python-review/references/python-state-and-availability-surfaces.md",
+   "sha256": "3b4c6e53da9235482bc3a69f3719cce4db9814b041e549e40257290c27093e99",
+   "blob": "acbc2296d6d69a1fec8048b45404f94a53e26e55",
+   "mode": "100644"
+  },
+  "skills/openssf-python-review/references/python-trust-boundary-surfaces.md": {
+   "upstream": "skills/openssf-python-review/references/python-trust-boundary-surfaces.md",
+   "sha256": "60c21c062e77df80d329a9d70eef2fe76da2588550a04b6bace55aa52428fea3",
+   "blob": "891d3d0bc0f0704b313f60e9902efade2f499281",
+   "mode": "100644"
+  },
+  "skills/openssf-python-review/references/recovered-python-source-review.md": {
+   "upstream": "skills/openssf-python-review/references/recovered-python-source-review.md",
+   "sha256": "8b9f75f1d5e6ffdf0fe97c7dabc86287dd2a6535073afbd9743890279598b547",
+   "blob": "5af1d7674dcf88bc40fba6aedb836e96c07f940f",
+   "mode": "100644"
+  },
+  "skills/opentelemetry-codex/SKILL.md": {
+   "upstream": "plugins/codex-observability/skills/opentelemetry-codex/SKILL.md",
+   "sha256": "15fbe37bae3235d512a3bebc5973340a12936cd2bee536ea48471d472d656084",
+   "blob": "3653e2403004658eac26e4ec2461d5838b1a2463",
+   "mode": "100644"
+  },
+  "skills/opentelemetry-codex/agents/openai.yaml": {
+   "upstream": "plugins/codex-observability/skills/opentelemetry-codex/agents/openai.yaml",
+   "sha256": "57486808af2be706ed457d19fe68b039dbe2683d93c45f52bbca52242a188152",
+   "blob": "c635cbb7c5550ca3ec4b115453ecf0d3ebe5c01e",
+   "mode": "100644"
+  },
+  "skills/osint-recon/SKILL.md": {
+   "upstream": "plugins/ops-reconnaissance/skills/osint-recon/SKILL.md",
+   "sha256": "15d0156bb443c5a4547e9ea48184fb5216e2c280f654db917089506020d5857f",
+   "blob": "d9a533e6917e3b1e87977f89c53520d7ef72b009",
+   "mode": "100644"
+  },
+  "skills/osint-recon/agents/openai.yaml": {
+   "upstream": "plugins/ops-reconnaissance/skills/osint-recon/agents/openai.yaml",
+   "sha256": "dfa6c5dbe72a5696a754fd4809cb014b85b854d67c095cc0d4cae37a22e2d5cc",
+   "blob": "185ec685b98f528fb608cc5bd0199a796e8a4c25",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/SKILL.md": {
+   "upstream": "skills/owasp-security-code-review/SKILL.md",
+   "sha256": "52d7c1f37e6daf86588495d1bff0c0093f8557dd5586e776ecc7d107583af4a2",
+   "blob": "24715e6985ba974b555fb7be69212830a7659144",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/agents/openai.yaml": {
+   "upstream": "skills/owasp-security-code-review/agents/openai.yaml",
+   "sha256": "b48fb3a1cdf5e8c053dee4ad918b53d600e8c7b50345d28816219cf31f7e1e99",
+   "blob": "0900189ff659f6a12e2a32c0018751ba5e6c557b",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/attack-trees.md": {
+   "upstream": "skills/owasp-security-code-review/references/attack-trees.md",
+   "sha256": "fda9caebc0153906ef4e9bd238a5c24d8dd1f45abe7c17a83f1c8bad89fd3e1e",
+   "blob": "2d9dc31f89b8043313a7e780a6ae88f03bb49230",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/common-vulnerability-patterns.md": {
+   "upstream": "skills/owasp-security-code-review/references/common-vulnerability-patterns.md",
+   "sha256": "aedd9090d3ea7a0754689741f037219fe8ca6b1fd93a7ab01871de5d4deae7f5",
+   "blob": "7db6a33d61a91d4c482ce93767c1488513026ea7",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-authentication.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-authentication.md",
+   "sha256": "7e1248f5939bec8fbb28ba3bf35ad398cfba19be87e330eb4703e330adcad646",
+   "blob": "41a4b858684d3be5f6d190c02539d731dcb2441a",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-authorization.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-authorization.md",
+   "sha256": "e5f20d9577ef14914b330607f53ee64b350f09936a4942cfd85bc6233f58dad7",
+   "blob": "798f68021330c5fb15cd98cd4547f3558b60cdaf",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-cryptographic-storage.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-cryptographic-storage.md",
+   "sha256": "5bf6897d0612731d67e3234cea2175a8f5a34280af28f38e662d849a21864ad3",
+   "blob": "ff0074f53f80179c9f6309fd29659141146aea85",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-deserialization.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-deserialization.md",
+   "sha256": "a9000a12b391394f52c97da5434f4698fd93be6b75998dd5b702e63900c5d8f8",
+   "blob": "45ef6cba03cdfbc517befecf3fcff3982f6b5d9d",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-file-upload.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-file-upload.md",
+   "sha256": "4fb85d80f4681d965791bc9e6521f735b9d5686c8ad853f1560d718d66b8bec2",
+   "blob": "4f3bb5ca09b8a30cff961c89584d9160867c9efd",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-input-validation.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-input-validation.md",
+   "sha256": "c6a6b853a5d90304d69e9bae126b3657898d89ca686196b014405ac8909eeb20",
+   "blob": "29193d58a7abfc4d6365384189acc6a492fffdee",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-nosql-security.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-nosql-security.md",
+   "sha256": "ed34b1917f3a438024027b2c765648d290c027e1684f490098655f872254351e",
+   "blob": "a9b3e4817a50e5aaba6e22e1db2e0623c9de7fd9",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-os-command-injection.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-os-command-injection.md",
+   "sha256": "a11d901795b3813cb40fd7a4d77d7553467de2b2987aeffce2e93c485eb270af",
+   "blob": "43afee12f18bf3fa0f74b1ebbef75e49910098c1",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-secure-code-review.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-secure-code-review.md",
+   "sha256": "bb7f89cf45a9797c1f315aba3c669436bba543ecce5e7de15fd56cd5a48d96e0",
+   "blob": "5488845b459d6a639e8649a5ca64fd1dd678c3f0",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-session-management.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-session-management.md",
+   "sha256": "a35aadd132cff82113178a83b741b1885d38d91b8899a723be2c20b997cc2072",
+   "blob": "5e1976b949104f08fb9ae2f4fabbfcd7cd475af1",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-sql-injection.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-sql-injection.md",
+   "sha256": "11228d62e3122ba0d73f2b506d25262c0d8243548755801b50b6d904264dafc5",
+   "blob": "449fec4eea76e1ae6681ac00bb7fb122c5f5374a",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-xss.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-xss.md",
+   "sha256": "d2d2bc0d1d67364df573dcdc226b048eec710510bfd40372697bc20f673015cd",
+   "blob": "7adc97f0e3848089932ba779ddff239de811a06f",
+   "mode": "100644"
+  },
+  "skills/owasp-security-code-review/references/owasp-xxe.md": {
+   "upstream": "skills/owasp-security-code-review/references/owasp-xxe.md",
+   "sha256": "bed37b1ca39656e47c92a247682d8667abea446d82c6012854f4ce664fc89e90",
+   "blob": "47a26c3ea5113b185f141f6fe1c7da6ef7f6d68c",
+   "mode": "100644"
+  },
+  "skills/proxychains-tunnel/SKILL.md": {
+   "upstream": "plugins/ops-infrastructure/skills/proxychains-tunnel/SKILL.md",
+   "sha256": "c8d456b907ac4615c5082cd97c0be5eebc14eea72473e44aac22b4af80fc3cf4",
+   "blob": "b475ac0256466901140c8073742eead3a20e906d",
+   "mode": "100644"
+  },
+  "skills/proxychains-tunnel/agents/openai.yaml": {
+   "upstream": "plugins/ops-infrastructure/skills/proxychains-tunnel/agents/openai.yaml",
+   "sha256": "fcc0863b9e8e5376802aa04e98c9bf095ab6995f9ed24146b28e2417de122656",
+   "blob": "9c35753874728374c10e22b0450d4ab9e6e18275",
+   "mode": "100644"
+  },
+  "skills/readme-generation/SKILL.md": {
+   "upstream": "plugins/workflows-development/skills/readme-generation/SKILL.md",
+   "sha256": "600019ef0973e62e9ebff347d4bceb25a8216bda3036e9b3ce6d6060e3c743eb",
+   "blob": "445a35cbaf7404bcfe78f281798b6b3008ef54da",
+   "mode": "100644"
+  },
+  "skills/readme-generation/agents/openai.yaml": {
+   "upstream": "plugins/workflows-development/skills/readme-generation/agents/openai.yaml",
+   "sha256": "189ccd4b34783fe90423e9f7bd7eae1b2e2b9faf2c36dbc7f9fae6bb092404f0",
+   "blob": "5bf5a0108f05e6574dd752cb64cf7facb5fd1b3a",
+   "mode": "100644"
+  },
+  "skills/scaffold-python/SKILL.md": {
+   "upstream": "plugins/workflows-development/skills/scaffold-python/SKILL.md",
+   "sha256": "44ef916071368c007a57a697b84e173eee2f070fe77b6e1dbeddf7d8488a93bf",
+   "blob": "47ba6bb0ce14652e5413b25dc6c4925604dc740d",
+   "mode": "100644"
+  },
+  "skills/scaffold-python/agents/openai.yaml": {
+   "upstream": "plugins/workflows-development/skills/scaffold-python/agents/openai.yaml",
+   "sha256": "7d3c9e095c3e021e00af05191653b893a844ddbc79b116525f674b95e95cf7d0",
+   "blob": "748756338110fd0e803bcdbdbe6ee7baf74be878",
+   "mode": "100644"
+  },
+  "skills/scaffold-security/SKILL.md": {
+   "upstream": "plugins/workflows-development/skills/scaffold-security/SKILL.md",
+   "sha256": "d30047be89b9391b7d39581636c1b6867d0a0d72b928d2ee61754940ea6833d9",
+   "blob": "098abb26cea53b3d7fd4b21903aae1a05184e120",
+   "mode": "100644"
+  },
+  "skills/scaffold-security/agents/openai.yaml": {
+   "upstream": "plugins/workflows-development/skills/scaffold-security/agents/openai.yaml",
+   "sha256": "408b8bd3a30338bcc4df69ef257178b774e7f755017572d703408fef104d44a6",
+   "blob": "2587882469fe6bc6fc0f3dd3d85c424734f01e4d",
+   "mode": "100644"
+  },
+  "skills/sccm-recon/SKILL.md": {
+   "upstream": "plugins/ops-sccm/skills/sccm-recon/SKILL.md",
+   "sha256": "129f1d5a410cb13617a0de3b448aa30ef4ceda7255447d22f8f1ff1108ea6069",
+   "blob": "c62ac82be56f0835b19340206a71f2ce3ada8f10",
+   "mode": "100644"
+  },
+  "skills/sccm-recon/agents/openai.yaml": {
+   "upstream": "plugins/ops-sccm/skills/sccm-recon/agents/openai.yaml",
+   "sha256": "0ab1f539464ff7a2f780a3766b81fecea8130fea5b185d509ba0d92400e76291",
+   "blob": "d50e739d3e2c87a8e555357ee7e64ff09e2a781b",
+   "mode": "100644"
+  },
+  "skills/sccm-takeover-relay/SKILL.md": {
+   "upstream": "plugins/ops-sccm/skills/sccm-takeover-relay/SKILL.md",
+   "sha256": "674a0de8087dfa565572e91e420f114ab5b88f09ed79868af0db71f7a3fb873a",
+   "blob": "404534fa6f5d9dd54f0318c46a0c6026314e6ca9",
+   "mode": "100644"
+  },
+  "skills/sccm-takeover-relay/agents/openai.yaml": {
+   "upstream": "plugins/ops-sccm/skills/sccm-takeover-relay/agents/openai.yaml",
+   "sha256": "f84c4598b9da841ed9bf139831ffd61330ea6d4b47aca8d75dfae9f56bbe9de9",
+   "blob": "10c20fb0405c20702d8de2c5245d0cc50e2536a9",
+   "mode": "100644"
+  },
+  "skills/sccmhunter-install-local/SKILL.md": {
+   "upstream": "plugins/ops-sccm/skills/sccmhunter-install-local/SKILL.md",
+   "sha256": "f4c556a57af3272dd97c8b401e6f9348a0126e1decb4d502dc78e9e9a1cf1e06",
+   "blob": "3ab2c4ba73d3e0393ca4a26be42bd5cd1f1d820c",
+   "mode": "100644"
+  },
+  "skills/sccmhunter-install-local/agents/openai.yaml": {
+   "upstream": "plugins/ops-sccm/skills/sccmhunter-install-local/agents/openai.yaml",
+   "sha256": "5931e1d22204d8b4f427d3182d38b9bb2eb03342daa75d64f78f6468cfeb4bb9",
+   "blob": "02bfcf7479752a8da925574b6d24a1162a0e5cc8",
+   "mode": "100644"
+  },
+  "skills/secret-scan/SKILL.md": {
+   "upstream": "plugins/ops-appsec/skills/secret-scan/SKILL.md",
+   "sha256": "be053c7d93eeaacacb12a82269282d83107897ef97bf5a405c5b00bc7c1e41eb",
+   "blob": "8b504c7757af99c8911d6ebbbdcc1cbbea418a04",
+   "mode": "100644"
+  },
+  "skills/secret-scan/agents/openai.yaml": {
+   "upstream": "plugins/ops-appsec/skills/secret-scan/agents/openai.yaml",
+   "sha256": "0ae7ab4e81aa334dfafdcccc6c59a479c743f9ffdd99822e35e4fb52f2203eb7",
+   "blob": "c89bcb9f250f180925831f8e18178dcbce319923",
+   "mode": "100644"
+  },
+  "skills/security-review/SKILL.md": {
+   "upstream": "plugins/ops-appsec/skills/security-review/SKILL.md",
+   "sha256": "046a9a639768f4eb5b062141b0ff048b6e529c2b7e055956cda7a18f63d75217",
+   "blob": "41bf76e6aa90305ac16d487698c00dc71d0f2f2a",
+   "mode": "100644"
+  },
+  "skills/security-review/agents/openai.yaml": {
+   "upstream": "plugins/ops-appsec/skills/security-review/agents/openai.yaml",
+   "sha256": "943cc5cd6dcbc6f429327c5ce5cc1b4fc02d3ecdaad28e7315f0003ee1a2d97b",
+   "blob": "13d8159c6247f5f5eaf30afb493413aefc978be6",
+   "mode": "100644"
+  },
+  "skills/shodan/SKILL.md": {
+   "upstream": "plugins/ops-reconnaissance/skills/shodan/SKILL.md",
+   "sha256": "95b240d973489a685a6813da0f48b3ab5a87cc8172145a0a84ff5fa7b0297e94",
+   "blob": "ab31c2c65990d539e35e479855062fdc7ea63d7c",
+   "mode": "100644"
+  },
+  "skills/shodan/agents/openai.yaml": {
+   "upstream": "plugins/ops-reconnaissance/skills/shodan/agents/openai.yaml",
+   "sha256": "1a101fcee502dcc6c78969d4cf319904586fc8eea0bfdbc583e21e62493452e1",
+   "blob": "a3812e6181f6ddf6fc077004e38d74755810d8b9",
+   "mode": "100644"
+  },
+  "skills/source-research/SKILL.md": {
+   "upstream": "plugins/workflows-research/skills/source-research/SKILL.md",
+   "sha256": "5430c8b1a748ea4ff563ff4c6c7ba6cf7814ff7daf09be1da34bd5b271c1de06",
+   "blob": "557af5aad0fc7dd74bf8d24ccdcb6d33ce97f46a",
+   "mode": "100644"
+  },
+  "skills/source-research/agents/openai.yaml": {
+   "upstream": "plugins/workflows-research/skills/source-research/agents/openai.yaml",
+   "sha256": "29a7570588f2a9a9b4164b5f74b0bffb3598ab5678e213fd4ef4eb2d3b0abbad",
+   "blob": "ee21d47a2a776032d2c57efa7cfaa1a896afc23e",
+   "mode": "100644"
+  },
+  "skills/ssh-ops/SKILL.md": {
+   "upstream": "plugins/ops-infrastructure/skills/ssh-ops/SKILL.md",
+   "sha256": "dabb4cc16297b8d1e2e96e3c730610c34e861a44e8d2d6f78f09e98f536eade1",
+   "blob": "8c52ff511a85c08d0698b3fd93bed0d6d5846900",
+   "mode": "100644"
+  },
+  "skills/ssh-ops/agents/openai.yaml": {
+   "upstream": "plugins/ops-infrastructure/skills/ssh-ops/agents/openai.yaml",
+   "sha256": "35a3cbe96404fee539cde6e5192051b7ddc48ecd2fa4667b025c3b3c62ef4b7b",
+   "blob": "265d1acd58936937507257f73ac01f529b44de9c",
+   "mode": "100644"
+  },
+  "skills/timeline-asciinema/SKILL.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-asciinema/SKILL.md",
+   "sha256": "ac529f2a2017591ad961d3147dec241883b8554fb1face77cf3c09464517a9cf",
+   "blob": "977a17ea2a7b1417497a9834078beb08b9684943",
+   "mode": "100644"
+  },
+  "skills/timeline-asciinema/agents/openai.yaml": {
+   "upstream": "plugins/report-timeline/skills/timeline-asciinema/agents/openai.yaml",
+   "sha256": "7f9cbbb2184dc504e1677a6d5f91f100577e31cab46b61c750fa99869f720029",
+   "blob": "53d6fd88a3231dede1836b22edb08416244bc223",
+   "mode": "100644"
+  },
+  "skills/timeline-cobaltstrike/SKILL.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-cobaltstrike/SKILL.md",
+   "sha256": "bbb15fdb9d68a24a97a31e033209ca1afb37bca7a583c9be883a8f3109db97e6",
+   "blob": "fa26420a47c4a8bc732773663168f3680882c529",
+   "mode": "100644"
+  },
+  "skills/timeline-cobaltstrike/agents/openai.yaml": {
+   "upstream": "plugins/report-timeline/skills/timeline-cobaltstrike/agents/openai.yaml",
+   "sha256": "d7e90cb864f83534d8822aca9cff3bcfbcba13b3b8ab9b32ff64327c493855eb",
+   "blob": "a66121574179f045d0eb820a77b96dbb053bb161",
+   "mode": "100644"
+  },
+  "skills/timeline-consolidator/SKILL.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-consolidator/SKILL.md",
+   "sha256": "2faeeca258a06b77c438a7db3385002cb7c883ac42f01811b148265ec7b6e19b",
+   "blob": "ebbb2b4028ceea58d0c77679cdcb9067e834d525",
+   "mode": "100644"
+  },
+  "skills/timeline-consolidator/agents/openai.yaml": {
+   "upstream": "plugins/report-timeline/skills/timeline-consolidator/agents/openai.yaml",
+   "sha256": "98587dd2ee8776c9be7fe182479fe81e3becb8dd02e15fd2d79725a4a4ca5011",
+   "blob": "37027707ffd023590ab9f5c095159f1ac4b9d14e",
+   "mode": "100644"
+  },
+  "skills/timeline-consolidator/references/entry-schema.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-consolidator/references/entry-schema.md",
+   "sha256": "36d8b9de9f768c37461ff6ecb992ca389d2379e1954ac5bbe72fd51cdf9f489a",
+   "blob": "dc2fc49090a621f241e526db99923496849835e3",
+   "mode": "100644"
+  },
+  "skills/timeline-consolidator/references/mitre-patterns.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-consolidator/references/mitre-patterns.md",
+   "sha256": "379a131db21e3036eabe3816deb97d77c0b401afcd42ef0ea3e1fbb02dd3a615",
+   "blob": "782878dd858627adbe6f7f696b3ff1d38386f85d",
+   "mode": "100644"
+  },
+  "skills/timeline-consolidator/references/timeline-config.yaml": {
+   "upstream": "plugins/report-timeline/skills/timeline-consolidator/references/timeline-config.yaml",
+   "sha256": "f4f714e534e58a322b877a63965ed71dc0bab88571cb461b6a56fd5442103843",
+   "blob": "c1ae14164ea227177af4f4bf46e2fa2e385095df",
+   "mode": "100644"
+  },
+  "skills/timeline-consolidator/references/timeline-gaps.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-consolidator/references/timeline-gaps.md",
+   "sha256": "4035d9fa2b74642a71f539dad5433c1e2d2134ea5f3fd8ff0f1c2eeebc26b6f2",
+   "blob": "bcb798faea9f65f45c3a39a31e6f10cb6ed45d6e",
+   "mode": "100644"
+  },
+  "skills/timeline-consolidator/references/timeline-readme.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-consolidator/references/timeline-readme.md",
+   "sha256": "9c8e9ea4ee02b0b13f451e74ba57943c7b2c4629404618b3ea59f45e0ff3fa1b",
+   "blob": "74b24f6b80ebc6d8a1e556a44ae10f243d8c90b1",
+   "mode": "100644"
+  },
+  "skills/timeline-ghostwriter/SKILL.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-ghostwriter/SKILL.md",
+   "sha256": "588fd0343fe651a872eae395dcff5fda78541cc063a962f5df7f7af48db028d5",
+   "blob": "97ee698f6bbe36b3cf6efcc10e29c3aa658defc7",
+   "mode": "100644"
+  },
+  "skills/timeline-ghostwriter/agents/openai.yaml": {
+   "upstream": "plugins/report-timeline/skills/timeline-ghostwriter/agents/openai.yaml",
+   "sha256": "614f8738278f14481dc887c9564ce3ca8fa8fcfbe85c3a2ea4867ab3711d7e23",
+   "blob": "fbbfd77285b7930d53a01d587de7f4f1c8750d66",
+   "mode": "100644"
+  },
+  "skills/timeline-markdown-notes/SKILL.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-markdown-notes/SKILL.md",
+   "sha256": "3fc71a24ca249c83040e8285b47cb86d4329829cfb8196bc31a272242fc76485",
+   "blob": "4e5c81f00edfc32c606d637a2361bedb3071ec10",
+   "mode": "100644"
+  },
+  "skills/timeline-markdown-notes/agents/openai.yaml": {
+   "upstream": "plugins/report-timeline/skills/timeline-markdown-notes/agents/openai.yaml",
+   "sha256": "769cb98bc219c73fc8b4bfeb7db6945be63cafaef96cae11afdd31fdf1408524",
+   "blob": "8d0a6efa675589158529eab65943095c35ddc5d6",
+   "mode": "100644"
+  },
+  "skills/timeline-mythic/SKILL.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-mythic/SKILL.md",
+   "sha256": "62e1cd90a185619a1bbf61b8cb463d6a6de9001dee7f8f942903c5aa651bf8fc",
+   "blob": "754e6781d9fc6e321a0b8b666edcdb0d05a88fbb",
+   "mode": "100644"
+  },
+  "skills/timeline-mythic/agents/openai.yaml": {
+   "upstream": "plugins/report-timeline/skills/timeline-mythic/agents/openai.yaml",
+   "sha256": "2ce82e0147b23f5da6fbb230514b9b1ceaf261e600143b9dd72c22d3d8070396",
+   "blob": "479710ec642d9bf72dfcbc677c10eaa390aa27e4",
+   "mode": "100644"
+  },
+  "skills/timeline-pdf-notes/SKILL.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-pdf-notes/SKILL.md",
+   "sha256": "e0ebc97efe5ee6245b6aaa2b9558113531fcd10d53104ad3ab9d1901b1e4f25d",
+   "blob": "909d6008d7e3717a880e5f332fec06688d6ddff6",
+   "mode": "100644"
+  },
+  "skills/timeline-pdf-notes/agents/openai.yaml": {
+   "upstream": "plugins/report-timeline/skills/timeline-pdf-notes/agents/openai.yaml",
+   "sha256": "d41c6eb74c87762edee6621b7d5ab91ad87a2debad2bb8aff58b4902774ae4e4",
+   "blob": "30fef315f828bf8333d9a73daee191ea354a3789",
+   "mode": "100644"
+  },
+  "skills/timeline-workflow/SKILL.md": {
+   "upstream": "plugins/report-timeline/skills/timeline-workflow/SKILL.md",
+   "sha256": "edff4b105464e70635bc86dc4f185720018886ec85e742e79da5db950dfdd6ea",
+   "blob": "1499d4edc46d1842f62311af455f854b6b8b5813",
+   "mode": "100644"
+  },
+  "skills/timeline-workflow/agents/openai.yaml": {
+   "upstream": "plugins/report-timeline/skills/timeline-workflow/agents/openai.yaml",
+   "sha256": "b3943515c952155290a661d79906aebd8463ee23f4c2a4cb4d6214203dc993d9",
+   "blob": "63b8e3e7854173350bd6d57242b3f3b0a83df0ab",
+   "mode": "100644"
+  },
+  "skills/webapp-qa/SKILL.md": {
+   "upstream": "plugins/code-review-and-qa/skills/webapp-qa/SKILL.md",
+   "sha256": "02dc0d93296ddeab458dbf407aa96614fce02237fd0d2bcda6f2794bf1f8b18e",
+   "blob": "a26649826e788f11e53a5fc487a3f8c9c039bfab",
+   "mode": "100644"
+  },
+  "skills/webapp-qa/agents/openai.yaml": {
+   "upstream": "plugins/code-review-and-qa/skills/webapp-qa/agents/openai.yaml",
+   "sha256": "d3cde1889332bfed49122c6c9991f054fbdf0f26b62d2ffeb60491686e1e8c4f",
+   "blob": "9e697dd943d6b5df88f9cea77b9cf9a5e2dbf8e4",
+   "mode": "100644"
+  },
+  "skills/webapp-qa/references/agent-qa.md": {
+   "upstream": "plugins/code-review-and-qa/skills/webapp-qa/references/agent-qa.md",
+   "sha256": "9afc0eced5fbd3c50d0f5715cd9332e6befe35e858e171d5f1e037fdc5805ff6",
+   "blob": "5639ff1c1a7a461b162c24c65fd8cc0c2d6540e5",
+   "mode": "100644"
+  },
+  "skills/webapp-review/SKILL.md": {
+   "upstream": "plugins/ops-appsec/skills/webapp-review/SKILL.md",
+   "sha256": "4b11e839892bed10caa3ec3aebe5e2fbbcdf8a12551493c82722fb15be18f08c",
+   "blob": "3dd8e468692bd4b825971ecc4b7f8000f6299968",
+   "mode": "100644"
+  },
+  "skills/webapp-review/agents/openai.yaml": {
+   "upstream": "plugins/ops-appsec/skills/webapp-review/agents/openai.yaml",
+   "sha256": "6ef165dda3c45c2063a83c5d1345b0afa4c10f90cda0007758f448aa2db24dae",
+   "blob": "9e0314b807593b465e3be3b72b1a5d8315e2c6a8",
+   "mode": "100644"
+  }
+ }
+}

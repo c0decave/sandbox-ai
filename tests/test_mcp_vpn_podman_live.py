@@ -108,7 +108,7 @@ def stand_in(name, network=None, pod=None, killswitch=True):
     podman("run", "-d", "--rm", "--name", name, "--cap-drop=ALL", "--cap-add=NET_ADMIN", "--user=0:0",
            "--security-opt=no-new-privileges", "--label", "sandbox-ai.vpn-profile=live",
            *(["--pod", pod] if pod else [f"--network={network or m.launcher().POD_NETWORK}"]),
-           "--mount", f"type=bind,src={SANDBOX / 'vpn_runtime.py'},dst=/vpn/vpn_runtime.py,ro",
+           *v.runtime_mounts(),
            "--entrypoint=/usr/bin/sleep", PLAIN_IMAGE, "infinity")
     if killswitch:
         load_killswitch(name)

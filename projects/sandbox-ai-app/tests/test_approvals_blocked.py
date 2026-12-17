@@ -147,7 +147,7 @@ def test_blocked_lists_every_kind_newest_first_with_why(env, qapp, page, wait):
     # The filter: only what nobody answered.
     page.blocked.filter.setCurrentIndex(next(i for i in range(page.blocked.filter.count())
                                              if page.blocked.filter.itemData(i) == ("unanswered",)))
-    assert [row[3] for row in rows(page.blocked.table)] == [f"POST {URL} (rule writes of {RULESET})"]
+    assert [row[3] for row in rows(page.blocked.table)] == [f"POST {URL} [package registry (npm)] (rule writes of {RULESET})"]
     page.blocked.table.selectRow(0)
     detail = page.blocked.detail.text()
     assert "Rule writes of the ruleset --rules tor-researcher.rules.json asks before it" in detail

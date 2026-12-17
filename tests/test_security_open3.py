@@ -28,8 +28,11 @@ def test_dns_allowed_during_the_run_opens_the_nameservers_to_the_stubs_marked_qu
     rules = rt.runtime_rules(state).splitlines()
     port53 = [line for line in rules if "53" in line.split("dport")[-1]]
     assert port53 == [
-        f"add rule inet agent_sandbox runtime meta mark {rt.DNS_STUB_MARK:#x} ip6 daddr 2620:fe::fe udp dport 53 accept",
-        f"add rule inet agent_sandbox runtime meta mark {rt.DNS_STUB_MARK:#x} ip daddr 9.9.9.9 udp dport 53 accept"]
+        f"add rule inet agent_sandbox runtime meta mark {rt.DNS_STUB_MARK:#x} ip daddr @run_stub4 udp dport 53 accept",
+        f"add rule inet agent_sandbox runtime meta mark {rt.DNS_STUB_MARK:#x} ip6 daddr @run_stub6 udp dport 53 accept"]
+    # (the nameservers: in the sets those rules look in)
+    assert "add element inet agent_sandbox run_stub4 { 9.9.9.9 }" in rules
+    assert "add element inet agent_sandbox run_stub6 { 2620:fe::fe }" in rules
     # Not over TCP either: the stub asks over UDP only, and the proxy (another user, unmarked) would carry the
     # agent's own TCP questions past the stub.
     assert not any("tcp dport 53" in line for line in rules)

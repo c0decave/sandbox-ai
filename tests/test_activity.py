@@ -13,6 +13,8 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from launcher_source import launcher_source  # noqa: E402
+from parts_source import module_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("activity_test", ROOT / "sandbox" / "activity.py")
@@ -671,7 +673,7 @@ def test_sandbox_logs_and_approvals(tmp_path):
     push = next(r for r in network if r["details"].get("event") == "push")
     assert push["summary"].startswith("push REFUSED: refs/heads/main") and push["details"]["verdict"] == "denied"
     approvals = by_kind(records, "approval")
-    assert approvals[0]["summary"] == "allow (run): look up pypi.org (allowing opens HTTPS (port 443) of its addresses only)"
+    assert approvals[0]["summary"] == "allow (run): look up pypi.org [package registry (PyPI)] (allowing opens HTTPS (port 443) of its addresses only)"
     assert approvals[1]["details"]["answer"] == "unanswered"  # still open when the run ended
     assert len(summaries) == len({r["id"] for r in records})
 
@@ -768,11 +770,11 @@ def test_the_launcher_starts_and_finishes_the_collector(tmp_path, monkeypatch):
     s_spec = importlib.util.spec_from_file_location("agent_sandbox_activity_test", ROOT / "sandbox" / "agent_sandbox.py")
     s = importlib.util.module_from_spec(s_spec)
     s_spec.loader.exec_module(s)
-    source = (ROOT / "sandbox" / "agent_sandbox.py").read_text()
+    source = launcher_source()
     assert "activity.finish(status)" in source and '"log_dir": str(Path(a.log_dir)' in source
     a = SimpleNamespace(log_dir=tmp_path / "logs", probe=True, mcp_socket_dir=None)
     assert s.start_activity(a, tmp_path, None, {"env": {}, "secret_names": []}) is None  # probes keep no timeline
-    sessions = (ROOT / "sandbox" / "sessions.py").read_text()
+    sessions = module_source("sessions")
     for event in ("pause", "resume", "attach", "detach", "stop"):
         assert f'activity_event(name, "{event}")' in sessions
 

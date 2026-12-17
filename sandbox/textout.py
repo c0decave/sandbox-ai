@@ -218,7 +218,7 @@ def grid(headers, rows, right=(), out=print, indent=2, empty="(none)", colour=No
 # --- what a styled text means: help pages and messages ------------------------------------------------------------
 # One place for every command (helpstyle.py's help pages, main.py's and the launcher's messages): headings, commands,
 # options and their values in a help; errors, warnings and notes in what sandbox-ai says on standard error.
-CODES.update({"heading": "1;4", "command": "1;36", "option": "36", "metavar": "35", "error": "31",
+CODES.update({"failure": "1;31", "heading": "1;4", "command": "1;36", "option": "36", "metavar": "35", "error": "31",
               "warning": "33", "note": "36", "number": "1", "label": "1"})
 
 # "sandbox-ai net allow: ", "agent-sandbox: ": the start of a message of sandbox-ai's own; its label, if any.
@@ -240,6 +240,10 @@ def message(text, colour=None, stream=None, error=False):
     if not colour or not text:
         return text
     lines = text.split("\n")
+    for index, line in enumerate(lines):
+        if _failed_start(line):
+            return "\n".join([*(_message_line(before, error) for before in lines[:index]),
+                              *_failure_block(lines[index:])])
     return "\n".join(_message_line(line, error) for line in lines)
 
 
@@ -257,6 +261,33 @@ def _message_line(line, error=False):
     if kind is None:
         return style(prefix, "label", True) + rest
     return style(prefix, "label", True) + (" " if label else "") + style(label.strip() + rest, kind, True)
+
+
+FAILED_START = re.compile(r"^(?:((?:sandbox-ai(?: [a-z][\w./-]*)*|agent-sandbox(?: [a-z][\w-]*)?):) |(Why: ))"
+                          r"Session failed to start")
+
+
+def _failed_start(line):
+    return bool(FAILED_START.match(line)) and "\033" not in line
+
+
+def _failure_block(lines):
+    """The message of a start that failed (sessions.failed_start), from its first line on: that line - the reason -
+    red and bold, the warnings below it yellow, its log line muted; what Podman said as it is."""
+    found = FAILED_START.match(lines[0])
+    lead = found.group(1) or found.group(2)
+    mark = style(lead, "label", True) if found.group(1) else lead
+    out = [mark + " " + style(lines[0][len(lead):].strip(), "failure", True)]
+    for line in lines[1:]:
+        if "\033" in line:
+            out.append(line)
+        elif line.startswith("warning: ") or re.match(r"\+\d+ more warnings in the log", line):
+            out.append(style(line, "warning", True))
+        elif line.startswith("Log: "):
+            out.append(style(line, "muted", True))
+        else:
+            out.append(line)
+    return out
 
 
 # --- a help page ---------------------------------------------------------------------------------------------------

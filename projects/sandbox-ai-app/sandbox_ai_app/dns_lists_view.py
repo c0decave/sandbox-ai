@@ -748,17 +748,15 @@ class DnsListsView(QWidget):
         if token != self.run_token:
             return
         current = self.run_box.currentData()
-        self.run_box.blockSignals(True)
-        self.run_box.clear()
         runs = [row for row in (result if error is None and isinstance(result, list) else [])
                 if isinstance(row, dict) and backend.valid_run(row.get("run"))]
-        for row in runs:
-            self.run_box.addItem(tr("{run}: {names} names, last {last}", run=printable(row["run"]),
-                                    names=row.get("names", 0), last=widgets.local_time(row.get("last"))), row["run"])
-        index = self.run_box.findData(current)
-        self.run_box.setCurrentIndex(index if index >= 0 else 0)
+        # (the runs with hits, A-Z; one that runs now above the line, one that has ended below it)
+        widgets.fill_session_combo(self.run_box, [
+            (tr("{run}: {names} names, last {last}", run=printable(row["run"]), names=row.get("names", 0),
+                last=widgets.local_time(row.get("last"))), row["run"], bool(row.get("running")), printable(row["run"]))
+            for row in runs], current=current if current in {row["run"] for row in runs} else
+            (runs[0]["run"] if runs else None))  # (the choice kept, else the newest run: its hits are read first)
         widgets.compact_combo(self.run_box, 40)
-        self.run_box.blockSignals(False)
         if error is not None:
             self.hit_summary.setText(tr("Cannot read the runs with hits: {error}", error=printable_text(error)[:300]))
         if not runs:

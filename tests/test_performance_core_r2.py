@@ -9,6 +9,8 @@ import subprocess
 import sys
 
 import pytest
+from launcher_source import launcher_source  # noqa: E402
+from parts_source import module_files, module_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SANDBOX = ROOT / "sandbox"
@@ -53,7 +55,7 @@ def test_no_arguments_is_the_help_with_status_2_and_nothing_heavy():
 
 def test_the_output_is_what_it_was():
     version = subprocess.run([sys.executable, "-I", str(STUB), "--version"], capture_output=True, text=True).stdout
-    source = (SANDBOX / "agent_sandbox.py").read_text()
+    source = launcher_source()
     wanted = next(line for line in source.splitlines() if line.startswith("__version__ = ")).split('"')[1]
     assert version == f"sandbox-ai {wanted}\n" and main.version() == wanted
     helped = subprocess.run([sys.executable, "-I", str(STUB), "--help"], capture_output=True, text=True).stdout
@@ -201,9 +203,9 @@ LAZY_SOURCE = (SANDBOX / "lazyre.py")
 def module_level_compiles(name):
     """{variable: line} of the module-level `NAME = re.compile(...)` of sandbox/NAME.py and the other module-level calls."""
     import ast
-    tree = ast.parse((SANDBOX / f"{name}.py").read_text())
+    nodes = [node for path in module_files(name) for node in ast.parse(path.read_text()).body]  # (and its parts)
     found = {}
-    for node in tree.body:
+    for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             continue
         for sub in ast.walk(node):
@@ -225,7 +227,7 @@ def test_every_lazy_pattern_of_a_host_module_compiles_and_matches_what_it_did(na
     """Each LazyRegex of the module compiles (a pattern that does not would fail at its first use) to what re.compile makes
     of the same text; loading it compiled none of them."""
     import re
-    source = (SANDBOX / f"{name}.py").read_text()
+    source = module_source(name)
     assert "LazyRegex = _lazy_regex()" in source
     module = load(f"{name}_for_test_performance_core_r2_lazy", SANDBOX / f"{name}.py")
     lazy_class = sys.modules["sandbox_ai_lazyre"].LazyRegex
@@ -240,7 +242,7 @@ def test_every_lazy_pattern_of_a_host_module_compiles_and_matches_what_it_did(na
 def test_the_lazy_modules_have_the_same_bootstrap_and_load_lazyre_once():
     blocks = set()
     for name in LAZY_MODULES:
-        source = (SANDBOX / f"{name}.py").read_text()
+        source = module_source(name)
         start = source.index("def _lazy_regex():")
         blocks.add(source[start:source.index("LazyRegex = _lazy_regex()", start)])
     assert len(blocks) == 1

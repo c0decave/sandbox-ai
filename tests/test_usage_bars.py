@@ -101,8 +101,8 @@ def test_over_100_percent_fills_the_bar_and_says_the_number():
     model = lim.usage_model(account(record), NOW)
     [row] = model["bars"]
     assert row["share"] == 100.0 and row["used_pct"] == 112.4 and row["state"] == "full"
-    [line] = lim.usage_lines(model, NOW)
-    assert line.startswith("  [############]  112 %  5h  resets in 10 min") and line.endswith("(reached)")
+    [line] = lim.usage_lines(model, NOW, show="used")
+    assert line.startswith("  [############]  112 % used  5h  resets in 10 min") and line.endswith("(reached)")
 
 
 def test_a_window_whose_reset_has_passed_is_reset_and_never_the_most_used():
@@ -182,10 +182,10 @@ def test_llm_limits_prints_a_text_bar_per_window_through_the_entry_point(tmp_pat
     done = subprocess.run([str(ROOT / "sandbox-ai"), "llm", "limits"], capture_output=True, text=True, env=env, timeout=60)
     assert done.returncode == 0, done.stderr
     lines = done.stdout.splitlines()
-    assert lines[0].startswith("Anthropic plan login: 5h 63%, weekly 85% used")
-    assert lines[1].startswith("  [########----]  63 %  5h  resets in 2 h 9 min (") or \
-        lines[1].startswith("  [########----]  63 %  5h  resets in 2 h 10 min (")
-    assert lines[2].startswith("  [##########--]  85 %  weekly  resets in 2 d 23 h (") and "(warn)" in lines[2]
+    assert lines[0].startswith("Anthropic plan login: 5h 37%, weekly 15% left")  # (what is left: the default)
+    assert lines[1].startswith("  [####--------]  37 % left  5h  resets in 2 h 9 min (") or \
+        lines[1].startswith("  [####--------]  37 % left  5h  resets in 2 h 10 min (")
+    assert lines[2].startswith("  [##----------]  15 % left  weekly  resets in 2 d 23 h (") and "(warn)" in lines[2]
     # --json stays what it was: the accounts as the store keeps them, plus the settings
     js = subprocess.run([str(ROOT / "sandbox-ai"), "llm", "limits", "--json"], capture_output=True, text=True, env=env,
                         timeout=60)
@@ -270,4 +270,4 @@ def test_windows_with_an_unknown_bucket_or_no_share_still_appear_as_a_line():
     model = lim.usage_model(odd, NOW)
     assert [r["name"] for r in model["bars"]] == ["daily"] and [r["name"] for r in model["rest"]] == ["hourly", "mystery"]
     text = "\n".join(lim.account_lines({**odd, "label": "OpenRouter key x", "line": "daily 10%"}, NOW))
-    assert "hourly" in text and "20 % used" in text and "mystery" in text, text
+    assert "hourly" in text and "80 % left" in text and "mystery" in text, text  # (left: the default; 0.2.83)

@@ -190,7 +190,8 @@ def test_a_version_option_prints_its_text_as_it_is(capsys):
 def load_app_help_options():
     """The desktop app's help_options (projects/sandbox-ai-app/sandbox_ai_app/backend.py): how it reads the options a
     host's sandbox-ai takes from their --help - taken from its source, so this test reads them as the app does."""
-    source = (ROOT / "projects/sandbox-ai-app/sandbox_ai_app/backend.py").read_text(encoding="utf-8")
+    from backend_source import backend_source
+    source = backend_source()
     node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "help_options")
     scope = {"re": re}
     exec(compile(ast.Module(body=[node], type_ignores=[]), "backend.py", "exec"), scope)  # noqa: S102

@@ -294,6 +294,9 @@ KEPT = {
     "What their last run released for the run, not saved at the stop.": "what the resume's question asks about, and "
                                                                           "that an address may have moved on (a warning)",
     "Not offered: {what}: {why}": "why an item is not offered again (a fact of the question)",
+    # the Board's agent part of an agent without a login of its own (no_login_agents): where its model must come from
+    "{agent} has no login of its own: give it a model with an LLM server (Model beside the agent) or an API key "
+    "(--api-key HOST=NAME on the agent part).": "a fact of the chosen agent: without a model source it cannot start",
     # the Board beside a running start (board_live_parts.py): what the sandbox has now, and the command that adds it
     "● {what}: in {start} now, not on the Board": "a part's state in the running sandbox (a fact, not an explanation)",
     "Now: sandbox-ai {command} {start}": "the command that adds it now (what to type, selectable)",

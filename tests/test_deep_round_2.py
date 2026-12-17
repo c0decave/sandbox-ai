@@ -64,7 +64,7 @@ def test_a_failed_session_start_says_its_supervisors_lines_once(host):
     first = host.run("claude", "--session", "twice")
     assert first.returncode != 0
     assert first.stderr.count("starting the sandbox: its firewall") == 1, first.stderr
-    assert "Session failed to start (status 1)" in first.stderr
+    assert "Session failed to start: Podman did not create the pod" in first.stderr
     assert "fake podman: the start stops here" in first.stderr, "Podman's own words are said"
     # The next start with the same name: its log is appended to the same supervisor.log; none of the first one's
     # lines are said again.

@@ -288,7 +288,7 @@ def test_a_sandbox_starts_with_an_nft_that_refuses_the_recording_rules_and_says_
     bootstrap(monkeypatch, tmp_path, fake)
     with pytest.raises(StopIteration):  # (reached `nft list table`: the firewall is loaded)
         rt.inner_bootstrap()
-    assert [call[:3] for call in fake.calls] == [["nft", "-f", str(file)], ["nft", "-f", "-"], ["nft", "list", "table"]]
+    assert [call[:3] for call in fake.calls] == [["nft", "-f", "-"], ["nft", "-f", "-"], ["nft", "list", "table"]]
     assert fake.loaded == [rt.gate_record_less(file.read_text())]
     assert rt.GATE_RECORD_WARNING in capsys.readouterr().err and "not recorded" in rt.GATE_RECORD_WARNING
 
@@ -298,14 +298,14 @@ def test_a_firewall_that_fails_without_the_recording_rules_too_still_stops_the_s
     file.write_text(firewall(ask=False))
     fake = FakeNft(refuses_all=True, file=file)
     bootstrap(monkeypatch, tmp_path, fake)
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(RuntimeError, match="the firewall could not be set up"):
         rt.inner_bootstrap()
     assert len(fake.calls) == 2 and rt.GATE_RECORD_WARNING not in capsys.readouterr().err
     # and a firewall without the rules is tried once only
     file.write_text(firewall(ask=True))
     fake = FakeNft(refuses_all=True, file=file)
     bootstrap(monkeypatch, tmp_path, fake)
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(RuntimeError, match="the firewall could not be set up"):
         rt.inner_bootstrap()
     assert len(fake.calls) == 1
 

@@ -486,8 +486,12 @@ def test_model_and_effort():
         zcode.check(ns("zcode", effort="high"))
 
 
+# The Help's sections: help_content.py and its parts (help_sections_NN_*.py, where the texts are).
+HELP_CONTENT = ("projects/sandbox-ai-app/sandbox_ai_app/help_content.py",
+                *sorted(p.relative_to(ROOT).as_posix()
+                        for p in (ROOT / "projects/sandbox-ai-app/sandbox_ai_app").glob("help_sections_*.py")))
 WORDING_FILES = ("sandbox/zcode.py", "sandbox/agent_sandbox.py", "docs/guide/start.md", "docs/guide/de/start.md",
-                 "sandbox/web/help.json", "projects/sandbox-ai-app/sandbox_ai_app/help_content.py",
+                 "sandbox/web/help.json", *HELP_CONTENT,
                  "projects/sandbox-ai-app/sandbox_ai_app/lang/fi_help.py", "projects/sandbox-ai-app/sandbox_ai_app/lang/pl_help.py",
                  "sandbox/presets/coding-zcode.json", "scripts/skill_source/agents/zcode.md")
 
@@ -512,7 +516,7 @@ def test_every_text_counts_fifteen_agents():
     stale = re.compile(r"fourteen agents|fourteen of|any of the fourteen|vierzehn Agenten|der vierzehn|czternastu agentów|"
                        r"neljästätoista agentista", re.I)
     for name in ("sandbox/main.py", "tests/test_prompts_start.py", "docs/guide/overview.md", "docs/guide/de/overview.md",
-                 "sandbox/web/help.json", "projects/sandbox-ai-app/sandbox_ai_app/help_content.py",
+                 "sandbox/web/help.json", *HELP_CONTENT,
                  "projects/sandbox-ai-app/sandbox_ai_app/lang/fi_help.py", "projects/sandbox-ai-app/sandbox_ai_app/lang/pl_help.py"):
         for number, line in enumerate((ROOT / name).read_text().splitlines(), 1):
             assert not stale.search(line), f"{name}:{number} counts fourteen agents: {line[:120]}"

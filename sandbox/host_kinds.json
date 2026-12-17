@@ -1,0 +1,832 @@
+{
+ "format": 1,
+ "note": "Names of services by what they are, shown beside a connection that is asked about, refused or listed (telemetry, analytics, crash reporting, ads, trackers, model providers, registries, code hosts, CDNs, OS updates, sign-in, web search APIs). A LABEL ONLY: it never allows or refuses anything - the allow-list, the security mode, the kill switch and the exfiltration guard decide as without it. A \"domain\" is that name and every name below it; a more specific entry wins. Each entry has its source; a name that is not sure is left out.",
+ "categories": [
+  "telemetry",
+  "analytics",
+  "crash-reporting",
+  "ads",
+  "tracker",
+  "model-provider",
+  "package-registry",
+  "code-host",
+  "cdn",
+  "os-update",
+  "auth",
+  "web-search"
+ ],
+ "entries": [
+  {
+   "domain": "statsig.anthropic.com",
+   "category": "telemetry",
+   "service": "Claude Code",
+   "source": "https://docs.anthropic.com/en/docs/claude-code/data-usage",
+   "reason": "Claude Code: sends usage or diagnostic data of tools and services to its vendor"
+  },
+  {
+   "domain": "statsig.com",
+   "category": "telemetry",
+   "service": "Statsig",
+   "source": "https://docs.statsig.com/",
+   "reason": "Statsig: sends usage or diagnostic data of tools and services to its vendor"
+  },
+  {
+   "domain": "statsigapi.net",
+   "category": "telemetry",
+   "service": "Statsig",
+   "source": "https://docs.statsig.com/",
+   "reason": "Statsig: sends usage or diagnostic data of tools and services to its vendor"
+  },
+  {
+   "domain": "dc.services.visualstudio.com",
+   "category": "telemetry",
+   "service": "Microsoft Application Insights",
+   "source": "https://learn.microsoft.com/azure/azure-monitor/app/ip-addresses",
+   "reason": "Microsoft Application Insights: sends usage or diagnostic data of tools and services to its vendor"
+  },
+  {
+   "domain": "events.data.microsoft.com",
+   "category": "telemetry",
+   "service": "Microsoft",
+   "source": "https://learn.microsoft.com/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services",
+   "reason": "Microsoft: sends usage or diagnostic data of tools and services to its vendor"
+  },
+  {
+   "domain": "telemetry.nextjs.org",
+   "category": "telemetry",
+   "service": "Next.js",
+   "source": "https://nextjs.org/telemetry",
+   "reason": "Next.js: sends usage or diagnostic data of tools and services to its vendor"
+  },
+  {
+   "domain": "checkpoint.prisma.io",
+   "category": "telemetry",
+   "service": "Prisma",
+   "source": "https://www.prisma.io/docs/orm/more/telemetry",
+   "reason": "Prisma: sends usage or diagnostic data of tools and services to its vendor"
+  },
+  {
+   "domain": "telemetry.mozilla.org",
+   "category": "telemetry",
+   "service": "Mozilla",
+   "source": "https://firefox-source-docs.mozilla.org/toolkit/components/telemetry/",
+   "reason": "Mozilla: sends usage or diagnostic data of tools and services to its vendor"
+  },
+  {
+   "domain": "telemetry.go.dev",
+   "category": "telemetry",
+   "service": "Go",
+   "source": "https://go.dev/doc/telemetry",
+   "reason": "Go: sends usage or diagnostic data of tools and services to its vendor"
+  },
+  {
+   "domain": "datadoghq.com",
+   "category": "telemetry",
+   "service": "Datadog",
+   "source": "https://www.datadoghq.com/",
+   "reason": "Datadog: sends usage or diagnostic data of tools and services to its vendor"
+  },
+  {
+   "domain": "newrelic.com",
+   "category": "telemetry",
+   "service": "New Relic",
+   "source": "https://newrelic.com/",
+   "reason": "New Relic: sends usage or diagnostic data of tools and services to its vendor"
+  },
+  {
+   "domain": "google-analytics.com",
+   "category": "analytics",
+   "service": "Google Analytics",
+   "source": "https://marketingplatform.google.com/about/analytics/",
+   "reason": "Google Analytics: measures how a site or an app is used"
+  },
+  {
+   "domain": "analytics.google.com",
+   "category": "analytics",
+   "service": "Google Analytics",
+   "source": "https://marketingplatform.google.com/about/analytics/",
+   "reason": "Google Analytics: measures how a site or an app is used"
+  },
+  {
+   "domain": "googletagmanager.com",
+   "category": "analytics",
+   "service": "Google Tag Manager",
+   "source": "https://marketingplatform.google.com/about/tag-manager/",
+   "reason": "Google Tag Manager: measures how a site or an app is used"
+  },
+  {
+   "domain": "app-measurement.com",
+   "category": "analytics",
+   "service": "Google Analytics for Firebase",
+   "source": "https://firebase.google.com/docs/analytics",
+   "reason": "Google Analytics for Firebase: measures how a site or an app is used"
+  },
+  {
+   "domain": "segment.io",
+   "category": "analytics",
+   "service": "Segment",
+   "source": "https://segment.com/",
+   "reason": "Segment: measures how a site or an app is used"
+  },
+  {
+   "domain": "segment.com",
+   "category": "analytics",
+   "service": "Segment",
+   "source": "https://segment.com/",
+   "reason": "Segment: measures how a site or an app is used"
+  },
+  {
+   "domain": "mixpanel.com",
+   "category": "analytics",
+   "service": "Mixpanel",
+   "source": "https://mixpanel.com/",
+   "reason": "Mixpanel: measures how a site or an app is used"
+  },
+  {
+   "domain": "amplitude.com",
+   "category": "analytics",
+   "service": "Amplitude",
+   "source": "https://amplitude.com/",
+   "reason": "Amplitude: measures how a site or an app is used"
+  },
+  {
+   "domain": "posthog.com",
+   "category": "analytics",
+   "service": "PostHog",
+   "source": "https://posthog.com/",
+   "reason": "PostHog: measures how a site or an app is used"
+  },
+  {
+   "domain": "plausible.io",
+   "category": "analytics",
+   "service": "Plausible",
+   "source": "https://plausible.io/",
+   "reason": "Plausible: measures how a site or an app is used"
+  },
+  {
+   "domain": "static.cloudflareinsights.com",
+   "category": "analytics",
+   "service": "Cloudflare Web Analytics",
+   "source": "https://developers.cloudflare.com/web-analytics/",
+   "reason": "Cloudflare Web Analytics: measures how a site or an app is used"
+  },
+  {
+   "domain": "scarf.sh",
+   "category": "analytics",
+   "service": "Scarf",
+   "source": "https://docs.scarf.sh/",
+   "reason": "Scarf: measures how a site or an app is used"
+  },
+  {
+   "domain": "clarity.ms",
+   "category": "analytics",
+   "service": "Microsoft Clarity",
+   "source": "https://clarity.microsoft.com/",
+   "reason": "Microsoft Clarity: measures how a site or an app is used"
+  },
+  {
+   "domain": "sentry.io",
+   "category": "crash-reporting",
+   "service": "Sentry",
+   "source": "https://sentry.io/",
+   "reason": "Sentry: receives crash and error reports"
+  },
+  {
+   "domain": "bugsnag.com",
+   "category": "crash-reporting",
+   "service": "Bugsnag",
+   "source": "https://www.bugsnag.com/",
+   "reason": "Bugsnag: receives crash and error reports"
+  },
+  {
+   "domain": "rollbar.com",
+   "category": "crash-reporting",
+   "service": "Rollbar",
+   "source": "https://rollbar.com/",
+   "reason": "Rollbar: receives crash and error reports"
+  },
+  {
+   "domain": "crashlytics.com",
+   "category": "crash-reporting",
+   "service": "Firebase Crashlytics",
+   "source": "https://firebase.google.com/docs/crashlytics",
+   "reason": "Firebase Crashlytics: receives crash and error reports"
+  },
+  {
+   "domain": "honeybadger.io",
+   "category": "crash-reporting",
+   "service": "Honeybadger",
+   "source": "https://www.honeybadger.io/",
+   "reason": "Honeybadger: receives crash and error reports"
+  },
+  {
+   "domain": "doubleclick.net",
+   "category": "ads",
+   "service": "Google",
+   "source": "https://support.google.com/adsense/",
+   "reason": "Google: serves or measures advertising"
+  },
+  {
+   "domain": "googlesyndication.com",
+   "category": "ads",
+   "service": "Google AdSense",
+   "source": "https://support.google.com/adsense/",
+   "reason": "Google AdSense: serves or measures advertising"
+  },
+  {
+   "domain": "googleadservices.com",
+   "category": "ads",
+   "service": "Google Ads",
+   "source": "https://support.google.com/google-ads/",
+   "reason": "Google Ads: serves or measures advertising"
+  },
+  {
+   "domain": "adservice.google.com",
+   "category": "ads",
+   "service": "Google",
+   "source": "https://support.google.com/adsense/",
+   "reason": "Google: serves or measures advertising"
+  },
+  {
+   "domain": "amazon-adsystem.com",
+   "category": "ads",
+   "service": "Amazon Ads",
+   "source": "https://advertising.amazon.com/",
+   "reason": "Amazon Ads: serves or measures advertising"
+  },
+  {
+   "domain": "adnxs.com",
+   "category": "ads",
+   "service": "Xandr",
+   "source": "https://www.xandr.com/",
+   "reason": "Xandr: serves or measures advertising"
+  },
+  {
+   "domain": "criteo.com",
+   "category": "ads",
+   "service": "Criteo",
+   "source": "https://www.criteo.com/",
+   "reason": "Criteo: serves or measures advertising"
+  },
+  {
+   "domain": "criteo.net",
+   "category": "ads",
+   "service": "Criteo",
+   "source": "https://www.criteo.com/",
+   "reason": "Criteo: serves or measures advertising"
+  },
+  {
+   "domain": "taboola.com",
+   "category": "ads",
+   "service": "Taboola",
+   "source": "https://www.taboola.com/",
+   "reason": "Taboola: serves or measures advertising"
+  },
+  {
+   "domain": "outbrain.com",
+   "category": "ads",
+   "service": "Outbrain",
+   "source": "https://www.outbrain.com/",
+   "reason": "Outbrain: serves or measures advertising"
+  },
+  {
+   "domain": "adsrvr.org",
+   "category": "ads",
+   "service": "The Trade Desk",
+   "source": "https://www.thetradedesk.com/",
+   "reason": "The Trade Desk: serves or measures advertising"
+  },
+  {
+   "domain": "pubmatic.com",
+   "category": "ads",
+   "service": "PubMatic",
+   "source": "https://pubmatic.com/",
+   "reason": "PubMatic: serves or measures advertising"
+  },
+  {
+   "domain": "openx.net",
+   "category": "ads",
+   "service": "OpenX",
+   "source": "https://www.openx.com/",
+   "reason": "OpenX: serves or measures advertising"
+  },
+  {
+   "domain": "ads-twitter.com",
+   "category": "ads",
+   "service": "X Ads",
+   "source": "https://business.x.com/",
+   "reason": "X Ads: serves or measures advertising"
+  },
+  {
+   "domain": "connect.facebook.net",
+   "category": "tracker",
+   "service": "Meta Pixel",
+   "source": "https://developers.facebook.com/docs/meta-pixel/",
+   "reason": "Meta Pixel: tracks visitors across sites for advertising or measurement"
+  },
+  {
+   "domain": "analytics.tiktok.com",
+   "category": "tracker",
+   "service": "TikTok Pixel",
+   "source": "https://ads.tiktok.com/help/",
+   "reason": "TikTok Pixel: tracks visitors across sites for advertising or measurement"
+  },
+  {
+   "domain": "bat.bing.com",
+   "category": "tracker",
+   "service": "Microsoft Advertising UET",
+   "source": "https://about.ads.microsoft.com/",
+   "reason": "Microsoft Advertising UET: tracks visitors across sites for advertising or measurement"
+  },
+  {
+   "domain": "px.ads.linkedin.com",
+   "category": "tracker",
+   "service": "LinkedIn Insight Tag",
+   "source": "https://business.linkedin.com/marketing-solutions/insight-tag",
+   "reason": "LinkedIn Insight Tag: tracks visitors across sites for advertising or measurement"
+  },
+  {
+   "domain": "snap.licdn.com",
+   "category": "tracker",
+   "service": "LinkedIn Insight Tag",
+   "source": "https://business.linkedin.com/marketing-solutions/insight-tag",
+   "reason": "LinkedIn Insight Tag: tracks visitors across sites for advertising or measurement"
+  },
+  {
+   "domain": "scorecardresearch.com",
+   "category": "tracker",
+   "service": "Comscore",
+   "source": "https://www.comscore.com/",
+   "reason": "Comscore: tracks visitors across sites for advertising or measurement"
+  },
+  {
+   "domain": "quantserve.com",
+   "category": "tracker",
+   "service": "Quantcast",
+   "source": "https://www.quantcast.com/",
+   "reason": "Quantcast: tracks visitors across sites for advertising or measurement"
+  },
+  {
+   "domain": "demdex.net",
+   "category": "tracker",
+   "service": "Adobe Audience Manager",
+   "source": "https://business.adobe.com/",
+   "reason": "Adobe Audience Manager: tracks visitors across sites for advertising or measurement"
+  },
+  {
+   "domain": "omtrdc.net",
+   "category": "tracker",
+   "service": "Adobe Analytics",
+   "source": "https://business.adobe.com/products/analytics/adobe-analytics.html",
+   "reason": "Adobe Analytics: tracks visitors across sites for advertising or measurement"
+  },
+  {
+   "domain": "api.anthropic.com",
+   "category": "model-provider",
+   "service": "Anthropic",
+   "source": "https://docs.anthropic.com/en/api/getting-started",
+   "reason": "Anthropic: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "api.openai.com",
+   "category": "model-provider",
+   "service": "OpenAI",
+   "source": "https://platform.openai.com/docs/api-reference",
+   "reason": "OpenAI: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "generativelanguage.googleapis.com",
+   "category": "model-provider",
+   "service": "Google Gemini",
+   "source": "https://ai.google.dev/gemini-api/docs",
+   "reason": "Google Gemini: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "api.mistral.ai",
+   "category": "model-provider",
+   "service": "Mistral",
+   "source": "https://docs.mistral.ai/",
+   "reason": "Mistral: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "api.groq.com",
+   "category": "model-provider",
+   "service": "Groq",
+   "source": "https://console.groq.com/docs/overview",
+   "reason": "Groq: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "api.x.ai",
+   "category": "model-provider",
+   "service": "xAI",
+   "source": "https://docs.x.ai/",
+   "reason": "xAI: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "openrouter.ai",
+   "category": "model-provider",
+   "service": "OpenRouter",
+   "source": "https://openrouter.ai/docs",
+   "reason": "OpenRouter: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "api.deepseek.com",
+   "category": "model-provider",
+   "service": "DeepSeek",
+   "source": "https://api-docs.deepseek.com/",
+   "reason": "DeepSeek: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "api.cohere.com",
+   "category": "model-provider",
+   "service": "Cohere",
+   "source": "https://docs.cohere.com/",
+   "reason": "Cohere: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "api.together.xyz",
+   "category": "model-provider",
+   "service": "Together AI",
+   "source": "https://docs.together.ai/",
+   "reason": "Together AI: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "api.fireworks.ai",
+   "category": "model-provider",
+   "service": "Fireworks AI",
+   "source": "https://docs.fireworks.ai/",
+   "reason": "Fireworks AI: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "api.perplexity.ai",
+   "category": "model-provider",
+   "service": "Perplexity",
+   "source": "https://docs.perplexity.ai/",
+   "reason": "Perplexity: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "api.cerebras.ai",
+   "category": "model-provider",
+   "service": "Cerebras",
+   "source": "https://inference-docs.cerebras.ai/",
+   "reason": "Cerebras: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "integrate.api.nvidia.com",
+   "category": "model-provider",
+   "service": "NVIDIA NIM",
+   "source": "https://docs.api.nvidia.com/",
+   "reason": "NVIDIA NIM: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "api.sambanova.ai",
+   "category": "model-provider",
+   "service": "SambaNova",
+   "source": "https://docs.sambanova.ai/",
+   "reason": "SambaNova: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "openai.azure.com",
+   "category": "model-provider",
+   "service": "Azure OpenAI",
+   "source": "https://learn.microsoft.com/azure/ai-services/openai/",
+   "reason": "Azure OpenAI: an AI model API: prompts and answers go through it"
+  },
+  {
+   "domain": "huggingface.co",
+   "category": "code-host",
+   "service": "Hugging Face",
+   "source": "https://huggingface.co/docs",
+   "reason": "Hugging Face: hosts models, datasets and apps that anyone can publish (and an inference API)"
+  },
+  {
+   "domain": "registry.npmjs.org",
+   "category": "package-registry",
+   "service": "npm",
+   "source": "https://docs.npmjs.com/cli/configuring-npm/npmrc",
+   "reason": "npm: serves packages or container images"
+  },
+  {
+   "domain": "registry.yarnpkg.com",
+   "category": "package-registry",
+   "service": "Yarn",
+   "source": "https://yarnpkg.com/",
+   "reason": "Yarn: serves packages or container images"
+  },
+  {
+   "domain": "pypi.org",
+   "category": "package-registry",
+   "service": "PyPI",
+   "source": "https://pypi.org/",
+   "reason": "PyPI: serves packages or container images"
+  },
+  {
+   "domain": "pythonhosted.org",
+   "category": "package-registry",
+   "service": "PyPI",
+   "source": "https://pypi.org/",
+   "reason": "PyPI: serves packages or container images"
+  },
+  {
+   "domain": "crates.io",
+   "category": "package-registry",
+   "service": "crates.io",
+   "source": "https://crates.io/",
+   "reason": "crates.io: serves packages or container images"
+  },
+  {
+   "domain": "rubygems.org",
+   "category": "package-registry",
+   "service": "RubyGems",
+   "source": "https://rubygems.org/",
+   "reason": "RubyGems: serves packages or container images"
+  },
+  {
+   "domain": "repo.maven.apache.org",
+   "category": "package-registry",
+   "service": "Maven Central",
+   "source": "https://maven.apache.org/repository/index.html",
+   "reason": "Maven Central: serves packages or container images"
+  },
+  {
+   "domain": "repo1.maven.org",
+   "category": "package-registry",
+   "service": "Maven Central",
+   "source": "https://maven.apache.org/repository/index.html",
+   "reason": "Maven Central: serves packages or container images"
+  },
+  {
+   "domain": "proxy.golang.org",
+   "category": "package-registry",
+   "service": "Go module proxy",
+   "source": "https://proxy.golang.org/",
+   "reason": "Go module proxy: serves packages or container images"
+  },
+  {
+   "domain": "sum.golang.org",
+   "category": "package-registry",
+   "service": "Go checksum database",
+   "source": "https://sum.golang.org/",
+   "reason": "Go checksum database: serves packages or container images"
+  },
+  {
+   "domain": "nuget.org",
+   "category": "package-registry",
+   "service": "NuGet",
+   "source": "https://www.nuget.org/",
+   "reason": "NuGet: serves packages or container images"
+  },
+  {
+   "domain": "registry-1.docker.io",
+   "category": "package-registry",
+   "service": "Docker Hub",
+   "source": "https://hub.docker.com/",
+   "reason": "Docker Hub: serves packages or container images"
+  },
+  {
+   "domain": "ghcr.io",
+   "category": "package-registry",
+   "service": "GitHub Container Registry",
+   "source": "https://docs.github.com/packages/working-with-a-github-packages-registry/working-with-the-container-registry",
+   "reason": "GitHub Container Registry: serves packages or container images"
+  },
+  {
+   "domain": "quay.io",
+   "category": "package-registry",
+   "service": "Quay",
+   "source": "https://quay.io/",
+   "reason": "Quay: serves packages or container images"
+  },
+  {
+   "domain": "github.com",
+   "category": "code-host",
+   "service": "GitHub",
+   "source": "https://github.com/",
+   "reason": "GitHub: hosts source code and repositories"
+  },
+  {
+   "domain": "githubusercontent.com",
+   "category": "code-host",
+   "service": "GitHub",
+   "source": "https://docs.github.com/",
+   "reason": "GitHub: hosts source code and repositories"
+  },
+  {
+   "domain": "gitlab.com",
+   "category": "code-host",
+   "service": "GitLab",
+   "source": "https://gitlab.com/",
+   "reason": "GitLab: hosts source code and repositories"
+  },
+  {
+   "domain": "bitbucket.org",
+   "category": "code-host",
+   "service": "Bitbucket",
+   "source": "https://bitbucket.org/",
+   "reason": "Bitbucket: hosts source code and repositories"
+  },
+  {
+   "domain": "codeberg.org",
+   "category": "code-host",
+   "service": "Codeberg",
+   "source": "https://codeberg.org/",
+   "reason": "Codeberg: hosts source code and repositories"
+  },
+  {
+   "domain": "sr.ht",
+   "category": "code-host",
+   "service": "SourceHut",
+   "source": "https://sr.ht/",
+   "reason": "SourceHut: hosts source code and repositories"
+  },
+  {
+   "domain": "sourceforge.net",
+   "category": "code-host",
+   "service": "SourceForge",
+   "source": "https://sourceforge.net/",
+   "reason": "SourceForge: hosts source code and repositories"
+  },
+  {
+   "domain": "cdn.jsdelivr.net",
+   "category": "cdn",
+   "service": "jsDelivr",
+   "source": "https://www.jsdelivr.com/",
+   "reason": "jsDelivr: a content delivery network for libraries, fonts and files"
+  },
+  {
+   "domain": "unpkg.com",
+   "category": "cdn",
+   "service": "UNPKG",
+   "source": "https://unpkg.com/",
+   "reason": "UNPKG: a content delivery network for libraries, fonts and files"
+  },
+  {
+   "domain": "cdnjs.cloudflare.com",
+   "category": "cdn",
+   "service": "cdnjs",
+   "source": "https://cdnjs.com/",
+   "reason": "cdnjs: a content delivery network for libraries, fonts and files"
+  },
+  {
+   "domain": "ajax.googleapis.com",
+   "category": "cdn",
+   "service": "Google Hosted Libraries",
+   "source": "https://developers.google.com/speed/libraries",
+   "reason": "Google Hosted Libraries: a content delivery network for libraries, fonts and files"
+  },
+  {
+   "domain": "fonts.googleapis.com",
+   "category": "cdn",
+   "service": "Google Fonts",
+   "source": "https://fonts.google.com/",
+   "reason": "Google Fonts: a content delivery network for libraries, fonts and files"
+  },
+  {
+   "domain": "fonts.gstatic.com",
+   "category": "cdn",
+   "service": "Google Fonts",
+   "source": "https://fonts.google.com/",
+   "reason": "Google Fonts: a content delivery network for libraries, fonts and files"
+  },
+  {
+   "domain": "code.jquery.com",
+   "category": "cdn",
+   "service": "jQuery CDN",
+   "source": "https://releases.jquery.com/",
+   "reason": "jQuery CDN: a content delivery network for libraries, fonts and files"
+  },
+  {
+   "domain": "cloudfront.net",
+   "category": "cdn",
+   "service": "Amazon CloudFront",
+   "source": "https://aws.amazon.com/cloudfront/",
+   "reason": "Amazon CloudFront: a content delivery network for libraries, fonts and files"
+  },
+  {
+   "domain": "archive.ubuntu.com",
+   "category": "os-update",
+   "service": "Ubuntu",
+   "source": "https://help.ubuntu.com/community/Repositories/Ubuntu",
+   "reason": "Ubuntu: serves operating-system packages and updates"
+  },
+  {
+   "domain": "security.ubuntu.com",
+   "category": "os-update",
+   "service": "Ubuntu",
+   "source": "https://help.ubuntu.com/community/Repositories/Ubuntu",
+   "reason": "Ubuntu: serves operating-system packages and updates"
+  },
+  {
+   "domain": "deb.debian.org",
+   "category": "os-update",
+   "service": "Debian",
+   "source": "https://deb.debian.org/",
+   "reason": "Debian: serves operating-system packages and updates"
+  },
+  {
+   "domain": "security.debian.org",
+   "category": "os-update",
+   "service": "Debian",
+   "source": "https://www.debian.org/security/",
+   "reason": "Debian: serves operating-system packages and updates"
+  },
+  {
+   "domain": "dl-cdn.alpinelinux.org",
+   "category": "os-update",
+   "service": "Alpine",
+   "source": "https://wiki.alpinelinux.org/wiki/Enable_Community_Repository",
+   "reason": "Alpine: serves operating-system packages and updates"
+  },
+  {
+   "domain": "mirrors.fedoraproject.org",
+   "category": "os-update",
+   "service": "Fedora",
+   "source": "https://docs.fedoraproject.org/en-US/quick-docs/dnf/",
+   "reason": "Fedora: serves operating-system packages and updates"
+  },
+  {
+   "domain": "download.fedoraproject.org",
+   "category": "os-update",
+   "service": "Fedora",
+   "source": "https://docs.fedoraproject.org/en-US/quick-docs/dnf/",
+   "reason": "Fedora: serves operating-system packages and updates"
+  },
+  {
+   "domain": "windowsupdate.com",
+   "category": "os-update",
+   "service": "Windows Update",
+   "source": "https://learn.microsoft.com/windows/deployment/update/windows-update-overview",
+   "reason": "Windows Update: serves operating-system packages and updates"
+  },
+  {
+   "domain": "accounts.google.com",
+   "category": "auth",
+   "service": "Google sign-in",
+   "source": "https://developers.google.com/identity",
+   "reason": "Google sign-in: a sign-in or token service"
+  },
+  {
+   "domain": "oauth2.googleapis.com",
+   "category": "auth",
+   "service": "Google sign-in",
+   "source": "https://developers.google.com/identity/protocols/oauth2",
+   "reason": "Google sign-in: a sign-in or token service"
+  },
+  {
+   "domain": "login.microsoftonline.com",
+   "category": "auth",
+   "service": "Microsoft sign-in",
+   "source": "https://learn.microsoft.com/entra/identity-platform/",
+   "reason": "Microsoft sign-in: a sign-in or token service"
+  },
+  {
+   "domain": "auth.openai.com",
+   "category": "auth",
+   "service": "OpenAI sign-in",
+   "source": "https://platform.openai.com/docs/api-reference/authentication",
+   "reason": "OpenAI sign-in: a sign-in or token service"
+  },
+  {
+   "domain": "appleid.apple.com",
+   "category": "auth",
+   "service": "Sign in with Apple",
+   "source": "https://developer.apple.com/sign-in-with-apple/",
+   "reason": "Sign in with Apple: a sign-in or token service"
+  },
+  {
+   "domain": "auth.docker.io",
+   "category": "auth",
+   "service": "Docker Hub",
+   "source": "https://docs.docker.com/reference/api/registry/auth/",
+   "reason": "Docker Hub: a sign-in or token service"
+  },
+  {
+   "domain": "auth0.com",
+   "category": "auth",
+   "service": "Auth0",
+   "source": "https://auth0.com/docs",
+   "reason": "Auth0: a sign-in or token service"
+  },
+  {
+   "domain": "api.firecrawl.dev",
+   "category": "web-search",
+   "service": "Firecrawl",
+   "source": "https://docs.firecrawl.dev/",
+   "reason": "Firecrawl: a web scraping and search API the agent calls"
+  },
+  {
+   "domain": "api.tavily.com",
+   "category": "web-search",
+   "service": "Tavily",
+   "source": "https://docs.tavily.com/",
+   "reason": "Tavily: a web search API the agent calls"
+  },
+  {
+   "domain": "api.exa.ai",
+   "category": "web-search",
+   "service": "Exa",
+   "source": "https://docs.exa.ai/",
+   "reason": "Exa: a web search API the agent calls"
+  }
+ ]
+}

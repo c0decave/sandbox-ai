@@ -1316,7 +1316,7 @@ class SettingsDialog(QDialog):
             self.usage = None
         usable = self.usage is not None and not problem
         if self.usage is None:
-            self.usage = {"passive": True, "warn": 80, "interval": 10, "poll": [],
+            self.usage = {"passive": True, "warn": 80, "interval": 10, "show": "left", "poll": [],
                           "subscription": {"claude": False, "codex": False}, "admin": {"anthropic": False, "openai": False}}
             form.addRow(plain_label(tr("This sandbox-ai has no usage limits setting yet: update it."),
                                     role="notice-error"))
@@ -1340,6 +1340,15 @@ class SettingsDialog(QDialog):
             field.valueChanged.connect(lambda number, k=key: self.save_usage_limits(k, int(number)))
             self.fields[f"usage_limits_{key}"] = field
             form.addRow(label, field)
+        used = WrapCheckBox(tr("Show the share used"))
+        used.setChecked(self.usage.get("show") == "used")
+        used.setEnabled(usable)
+        used.toggled.connect(lambda on: self.save_usage_limits("show", "used" if on else "left"))
+        self.fields["usage_limits_used"] = used
+        form.addRow("", used)
+        form.addRow(explanation(tr("Off (the default): the bars and lines say what is left of each window. On: the share "
+                                   "used. The colour follows what is left: green, orange at 30 % left or less, red at 5 % "
+                                   "or less.")))
         form.addRow(explanation(tr("You are told - popup, Activity page, phone - at that share of a 5 hour, weekly or "
                                    "monthly window, when it is reached and when it has reset; a refused request (429) "
                                    "says which limit it was and when it resets.")))
@@ -1401,8 +1410,8 @@ class SettingsDialog(QDialog):
     def usage_limits_object(self):
         """The usage_limits object that holds what differs from sandbox-ai's own values (None: none does)."""
         found, usage = {}, self.usage
-        for key, default in (("passive", True), ("warn", 80), ("interval", 10)):
-            if usage[key] != default:
+        for key, default in (("passive", True), ("warn", 80), ("interval", 10), ("show", "left")):
+            if usage.get(key, default) != default:
                 found[key] = usage[key]
         if usage["poll"]:
             found["poll"] = sorted(usage["poll"])
@@ -1412,7 +1421,8 @@ class SettingsDialog(QDialog):
         return found or None
 
     def save_usage_limits(self, key, value):
-        """One change of the setting usage_limits: KEY (passive, warn, interval), ("poll", server name) or (group, name)."""
+        """One change of the setting usage_limits: KEY (passive, warn, interval, show), ("poll", server name) or (group,
+        name)."""
         before = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v)
                   for k, v in self.usage.items()}
         if isinstance(key, tuple) and key[0] == "poll":

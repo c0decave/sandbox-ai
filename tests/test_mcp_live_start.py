@@ -316,9 +316,12 @@ def test_e2e_the_default_work_is_the_exchange_folder_of_the_session_never_recurs
                                   "params": {"protocolVersion": "2025-06-18"}}])
     state = host.home / ".local/state/sandbox-ai"
     exchange = next(iter([*state.glob("sessions/*/mcp-folders/exchange"), *state.glob("exchange/*/exchange")]))
+    log = host.directory / "stand-in.log"
+    while time.monotonic() < deadline and not ("dst=/mcp," in log.read_text() if log.exists() else False):
+        time.sleep(0.1)  # (the agent's own container starts after the server's socket: wait for it, a fast start must not race it)
     process.terminate()
     _, started_stderr = process.communicate(timeout=300)
-    runs = [json.loads(line) for line in (host.directory / "stand-in.log").read_text().splitlines()]
+    runs = [json.loads(line) for line in log.read_text().splitlines()]
     server = [run for run in runs if run[:1] == ["run"] and IMAGE in run]
     assert server and all(f"--volume={exchange.resolve()}/radare2:/work:rw,bind" in run for run in server), server
     assert not any(str(host.workspace.resolve()) in word for run in server for word in run), "the project is not there"

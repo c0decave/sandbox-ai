@@ -48,11 +48,11 @@ def test_the_distribution_is_sandbox_ai_app_with_both_commands_and_the_gui_extra
     assert set(project["optional-dependencies"]) == {"gui"}
     tool = pyproject()["tool"]["setuptools"]
     assert tool["package-dir"] == {"sandbox_ai": "sandbox", "sandbox_ai_app": "projects/sandbox-ai-app/sandbox_ai_app"}
-    assert tool["packages"] == ["sandbox_ai", "sandbox_ai_app", "sandbox_ai_app.lang"]
+    assert tool["packages"] == ["sandbox_ai", "sandbox_ai_app", "sandbox_ai_app.lang", "sandbox_ai_app.texts"]
     tomllib = pytest.importorskip("tomllib")
     own = tomllib.loads((ROOT / "projects/sandbox-ai-app/pyproject.toml").read_text())
     assert tool["package-data"]["sandbox_ai_app"] == own["tool"]["setuptools"]["package-data"]["sandbox_ai_app"]
-    assert own["tool"]["setuptools"]["packages"] == ["sandbox_ai_app", "sandbox_ai_app.lang"]
+    assert own["tool"]["setuptools"]["packages"] == ["sandbox_ai_app", "sandbox_ai_app.lang", "sandbox_ai_app.texts"]
 
 
 def test_the_added_languages_ship_in_the_wheel_the_sdist_and_the_bundle():
@@ -114,8 +114,8 @@ APP_PACKAGE = ROOT / "projects/sandbox-ai-app/sandbox_ai_app"
 
 def board_icons():
     """The Board's icons (sandbox_ai_app/icons/board/KIND.svg), relative to the app's package, and the kinds of part
-    the board knows (board.py's KINDS)."""
-    kinds = set(re.findall(r'^\s*Kind\("([a-z0-9_]+)"', (APP_PACKAGE / "board.py").read_text(), re.M))
+    the board knows (board.py's KINDS: in board.py or its parts, board_NN_*.py)."""
+    kinds = set(re.findall(r'^\s*Kind\("([a-z0-9_]+)"', "".join(path.read_text() for path in [APP_PACKAGE / "board.py", *sorted(APP_PACKAGE.glob("board_[0-9][0-9]_*.py"))]), re.M))
     icons = sorted(p.relative_to(APP_PACKAGE).as_posix() for p in (APP_PACKAGE / "icons/board").glob("*.svg"))
     return kinds, icons
 
@@ -169,7 +169,10 @@ def test_the_release_publishes_exactly_this_wheel_and_sdist():
                                   "RELEASING.md", "sandbox/main.py", "sandbox/hosts.py",
                                   "sandbox/web/help.json", "scripts/release_notes.py",
                                   "projects/sandbox-ai-app/sandbox_ai_app/help_content.py",
+                                  *sorted(q.relative_to(ROOT).as_posix() for q in (ROOT / "projects/sandbox-ai-app/sandbox_ai_app").glob("help_sections_*.py")),
                                   "projects/sandbox-ai-app/sandbox_ai_app/ui.py",
+                                  *sorted(q.relative_to(ROOT).as_posix()
+                                          for q in (ROOT / "projects/sandbox-ai-app/sandbox_ai_app").glob("ui_*.py")),
                                   "projects/sandbox-ai-app/sandbox_ai_app/i18n.py",
                                   "projects/sandbox-ai-app/README.md", "docs/video/storyboard.py"])
 def test_no_text_sends_anyone_to_the_pypi_name_that_is_not_ours(path):

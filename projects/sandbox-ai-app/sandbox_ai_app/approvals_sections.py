@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from . import backend
 from . import l10n
 from . import tables
 from . import applog
@@ -29,8 +30,8 @@ from . import theme
 from .files import printable, printable_text
 from .i18n import N_, tr
 from .widgets import (
-    ask_first, background, choose, compact_combo, confirm, explanation, fill, flow, list_menu, listing, on_screen,
-    plain_label,
+    ask_first, background, choose, compact_combo, confirm, explanation, fill, fill_session_combo, flow, list_menu, listing,
+    on_screen, plain_label,
     row_key, safe_tooltip, selected_rows, set_enabled, table, warn,
 )
 
@@ -225,20 +226,15 @@ class ContextHeader(QWidget):
 
     def fill(self):
         chosen = self.choice.currentData() if self.choice.count() else FOLLOW
-        self.choice.blockSignals(True)
-        self.choice.clear()
         active = self.runs.get(self.active) if self.active else None
-        self.choice.addItem(tr("The active tab's: {name}", name=run_label(self.active, active)) if active else
-                            tr("The active tab's (none runs)"), FOLLOW)
-        for name, record in sorted(self.runs.items()):
-            self.choice.addItem(run_label(name, record), name)
-        for key, record in sorted(self.remote.items()):
-            self.choice.addItem(tr("{sandbox} on {host}", sandbox=printable(record.get("name")),
-                                   host=printable(record.get("host"))), key)
-        self.choice.addItem(tr("All running sandboxes"), ALL)
-        index = self.choice.findData(chosen)
-        self.choice.setCurrentIndex(index if index >= 0 else 0)
-        self.choice.blockSignals(False)
+        # (all of them run: A-Z by name; the active tab's and "All running sandboxes" stay first and last)
+        entries = [(run_label(name, record), name, True, name) for name, record in self.runs.items()]
+        entries += [(tr("{sandbox} on {host}", sandbox=printable(record.get("name")), host=printable(record.get("host"))),
+                     key, True, printable(record.get("name"))) for key, record in self.remote.items()]
+        fill_session_combo(
+            self.choice, entries, current=chosen,
+            first=[(tr("The active tab's: {name}", name=run_label(self.active, active)) if active else
+                    tr("The active tab's (none runs)"), FOLLOW)], last=[(tr("All running sandboxes"), ALL)])
         self.show_state()
 
     def set_runs(self, runs, active):
@@ -1128,7 +1124,9 @@ class AllowedSection(QWidget):
     def add(self, parent, node, bold=False):
         """One item under PARENT for NODE (a group, a row, an address); NODE keeps it as node["item"]."""
         title = node["destination"]
-        item = QTreeWidgetItem(parent, [printable(title), printable(node.get("names") or ""), node.get("kind") or "",
+        item = QTreeWidgetItem(parent, [printable(title), printable(node.get("names") or ""),
+                                        (node.get("kind") or "") + (
+                                            f" [{printable(node['host_kind'])}]" if node.get("host_kind") else ""),
                                         printable(node.get("why") or (
                                             "" if node.get("group") or node.get("container") or node.get("child")
                                             else tr("allowed during this run"))),
@@ -1499,6 +1497,23 @@ def kept_for_project(asked):
     return ""
 
 
+HOST_KIND_WORDS = (N_("kind|telemetry"), N_("kind|analytics"), N_("kind|crash reporting"), N_("kind|ads"),
+                   N_("kind|tracker"), N_("kind|model provider"), N_("kind|package registry"), N_("kind|code host"),
+                   N_("kind|CDN"), N_("kind|OS update"), N_("kind|sign-in"), N_("kind|web search API"))  # (what a host is)
+
+
+def kind_word(name):
+    """The category NAME of a host (backend.HOST_KIND_NAMES) in the app's language."""
+    return tr("kind|" + name)
+
+
+def kind_of(kinds, name):
+    """"telemetry (Sentry)", in the app's language, for NAME where net show's KINDS ({name: {"category", "service"}}) know
+    what it is - a label beside the name; "" else."""
+    return backend.host_kind_label({"host_kind": kinds.get(name)}, kind_word) \
+        if isinstance(kinds.get(name), dict) else ""
+
+
 def allowed_rows(shown):
     """The rows of AllowedSection for `sandbox-ai net show --json` SHOWN: destination, names, kind, and the options
     `net revoke` takes it back with (None: not from here)."""
@@ -1512,6 +1527,7 @@ def allowed_rows(shown):
             rows.append({"destination": str(entry.get("address")), "names": "", "kind": tr("HTTPS (port 443)"),
                          "revoke": ["--allow", str(entry.get("address"))], "address_row": True, "origin": "run"})
     asked = shown.get("from_questions") if isinstance(shown.get("from_questions"), dict) else {}
+    kinds = shown.get("kinds") if isinstance(shown.get("kinds"), dict) else {}  # what a name is (net show: "kinds")
     for name in sorted(hosts, key=name_key):
         # A name released from a question's right-click menu (approvals allow ID --name, --domain): said so.
         domain = str((asked.get(name) or {}).get("domain") or "") if isinstance(asked.get(name), dict) else ""
@@ -1524,6 +1540,7 @@ def allowed_rows(shown):
                      tr("HTTPS (port 443)"),
                      "revoke": ["--allow-domain", domain] if domain else ["--allow-host", name],
                      "name_row": True, "origin": "answer" if from_question else "run",
+                     **({"host_kind": kind_of(kinds, name)} if kind_of(kinds, name) else {}),
                      **({"holds": held} if held else {}),
                      "children": [{"destination": a, "names": "", "kind": tr("address"), "revoke": None,
                                    "child": True, "origin": "run"} for a in addresses]})
@@ -1561,6 +1578,7 @@ def allowed_rows(shown):
                 "; " + kind if wildcard in shared else "")
         held = kept_for_project(asked.get(wildcard))
         rows.append({"destination": str(wildcard), "names": "", "kind": kind, "origin": "answer" if domain else "run",
+                     **({"host_kind": kind_of(kinds, wildcard)} if kind_of(kinds, wildcard) else {}),
                      **({"holds": held} if held else {}),
                      "revoke": ["--allow-domain", str(domain)] if domain and wildcard in added else
                      ["--allow-host", str(wildcard)] if wildcard in added else None})

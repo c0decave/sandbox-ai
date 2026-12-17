@@ -15,6 +15,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import home_guard  # noqa: E402
+from parts_source import module_source  # noqa: E402
 
 home_guard.ensure()
 
@@ -212,7 +213,7 @@ def test_the_web_lists_there_and_starts_it_in_a_terminal():
         with pytest.raises(web.Refused):
             web.tool_command("install-items", {"items": bad})
     assert web.INSTALL_ITEM.pattern == I.ITEM.pattern, "the web takes what sandbox-ai install takes"
-    source = (ROOT / "sandbox" / "webui.py").read_text()
+    source = module_source("webui")
     assert 'H + r"/install-items", self.install_list' in source
     assert '["install", "--list", "--json"]' in source
 

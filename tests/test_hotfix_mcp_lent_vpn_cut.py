@@ -44,6 +44,7 @@ import home_guard  # noqa: E402
 
 home_guard.ensure()
 from live_fakes import Host  # noqa: E402
+from nft_sim import elements  # noqa: E402
 
 
 def load(name, path):
@@ -203,9 +204,10 @@ def test_every_mode_judges_a_lent_packet_by_exactly_the_rules_that_judge_the_age
     assert "tcp reset" not in srt.cut_rules(None, VPN_MARK, rt.LEND_MARK), "no cut: nothing is rejected"
 
 
-def matches(rule, address, protocol, port, mark):
+def matches(rule, address, protocol, port, mark, sets):
     """Whether the match part of RULE (the forms cut_mode_rules writes, and lent_reject's mark) takes a packet of a
-    connection first opened to ADDRESS:PORT over PROTOCOL carrying MARK; (taken, the rule's verdict)."""
+    connection first opened to ADDRESS:PORT over PROTOCOL carrying MARK; (taken, the rule's verdict). SETS: the elements
+    of the named sets the rule looks in ({name: [element texts]}, as nft_sim.elements reads them of the script)."""
     ip = ipaddress.ip_address(address)
     text = rule
     for verdict in (srt.CUT_REJECT, "reject with tcp reset", "return"):
@@ -216,8 +218,13 @@ def matches(rule, address, protocol, port, mark):
         raise AssertionError(f"a rule without a known verdict: {rule}")
 
     def members(value):
+        if value.startswith("@"):
+            return sets[value[1:]]
         return [part.strip() for part in value.strip("{} ").split(",")]
     patterns = [
+        # a concatenation looked up in a set of (address, protocol, port) targets
+        (r"ct original (ip6?) daddr \. meta l4proto \. ct original proto-dst @(\w+)", lambda g:
+         ip.version == (4 if g[0] == "ip" else 6) and protocol == "tcp" and f"{address} . 6 . {port}" in sets[g[1]]),
         (r"ct original (ip6?) daddr (!= )?(\{[^}]*\}|\S+)", lambda g: (ip.version == (4 if g[0] == "ip" else 6)) and (
             any(ip in ipaddress.ip_network(net, strict=False) for net in members(g[2])) != bool(g[1]))),
         (r"meta l4proto (\{[^}]*\}|\S+)", lambda g: protocol in members(g[0])),
@@ -241,11 +248,12 @@ def matches(rule, address, protocol, port, mark):
 def fate(modes, address, protocol, port, mark=None, lend_mark=rt.LEND_MARK):
     """What the cut chain does with such a packet: "passes" (on to the output chain's own rules), "reset" or
     "rejected"."""
-    chains = chain_rules(srt.cut_rules(view(*modes), VPN_MARK, lend_mark))
+    text = srt.cut_rules(view(*modes), VPN_MARK, lend_mark)
+    chains, sets = chain_rules(text), {name: elements(text, name) for name in srt.cut_sets(None)}
     for rule in chains["cut"]:
         if rule.startswith("jump "):
             for inner in chains[rule[len("jump "):]]:
-                taken, verdict = matches(inner, address, protocol, port, mark)
+                taken, verdict = matches(inner, address, protocol, port, mark, sets)
                 if taken and verdict != "return":
                     return "reset" if "tcp reset" in verdict else "rejected"
                 if taken:
@@ -307,7 +315,7 @@ def test_the_supervisor_ends_lent_connections_with_the_cut_it_sets(tmp_path):
     assert network.lend_mark == rt.LEND_MARK
     network.set_cut("all")
     assert f"add rule inet agent_sandbox cut_all {LENT_RESET}" in applied[-1]
-    assert applied[-1].rstrip().endswith(f"add rule inet agent_sandbox cut_all {srt.CUT_REJECT}")
+    assert f"add rule inet agent_sandbox cut_all {srt.CUT_REJECT}\n" in applied[-1]
     network.set_cut("off")
     assert "tcp reset" not in applied[-1] and "jump" not in applied[-1]
     # A run that lends nothing: as before.

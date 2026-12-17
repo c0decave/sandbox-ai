@@ -19,6 +19,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from runtime_source import runtime_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -107,7 +108,7 @@ def test_the_relay_starts_inside_the_sandbox_with_the_attach_relay():
     # Only after tmux is up, and before the loop that keeps the guard alive.
     assert script.index("new-session") < script.index("--internal-shell-relay") < script.index("\nwhile tmux has-session")
     assert rt.SHELL_SOCKET == "/sandbox/tmux/shell.sock" and launcher.SHELL_SOCKET == rt.SHELL_SOCKET
-    source = (ROOT / "sandbox" / "runtime.py").read_text()
+    source = runtime_source()
     assert 'sys.argv[1] == "--internal-shell-relay"' in source and 'sys.argv[1] == "--internal-shell-client"' in source
 
 

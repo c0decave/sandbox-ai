@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import home_guard  # noqa: E402
 from docs_text import docs  # noqa: E402
+from parts_source import module_source  # noqa: E402
 
 home_guard.ensure()
 
@@ -128,7 +129,7 @@ def test_the_lock_script_filters_like_hermes_lock():
 def test_the_build_target_and_the_lists_know_cairn():
     assert "cairn" in images.BUILD_TARGETS and "cairn" not in images.AGENTS
     assert '"cairn"' in (ROOT / "sandbox/web/app.js").read_text()
-    assert "cairn" in (ROOT / "sandbox/webui.py").read_text()
+    assert "cairn" in module_source("webui")
     assert s.CAIRN_IMAGE == cairn.IMAGE == "localhost/sandbox-ai-cairn:latest"
     assert s.image_fix(start(), "claude", cairn.IMAGE) == "sandbox-ai build cairn"
 

@@ -446,7 +446,7 @@ def test_the_indicator_follows_the_sections_reading_without_asking_again(window,
     changed["accounts"][0]["windows"][0]["used_pct"] = 97.0
     feed.data = changed  # (what a Poll now brings)
     feed.changed.emit()
-    assert wait(lambda: "97 %" in indicator.text) or "97 %" in indicator.text
+    assert wait(lambda: " 3 %" in indicator.text) or " 3 %" in indicator.text  # (97 % used: 3 % left)
 
 
 def test_a_hidden_indicator_takes_no_room_in_the_header(indicator):

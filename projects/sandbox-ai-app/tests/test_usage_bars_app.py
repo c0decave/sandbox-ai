@@ -94,12 +94,12 @@ def test_the_section_has_a_bar_per_account_and_window(page, wait):
                                                               "melious (LLM server)"]
     claude = boxes["anthropic/subscription/login"]
     five, week = rows_of(claude)
-    assert five[:3] == ("5h", "63 %", "ok") and five[3].startswith("resets in 2 h ")
-    assert week[:3] == ("weekly", "85 %", "warn") and week[3].startswith("resets in 2 d 23 h")
+    assert five[:3] == ("5h", "37 % left", "ok") and five[3].startswith("resets in 2 h ")
+    assert week[:3] == ("weekly", "15 % left", "warn") and week[3].startswith("resets in 2 d 23 h")
     assert claude.age.text() == "as of 2 min ago"
     melious = rows_of(boxes["llm:melious/api/melious"])
-    assert melious[0][:3] == ("monthly tokens", "112 %", "bad") and melious[0][3] == "resets in 1 d 3 h - 0 of 1,000,000 tokens left"
-    assert boxes["llm:melious/api/melious"].rows[0].bar.share == 100.0  # (the bar is full, the number says 112)
+    assert melious[0][:3] == ("monthly tokens", "0 % left", "bad") and melious[0][3] == "resets in 1 d 3 h - 0 of 1,000,000 tokens left"
+    assert boxes["llm:melious/api/melious"].rows[0].bar.share == 0.0  # (nothing left: an empty bar, red; never less)
     assert page.usage.status.isHidden()
 
 
@@ -134,13 +134,13 @@ def test_new_values_change_the_same_widgets_in_place(page, wait, env):
     row = box.rows[0]
     stage(env, [{**CLAUDE, "windows": [{**CLAUDE["windows"][0], "used_pct": 91.0}, CLAUDE["windows"][1]]}, OPENAI, MELIOUS])
     page.usage.feed.refresh()
-    assert wait(lambda: row.bar.text == "91 %")
+    assert wait(lambda: row.bar.text == "9 % left")
     assert page.usage.boxes["anthropic/subscription/login"] is box and box.rows[0] is row and row.bar.level == "warn"
     # a window that goes: its row is hidden, not destroyed
     stage(env, [{**CLAUDE, "windows": [CLAUDE["windows"][1]]}])
     page.usage.feed.refresh()
     assert wait(lambda: len(page.usage.boxes) == 1)
-    assert [r for r in box.rows if not r.isHidden()] == [box.rows[0]] and box.rows[0].bar.text == "85 %"
+    assert [r for r in box.rows if not r.isHidden()] == [box.rows[0]] and box.rows[0].bar.text == "15 % left"
 
 
 def test_without_data_the_section_says_how_to_get_some(qapp, env, wait):
@@ -201,7 +201,7 @@ def test_the_section_is_on_the_page_and_its_buttons_are_on_the_right_click_too(p
     assert entries == [page.usage.refresh_button, page.usage.poll_button, page.usage.copy_button]
     page.usage.copy_button.click()
     text = QtWidgets.QApplication.clipboard().text()
-    assert "Anthropic plan login:" in text and "  [########----]  63 %  5h  resets in 2 h" in text
+    assert "Anthropic plan login:" in text and "  [####--------]  37 % left  5h  resets in 2 h" in text
 
 
 # --- Poll now: `sandbox-ai llm limits --poll` for what the user allowed (Settings > Usage limits) -------------------------
@@ -446,12 +446,12 @@ def test_the_indicator_is_hidden_without_data_and_shows_the_most_used_window(ind
     stage(env, [CLAUDE, OPENAI, MELIOUS])
     indicator.feed.refresh()
     assert wait(lambda: indicator.has_data)
-    assert indicator.text == "melious monthly 112 %"
+    assert indicator.text == "melious monthly 0 %"
     assert indicator.level == "bad" and not indicator.isHidden()
     tip = indicator.toolTip()
     assert "Usage limits - click to open\n\nAnthropic plan login - as of 2 min ago" in tip
-    assert "  5h: 63 % - resets in 2 h" in tip and "  weekly: 85 %" in tip and "OpenAI API key a1b2c3d4" in tip
-    assert indicator.accessibleName() == "Usage limit: melious monthly 112 %"
+    assert "  5h: 37 % left - resets in 2 h" in tip and "  weekly: 15 % left" in tip and "OpenAI API key a1b2c3d4" in tip
+    assert indicator.accessibleName() == "Usage limit: melious monthly 0 % left"
 
 
 def test_the_indicator_never_changes_its_size_and_a_failed_read_keeps_what_it_shows(indicator, env, wait):
@@ -459,14 +459,14 @@ def test_the_indicator_never_changes_its_size_and_a_failed_read_keeps_what_it_sh
     size = indicator.size()
     indicator.start()
     assert wait(lambda: indicator.has_data)
-    assert indicator.text == "Claude weekly 85 %" and indicator.size() == size == QtCore.QSize(
+    assert indicator.text == "Claude weekly 15 %" and indicator.size() == size == QtCore.QSize(
         usage_view.INDICATOR_WIDTH, size.height())
     stage(env, [{**CLAUDE, "windows": [{**CLAUDE["windows"][0], "used_pct": 30.0}, {**CLAUDE["windows"][1],
                                                                                     "used_pct": 20.0}]}])
     indicator.feed.refresh()
-    assert wait(lambda: indicator.text == "Claude 5h 30 %") and indicator.level == "ok" and indicator.size() == size
+    assert wait(lambda: indicator.text == "Claude 5h 70 %") and indicator.level == "ok" and indicator.size() == size
     indicator.feed.done(indicator.feed.asked, None, RuntimeError("boom"))  # (a read that failed)
-    assert indicator.text == "Claude 5h 30 %" and not indicator.isHidden() and indicator.feed.error
+    assert indicator.text == "Claude 5h 70 %" and not indicator.isHidden() and indicator.feed.error
 
 
 def test_an_unchanged_reading_does_not_paint_the_indicator_again(indicator, env, wait, monkeypatch):

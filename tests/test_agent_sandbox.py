@@ -271,9 +271,13 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(s.host_networks(s.allowed_hosts(s.parse_args(["claude"]))), ["160.79.104.0/23", "2607:6bc0::/48"])
         self.assertEqual(s.host_networks(s.allowed_hosts(s.parse_args(["codex"]))), [])
         rules = s.firewall_rules([], ["203.0.113.4", "160.79.104.0/23", "2607:6bc0::/48"])
-        self.assertIn("ip daddr 203.0.113.4 tcp dport 443 accept", rules)
-        self.assertIn("ip daddr 160.79.104.0/23 tcp dport 443 accept", rules)
-        self.assertIn("ip6 daddr 2607:6bc0::/48 tcp dport 443 accept", rules)
+        table = nft_sim.Ruleset(rules)
+        for address in ("203.0.113.4", "160.79.104.77", "2607:6bc0::1"):  # (the ranges' own addresses: HTTPS only)
+            self.assertEqual(table.verdict(nft_sim.Packet(address, "tcp", 443)), "accept", address)
+            for packet in (nft_sim.Packet(address, "tcp", 80), nft_sim.Packet(address, "udp", 443)):
+                self.assertEqual(table.verdict(packet), "drop", (address, packet.proto, packet.dport))
+        for address in ("203.0.113.5", "160.79.106.1", "2607:6bc1::1"):
+            self.assertEqual(table.verdict(nft_sim.Packet(address, "tcp", 443)), "drop", address)
         self.assertIn("policy drop", rules)
 
     def test_log_dir_must_stay_outside_agent_visible_trees(self):
@@ -357,10 +361,16 @@ class SandboxTests(unittest.TestCase):
 
     def test_dns_rules_open_only_port_53_to_selected_nameservers(self):
         rules = s.firewall_rules([], [], dns=["1.1.1.1", "2001:4860:4860::8888"])
-        for line in ["ip daddr 1.1.1.1 udp dport 53 accept", "ip daddr 1.1.1.1 tcp dport 53 accept",
-                     "ip6 daddr 2001:4860:4860::8888 udp dport 53 accept", "ip6 daddr 2001:4860:4860::8888 tcp dport 53 accept"]:
-            self.assertIn(line, rules)
-        self.assertNotIn("dport 53 accept", s.firewall_rules([], []))
+        table = nft_sim.Ruleset(rules)
+        for address in ("1.1.1.1", "2001:4860:4860::8888"):
+            for proto in ("udp", "tcp"):
+                self.assertEqual(table.verdict(nft_sim.Packet(address, proto, 53)), "accept", (address, proto))
+            for packet in (nft_sim.Packet(address, "tcp", 443), nft_sim.Packet(address, "udp", 5353)):
+                self.assertEqual(table.verdict(packet), "drop", (address, packet.proto, packet.dport))
+        for address in ("1.1.1.2", "2001:4860:4860::8844"):  # (no other nameserver)
+            self.assertEqual(table.verdict(nft_sim.Packet(address, "udp", 53)), "drop", address)
+        for address in ("1.1.1.1", "2001:4860:4860::8888"):  # (and none without the option)
+            self.assertEqual(nft_sim.Ruleset(s.firewall_rules([], [])).verdict(nft_sim.Packet(address, "udp", 53)), "drop")
         with self.assertRaises(ValueError):
             s.firewall_rules([], [], dns=["1.1.1.1; accept"])
 
@@ -677,8 +687,12 @@ class SandboxTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             config = Path(d) / "gui.json"
             config.write_text(json.dumps({"display": ":99", "screen": "1x1x24", "vnc": False}))
+            firewall = Path(d) / "firewall.nft"  # (not the real ones of a sandbox running the tests: its audio.json
+            firewall.write_text("table inet agent_sandbox {\n}\n")  # would start a real PulseAudio)
             processes = [Mock(), Mock()]
             with patch.object(sr, "GUI_CONFIG", config), patch.object(sr, "LOG_DIR", Path(d) / "absent"), \
+                    patch.object(s.RUNTIME, "AUDIO_CONFIG", Path(d) / "absent-audio.json"), \
+                    patch.object(s.RUNTIME, "FIREWALL_FILE", firewall), \
                     patch.object(s.RUNTIME, "SESSION_CONFIG", Path(d) / "absent.json"), \
                     patch.object(s.RUNTIME, "CONTROL_DIR", Path(d) / "absent-control"), \
                     patch.object(s.os, "getpid", return_value=1), patch.object(s.RUNTIME.ctypes, "CDLL", return_value=Mock(prctl=Mock(return_value=0))), \
@@ -857,9 +871,13 @@ class SandboxTests(unittest.TestCase):
     def test_allow_tcp_opens_exactly_one_port(self):
         a = s.parse_args(["opencode", "--allow-tcp", "192.168.1.20:11434", "--allow-tcp", "[2001:db8::5]:8000"])
         s.validate(a)
-        rules = s.firewall_rules([], [], tcp=s.tcp_targets(a))
-        self.assertIn("ip daddr 192.168.1.20 tcp dport 11434 accept", rules)
-        self.assertIn("ip6 daddr 2001:db8::5 tcp dport 8000 accept", rules)
+        table = nft_sim.Ruleset(s.firewall_rules([], [], tcp=s.tcp_targets(a)))
+        self.assertEqual(table.verdict(nft_sim.Packet("192.168.1.20", "tcp", 11434)), "accept")
+        self.assertEqual(table.verdict(nft_sim.Packet("2001:db8::5", "tcp", 8000)), "accept")
+        for packet in (nft_sim.Packet("192.168.1.20", "tcp", 11435), nft_sim.Packet("192.168.1.20", "udp", 11434),
+                       nft_sim.Packet("192.168.1.21", "tcp", 11434), nft_sim.Packet("2001:db8::5", "tcp", 8001),
+                       nft_sim.Packet("2001:db8::5", "tcp", 11434)):
+            self.assertEqual(table.verdict(packet), "drop", (packet.dst, packet.proto, packet.dport))
         for bad in ["192.168.1.20", "192.168.1.20:0", "192.168.1.20:70000", "host.example:80", "1.2.3.4:80; accept"]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 s.validate(s.parse_args(["opencode", "--allow-tcp", bad]))
@@ -1252,10 +1270,16 @@ class SandboxTests(unittest.TestCase):
         rules = s.firewall_rules(["198.51.100.0/24", "2001:db8::/32"], ["203.0.113.2", "2001:db8:1::1"])
         self.assertIn("table inet agent_sandbox", rules)
         self.assertEqual(rules.count("policy drop"), 3)
-        self.assertIn("ip daddr 198.51.100.0/24 accept", rules)
-        self.assertIn("ip6 daddr 2001:db8::/32 accept", rules)
-        self.assertIn("ip daddr 203.0.113.2 tcp dport 443 accept", rules)
-        self.assertNotIn("dport 53", rules)
+        table = nft_sim.Ruleset(rules)
+        for packet in (nft_sim.Packet("198.51.100.77", "tcp", 22), nft_sim.Packet("198.51.100.77", "udp", 9),
+                       nft_sim.Packet("2001:db8:5::1", "tcp", 22), nft_sim.Packet("203.0.113.2", "tcp", 443),
+                       nft_sim.Packet("2001:db8:1::1", "tcp", 443)):
+            self.assertEqual(table.verdict(packet), "accept", (packet.dst, packet.proto, packet.dport))
+        for packet in (nft_sim.Packet("198.51.101.1", "tcp", 22), nft_sim.Packet("2001:db9::1", "tcp", 22),
+                       nft_sim.Packet("203.0.113.2", "tcp", 80), nft_sim.Packet("203.0.113.3", "tcp", 443),
+                       nft_sim.Packet("1.1.1.1", "udp", 53), nft_sim.Packet("2001:4860:4860::8888", "tcp", 53)):
+            self.assertEqual(table.verdict(packet), "drop", (packet.dst, packet.proto, packet.dport))
+        self.assertNotIn("add element inet agent_sandbox start_dns", rules)
         self.assertNotIn("flush ruleset", rules)
 
     def test_failed_dns_is_not_silently_allowed(self):

@@ -161,7 +161,7 @@ def copy_of_the_tree(tmp_path):
     for entry in SANDBOX.iterdir():
         if entry.name == "__pycache__":
             continue
-        if entry.name in ("completion.py", "agent_sandbox.py"):
+        if entry.name in ("completion.py", "agent_sandbox.py") or entry.name.startswith("launcher_"):  # (and its parts)
             shutil.copy2(entry, tree / entry.name)
         else:
             (tree / entry.name).symlink_to(entry)
@@ -174,9 +174,9 @@ def test_a_changed_file_makes_the_snapshot_stale_at_once(copy_of_the_tree, home)
     assert copy.complete(["claude", "--zz-new"]) == []
     assert "parser-claude.bin" in cached_files(home)
     assert copy.complete(["claude", "--zz-new"]) == []  # (from the snapshot)
-    source = copy_of_the_tree / "agent_sandbox.py"
-    text = source.read_text()
     anchor = '    p.add_argument("--version", action="version"'
+    source = next(path for path in sorted(copy_of_the_tree.glob("launcher_[0-9][0-9]_*.py")) if anchor in path.read_text())
+    text = source.read_text()
     assert text.count(anchor) == 1
     source.write_text(text.replace(anchor, '    p.add_argument("--zz-new-option", action="store_true", help="x")\n' + anchor))
     assert copy.complete(["claude", "--zz-new"]) == ["--zz-new-option"]

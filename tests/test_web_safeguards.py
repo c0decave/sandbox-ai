@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "sandbox" / "web"
-spec = importlib.util.spec_from_file_location("test_web_for_safeguards", ROOT / "tests" / "test_web.py")
+spec = importlib.util.spec_from_file_location("test_web_for_safeguards", ROOT / "tests" / "test_web_service.py")
 T = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(T)
 w = T.w

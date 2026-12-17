@@ -64,6 +64,7 @@ def tcp_echo():
 # --- the firewall: what the runtime and mode chains the supervisor applied do with one packet -------------------------
 
 RULE = re.compile(r"add rule inet agent_sandbox (runtime|mode) (.*) (accept|return|drop)$")
+PROTOCOLS = {"tcp": 6, "udp": 17}  # (runtime.TCP_PROTOCOL: the sets key the protocol by number)
 
 
 def chain_lines(scripts, chain):
@@ -80,11 +81,58 @@ def chain_lines(scripts, chain):
     return lines or []
 
 
-def matches(condition, address, port, proto, mark):
+SET_ELEMENTS = re.compile(r"(add|delete) element inet agent_sandbox (\S+) \{ (.*) \}")
+
+
+def set_members(scripts):
+    """The named sets' elements (NAME -> {element as text}) as the scripts left them: `flush set`, `add element` and
+    `delete element` in order (the allow-lists of the run are in sets since 0.2.83, the rules look them up)."""
+    members = {}
+    for script in scripts:
+        for line in script.splitlines():
+            line = line.strip()
+            flushed = re.fullmatch(r"flush set inet agent_sandbox (\S+)", line)
+            if flushed:
+                members[flushed[1]] = set()
+                continue
+            found = SET_ELEMENTS.fullmatch(line)
+            if found:
+                items = {item.strip() for item in found[3].split(",") if item.strip()}
+                held = members.setdefault(found[2], set())
+                held.update(items) if found[1] == "add" else held.difference_update(items)
+    return members
+
+
+def in_set(ip, elements):
+    """True if the address IP is in one of ELEMENTS (an address, a network or a range A-B)."""
+    for element in elements:
+        if "-" in element:
+            first, last = (ipaddress.ip_address(part.strip()) for part in element.split("-", 1))
+            if first.version == ip.version and first <= ip <= last:
+                return True
+        elif ip.version == ipaddress.ip_network(element, strict=False).version and \
+                ip in ipaddress.ip_network(element, strict=False):
+            return True
+    return False
+
+
+def matches(condition, address, port, proto, mark, members=None):
     ip = ipaddress.ip_address(address)
     rest = condition.strip()
     matched = True
+    members = members or {}
     while rest:
+        found = re.match(r"meta nfproto ipv([46]) (ip6?) daddr \. meta l4proto \. th dport @(\S+)", rest)
+        if found:
+            pair = f"{ip} . {PROTOCOLS.get(proto, proto)} . {port}"
+            matched &= ip.version == int(found[1]) and pair in members.get(found[3], ())
+            rest = rest[found.end():].strip()
+            continue
+        found = re.match(r"(ip6?) daddr @(\S+)", rest)
+        if found:
+            matched &= ip.version == (4 if found[1] == "ip" else 6) and in_set(ip, members.get(found[2], ()))
+            rest = rest[found.end():].strip()
+            continue
         found = re.match(r"meta mark (0x[0-9a-f]+) ", rest + " ")
         if found:
             matched &= mark == int(found[1], 16)
@@ -110,14 +158,15 @@ def matches(condition, address, port, proto, mark):
 def firewall(scripts, address, port, proto="tcp", mark=0):
     """True if the run-time part of the firewall (the runtime chain's accepts) lets a new packet to ADDRESS:PORT over
     PROTO pass, and the mode chain (when the run's mode narrowed the start) does not drop it."""
-    accepted = any(verdict == "accept" and matches(condition, address, port, proto, mark)
+    members = set_members(scripts)
+    accepted = any(verdict == "accept" and matches(condition, address, port, proto, mark, members)
                    for condition, verdict in chain_lines(scripts, "runtime"))
     mode = chain_lines(scripts, "mode")
     if mode:
         for condition, verdict in mode:
             if condition == "" and verdict == "drop":
                 return False
-            if matches(condition, address, port, proto, mark):
+            if matches(condition, address, port, proto, mark, members):
                 break
     return accepted
 

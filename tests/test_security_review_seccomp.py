@@ -27,6 +27,7 @@ import sys
 import pytest
 
 import test_feature_matrix as fm
+from runtime_source import runtime_source  # noqa: E402
 
 s = fm.s
 rt = s.RUNTIME
@@ -449,7 +450,7 @@ def test_a_program_that_loads_the_file_never_gets_a_filter(monkeypatch):
     assert rt.SANDBOX_PROCESS is False
     assert rt.own_filter("sandbox", rt.isolation_settings({}), install=installed.append) is None
     assert installed == []
-    source = RUNTIME_FILE.read_text()
+    source = runtime_source()
     assert 'if __name__ == "__main__":\n    SANDBOX_PROCESS = True' in source
 
 
@@ -503,12 +504,12 @@ def test_a_filter_that_does_not_hold_starts_nothing(monkeypatch):
 def test_the_guard_installs_the_filter_last_and_the_supervisor_first():
     """Where the calls stand: the guard after the checks and the nested namespace, before the agent; the supervisor
     before the firewall is loaded; the proxy after it has its user."""
-    source = RUNTIME_FILE.read_text()
+    source = runtime_source()
     guard = source[source.index("def inner_guard("):source.index("CAIRN_RELAY = ")]
     assert guard.index("verify_inner(") < guard.index("enter_nested_userns(") < guard.index('own_filter("sandbox"') \
         < guard.index("start_cairn_relay(") < guard.index("os.execvpe(")
     boot = source[source.index("def inner_bootstrap("):source.index("def start_gui(")]
-    assert boot.index('own_filter("container"') < boot.index('"nft", "-f"')
+    assert boot.index('own_filter("container"') < boot.index("load_firewall(")  # (its nft -f calls: load_firewall)
     assert boot.index("isolation_ready(") < boot.index("child = subprocess.Popen(cmd")
     drop = source[source.index("def drop_to_proxy_user("):source.index("def proxy_listeners(")]
     assert drop.index("os.setresuid(") < drop.index("prctl(38, 1") < drop.index("proxy_confined(")

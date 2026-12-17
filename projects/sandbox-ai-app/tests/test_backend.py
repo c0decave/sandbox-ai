@@ -253,6 +253,8 @@ def test_login_status_rows(sai):
     # a row offers Log in, which runs `sandbox-ai login AGENT`.
     takes = sai.module("login").AGENTS
     assert set(backend.LOGIN_AGENTS_ANYWHERE) == set(takes), "the app's list for another host is login.py's"
+    from sandbox_ai_app import prerequisites
+    assert set(prerequisites.LOGIN_AGENTS) == set(takes), "the list a start's login is asked for is login.py's too"
     assert [r[0] for r in rows] == [agent for agent in sai.agents if agent in takes]
     assert {"hermes", "qwen"} <= {r[0] for r in rows} and not {"dsh", "goose", "openhands", "nanobot"} & {r[0] for r in rows}
     assert all(r[1] in ("store", "host", "?") for r in rows)
@@ -981,7 +983,9 @@ def web_constants():
     if not path.exists():
         pytest.skip("this sandbox-ai has no web interface")
     found = {}
-    for node in ast.parse(path.read_text()).body:
+    # (webui.py runs its parts, webui_NN_*.py beside it, in its own namespace: its constants are in them too)
+    parts = sorted(path.parent.glob("webui_[0-9][0-9]_*.py"))
+    for node in [node for file in [path, *parts] for node in ast.parse(file.read_text()).body]:
         if isinstance(node, ast.Assign):
             for target in node.targets:
                 names = [target] if isinstance(target, ast.Name) else list(getattr(target, "elts", []))
@@ -1224,3 +1228,17 @@ def test_clean_up_removes_no_mcp_server_that_it_did_not_show():
     assert len(calls) == 1 and "--dry-run" in calls[0], "nothing removed"
     assert backend.gc_plan(plan) == backend.gc_plan({**plan, "servers": [{"instance": "fetch"}]})
     assert backend.gc_plan(plan) != backend.gc_plan({**plan, "servers": [{"instance": "other"}]})
+
+
+def test_a_command_that_begins_after_the_app_closed_its_commands_ends_at_once():
+    """The suite of 0.2.83 (app part 0): the window shut down while the approvals page's next long poll was handed to
+    a thread but not started yet; that `approvals watch` began after stop_commands and waited its 25 s. Once the app
+    closes its commands, one that begins later is ended at once."""
+    import time as clock
+    s = backend.SandboxAI()
+    s.command = lambda *args: [sys.executable, "-c", "import time; time.sleep(30)"]
+    assert s.stop_commands(grace=0, closing=True) == 0
+    began = clock.monotonic()
+    status, _out, err = s.call("approvals", "watch", timeout=60)
+    assert clock.monotonic() - began < 10 and status == backend.CANCELLED and "cancelled" in err
+    assert s.stop_commands() == 0

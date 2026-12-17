@@ -154,7 +154,8 @@ def test_sandbox_ai_records_the_tab_and_lists_the_vpn(monkeypatch):
     assert launcher.app_tab() == "0123456789abcdef"
     monkeypatch.setenv("SANDBOX_AI_APP_TAB", "bad tag; rm")
     assert launcher.app_tab() is None
-    source = (Path(launcher.__file__)).read_text()
+    here = Path(launcher.__file__).parent  # (the launcher and the parts it runs in its namespace)
+    source = "".join((here / name).read_text() for name in (Path(launcher.__file__).name, *launcher.LAUNCHER_PARTS))
     assert '"app_tab": app_tab(),' in source, "register_run writes it into run.json"
     starts = sandbox_module("starts")
     vpn = sandbox_module("vpn")

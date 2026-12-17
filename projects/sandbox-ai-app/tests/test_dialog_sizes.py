@@ -19,6 +19,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from sandbox_ai_app import backend, i18n, widgets  # noqa: E402
 from sandbox_ai_app.i18n import tr  # noqa: E402
 
+from backend_source import class_source, skipped_in_walks  # noqa: E402
 from test_layout import clipped  # noqa: E402
 from test_ui import env, window  # noqa: E402,F401 - the isolated home and the window of the UI tests
 
@@ -800,7 +801,7 @@ def own_dialog_classes():
     import pkgutil
     import sandbox_ai_app
     for info in pkgutil.iter_modules(sandbox_ai_app.__path__):
-        if info.name != "__main__":
+        if info.name != "__main__" and not skipped_in_walks(info.name):  # (a part of backend is no module)
             importlib.import_module(f"sandbox_ai_app.{info.name}")
     found, todo = {}, [QtWidgets.QDialog]
     while todo:
@@ -835,7 +836,7 @@ def test_every_dialog_takes_the_rule_when_it_is_shown():
     import inspect
     found = []
     for name, cls in own_dialog_classes().items():
-        source = inspect.getsource(cls)
+        source = class_source(cls)
         if "def showEvent" in source and "super().showEvent(" not in source:
             found.append(f"{name}: its showEvent never calls super().showEvent - the rule never runs for it")
         if re.search(r"\bself\.(move|setGeometry)\(", source):
@@ -852,14 +853,14 @@ def test_every_extra_window_takes_the_rule():
     import sandbox_ai_app
     found, windows = [], []
     for info in pkgutil.iter_modules(sandbox_ai_app.__path__):
-        if info.name == "__main__":
+        if info.name == "__main__" or skipped_in_walks(info.name):
             continue
         module = importlib.import_module(f"sandbox_ai_app.{info.name}")
         for name, cls in vars(module).items():
             if not isinstance(cls, type) or cls.__module__ != module.__name__ or \
                     not issubclass(cls, QtWidgets.QWidget) or issubclass(cls, QtWidgets.QDialog):
                 continue
-            source = inspect.getsource(cls)
+            source = class_source(cls)
             if re.search(r"Qt\.WindowType\.Window\)", source):
                 windows.append(name)
                 if "close_controls(self" not in source:

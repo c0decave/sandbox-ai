@@ -814,7 +814,8 @@ def test_terminal_tab_file_manager_fills_while_open(env, window, monkeypatch):  
         reads[0]([{"kind": "workspace", "path": "/srv/web", "why": None},
                   {"kind": "run-dir", "path": "/s/sessions/web", "why": None}], None)
         assert [(a.text(), a.isEnabled()) for a in sub.actions()] == [
-            ("Workspace: /srv/web", True), ("Run folder: /s/sessions/web", True)], "filled where it is open"
+            ("Workspace: /srv/web", True), ("Session folder: /s/sessions/web", True),
+            ("Copy session folder path", True)], "filled where it is open"
         opened = []
         monkeypatch.setattr(page, "folder_request", lambda path, host="local": opened.append((host, path)))
         sub.actions()[0].trigger()

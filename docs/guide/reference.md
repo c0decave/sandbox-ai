@@ -114,7 +114,7 @@ See [Authentication and state](workspace.md#authentication-and-state).
 
 | Option | Meaning |
 |---|---|
-| `-k`, `--kit NAME` | Also use the kit `~/.local/share/sandbox-ai/kits/NAME/AGENT`, else sandbox-ai's built-in kit NAME (`egm` and `hallmark-hook`, Claude only; the [third-party skills](workspace.md#third-party-skills-built-in-kits-for-every-agent) `hallmark`, `superpowers`, `playwright-skill`, `hyperframes`, `security-audit`, `design-system`, `ffuf`, `tdd`, `bughunter`); repeatable |
+| `-k`, `--kit NAME` | Also use the kit `~/.local/share/sandbox-ai/kits/NAME/AGENT`, else sandbox-ai's built-in kit NAME (`egm` and `hallmark-hook`, Claude only; the [third-party skills](workspace.md#third-party-skills-built-in-kits-for-every-agent) `hallmark`, `superpowers`, `playwright-skill`, `hyperframes`, `security-audit`, `design-system`, `ffuf`, `tdd`, `bughunter`, `cloudflare`, `trailofbits`, `specterops`, `osint`); repeatable |
 | `-K`, `--kit-dir DIR` | Also use the kit in `DIR/AGENT`; repeatable |
 | `-ks`, `--skip-kit NAME` | Leave out one of the kits every start gets: `superpowers`, `security-audit` or `hallmark`; repeatable |
 | `-nk`, `--no-default-kit` | Leave out the default kit `~/.local/share/sandbox-ai/home/AGENT`, the built-in skill `sandbox-ai` and the kits every start gets (`superpowers`, `security-audit`, `hallmark`) |

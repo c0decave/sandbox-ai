@@ -29,6 +29,9 @@ import sys
 import types
 
 import pytest
+from launcher_source import launcher_source  # noqa: E402
+from mcp_source import mcp_source  # noqa: E402
+from parts_source import module_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SANDBOX = ROOT / "sandbox"
@@ -383,7 +386,7 @@ def test_the_matrix_covers_every_server_kind_and_vpn_kind():
 # --- the structure: one place names a server's network ---------------------------------------------------------
 
 def functions_of(path):
-    tree = ast.parse(path.read_text())
+    tree = ast.parse(mcp_source() if path.name == "mcp.py" else path.read_text())  # (mcp.py: and its parts)
     found = {}
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -454,7 +457,7 @@ def test_every_command_that_starts_a_server_is_built_from_its_plan():
         if text == "--internal-mcp-serve" or isinstance(node, ast.Attribute) and node.attr == "launcher_script":
             assert owner.get(id(node)) in builders | {"ensure_running_locked", "gateway_arguments"}, \
                 (owner.get(id(node)), node.lineno)
-    source = ast.get_source_segment((SANDBOX / "mcp.py").read_text(), functions["ensure_running_locked"])
+    source = ast.get_source_segment(mcp_source(), functions["ensure_running_locked"])
     assert source.index("server_network(instance, definition, vpn)") < source.index("status(instance)")
     assert "verified_or_stopped(instance, plan, a)" in source and source.count("verified_or_stopped(") == 3
     # An instance (NAME.HASH, a start's own limits, folders or variables, or one of its own where NAME runs with another
@@ -492,15 +495,15 @@ def test_every_call_that_brings_a_server_up_hands_it_its_vpn():
                 given = f"vpn={given}" if vpn else given
                 if owner.get(id(node)) == "ensure_running":
                     continue
-                found.add((path.name, owner.get(id(node)), given))
+                found.add((re.sub(r"^mcp_[0-9]{2}_.*", "mcp.py", re.sub(r"^launcher_[0-9]{2}_.*", "agent_sandbox.py", path.name)), owner.get(id(node)), given))
     assert found == ENSURE_RUNNING_CALLS
     # agent_sandbox: the VPN of each server comes from vpn_for_servers, and the start's servers are checked first.
-    text = (SANDBOX / "agent_sandbox.py").read_text()
+    text = launcher_source()
     assert "behind = mcp.vpn_for_servers(a, names)" in text
     # check_mcp_names, before anything starts: start_problems checks each server behind the start's VPN.
     assert "found, instances, notes = mcp.start_problems(a, names, servers, present=present, fixes=fixes)" in text
     assert "vpn_for_servers(a, [name])" in ast.get_source_segment(
-        (SANDBOX / "mcp.py").read_text(), next(node for node in ast.parse((SANDBOX / "mcp.py").read_text()).body
+        mcp_source(), next(node for node in ast.parse(mcp_source()).body
                                                if isinstance(node, ast.FunctionDef) and node.name == "start_problems"))
 
 
@@ -1344,8 +1347,8 @@ def test_no_chain_of_the_vpn_rules_is_named_like_an_nft_keyword():
     "redirect" is an nft statement, `nft -f` failed with "syntax error, unexpected meta" and no MCP server behind a VPN
     ever started. A chain name that is a keyword of nft's statements is refused wherever the rules are written."""
     found = set()
-    for name in ("vpn_runtime.py", "runtime.py"):
-        found |= set(re.findall(r"\bchain ([A-Za-z_][A-Za-z0-9_]*) \{", (SANDBOX / name).read_text()))
+    for name in ("vpn_runtime", "runtime"):
+        found |= set(re.findall(r"\bchain ([A-Za-z_][A-Za-z0-9_]*) \{", module_source(name)))
     assert {"dns_redirect", "dns_refuse", "output", "input", "forward"} <= found, found
     assert not found & NFT_STATEMENT_WORDS, found & NFT_STATEMENT_WORDS
     rules = rt.mcp_dns_rules("10.66.0.1", "wg0")

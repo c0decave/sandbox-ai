@@ -320,6 +320,35 @@ def mcp_args(names, bridge_args, timeouts=None):
     return ["--mcp-config", json.dumps({"mcpServers": servers})] if servers else []
 
 
+# The provider keys Qwen Code is started with (--api-key HOST=VARIABLE): its OpenAI-compatible auth, the model's entry
+# of modelProviders naming the provider's address and the variable that holds the key (the placeholder: the proxy puts
+# the key in on the wire). Qwen Code reads such a key from no variable by itself without an auth type chosen.
+KEY_HOSTS = {"dashscope.aliyuncs.com": "DASHSCOPE_API_KEY", "dashscope-intl.aliyuncs.com": "DASHSCOPE_API_KEY",
+             "api.openai.com": "OPENAI_API_KEY", "openrouter.ai": "OPENROUTER_API_KEY"}
+KEY_URLS = {"dashscope.aliyuncs.com": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "dashscope-intl.aliyuncs.com": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "api.openai.com": "https://api.openai.com/v1", "openrouter.ai": "https://openrouter.ai/api/v1"}
+
+
+def key_settings(a):
+    """The settings of a start with exactly one provider key of KEY_HOSTS (and no --llm) and a model (--model, or the
+    one the launcher took from the table: agent_sandbox.keyed_view): OpenAI-compatible auth, the model, and its entry
+    of modelProviders with the provider's address and the key's variable. None without the key or the model."""
+    model = getattr(a, "model", None)
+    found = {}
+    for value in getattr(a, "api_key", None) or []:
+        host, _, rest = str(value).partition("=")
+        host, name = host.lower().rstrip("."), rest.partition("=")[0]  # (as api_key_values reads the host)
+        if host in KEY_HOSTS and KEY_HOSTS[host] == name:
+            found[host] = name
+    if not model or getattr(a, "llm", None) or len(found) != 1:
+        return None
+    host, variable = next(iter(found.items()))
+    return {"security": {"auth": {"selectedType": "openai"}}, "model": {"name": model},
+            "modelProviders": {"openai": [{"id": model, "name": f"{model} ({host})", "baseUrl": KEY_URLS[host],
+                                           "envKey": variable}]}}
+
+
 def managed_settings(a, telemetry="off", llm=None, hooks=None):
     """Qwen Code's /etc/qwen-code/settings.json for this start: the sandbox's defaults, the update switch (at every
     level: telemetry is always off), the session's turn limit, what the features turn on again, --effort, --llm's

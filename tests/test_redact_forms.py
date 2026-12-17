@@ -15,6 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_redact_activity as tr  # noqa: E402
+from launcher_source import launcher_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 rt = tr.rt
@@ -140,7 +141,7 @@ def test_the_start_hands_the_canary_tokens_to_the_supervisor(monkeypatch):
     launcher = tr.launcher
     monkeypatch.setattr(launcher, "canary_token_values", lambda a: [CANARY])
     a = launcher.parse_args(["claude"])
-    source = Path(launcher.__file__).read_text()
+    source = launcher_source()
     assert '"masked_values": masked_values_for_config(a)' in source  # (the tokens: the run's folder, not config.json)
     assert launcher.canary_token_values(a) == [CANARY]
 

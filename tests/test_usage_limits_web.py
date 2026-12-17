@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 import pytest
+from parts_source import module_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "sandbox" / "web"
@@ -33,7 +34,8 @@ const now = Date.now() / 1000;
 const account = { provider: "anthropic", kind: "subscription", alias: "login", windows: [
   { name: "5h", bucket: "window", used_pct: 54.2, resets_at: now + 600 },
   { name: "weekly", bucket: "window", used_pct: 8, resets_at: now + 3 * 86400 },
-  { name: "minute", bucket: "minute", scope: "tokens", limit: 40000, remaining: 30000, used_pct: 25 }], credits: { balance: 12.5, currency: "USD" } };
+  { name: "minute", bucket: "minute", scope: "tokens", limit: 40000, remaining: 30000, used_pct: 25 }], credits: { balance: 12.5, currency: "USD" },
+  show: "used" };
 context.account = account;
 context.expired = { windows: [{ name: "5h", bucket: "window", used_pct: 90, resets_at: now - 5 }] };
 context.junk = { windows: [null, 3, { name: "x" }] };
@@ -41,7 +43,9 @@ context.refused = { windows: [], status: "reached", reached: ["5h", "spend limit
 console.log(JSON.stringify({ line: vm.runInContext("limitLine(account)", context), label: vm.runInContext("limitLabel(account)", context),
   expired: vm.runInContext("limitLine(expired)", context), junk: vm.runInContext("limitLine(junk)", context),
   llm: vm.runInContext('limitLabel({ provider: "llm:mine" })', context), refused: vm.runInContext("limitLine(refused)", context),
-  accounts: vm.runInContext('llmLimitAccounts({ limits: [null, 3, { windows: "x" }, { windows: [] }] }).length', context) }));
+  accounts: vm.runInContext('llmLimitAccounts({ limits: [null, 3, { windows: "x" }, { windows: [] }] }).length', context),
+  left: vm.runInContext('limitLine(Object.assign({}, account, { show: "left" }))', context),
+  plain: vm.runInContext('limitLine(Object.assign({}, account, { show: undefined }))', context) }));
 """
 
 
@@ -64,6 +68,14 @@ def test_the_line_in_english(tmp_path):
 
 
 @needs_node
+def test_the_line_says_what_is_left_by_default(tmp_path):
+    """0.2.83: what is left, unless the usage_limits setting "show" is "used" (the account's "show", from the host)."""
+    found = run(tmp_path, "en")
+    assert found["left"].startswith("5h 46%, weekly 92%, tokens/min 75% (30,000 left) left; balance 12.5 USD; resets ")
+    assert found["plain"] == found["left"]
+
+
+@needs_node
 @pytest.mark.parametrize("language, words", [("de", ("wöchentlich 8%", "genutzt", "übrig", "Guthaben", "Reset")),
                                              ("pl", ("tygodniowy 8%", "wykorzystano", "zostało", "saldo")),
                                              ("fi", ("viikoittainen 8%", "käytetty", "jäljellä", "saldo"))])
@@ -78,7 +90,7 @@ def test_the_line_in_german_polish_and_finnish(tmp_path, language, words):
 def test_the_status_of_a_server_shows_its_limits_and_the_activity_has_the_kind():
     assert "for (const account of llmLimitAccounts(s).slice(0, 2))" in APP and "limitLine(account)" in APP
     assert '"resources", "limits"]' in APP
-    page = (ROOT / "sandbox" / "webui.py").read_text()
+    page = module_source("webui")
     assert '"tokens",\n                  "limits")' in page and "usage_limits" in page
 
 
@@ -116,7 +128,7 @@ console.log(JSON.stringify({ cards, compact: compact && all(compact).filter(n =>
 """
 
 
-def models_of(warn=80):
+def models_of(warn=80, show="left"):
     """The usage models of limits.py as `llm limits --json` hands them to the page, from what the proxy and the polls keep."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("limits_for_the_web_bars", ROOT / "sandbox" / "limits.py")
@@ -136,13 +148,13 @@ def models_of(warn=80):
         {"name": "monthly", "bucket": "window", "scope": "tokens", "limit": 1000, "remaining": -120, "resets_at": now - 60},
         {"name": "total", "bucket": "window", "scope": "usd", "remaining": 3.5}], "credits": {"balance": 12.5, "currency": "USD"}},
         now - 30)
-    return lim.usage_models(lim.accounts(store, now=now), now, warn)
+    return lim.usage_models(lim.accounts(store, now=now, show=show), now, warn, show)
 
 
-def drawn(tmp_path, language, warn=80):
+def drawn(tmp_path, language, warn=80, show="left"):
     driver = tmp_path / "bars.js"
     driver.write_text(BARS_DRIVER)
-    done = subprocess.run(["node", str(driver), str(WEB / "app.js"), language, json.dumps(models_of(warn))],
+    done = subprocess.run(["node", str(driver), str(WEB / "app.js"), language, json.dumps(models_of(warn, show))],
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
@@ -157,19 +169,19 @@ def test_the_usage_view_has_a_card_per_account_with_plan_logins_and_a_bar_per_wi
     claude = cards["Anthropic plan login"]
     assert claude["title"] == "Anthropic plan login - max - as of 2 min ago"
     by_name = {b["name"]: b for b in claude["bars"]}
-    assert (by_name["5h"]["level"], by_name["5h"]["value"], by_name["5h"]["text"]) == ("ok", 63, "63 % - resets in 2 h 10 min")
-    assert (by_name["weekly"]["level"], by_name["weekly"]["text"]) == ("warn", "85 % - resets in 3 d - (nearly used up)")
-    assert by_name["weekly"]["label"] == "weekly: 85 % used, nearly used up"
+    assert (by_name["5h"]["level"], by_name["5h"]["value"], by_name["5h"]["text"]) == ("ok", 37, "37 % left - resets in 2 h 10 min")
+    assert (by_name["weekly"]["level"], by_name["weekly"]["text"]) == ("warn", "15 % left - resets in 3 d - (running low)")
+    assert by_name["weekly"]["label"] == "weekly: 15 % left, running low"
     codex = cards["OpenAI plan login"]
     assert codex["title"] == "OpenAI plan login - as of 5 h ago (may be out of date)"
-    assert [(b["name"], b["level"], b["value"]) for b in codex["bars"]] == [("5h", "full", 100), ("weekly", "ok", 20)]
+    assert [(b["name"], b["level"], b["value"]) for b in codex["bars"]] == [("5h", "full", 0), ("weekly", "ok", 80)]
     assert "(reached)" in codex["bars"][0]["text"] and "(may be out of date)" in codex["bars"][0]["text"]
     key = {b["name"]: b for b in cards["OpenAI API key a1b2c3d4"]["bars"]}
     assert sorted(key) == ["daily requests", "monthly tokens"]  # (no bar: a bucket and a window with only what is left)
-    assert key["daily requests"]["text"].startswith("60 % - 40 of 100 requests left - resets in 1 h")
+    assert key["daily requests"]["text"].startswith("40 % left - 40 of 100 requests left - resets in 1 h")
     # (a window past its reset time: an empty bar, "has reset"; its used share is not true any more)
     assert (key["monthly tokens"]["level"], key["monthly tokens"]["value"]) == ("muted", 0)
-    assert key["monthly tokens"]["text"].startswith("-- % - 0 of 1,000 tokens left - has reset (")
+    assert key["monthly tokens"]["text"].startswith("-- % left - 0 of 1,000 tokens left - has reset (")
     assert cards["OpenAI API key a1b2c3d4"]["notes"] == [
         "total USD: USD 3.5 left", "balance 12.5 USD", "Per minute (refills as it is used): tokens/min 30,000 of 40,000 left"]
     assert found["empty"].startswith("No usage limits seen yet.") and found["none"] is None and found["junk"] is None
@@ -180,15 +192,22 @@ def test_the_usage_view_has_a_card_per_account_with_plan_logins_and_a_bar_per_wi
 
 
 @needs_node
-def test_the_bars_change_level_at_the_configured_warn_share_not_a_fixed_80(tmp_path):
-    """The status JSON had no warn share: the web used 80 % whatever the setting said (Settings > Usage limits)."""
-    def levels(warn):
-        found = drawn(tmp_path, "en", warn)
+def test_the_colour_follows_what_is_left_not_the_warn_share_of_the_notifications(tmp_path):
+    """0.2.83: green, orange at 30 % left or less, red at 5 % or less - the warn share says when you are told only."""
+    def levels(warn, show="left"):
+        found = drawn(tmp_path, "en", warn, show)
         claude = [c for c in found["cards"] if c["title"].startswith("Anthropic")][0]
         return {b["name"]: b["level"] for b in claude["bars"]}
-    assert levels(80) == {"5h": "ok", "weekly": "warn"}
-    assert levels(50) == {"5h": "warn", "weekly": "warn"}
-    assert levels(90) == {"5h": "ok", "weekly": "ok"}
+    assert levels(80) == levels(50) == levels(90) == levels(80, "used") == {"5h": "ok", "weekly": "warn"}
+
+
+@needs_node
+def test_the_bars_say_the_share_used_when_the_setting_turns_it_back(tmp_path):
+    found = drawn(tmp_path, "en", show="used")
+    claude = [c for c in found["cards"] if c["title"].startswith("Anthropic")][0]
+    by_name = {b["name"]: b for b in claude["bars"]}
+    assert (by_name["5h"]["value"], by_name["5h"]["text"]) == (63, "63 % used - resets in 2 h 10 min")
+    assert by_name["weekly"]["label"] == "weekly: 85 % used, running low"
 
 
 @needs_node
@@ -197,17 +216,17 @@ def test_the_usage_view_in_german(tmp_path):
     claude = [c for c in found["cards"] if c["title"].startswith("Anthropic")][0]
     assert claude["title"] == "Anthropic Plan-Anmeldung - max - Stand: vor 2 min"
     five = [b for b in claude["bars"] if b["name"] == "5h"][0]
-    assert five["text"] == "63 % - Reset in 2 h 10 min" and five["label"] == "5h: 63 % verbraucht"
+    assert five["text"] == "37 % übrig - Reset in 2 h 10 min" and five["label"] == "5h: noch 37 %"
     weekly = [b for b in claude["bars"] if b["name"] == "wöchentlich"][0]
-    assert weekly["text"] == "85 % - Reset in 3 d - (fast aufgebraucht)"  # (the app's words: test_web_i18n)
+    assert weekly["text"] == "15 % übrig - Reset in 3 d - (wird knapp)"  # (the app's words: test_web_i18n)
     assert found["durations"][0] == "unter 1 min" and found["empty"].startswith("Noch keine Nutzungslimits")
     key = [c for c in found["cards"] if "API" in c["title"]][0]
-    assert key["bars"][0]["text"].startswith("60 % - 40 von 100") and "Guthaben 12,5 USD" in key["notes"]
+    assert key["bars"][0]["text"].startswith("40 % übrig - 40 von 100") and "Guthaben 12,5 USD" in key["notes"]
 
 
 @needs_node
-@pytest.mark.parametrize("language, words", [("pl", ("odnowienie za", "zostało", "prawie wykorzystane", "stan:")),
-                                             ("fi", ("nollautuu", "jäljellä", "melkein käytetty", "tilanne:"))])
+@pytest.mark.parametrize("language, words", [("pl", ("odnowienie za", "zostało", "kończy się", "stan:")),
+                                             ("fi", ("nollautuu", "jäljellä", "käymässä vähiin", "tilanne:"))])
 def test_the_usage_view_in_polish_and_finnish(tmp_path, language, words):
     text = json.dumps(drawn(tmp_path, language), ensure_ascii=False)
     for word in words:
@@ -267,3 +286,44 @@ def run_review(tmp_path):
     done = subprocess.run(["node", str(driver), str(WEB / "app.js"), "en", "[]"], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
+
+
+# --- review 0.2.83: the colour matches the number shown, the words follow "show" ---------------------------------------------
+
+ROUNDING_DRIVER = BARS_DRIVER.split("context.models =")[0] + r"""
+const row = (used, state = "ok") => ({ name: "5h", bucket: "window", used_pct: used, share: Math.min(100, used), state, resets_at: 2e9, resets_in: 60 });
+const bar = (used, show, level) => { const b = vm.runInContext("limitBar", context)(Object.assign(row(used), level ? { level } : {}), "x", false, show);
+  return [b.attrs.class, b.children[1].attrs["aria-label"], b.children[2].text]; };
+context.account = { windows: [row(69.6), row(94.6)], show: "left" };
+console.log(JSON.stringify({
+  left: [69.4, 69.5, 69.6, 94.4, 94.6, 99.6, 112.4].map(u => bar(u, "left")),
+  used: [69.5, 69.6, 94.6, 112.4].map(u => bar(u, "used")),
+  hostLevelIgnored: bar(69.6, "left", "ok"),   // (a host that decides on the unrounded share: the colour still matches the number)
+  line: vm.runInContext("limitLine(account)", context),
+  extras: ["left", "used"].map(show => vm.runInContext("limitExtras", context)({ show, others: [], buckets: [{ name: "minute", bucket: "minute", scope: "tokens", used_pct: 25.4 }], bars: [{}], credits: null })) }));
+"""
+
+
+def rounding(tmp_path):
+    driver = tmp_path / "rounding.js"
+    driver.write_text(ROUNDING_DRIVER)
+    done = subprocess.run(["node", str(driver), str(WEB / "app.js"), "en", "[]"], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@needs_node
+def test_the_colour_is_decided_on_the_number_the_web_shows(tmp_path):
+    found = rounding(tmp_path)
+    assert [(c.split(" ")[1], t.split(" - ")[0]) for c, _a, t in found["left"]] == [
+        ("ok", "31 % left"), ("ok", "31 % left"), ("warn", "30 % left"), ("warn", "6 % left"), ("full", "5 % left"),
+        ("full", "0 % left"), ("full", "0 % left")]
+    assert [(c.split(" ")[1], t.split(" - ")[0]) for c, _a, t in found["used"]] == [
+        ("ok", "69 % used"), ("warn", "70 % used"), ("full", "95 % used"), ("full", "112 % used")]
+    assert found["hostLevelIgnored"][0] == "limit-bar warn"
+    assert found["line"].startswith("5h 30%, 5h 5% left")
+@needs_node
+def test_the_per_minute_buckets_without_a_count_say_left_or_used_as_the_setting_does(tmp_path):
+    left, used = rounding(tmp_path)["extras"]
+    assert left == ["Per minute (refills as it is used): tokens/min 75 % left"]
+    assert used == ["Per minute (refills as it is used): tokens/min 25 % used"]

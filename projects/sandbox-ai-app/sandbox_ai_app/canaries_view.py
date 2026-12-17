@@ -224,7 +224,6 @@ class CanariesView(QWidget):
         if token != self.token:
             return
         current = self.run_box.currentData()
-        self.run_box.clear()
         entries = []
         for entry in result if error is None and isinstance(result, list) else []:
             run = entry.get("run")
@@ -233,8 +232,8 @@ class CanariesView(QWidget):
             entries.append((tr("{run} ({status}, {events} events, {alerts} alerts)", run=printable(run),
                                status=printable(entry.get("status") or "?"), events=entry.get("events", 0),
                                alerts=entry.get("alerts", 0)), run, entry.get("status") == "active"))
-        widgets.fill_grouped(self.run_box, entries)  # the active runs first, a line, the ended and abandoned ones
-        self.run_box.setCurrentIndex(widgets.chosen_index(self.run_box, current))
+        # the active runs first, a line, the ended and abandoned ones
+        widgets.fill_session_combo(self.run_box, [(*entry, str(entry[1])) for entry in entries], current=current)
         self.update_run_buttons()
 
     def update_run_buttons(self):

@@ -21,7 +21,7 @@ def test_the_traffic_page_groups_its_sources_the_same_way(qapp, monkeypatch, tmp
     shown = items(page.source)
     divider = shown.index(DIVIDER)
     assert shown[:divider] == ["Session: busy (running)", "Run: live · running (logs-1)"]
-    assert shown[divider + 1:] == ["Session: old (stopped)", "Run: gone · 2026-11-12 09:00 (logs-1)"]
+    assert shown[divider + 1:] == ["Run: gone · 2026-11-12 09:00 (logs-1)", "Session: old (stopped)"]
     assert page.source.currentData() == {"args": ["--session", "busy"], "run": None}
     # Read again with the stopped session chosen: the choice stays, the line is never chosen.
     page.source.setCurrentIndex(shown.index("Session: old (stopped)"))
@@ -53,8 +53,8 @@ def test_the_logs_page_of_a_host_groups_its_sources_the_same_way(qapp, monkeypat
              instance("session", "busy", "running")]
     page.remote_listed("ct1", 4, None, found, None)
     shown = items(page.directory)
-    assert shown == ["Running: r1 (/srv/app)", "Session: busy (running)", DIVIDER, "Session: old (stopped)"]
-    assert page.directory.currentData() == ["r1"]
+    assert shown == ["Session: busy (running)", "Running: r1 (/srv/app)", DIVIDER, "Session: old (stopped)"]
+    assert page.directory.currentData() == ["--session", "busy"]  # (the first: A-Z)
     # The choice survives the next listing; the line is never chosen.
     page.directory.setCurrentIndex(shown.index("Session: old (stopped)"))
     page.remote_listed("ct1", 4, None, found, None)
@@ -65,5 +65,4 @@ def test_the_logs_page_of_a_host_groups_its_sources_the_same_way(qapp, monkeypat
     page.fill_remote_sources(["--log-dir", "/srv/logs/x"])
     assert items(page.directory)[-1] == "Folder: /srv/logs/x" and items(page.directory).count(DIVIDER) == 1
     assert page.directory.currentData() == ["--log-dir", "/srv/logs/x"]
-    assert widgets.SOURCE_DIVIDER == DIVIDER
     page.deleteLater()

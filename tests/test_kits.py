@@ -155,7 +155,7 @@ def test_sources_order_and_errors(tmp_path):
         k.sources(s.parse_args(["codex", "--kit-dir", str(tmp_path / "mine")]))
     with pytest.raises(ValueError, match="--kit NAME"):
         s.validate(s.parse_args(["claude", "--workspace", str(tmp_path / "w"), "--kit", "../etc"]))
-    with pytest.raises(ValueError, match="kits for codex: bughunter, design-system, ffuf, hallmark, hyperframes"):
+    with pytest.raises(ValueError, match="kits for codex: bughunter, cloudflare, design-system, ffuf, hallmark, hyperframes"):
         k.sources(s.parse_args(["codex", "--kit", "b"]))
 
 
@@ -690,16 +690,16 @@ def test_plugins_sync_reaches_github_only_for_a_github_plugin_of_the_own_marketp
 # --- the built-in kit egm ----------------------------------------------------------------------------
 
 def test_builtin_kit_egm_is_claude_only_and_a_kit_of_the_users_replaces_it(tmp_path):
-    assert k.kit_names(k.BUILTIN_KITS) == ["bughunter", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "supply-chain", "tdd"] and k.builtin_kits("claude") == ["bughunter", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "supply-chain", "tdd"]
-    assert k.builtin_kits("opencode") == ["bughunter", "design-system", "ffuf", "hallmark", "hyperframes", "playwright-skill", "security-audit", "superpowers", "supply-chain", "tdd"]
+    assert k.kit_names(k.BUILTIN_KITS) == ["bughunter", "cloudflare", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "osint", "playwright-skill", "security-audit", "specterops", "superpowers", "superpowers-plugin", "supply-chain", "tdd", "trailofbits"] and k.builtin_kits("claude") == ["bughunter", "cloudflare", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "osint", "playwright-skill", "security-audit", "specterops", "superpowers", "superpowers-plugin", "supply-chain", "tdd", "trailofbits"]
+    assert k.builtin_kits("opencode") == ["bughunter", "cloudflare", "design-system", "ffuf", "hallmark", "hyperframes", "osint", "playwright-skill", "security-audit", "specterops", "superpowers", "supply-chain", "tdd", "trailofbits"]
     # superpowers-plugin: upstream's plugin, for the agents that take plugins from sandbox-ai's store.
-    assert k.builtin_kits("codex") == k.builtin_kits("opencode2") == ["bughunter", "design-system", "ffuf", "hallmark", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "supply-chain", "tdd"]
+    assert k.builtin_kits("codex") == k.builtin_kits("opencode2") == ["bughunter", "cloudflare", "design-system", "ffuf", "hallmark", "hyperframes", "osint", "playwright-skill", "security-audit", "specterops", "superpowers", "superpowers-plugin", "supply-chain", "tdd", "trailofbits"]
     document = json.loads((k.BUILTIN_KITS / "egm/claude/marketplaces.json").read_text())
     assert document["plugins"] == ["egm@sandbox-ai"]
     # Only marketplaces.json: a CLAUDE.md here would clash with the default kit's memory template.
     assert sorted(p.name for p in (k.BUILTIN_KITS / "egm/claude").iterdir()) == ["marketplaces.json"]
     assert k.kit_path("egm", "claude") == k.BUILTIN_KITS / "egm/claude"
-    assert k.available_kits("claude") == ["bughunter", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "supply-chain", "tdd"] and k.available_kits("claude", builtin=False) == []
+    assert k.available_kits("claude") == ["bughunter", "cloudflare", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "osint", "playwright-skill", "security-audit", "specterops", "superpowers", "superpowers-plugin", "supply-chain", "tdd", "trailofbits"] and k.available_kits("claude", builtin=False) == []
     assert k.sources(args(tmp_path, "claude", "--kit", "egm"))[-1] == ("kit egm", k.BUILTIN_KITS / "egm/claude")
     for agent in ("codex", "opencode"):
         with pytest.raises(ValueError, match=f"built-in kit egm is not available for {agent} \\(only for claude\\)"):
@@ -707,7 +707,7 @@ def test_builtin_kit_egm_is_claude_only_and_a_kit_of_the_users_replaces_it(tmp_p
     # The user's own kit egm (for that agent) wins.
     make(data() / "kits/egm/claude", {"skills/mine/SKILL.md": "x"})
     assert k.kit_path("egm", "claude") == data() / "kits/egm/claude" and "egm" not in k.builtin_kits("claude")
-    assert k.available_kits("claude") == ["bughunter", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "supply-chain", "tdd"]
+    assert k.available_kits("claude") == ["bughunter", "cloudflare", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "osint", "playwright-skill", "security-audit", "specterops", "superpowers", "superpowers-plugin", "supply-chain", "tdd", "trailofbits"]
 
 
 def test_builtin_kit_egm_plan_and_install_hint(tmp_path):
@@ -734,9 +734,9 @@ def test_plugins_sync_installs_the_builtin_kit_only_on_request(tmp_path, monkeyp
     assert plugins.sync(out=lambda line: None, runner=fake, builtin=["egm"]) == 0
     install = next(c for c in fake.commands if c[-1] == "egm@sandbox-ai")
     assert "--allow-github" in install and "--kit" not in install
-    with pytest.raises(ValueError, match="no built-in kit of that name for claude \\(built-in: bughunter, design-system, egm, "
-                                         "ffuf, hallmark, hallmark-hook, hyperframes, playwright-skill, security-audit, "
-                                         "superpowers, superpowers-plugin, supply-chain, tdd\\)"):
+    with pytest.raises(ValueError, match="no built-in kit of that name for claude \\(built-in: bughunter, cloudflare, design-system, egm, "
+                                         "ffuf, hallmark, hallmark-hook, hyperframes, osint, playwright-skill, security-audit, "
+                                         "specterops, superpowers, superpowers-plugin, supply-chain, tdd, trailofbits\\)"):
         plugins.sync(out=lambda line: None, runner=FakeClaude(), builtin=["nope"])
     lines = []
     plugins.status(lines.append)
@@ -886,15 +886,15 @@ def test_wizard_new_configuration_offers_kits_only_when_there_are_some():
     # Claude has the built-in kit egm: named, not asked for, while the user has no kits of their own.
     p = Prompter([])
     assert wizard.ask_new_kits(p, "claude") == [] and p.questions == []
-    assert ("Built-in kits for claude: bughunter, design-system, egm, ffuf, hallmark, hallmark-hook, hyperframes, playwright-skill, "
-            "security-audit, superpowers, superpowers-plugin, supply-chain, tdd; choose them later with: sandbox-ai wizard edit, part k") in p.lines[1]
+    assert ("Built-in kits for claude: bughunter, cloudflare, design-system, egm, ffuf, hallmark, hallmark-hook, hyperframes, osint, playwright-skill, "
+            "security-audit, specterops, superpowers, superpowers-plugin, supply-chain, tdd, trailofbits; choose them later with: sandbox-ai wizard edit, part k") in p.lines[1]
     make(data() / "kits/review/claude", {"skills/a/SKILL.md": "x"})
     make(data() / "kits/python/codex", {"skills/a/SKILL.md": "x"})
     p = Prompter(["nope, review", "review, egm"])
     assert wizard.ask_new_kits(p, "claude") == ["--kit", "review", "--kit", "egm"]
-    assert ("available for claude: bughunter (built-in), design-system (built-in), egm (built-in), ffuf (built-in), hallmark (built-in), "
-            "hallmark-hook (built-in), hyperframes (built-in), playwright-skill (built-in), review, security-audit "
-            "(built-in), superpowers (built-in), superpowers-plugin (built-in), supply-chain (built-in), tdd (built-in))") in p.questions[0]
+    assert ("available for claude: bughunter (built-in), cloudflare (built-in), design-system (built-in), egm (built-in), ffuf (built-in), hallmark (built-in), "
+            "hallmark-hook (built-in), hyperframes (built-in), osint (built-in), playwright-skill (built-in), review, security-audit "
+            "(built-in), specterops (built-in), superpowers (built-in), superpowers-plugin (built-in), supply-chain (built-in), tdd (built-in), trailofbits (built-in))") in p.questions[0]
     assert any("No kit 'nope'" in l for l in p.lines)
 
 
@@ -1298,3 +1298,91 @@ def test_a_kit_of_the_users_replaces_a_default_kits_entry_instead_of_failing_the
     make(data() / "kits/b/claude", {"skills/brainstorming/SKILL.md": "x"})
     with pytest.raises(ValueError, match="comes from both home and kit b"):
         k.scan("claude", k.sources(args(tmp_path, "claude", "--kit", "b")))
+
+
+# --- skill descriptions over 1024 characters: shortened in the staged copy for the agents that have the limit ------
+
+LONG_SENTENCES = " ".join(f"Sentence number {i} of the long description is here." for i in range(60))
+
+
+def long_skill(description_line, body="# Body\n\nUntouched text.\n"):
+    return f"---\nname: long\n{description_line}\nversion: 1.0\ntriggers:\n  - one\n---\n{body}"
+
+
+def stage_one(tmp_path, agent, text, extra=None):
+    kit = make(tmp_path / "kit", {"skills/long/SKILL.md": text, "skills/long/scripts/run.sh": "#!/bin/sh\n",
+                                  **(extra or {})})
+    plan = k.scan(agent, [("kit demo", kit)])
+    (tmp_path / "staging").mkdir()
+    mounts, notes = k.stage(agent, plan, tmp_path / "staging", check_nothing)
+    return kit, tmp_path / "staging/skills/long", notes
+
+
+def staged_description(path):
+    return json.loads(re.search(r'^description: (".*")$', path.read_text(), re.M).group(1))
+
+
+@pytest.mark.parametrize("agent", [a for a in k.AGENTS if a != "claude"])
+def test_stage_shortens_a_long_description_in_the_copy_only(tmp_path, agent):
+    original = long_skill('description: ' + json.dumps(LONG_SENTENCES))
+    kit, staged, notes = stage_one(tmp_path, agent, original)
+    assert (kit / "skills/long/SKILL.md").read_text() == original  # the kit's own file is never edited
+    text = (staged / "SKILL.md").read_text()
+    description = staged_description(staged / "SKILL.md")
+    assert 0 < len(description) <= 1024 and description.endswith("…")
+    assert description[:-1].endswith(".") and LONG_SENTENCES.startswith(description[:-1])  # a sentence end
+    assert text.endswith("\n---\n# Body\n\nUntouched text.\n") and "\nversion: 1.0\ntriggers:\n  - one\n---\n" in text
+    assert (staged / "scripts/run.sh").read_text() == "#!/bin/sh\n"
+    assert any("skill long: description of" in n and "shortened to" in n for n in notes), notes
+
+
+def test_stage_keeps_the_full_description_for_claude_code(tmp_path):
+    original = long_skill('description: ' + json.dumps(LONG_SENTENCES))
+    _, staged, notes = stage_one(tmp_path, "claude", original)
+    assert (staged / "SKILL.md").read_text() == original
+    assert not any("shortened" in n for n in notes)
+
+
+def test_stage_leaves_a_short_description_byte_for_byte(tmp_path):
+    original = long_skill("description: Short one: with a colon")
+    _, staged, notes = stage_one(tmp_path, "codex", original)
+    assert (staged / "SKILL.md").read_text() == original and not any("shortened" in n for n in notes)
+
+
+def test_stage_cuts_at_a_word_when_no_sentence_end_fits(tmp_path):
+    words = " ".join(f"word{i}" for i in range(400))
+    _, staged, _ = stage_one(tmp_path, "opencode", long_skill("description: " + json.dumps(words)))
+    description = staged_description(staged / "SKILL.md")
+    assert len(description) <= 1024 and description.endswith("…")
+    assert re.fullmatch(r"word\d+", description[:-1].split(" ")[-1]) and words.startswith(description[:-1])
+
+
+@pytest.mark.parametrize("form", ["plain", "single", "folded", "literal", "multiline-double"])
+def test_stage_reads_every_yaml_form_of_a_description_and_writes_valid_yaml(tmp_path, form):
+    sentences = [f"Sentence {i}: it says 'quoted' and # hash and \"double\" here." for i in range(40)]
+    flat = " ".join(sentences)
+    if form == "plain":
+        line, flat = "description: " + " ".join(f"Word{i} a: b" for i in range(250)).replace(": ", " - "), None
+    elif form == "single":
+        line = "description: '" + flat.replace("'", "''") + "'"
+    elif form == "folded":
+        line = "description: >-\n" + "\n".join("  " + s for s in sentences)
+    elif form == "literal":
+        line, flat = "description: |\n" + "\n".join("  " + s for s in sentences), "\n".join(sentences)
+    else:
+        line = 'description: "' + "\n  ".join(s.replace('"', '\\"') for s in sentences) + '"'
+    _, staged, notes = stage_one(tmp_path, "codex", long_skill(line))
+    text = (staged / "SKILL.md").read_text()
+    assert text.startswith("---\nname: long\ndescription: ") and "\nversion: 1.0\n" in text
+    description = staged_description(staged / "SKILL.md")
+    assert 0 < len(description) <= 1024 and description.endswith("…")
+    if flat:
+        assert flat.startswith(description[:-1])
+    assert any("shortened" in n for n in notes)
+
+
+def test_stage_shortens_a_skill_that_is_a_single_file_entry_dir_only(tmp_path):
+    """Only SKILL.md of a skill is touched; a long front-matter-looking text in another file stays."""
+    other = long_skill("description: " + json.dumps(LONG_SENTENCES))
+    _, staged, _ = stage_one(tmp_path, "codex", long_skill("description: ok"), {"skills/long/references/a.md": other})
+    assert (staged / "references/a.md").read_text() == other

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 
 import pytest
+from backend_source import files_of
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
 from sandbox_ai_app import backend, board as B, widgets, wizard_llm as WL  # noqa: E402
@@ -45,8 +46,8 @@ def recorder(answer):
 def test_no_write_and_trust_is_a_bare_confirm():
     """The Board's Apply and the wizard's Finish ask through widgets.ask_first("project-trust"): a bare confirm()
     defaulted to accept and bypassed the policy."""
-    for name in ("board_view.py", "wizard.py"):
-        tree = ast.parse((PACKAGE / name).read_text())
+    for name, path in [(path.name, path) for module in ("board_view.py", "wizard.py") for path in files_of(module)]:
+        tree = ast.parse(path.read_text())
         for call in ast.walk(tree):
             if not isinstance(call, ast.Call) or getattr(call.func, "id", None) not in ("confirm", "ask_first"):
                 continue

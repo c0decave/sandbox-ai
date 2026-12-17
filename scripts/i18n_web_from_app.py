@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Give the web interface's language file the texts the app's has already: a web text whose English key is also a
 key of the app's table (about 1250 of them) is said the same way in both, so it is translated once, in the app's
-file (projects/sandbox-ai-app/sandbox_ai_app/lang/LANGUAGE.py), and copied here under its chunk's marker in
+file (projects/sandbox-ai-app/sandbox_ai_app/lang/LANGUAGE_app_NN.py), and copied here under its chunk's marker in
 sandbox/web/lang/LANGUAGE.js. Run it after the app's chunks of a language are translated:
 
     python3 scripts/i18n_web_from_app.py pl fi
@@ -21,12 +21,16 @@ WEB = ROOT / "sandbox" / "web" / "lang"
 
 
 def app_table(language):
-    """{English key: translation} of the app's file (a literal dict named TEXTS)."""
-    tree = ast.parse((APP / f"{language}.py").read_text(encoding="utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "TEXTS" for t in node.targets):
-            return ast.literal_eval(node.value)
-    raise SystemExit(f"{language}.py has no TEXTS")
+    """{English key: translation} of the app's files (lang/LANGUAGE_app_NN.py: a literal dict named TEXTS each)."""
+    found = {}
+    for path in sorted(APP.glob(f"{language}_app_[0-9][0-9].py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "TEXTS" for t in node.targets):
+                found.update(ast.literal_eval(node.value))
+    if not found:
+        raise SystemExit(f"{language}_app_NN.py has no TEXTS")
+    return found
 
 
 def line_of(key, value):

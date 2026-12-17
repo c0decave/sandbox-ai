@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def run_ui_tests(require):
     environment = {**os.environ, "SANDBOX_AI_APP_REQUIRE_QT": "1" if require else ""}
-    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_ui.py",
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_ui_pages.py",
                            "-k", "test_pages_and_preview"], cwd=ROOT, env=environment, capture_output=True, text=True,
                           timeout=300)
 

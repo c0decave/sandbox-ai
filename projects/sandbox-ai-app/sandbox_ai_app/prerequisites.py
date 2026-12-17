@@ -13,7 +13,7 @@ import tempfile
 import time
 import weakref
 
-from . import applog, board as B, preparing as P, unlock_offer
+from . import applog, backend, board as B, preparing as P, unlock_offer
 from .files import printable, printable_text
 from .i18n import tr
 from .widgets import accept_license, accept_terms, ask_first, background, confirm, warn
@@ -429,7 +429,7 @@ def start_workspace(argv):
 # under this name in the needs ({LOGIN: [agents]}). An agent `sandbox-ai login` takes; not when the start configures
 # its login otherwise (LOGIN_ELSEWHERE: these options).
 LOGIN = "login"
-LOGIN_AGENTS = ("claude", "codex", "opencode", "hermes", "qwen", "pi")
+LOGIN_AGENTS = backend.LOGIN_AGENTS_ANYWHERE  # (one list of them, sandbox/login.py's: test_backend.py)
 LOGIN_ELSEWHERE = frozenset({"--no-auth", "--copy-auth", "--auth-file", "--import-codex-auth", "--auth-from-session",
                              "--llm", "--api-key", "--local-config", "--offline", "--state-dir", "--binary",
                              "--probe", "--dry-run"})

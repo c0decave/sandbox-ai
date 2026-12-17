@@ -234,9 +234,25 @@
 
     const host = document.getElementById("terminal");
     let middleAt = 0;
+    // A right click on a selection opens the app's menu (Copy). Where the program has the mouse (tmux's mouse mode,
+    // a TUI) xterm.js would report the click to it, and a report counts as input: the selection ended before the
+    // menu asked for it (Copy disabled, nothing to copy). So the click stays with the app, press and release.
+    let keepSelection = false;
     host.addEventListener("mousedown", function (event) {
       if (event.button === 1) {
         middleAt = Date.now();
+      }
+      // Set anew by every press (a release that never came - the menu took it - must not leave it set for the next
+      // click, whose release would then be swallowed: a program with the mouse had a press without a release).
+      keepSelection = event.button === 2 && term.hasSelection();
+      if (keepSelection) {
+        event.stopImmediatePropagation();
+      }
+    }, true);
+    host.addEventListener("mouseup", function (event) {
+      if (event.button === 2 && keepSelection) {
+        keepSelection = false;
+        event.stopImmediatePropagation();
       }
     }, true);
     // The browser's own paste (a middle click on Linux, its menu): never handed to xterm.js directly.

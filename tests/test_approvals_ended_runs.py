@@ -13,6 +13,7 @@ import shutil
 import time
 
 import pytest
+from launcher_source import launcher_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -266,7 +267,7 @@ def test_discarding_an_ended_run_keeps_its_answers_first(state):
 def test_the_launcher_keeps_the_answers_before_it_removes_the_run_directory():
     """agent_sandbox: a cleanup step registered after the one that removes the control directory (callbacks run last
     first), not for a sandbox that outlives the launcher (its run directory stays: liveness.discard keeps them then)."""
-    source = (ROOT / "sandbox/agent_sandbox.py").read_text()
+    source = launcher_source()
     remove = source.index("cleanup.callback(unless_outlived, a, shutil.rmtree, a.control_dir, True)")
     keep = source.index("keep_ended_answers", remove)
     assert keep - remove < 1500

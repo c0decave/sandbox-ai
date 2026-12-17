@@ -30,7 +30,6 @@ answered)}; a host mode definition has "endpoint" and network none, no folders a
 Standard library only.
 """
 import contextlib
-import hashlib
 import importlib.util
 import ipaddress
 import json
@@ -40,7 +39,6 @@ import re
 import shutil
 import stat
 import subprocess
-import tempfile
 import threading
 import time
 
@@ -213,6 +211,7 @@ def guess_edition(name):
 
 
 def sha256_of(path):
+    import hashlib
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for block in iter(lambda: handle.read(1 << 20), b""):
@@ -402,6 +401,7 @@ def extension(definition, destination=None, run=subprocess.run):
     """{"path", "sha256", "image"}: the extension jar of the server's signed image (or its rootfs), written to
     DESTINATION (default: sandbox-ai's data folder, burp/burp-mcp-all.jar), checked against the SHA-256 the image
     carries beside it. ValueError when the image has none or it does not match."""
+    import tempfile
     destination = Path(destination) if destination else data_folder() / "burp-mcp-all.jar"
     destination.parent.mkdir(parents=True, exist_ok=True)
     E = endpoints_module()

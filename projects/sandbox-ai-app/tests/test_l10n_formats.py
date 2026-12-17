@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from sandbox_ai_app import i18n, l10n
+from backend_source import head_of, is_backend_file
 
 APP = Path(__file__).resolve().parents[1] / "sandbox_ai_app"
 NBSP = " "
@@ -99,14 +100,14 @@ NOT_SHOWN = {
     ("button_icons.py", 'return (f\'<g transform="translate({x:g} {y:g}) scale({scale:g})"'): "an SVG drawing's transform",
     ("applog.py", 'return f"{value:.2f} s"'): "the log",
     ("board_view.py", 'self.host(), time.strftime("%H:%M:%S")'): "a draft's key",
-    ("ui.py", 'self.host(), time.strftime("%H:%M:%S")'): "a draft's key",
+    ("ui_launch.py", 'self.host(), time.strftime("%H:%M:%S")'): "a draft's key",
     ("backend.py", "no answer within {timeout:g} s"): "the log, an error for the log",
     ("backend.py", ".damaged-{time.strftime("): "a file name",
     ("state.py", ".damaged-{time.strftime("): "a file name",
     ("reports.py", "sandbox-ai-report-{label}-{time.strftime("): "a file name",
     ("backend.py", 'time.strftime("%Y-%m-%dT%H:%M:%SZ"'): "sandbox-ai's ISO time (UTC)",
     ("llm_params_view.py", '"--memory", f"{self.memory.value():g}"'): "sandbox-ai's argument",
-    ("ui.py", 'else f"{cpus:g}"'): "the --cpus field: sandbox-ai's argument",
+    ("ui_dialogs.py", 'else f"{cpus:g}"'): "the --cpus field: sandbox-ai's argument",
     ("monitor_page.py", 'amount = f"{usd:.2f}"'): "sandbox-ai spend raise's argument (the question shows l10n's)",
     ("widgets.py", "(timeout {self.timeout:g} s)"): "the log",
     ("widgets.py", '(f" (timeout {timeout:g} s)"'): "the log",
@@ -126,7 +127,7 @@ def test_no_number_or_date_is_formatted_by_hand_where_it_is_shown():
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             if not HAND.search(line) or line.lstrip().startswith("#"):
                 continue
-            known = [key for key in NOT_SHOWN if key[0] == path.name and key[1] in line]
+            known = [key for key in NOT_SHOWN if (key[0] == head_of(path.name) or (key[0] == "backend.py" and is_backend_file(path.name))) and key[1] in line]
             if known:
                 used.update(known)
             else:

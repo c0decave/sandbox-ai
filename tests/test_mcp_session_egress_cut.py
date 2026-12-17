@@ -17,6 +17,8 @@ import time
 
 import pytest
 
+from mcp_source import mcp_source  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 SANDBOX = ROOT / "sandbox"
 
@@ -431,7 +433,7 @@ def test_a_sweep_leaves_other_instances_and_other_kinds_alone(tmp_path):
 
 
 def test_the_instance_is_swept_at_its_start_and_its_stop(tmp_path):
-    source = (SANDBOX / "mcp.py").read_text()
+    source = mcp_source()
     assert source.count("sweep_instance(") == 2
     state = tmp_path / "state"
     (state / "approvals").mkdir(parents=True)

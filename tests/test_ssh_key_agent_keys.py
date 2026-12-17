@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from ssh_key_agent_helpers import Host, k, public_line, ROOT
+from launcher_source import launcher_source  # noqa: E402
 
 SANDBOX = ROOT / "sandbox"
 
@@ -196,7 +197,7 @@ def test_the_start_hook_reads_the_secret_as_a_key_of_the_shared_form_and_wires_t
 
 
 def test_the_launcher_passes_the_throttle_of_variant_two():
-    source = (SANDBOX / "agent_sandbox.py").read_text()
+    source = launcher_source()
     assert "throttle=RUNTIME.SshThrottle" in source
 
 

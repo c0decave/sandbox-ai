@@ -2,6 +2,7 @@
 running sandbox keeps the proxy and runtime of the sandbox-ai that started it, and nothing said so. `sandbox-ai list`
 says, below its table, which running starts an older sandbox-ai started and how to give them the installed one."""
 from test_starts import isolated, scenario, st  # noqa: F401
+from launcher_source import launcher_source  # noqa: E402
 
 
 def entry(name, version, state="running"):
@@ -48,5 +49,5 @@ def test_the_entries_carry_the_version_their_run_records():
 def test_installed_version_is_the_launchers():
     import re
     from pathlib import Path
-    text = (Path(st.__file__).resolve().parent / "agent_sandbox.py").read_text()
+    text = launcher_source()
     assert st.installed_version() == re.search(r'^__version__ = "([^"]+)"', text, re.M).group(1)

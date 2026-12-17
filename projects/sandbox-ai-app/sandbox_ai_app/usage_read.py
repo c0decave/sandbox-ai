@@ -16,7 +16,8 @@ ACCOUNTS = 100          # accounts shown at most (the store keeps no more)
 
 
 def parse(out):
-    """The accounts and the warn share of `llm limits --json`'s OUT: {"accounts", "warn"}; ValueError when it is no
+    """The accounts, the warn share and what is shown of `llm limits --json`'s OUT: {"accounts", "warn", "show" (left
+    or used: usage_limits "show", left from a sandbox-ai before 0.2.83) ...}; ValueError when it is no
     such JSON (its text is the reason)."""
     try:
         document = json.loads(out)
@@ -28,7 +29,7 @@ def parse(out):
     settings = {} if old else document["settings"]
     warn = settings.get("warn")
     poll = [str(n) for n in settings.get("poll") or [] if isinstance(n, str)][:100]
-    return {"accounts": [a for a in document["accounts"] if isinstance(a, dict)][:ACCOUNTS],
+    return {"show": "used" if settings.get("show") == "used" else "left","accounts": [a for a in document["accounts"] if isinstance(a, dict)][:ACCOUNTS],
             "warn": warn if isinstance(warn, int) and not isinstance(warn, bool) and 1 <= warn <= 100 else 80,
             "poll": poll, "allowed": allowed_providers(settings, poll), "old": old}
 

@@ -50,8 +50,8 @@ PASTA = "pasta:--no-map-gw,-t,none,-u,none,-T,none,-U,none"
 
 def test_the_session_table_refuses_everything_and_opens_only_its_pins():
     rules = rt.egress_rules("session", own=["203.0.113.9"], resolvers=["10.0.2.3"], pins=[(PUBLIC, 443)])
-    assert f"ip daddr {PUBLIC} tcp dport 443 accept" in rules
-    assert rules.rstrip().endswith("reject with icmpx type admin-prohibited\n }\n}")
+    assert f"add element inet sandbox_ai_mcp_egress egress_targets4 {{ {PUBLIC} . 6 . 443 }}" in rules
+    assert rules.split("add element")[0].rstrip().endswith("reject with icmpx type admin-prohibited\n }\n}")
     assert "dport 53 accept" not in rules, "no lookup leaves the namespace: the stub answers them"
     assert "10.0.2.3" not in rules
     assert "oifname \"lo\" accept" in rules, "the stub is on its loopback"

@@ -67,8 +67,12 @@ jobs:
   # own; a server's traffic leaves with the tunnel's address and by no other way, only the run's token is served, a
   # second sandbox with the key is refused, `sandbox-ai net cut` (the supervisor's own kill switch) ends lent
   # connections that were open and refuses new ones in every mode as it does the agent's, and the borrowers end when
-  # the lender is killed. Skipped elsewhere when no namespace with CAP_NET_ADMIN (and WireGuard) can be made; here
-  # sudo makes it, and the job fails if it was skipped all the same.
+  # the lender is killed. A firewall of thousands of allowed addresses (tests/test_nft_batch_live.py): the sandbox's
+  # firewall as the bootstrap loads it - the table, then the addresses in calls of bounded size - in a namespace of its
+  # own and in a user namespace of its own (no CAP_NET_ADMIN outside: a rootless container), with real connections
+  # tried, and changed as a run changes it; only the kernel says whether the sets, the concatenations and the
+  # delete-then-add order are accepted. Skipped elsewhere when no namespace with CAP_NET_ADMIN (and WireGuard) can be
+  # made; here sudo makes it, and the job fails if it was skipped all the same.
   # What a failed step says (here, in nested and in services: the jobs' logs cannot be read from everywhere, their
   # annotations can): tests/ci_annotations.py prints the failed tests by name (-rfEs), each one's assertion in full
   # (-vv: both sides unshortened) in parts of 4 KB, and the reports the tests keep in $SANDBOX_AI_CI_REPORTS - what
@@ -101,6 +105,68 @@ jobs:
             python tests/ci_annotations.py "kill switch in the kernel failed" killswitch.txt "$SANDBOX_AI_CI_REPORTS" || {
               text=$(grep -E '^(FAILED|ERROR|SKIPPED)|^E ' killswitch.txt | head -60 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
               echo "::error title=kill switch in the kernel failed::$text"
+            }
+            exit 1
+          fi
+      # The firewall of thousands of addresses (tests/test_nft_batch_live.py) in its own step: it runs once as root of a
+      # network namespace and once as an unprivileged user's own user namespace (the rootless container the sets were
+      # made for) - two different runs, and the job fails when one of them cannot be made (SANDBOX_AI_CI_REQUIRE_USERNS).
+      # ubuntu-24.04's AppArmor refuses an unprivileged user a user namespace with capabilities, so the step allows it
+      # for its own length and puts the setting back (the other live tests above and below run as they did).
+      - name: Firewall sets in the kernel
+        shell: bash
+        env:
+          SANDBOX_AI_CI_REPORTS: ${{ runner.temp }}/ci-reports-nft
+          SANDBOX_AI_CI_REQUIRE_USERNS: "1"
+        run: |
+          was=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || true)
+          if [ -n "$was" ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            trap 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns="$was"' EXIT
+          fi
+          status=0
+          python -m pytest -vv -rfEs -o faulthandler_timeout=300 tests/test_nft_batch_live.py tests/test_nft_namespaces.py > nftsets.txt 2>&1 || status=$?
+          tail -n 200 nftsets.txt
+          if [ "$status" -ne 0 ] || grep -q SKIPPED nftsets.txt; then
+            python tests/ci_annotations.py "firewall sets in the kernel failed" nftsets.txt "$SANDBOX_AI_CI_REPORTS" || {
+              text=$(grep -E '^(FAILED|ERROR|SKIPPED)|^E ' nftsets.txt | head -60 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
+              echo "::error title=firewall sets in the kernel failed::$text"
+            }
+            exit 1
+          fi
+      # The same probe with the nftables of the images: Debian bookworm's 1.0.6 (every image of sandbox-ai is bookworm; the
+      # runner's own nft is newer, so the set lookups, the concatenations with `ct original proto-dst` and the
+      # delete-then-add order never met 1.0.6 here). A container with CAP_NET_ADMIN has a network namespace of its own; the
+      # probe runs in it with its own nft and the same report is judged by tests/test_nft_batch_live.py. Any nft refusal
+      # (the probe's exit status, a record-only rule loaded without: GATE_RECORD_WARNING) fails the step. The image is
+      # pinned by its digest (debian:bookworm-20261123, published 2026-11-24, 22 days before this step was written;
+      # the digest as Docker Hub lists it for the tag).
+      - name: Firewall sets with the nftables of Debian bookworm (1.0.6)
+        shell: bash
+        env:
+          SANDBOX_AI_NFT_PROBE_OUT: ${{ runner.temp }}/nft-bookworm
+          SANDBOX_AI_CI_REPORTS: ${{ runner.temp }}/ci-reports-nft-bookworm
+        run: |
+          mkdir -p "$SANDBOX_AI_NFT_PROBE_OUT"
+          status=0
+          docker run --rm --cap-add NET_ADMIN -v "$GITHUB_WORKSPACE":/src:ro \
+            debian:bookworm-20261123@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75 \
+            bash -c 'set -e; apt-get update -qq >&2; apt-get install -y --no-install-recommends nftables iproute2 python3 >&2; nft --version >&2; python3 -B -I /src/tests/nft_batch_probe.py /src/sandbox/agent_sandbox.py' \
+            > "$SANDBOX_AI_NFT_PROBE_OUT/probe.json" 2> "$SANDBOX_AI_NFT_PROBE_OUT/probe.err" || status=$?
+          tail -n 40 "$SANDBOX_AI_NFT_PROBE_OUT/probe.err"
+          if ! grep -q 'nftables v1\.0\.6' "$SANDBOX_AI_NFT_PROBE_OUT/probe.err"; then
+            echo "::error title=bookworm nft::the container did not run nftables 1.0.6 (see the step's log)"
+            status=1
+          fi
+          if [ "$status" -eq 0 ]; then
+            python -m pytest -vv -rfEs -k bookworm tests/test_nft_batch_live.py > nftbookworm.txt 2>&1 || status=$?
+            tail -n 100 nftbookworm.txt
+          fi
+          if [ "$status" -ne 0 ] || grep -q SKIPPED nftbookworm.txt 2>/dev/null; then
+            cat "$SANDBOX_AI_NFT_PROBE_OUT/probe.err" nftbookworm.txt > bookworm.txt 2>/dev/null || true
+            python tests/ci_annotations.py "nftables 1.0.6 refuses or misjudges the firewall" bookworm.txt "$SANDBOX_AI_CI_REPORTS" || {
+              text=$(grep -E '^(FAILED|ERROR|SKIPPED)|^E |Error' "$SANDBOX_AI_NFT_PROBE_OUT/probe.err" nftbookworm.txt 2>/dev/null | head -60 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
+              echo "::error title=nftables 1.0.6 refuses or misjudges the firewall::$text"
             }
             exit 1
           fi
@@ -298,6 +364,7 @@ jobs:
           - {name: opencode2, builds: "codex opencode2", suite: tests/test_opencode2_live.py}
           - {name: pi, builds: "codex pi", suite: tests/test_pi_live.py}
           - {name: cairn, builds: "claude cairn browser", suite: tests/test_cairn_live.py}
+          - {name: artex, builds: "artex", suite: tests/test_artex_live.py}
     name: agents-live (${{ matrix.name }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, published 2026-07-20

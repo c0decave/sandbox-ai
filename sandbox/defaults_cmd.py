@@ -75,8 +75,9 @@ recording; `sandbox-ai top`, `sandbox-ai stats usage`), budget (USD a start's mo
 `sandbox-ai spend`),
 usage_limits (the limits an account or API key has left, `sandbox-ai llm limits`: an object {"passive": true - the
 proxy reads them out of the answers' headers, "warn": 80 - the percent of a window at which you are told, "interval":
-10 - minutes between two active polls, "poll": [] - the LLM servers asked their limits (OpenRouter, OpenCode Go,
-DeepSeek, Melious), "subscription": {"claude": false, "codex": false} - the plan logins asked (undocumented
+10 - minutes between two active polls, "show": "left" - what the bars and lines say of a window: what is left,
+the default, or "used", the share used (the colour follows what is left either way), "poll": [] - the LLM servers
+asked their limits (OpenRouter, OpenCode Go, DeepSeek, Melious), "subscription": {"claude": false, "codex": false} - the plan logins asked (undocumented
 endpoints: they may change or limit you), "admin": {"anthropic": false, "openai": false} - the month's spend through
 an admin key, the secrets ANTHROPIC_ADMIN_KEY and OPENAI_ADMIN_KEY}; set it as JSON: sandbox-ai defaults set
 usage_limits '{"poll": ["openrouter"]}'),

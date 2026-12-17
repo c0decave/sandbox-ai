@@ -512,12 +512,14 @@ FIRST_PERSON = re.compile(r"^(Lese|Prüfe|Stoppe|Lösche|Frage|Starte|Hole|Lade|
 
 
 def app_texts():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("app_i18n_for_web_test",
-                                                  ROOT / "projects/sandbox-ai-app/sandbox_ai_app/i18n.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.TEXTS
+    import sys
+    app = str(ROOT / "projects/sandbox-ai-app")  # a package now: i18n.py merges the data modules of texts/
+    sys.path.insert(0, app)
+    try:
+        from sandbox_ai_app import i18n
+    finally:
+        sys.path.remove(app)
+    return i18n.TEXTS
 
 
 def test_the_german_words_are_the_apps():

@@ -104,7 +104,7 @@ def test_a_toolchain_is_on_path_and_its_registries_are_opened_by_the_start(m, go
     assert path_of_the_agent(run)[0] == "/opt/toolchains/bin", "its commands first on the agent's PATH"
     for host in GO_HOSTS:  # reachable: resolved for the sandbox and let through its firewall
         assert f"{fm.address(host)} {host}" in run.files["hosts"]
-        assert f"ip daddr {fm.address(host)} tcp dport 443 accept" in run.firewall
+        assert fm.accepts(run.firewall, fm.address(host), 443)
     assert ("- go 1.27.3 at `/opt/toolchains/go`: go, gofmt. Registries open: proxy.golang.org, sum.golang.org, the "
             "preset github.") in intro(run)
 

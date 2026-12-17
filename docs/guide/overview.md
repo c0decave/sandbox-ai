@@ -39,7 +39,7 @@ Host user → rootless Podman pod or Bubblewrap → Firejail → agent
 ```
 
 `sandbox-ai AGENT` (each of the fifteen agents) runs the host launcher `sandbox/agent_sandbox.py`; only
-`sandbox/runtime.py` is mounted into the sandbox, read-only, as its bootstrap.
+`sandbox/runtime.py` (with its parts, `runtime_NN_topic.py`, and two small helpers) is mounted into the sandbox, read-only, as its bootstrap.
 Before the agent starts, a guard verifies that
 Firejail created additional mount and PID namespaces, dropped all five
 capability sets and enabled NoNewPrivs and Seccomp; any failed check aborts.

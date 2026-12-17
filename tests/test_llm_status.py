@@ -12,6 +12,7 @@ import threading
 import time
 
 import pytest
+from launcher_source import launcher_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("sandbox_llm_status_test", ROOT / "sandbox/llm.py")
@@ -451,5 +452,5 @@ def test_a_start_names_its_llm_server():
     assert starts.llm_choice(None) is None and starts.llm_choice(["--mcp", "x"]) is None
     assert starts.record_llm({"llm": "box"}) == "box" and starts.record_llm({"llm": 5}) is None
     assert starts.record_llm({"llm": "bad name"}) is None and starts.record_llm(None) is None
-    source = (ROOT / "sandbox/agent_sandbox.py").read_text()
+    source = launcher_source()
     assert '"llm": getattr(a, "llm", None) or None,' in source, "run.json records --llm"

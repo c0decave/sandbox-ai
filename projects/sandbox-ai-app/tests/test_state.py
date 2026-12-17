@@ -505,5 +505,5 @@ def test_the_writer_survives_any_error_says_a_failure_once_and_quitting_never_wa
 def test_a_state_saved_with_the_old_name_insight_folds_monitoring(qapp, tmp_path, monkeypatch):
     """The section Insight is called Monitoring since 0.1.95: a state that folded Insight folds Monitoring."""
     import inspect
-    from sandbox_ai_app import ui
-    assert '{"Insight": "Monitoring"}' in inspect.getsource(ui)
+    from sandbox_ai_app import ui_window_chrome
+    assert '{"Insight": "Monitoring"}' in inspect.getsource(ui_window_chrome)

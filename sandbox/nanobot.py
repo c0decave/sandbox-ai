@@ -397,9 +397,9 @@ def api_provider(a, placeholders=None):
     found = {}
     for value in getattr(a, "api_key", None) or []:
         host, _, rest = str(value).partition("=")
-        name = rest.partition("=")[0]
-        if host.lower() in API_PROVIDERS and API_PROVIDERS[host.lower()][1] == name:
-            found[API_PROVIDERS[host.lower()][0]] = (placeholders or {}).get(name, "")
+        host, name = host.lower().rstrip("."), rest.partition("=")[0]  # (as api_key_values reads the host)
+        if host in API_PROVIDERS and API_PROVIDERS[host][1] == name:
+            found[API_PROVIDERS[host][0]] = (placeholders or {}).get(name, "")
     return next(iter(found.items())) if len(found) == 1 else None
 
 

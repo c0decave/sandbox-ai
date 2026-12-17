@@ -78,15 +78,18 @@ def test_a_missing_socket_is_an_error_not_a_hang(tmp_path):
     assert done.returncode != 0 and b"unavailable" in done.stderr and time.monotonic() - begun < 10
 
 
-def test_the_bridge_starts_far_sooner_than_runtime_py():
-    """What the file is for: Python compiles the script it starts, and runtime.py is ~1 MB (0.4 s) against ~0.04 s."""
-    def start(name):
+def test_the_bridge_starts_far_sooner_than_runtime_py(tmp_path):
+    """What the file is for: Python compiles the script it starts, and runtime.py with its parts is ~1 MB (0.4 s)
+    against ~0.04 s. In the sandbox /sandbox is read-only with no bytecode of its own: every start is cold, so each
+    start here gets a fresh, empty pycache_prefix (the checkout's __pycache__ would make runtime.py's parts warm)."""
+    def start(name, number):
         begun = time.monotonic()
-        subprocess.run([sys.executable, "-I", str(ROOT / "sandbox" / name), "--internal-mcp-bridge", "/nonexistent/s"],
+        subprocess.run([sys.executable, "-X", f"pycache_prefix={tmp_path / f'{name}-{number}'}", "-I",
+                        str(ROOT / "sandbox" / name), "--internal-mcp-bridge", "/nonexistent/s"],
                        capture_output=True, timeout=30)
         return time.monotonic() - begun
-    small = min(start("mcp_bridge.py") for _ in range(3))
-    big = min(start("runtime.py") for _ in range(3))
+    small = min(start("mcp_bridge.py", number) for number in range(3))
+    big = min(start("runtime.py", number) for number in range(3))
     assert small * 3 < big, (small, big)
 
 

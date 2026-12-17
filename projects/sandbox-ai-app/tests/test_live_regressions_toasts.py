@@ -318,15 +318,18 @@ def test_no_pure_confirmation_is_a_box_any_more_each_is_a_short_notice():
 def test_the_command_outcomes_that_only_report_are_notices():
     """The success branch of ui.report() (device removed, limits set, mcp add), the attach and detach of an MCP
     server, Restore HOME without skips, a server's properties, mcp start/stop, Remove preset directory: notices."""
-    source = (PACKAGE / "ui.py").read_text()
+    source = (PACKAGE / "ui_common.py").read_text()
     report = source[source.index("def report(parent, title, result, error):"):]
     report = report[:report.index("\n\n\n")]
     assert "short_notice(parent, title, (out + err).strip()" in report and "warn(parent, title" in report
     for marker in ("def live_mcp_done(self, host, start, title, result, error):", "def detached(self, host, title,",
                    "def restored(self, title, result, error):", "def attached(self, name, result, error):",
                    "def server_done(self, action, result, error, quiet=True):"):
-        body = source[source.index(marker):]
-        body = body[:body.index("\n    def ")]
+        # (the page's code is in the ui_*.py modules: the one that has the method)
+        texts = [path.read_text() for path in sorted(PACKAGE.glob("ui_*.py")) if marker in path.read_text()]
+        assert len(texts) == 1, marker
+        body = texts[0][texts[0].index(marker):]
+        body = body[:body.index("\n    def ")] if "\n    def " in body else body
         assert "short_notice" in body, marker
     settings = (PACKAGE / "settings.py").read_text()
     done = settings[settings.index("    def done(self, result, error):"):]

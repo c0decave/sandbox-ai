@@ -156,7 +156,7 @@ def test_the_sandboxes_that_ended_and_left_answers_come_below_a_line(env, qapp, 
     page.poll()
     entries = entries_of(page)
     assert [data for _, data in entries][:3] == [None, (LOCAL, "a-run"), (LOCAL, "b-run")]
-    assert entries[3][0] == widgets.SOURCE_DIVIDER and entries[3][1] is None
+    assert widgets.is_separator(page.sandbox_filter, 3) and entries[3][1] is None  # (insertSeparator)
     assert entries[4][1] == (LOCAL, "old-session") and "old-session" in entries[4][0]
     pick(page, (LOCAL, "old-session"))
     choose(page, "all")

@@ -15,6 +15,7 @@ import threading
 import time
 
 import pytest
+from nft_sim import Ruleset, elements  # noqa: E402
 from test_proxy import complete_records  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -227,6 +228,11 @@ EMPTY = "".join(["flush chain inet agent_sandbox cut\n"] + [
     f"add chain inet agent_sandbox cut_{mode}\nflush chain inet agent_sandbox cut_{mode}\n" for mode in rt.CUT_MODES])
 
 
+# (the kill switch's lists - the model API's addresses and targets, a Tor profile's bypass targets - are in sets, 0.2.83:
+# every cut_rules flushes them, and fills those its modes look at)
+EMPTY_SETS = "".join(f"flush set inet agent_sandbox {name}\n" for name in rt.cut_sets(None))
+
+
 def chains(cut, vpn_mark=None):
     """{chain: [rules]} of cut_rules(CUT): every mode's chain is made and emptied first, then filled. What a mode
     forbids is rejected (rt.CUT_REJECT), never only dropped; written "drop" here, for reading."""
@@ -235,6 +241,8 @@ def chains(cut, vpn_mark=None):
     text = text.replace(rt.CUT_REJECT, "drop")
     found = {"cut": []}
     for line in text[len(EMPTY):].splitlines():
+        if line.startswith(("flush set inet agent_sandbox cut_", "add element inet agent_sandbox cut_")):
+            continue  # (the sets the rules look in: set_elements below)
         assert line.startswith("add rule inet agent_sandbox cut"), line
         found.setdefault(line.split()[4], []).append(line.split(" ", 5)[5])
     return found
@@ -248,7 +256,7 @@ def rules(mode, **changes):
 
 
 def test_no_cut_is_an_empty_chain():
-    assert rt.cut_rules(None) == rt.cut_rules({"mode": None}) == rt.cut_rules({"modes": []}) == EMPTY
+    assert rt.cut_rules(None) == rt.cut_rules({"mode": None}) == rt.cut_rules({"modes": []}) == EMPTY + EMPTY_SETS
     with pytest.raises(ValueError):
         rt.cut_rules({**view("api"), "mode": "everything"})
     with pytest.raises(ValueError):
@@ -303,9 +311,15 @@ def test_local_rules():
 def test_api_rules():
     found = rules("api")
     assert "ct original ip daddr 127.0.0.1 meta l4proto tcp ct original proto-dst { 8080 } drop" in found
-    assert "ct original ip daddr { 192.0.2.10 } meta l4proto tcp ct original proto-dst 443 return" in found
-    assert "ct original ip6 daddr { 2001:db8::10 } meta l4proto tcp ct original proto-dst 443 return" in found
-    assert "ct original ip daddr 10.0.0.5 meta l4proto tcp ct original proto-dst 11434 return" in found
+    # (the provider's addresses and targets are in sets, 0.2.83: one rule for each, whatever they hold)
+    assert "ct original ip daddr @cut_api_https4 meta l4proto tcp ct original proto-dst 443 return" in found
+    assert "ct original ip6 daddr @cut_api_https6 meta l4proto tcp ct original proto-dst 443 return" in found
+    assert "meta nfproto ipv4 meta l4proto tcp ct original ip daddr . meta l4proto . ct original proto-dst @cut_api_tcp4 return" in found
+    assert "meta nfproto ipv6 meta l4proto tcp ct original ip6 daddr . meta l4proto . ct original proto-dst @cut_api_tcp6 return" in found
+    text = rt.cut_rules(view("api"))
+    assert elements(text, "cut_api_https4") == ["192.0.2.10"] and elements(text, "cut_api_https6") == ["2001:db8::10"]
+    assert elements(text, "cut_api_tcp4") == ["10.0.0.5 . 6 . 11434"] and not elements(text, "cut_api_tcp6")
+    assert not elements(text, "cut_bypass_tcp4")
     assert any("proto-dst 53 drop" in line for line in found) and found[-1] == "drop"
 
 
@@ -318,10 +332,16 @@ def test_all_rules():
 def test_tor_and_macos_rules():
     tor = {"tor": True, "bypass": [["192.168.1.20", 1234]]}
     found = rules("remote", **tor)
-    assert "ct original ip daddr 192.168.1.20 meta l4proto tcp ct original proto-dst 1234 return" in found
+    bypass = "meta nfproto ipv4 meta l4proto tcp ct original ip daddr . meta l4proto . ct original proto-dst @cut_bypass_tcp4"
+    assert f"{bypass} return" in found
+    assert elements(rt.cut_rules(view("remote", **tor)), "cut_bypass_tcp4") == ["192.168.1.20 . 6 . 1234"]
     assert not any("10.0.0.0/8" in line for line in found) and found[-1] == "drop"  # past Tor: no LAN of its own
     found = rules("local", **tor)
-    assert found[-1] == "ct original ip daddr 192.168.1.20 meta l4proto tcp ct original proto-dst 1234 drop"
+    assert found[-1] == "meta nfproto ipv6 meta l4proto tcp ct original ip6 daddr . meta l4proto . ct original proto-dst " \
+                        "@cut_bypass_tcp6 drop" and f"{bypass} drop" in found
+    assert elements(rt.cut_rules(view("local", **tor)), "cut_bypass_tcp4") == ["192.168.1.20 . 6 . 1234"]
+    # (a mode that does not look at the targets does not load them)
+    assert not elements(rt.cut_rules(view("all", **tor)), "cut_bypass_tcp4")
     found = rules("api", machine_host="192.168.127.254")
     assert "ct original ip daddr 192.168.127.254 meta l4proto tcp ct original proto-dst { 11435 } return" in found
     assert "ct original ip daddr 192.168.127.254 drop" in found
@@ -354,26 +374,44 @@ def network(tmp_path):
     return found
 
 
+FIREWALL = net.launcher().firewall_rules([], [], proxy={"port": 15001, "loopback": [8080, 11435]})
+
+
+def table(network, upto=None):
+    """The firewall as a kernel holds it after the scripts the supervisor applied (tests/nft_sim.py: the chains and the
+    sets' elements; a script that nft would refuse - a set that is not declared, an element it does not hold - fails)."""
+    return Ruleset(FIREWALL + "".join(network.applied[:upto]))
+
+
+def held(ruleset):
+    """What a table holds, to compare two: its chains and the elements of its sets."""
+    return {name: list(rules) for name, rules in ruleset.chains.items()}, \
+        {name: sorted(members, key=str) for name, members in ruleset.members.items() if members}
+
+
 def test_off_gives_back_exactly_what_the_run_had(network):
     network.change({"op": "allow", "nets": ["192.168.1.0/24"], "https": ["198.51.100.7"], "dns": ["1.1.1.1"],
                     "tcp": [["10.0.0.9", 5432]]})
-    before_rules, before_allow = network.applied[-1], network.allow_path.read_text()
+    before_rules, before_allow = held(table(network)), network.allow_path.read_text()
     before_shown, before_servers = network.shown(), network.nameservers()
     assert before_shown["cut"] is None and before_servers == ["1.1.1.1"]
     for mode in rt.CUT_MODES:
         shown = network.set_cut(mode)
         assert shown["cut"] == mode and json.loads(network.allow_path.read_text())["cut"]["mode"] == mode
-        runtime_part = network.applied[-1].split("flush chain inet agent_sandbox cut")[0]
-        assert runtime_part == before_rules.split("flush chain inet agent_sandbox cut")[0]  # nothing else changed
-        assert network.applied[-1].rstrip().endswith(rt.CUT_REJECT) or mode == "local"
+        cut = table(network)
+        assert {n: r for n, r in cut.chains.items() if not n.startswith("cut")} == \
+            {n: r for n, r in before_rules[0].items() if not n.startswith("cut")}  # nothing else changed
+        assert cut.members["run_nets4"] == table(network, 1).members["run_nets4"]
+        assert " ".join(cut.chains[f"cut_{mode}"][-1]).endswith(rt.CUT_REJECT) or mode == "local"
         assert shown["cuts"] == {"self": mode}
         assert {k: v for k, v in shown.items() if k not in ("cut", "cuts")} == \
             {k: v for k, v in before_shown.items() if k not in ("cut", "cuts")}
         assert network.nameservers() == (["1.1.1.1"] if mode == "local" else [])
     shown = network.set_cut("off")
-    assert network.applied[-1] == before_rules and network.allow_path.read_text() == before_allow
+    assert held(table(network)) == before_rules and network.allow_path.read_text() == before_allow
+    assert not any(network.loaded.get(name) for name in rt.cut_sets(None))  # (the cut's sets emptied again)
     assert shown == before_shown and network.nameservers() == before_servers
-    assert network.set_cut(None)["cut"] is None and network.applied[-1] == before_rules
+    assert network.set_cut(None)["cut"] is None and held(table(network)) == before_rules
 
 
 def test_what_is_allowed_during_a_cut_stays_cut(network):
@@ -382,7 +420,8 @@ def test_what_is_allowed_during_a_cut_stays_cut(network):
     allow = json.loads(network.allow_path.read_text())
     assert ["198.51.100.7", 443] in allow["tcp"] and allow["cut"]["mode"] == "all"
     assert not rt.allowed_destination(allow, "198.51.100.7", 443)
-    assert network.applied[-1].rstrip().endswith(f"add rule inet agent_sandbox cut_all {rt.CUT_REJECT}")
+    assert table(network).chains["cut_all"][-1] == ["reject", "with", "icmpx", "type", "admin-prohibited"]
+    assert "add element inet agent_sandbox run_tcp4 { 198.51.100.7 . 6 . 443 }" in network.applied[-1]
     network.allow_once("198.51.100.8", 443, timer=lambda seconds, function: type("T", (), {
         "daemon": True, "start": lambda self: None})())
     assert not rt.allowed_destination(json.loads(network.allow_path.read_text()), "198.51.100.8", 443)

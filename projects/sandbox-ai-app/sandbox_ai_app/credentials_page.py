@@ -2086,13 +2086,15 @@ class GiveDialog(QDialog):
         self.choice = QComboBox()
         self.choice.setAccessibleName(tr("Sandbox"))
         self.labels = {}
+        entries = []
         for instance in runs:
             # Its run id beside the name: the run that gets it, as every message and sandbox-ai net show name it.
             what = ", ".join(str(part) for part in (getattr(instance, "agent", ""), instance.run if instance.run !=
                                                      instance.name else "") if part)
             label = f"{instance.name}  ({what})" if what else instance.name
-            self.choice.addItem(printable(label), instance.run)
+            entries.append((printable(label), instance.run, True, instance.name))
             self.labels[instance.run] = run_label(instance)
+        widgets.fill_session_combo(self.choice, entries)  # (they run: A-Z by name)
         self.keep = QCheckBox(tr("Also for the later starts of its project"))
         layout.addWidget(plain_label(tr("The sandbox that gets the key:") if secret else
                                      tr("The sandbox that gets the login:")))
@@ -2352,10 +2354,13 @@ class LoginGiveDialog(QDialog):
         self.choice = QComboBox()
         self.choice.setAccessibleName(tr("Sandbox"))
         self.labels = {}
+        entries = []
         for instance in runs:
             what = instance.run if instance.run != instance.name else ""
-            self.choice.addItem(printable(f"{instance.name}  ({what})" if what else instance.name), instance.name)
+            entries.append((printable(f"{instance.name}  ({what})" if what else instance.name), instance.name, True,
+                            instance.name))
             self.labels[instance.name] = run_label(instance)
+        widgets.fill_session_combo(self.choice, entries)
         layout.addWidget(self.choice)
         self.restart = QCheckBox(tr("Start its agent again inside the sandbox (its conversation continues)"))
         self.restart.setToolTip(safe_tooltip(tr(

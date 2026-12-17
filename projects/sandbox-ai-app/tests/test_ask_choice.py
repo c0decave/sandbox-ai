@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
+import page_stubs  # noqa: E402
 from sandbox_ai_app import ask_choice as AC, backend, board as B, guide, i18n, project_trust as PT, widgets  # noqa: E402
 
 needs_launcher = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
@@ -111,8 +112,7 @@ def test_the_inspector_offers_always_allow_everything_and_explains_it(qapp, tmp_
 
 def test_the_sandboxes_page_marks_a_start_that_asks_nothing(qapp):
     from sandbox_ai_app import ui
-    stub = SimpleNamespace(stale=lambda i: None, is_asking=lambda i: False, mine=lambda i: False, remote_seen={},
-                           ended_time=lambda i: "")
+    stub = page_stubs.sandboxes_page()
     start = backend.Instance("run", "run:web", "web", run="web", project="/w", agent="claude", backend="podman",
                              started="", state="running", proxy=True, record={"ask": "allow"})
     row = ui.SandboxesPage.start_row(stub, start)

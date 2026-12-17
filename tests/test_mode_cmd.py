@@ -205,7 +205,9 @@ def test_stricter_is_applied_at_once_and_comes_back_only_after_the_confirmed_cha
     assert status == 0 and change["applied"]["live"] is True and change["direction"] == "laxer"
     assert w.reaches("198.51.100.7") and w.reaches("203.0.113.9", 22)  # the start's own came back
     assert not w.reaches("198.51.100.99")  # what was allowed during the run did not: allow it again
-    assert w.applied[-1].endswith("flush chain inet agent_sandbox mode\n")
+    # the mode chain is emptied, and its sets are emptied after the rules: nothing of the mode is looked at any more
+    assert "flush chain inet agent_sandbox mode\n" in w.applied[-1] and "add rule inet agent_sandbox mode " not in w.applied[-1]
+    assert w.applied[-1].index("flush chain inet agent_sandbox mode") < w.applied[-1].index("delete element inet agent_sandbox mode_")
     record = w.run_json()["mode"]
     assert record["name"] == "medium" and "restart" not in record and record["started"] == "medium"
     assert json.loads((w.root / "rules.json").read_text())["rulesets"] == []

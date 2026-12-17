@@ -216,7 +216,7 @@ Also:
 | `keep_days` | Stopped starts unused that many days are removed by every new start and by `sandbox-ai gc` (without `--older-than`). Unset: `gc` and its daily pass use 90 days, 14 days after that was first said. `0` keeps them until you remove them. |
 | `name_style` | `"codename"` (default) or `"project"`: starts without `--name` are named `AGENT-PROJECT-xxxx` as before 0.1.78. |
 | `mode` | The [security mode](security.md#security-modes) of every start that does not choose one. |
-| `usage_limits` | The limits an account or API key has left: an object `{"passive", "warn", "interval", "poll", "subscription", "admin"}` ([usage and limits](llm.md)). |
+| `usage_limits` | The limits an account or API key has left: an object `{"passive", "warn", "interval", "show", "poll", "subscription", "admin"}` ([usage and limits](llm.md)). |
 | `pentest_profile` | The name of a [pentest profile](#pentest-profiles) every start without `--pentest-profile` applies. |
 | `instructions` | The name of a [prompt of your library](prompts.md) (or the absolute path of a `.md` file) every start without `--instructions` is told. |
 
@@ -1197,6 +1197,16 @@ dead end: every refusal names the exact decision that lifts it, and the Blocked 
   callback services (interactsh, Burp Collaborator: category `oob-callback`), public tunnels (ngrok, serveo,
   trycloudflare ...), mining pools: `sandbox/exfil_hosts.json`, 81 entries, each with its source. Refused **whatever the
   allow-list says** - also under `--egress-all-allow` or a wildcard - and logged.
+- **What a host is** (a label, never a verdict): a question, a refusal in the log, *Blocked*, *Allowed now*, `net show`
+  and `sandbox-ai why` say what a known host is, one short tag after it - `o1.ingest.sentry.io [crash reporting (Sentry)]`.
+  The list is `sandbox/host_kinds.json`, 116 entries with their sources: telemetry, analytics, crash reporting, ads,
+  trackers, model providers, package registries, code hosts, CDNs, OS updates, sign-in, web search APIs. A host it does not
+  know has no tag; **a name the agent only claims has none either** - the name of a connection (its TLS server name,
+  "named ... by the agent (not verified)"), a name on an address you opened, a Host header: a tag there would read as proof
+  of who is at the address, and the connection log labels only the host sandbox-ai verified. The allow-list, the security
+  mode, the kill switch and the exfiltration guard decide as without it
+  (`tests/test_host_kinds_decide_nothing.py`); nothing is sent anywhere for it. The app and the web UI say the category
+  in their language.
 
 | Decision | Values | Default | What the values do |
 |---|---|---|---|

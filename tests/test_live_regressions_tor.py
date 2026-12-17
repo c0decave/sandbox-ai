@@ -283,6 +283,9 @@ def test_an_mcp_server_behind_its_own_tor_is_waited_for_and_its_bootstrap_said(t
 @pytest.fixture
 def host(tmp_path):
     made = Host(tmp_path)
+    # The fake tor's time is a counter the bootstrap's sleep advances, not two wall clocks at speed 60 that drift apart
+    # under load (a tor that starts late stalled at 0%, a late look said "for 31 s"): see FAKE_TOR in live_fakes.py.
+    made.env["FAKE_TOR_VIRTUAL"] = "1"
     made.add_image(TOR_IMAGE)
     added = made.run("vpn", "add", "tor-test", "--tor", "--check-url", "https://localhost/ip", "--no-dns-probe")
     assert added.returncode == 0, added.stderr

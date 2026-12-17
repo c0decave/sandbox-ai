@@ -13,7 +13,11 @@ from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QVBoxL
 from sandbox_ai_app import minimized, widgets  # noqa: E402
 from test_ui import env, window  # noqa: E402,F401 - the isolated home and the window of the UI tests
 
-widgets.window_close_controls(QApplication.instance() or QApplication([]))
+
+@pytest.fixture(autouse=True)
+def close_controls_installed():
+    """As the app does (main.py), for each test: the conftest gives every test Qt's own dialog methods."""
+    widgets.window_close_controls(QApplication.instance() or QApplication([]))
 
 
 class Slow(QDialog):

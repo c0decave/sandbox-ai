@@ -37,8 +37,6 @@ gc when it runs; each action goes into launcher.log and is said in the next chec
 Standard library only.
 """
 import contextlib
-import gzip
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -162,6 +160,7 @@ def plain_name(name):
 def read_fd(fd, info, limit, name):
     """(bytes up to LIMIT, size) of the open file FD (stat INFO) named NAME: a compacted one decompressed - its size
     then the uncompressed one (gzip's trailer; read whole when it says more than 4 GiB may be there)."""
+    import gzip
     if not compacted(name):
         os.lseek(fd, 0, os.SEEK_SET)
         chunks, left = [], min(info.st_size, limit)
@@ -199,6 +198,7 @@ def read_fd(fd, info, limit, name):
 
 def copy_fd(fd, name, write):
     """The whole content of the open file FD named NAME to WRITE(chunk) (a compacted one decompressed)."""
+    import gzip
     os.lseek(fd, 0, os.SEEK_SET)
     raw = os.fdopen(os.dup(fd), "rb")
     try:
@@ -277,6 +277,8 @@ def compact_file(path, level=LEVEL, written=None):
     into place - and PATH removed only while it is still the same file, unchanged. (bytes it took, bytes the
     compacted one takes). CompactError: nothing changed. WRITTEN(): called once the copy is written (tests: an agent
     that appends meanwhile)."""
+    import gzip
+    import hashlib
     path = Path(path)
     target = path.with_name(path.name + SUFFIX)
     temp = path.with_name(f".{path.name}{SUFFIX}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
@@ -351,6 +353,8 @@ def compact_file(path, level=LEVEL, written=None):
 def expand_file(path):
     """The compacted transcript PATH (FILE.jsonl.gz) put back as FILE.jsonl: written aside, compared, renamed into
     place, then the compacted one removed. The path of the plain one. CompactError: nothing changed."""
+    import gzip
+    import hashlib
     path = Path(path)
     target = path.with_name(plain_name(path.name))
     temp = path.with_name(f".{target.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
@@ -427,6 +431,7 @@ def compact_home(home, days, dry_run=False, now=None, deadline=None, written=Non
 
 def sample_ratio(paths, sample=1 << 20):
     """How many times smaller gzip makes the transcripts PATHS, measured on a sample of the biggest; None: none."""
+    import gzip
     best = None
     for path in paths:
         with contextlib.suppress(OSError):

@@ -421,9 +421,10 @@ def test_the_firewall_still_opens_what_was_allowed_once(tmp_path):
     network = rt.RuntimeNetwork({}, tmp_path / "allow.json", rules.append)
     network.allow_once("198.51.100.9", 443, timer=lambda seconds, function: timers.append((seconds, function))
                        or FakeTimer())
-    assert "ip daddr 198.51.100.9 tcp dport 443 accept" in rules[-1] and timers[0][0] == rt.RuntimeNetwork.ONCE_SECONDS
-    timers[0][1]()
-    assert "198.51.100.9" not in rules[-1]
+    assert "add element inet agent_sandbox run_tcp4 { 198.51.100.9 . 6 . 443 }" in rules[-1]
+    assert timers[0][0] == rt.RuntimeNetwork.ONCE_SECONDS
+    timers[0][1]()  # the element is taken back, nothing is added
+    assert "delete element inet agent_sandbox run_tcp4 { 198.51.100.9 . 6 . 443 }" in rules[-1] and "add element" not in rules[-1]
 
 
 # --- the agent's display never shares a clipboard (SAI-24) ---------------------------------------------------------

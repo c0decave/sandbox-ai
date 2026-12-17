@@ -32,6 +32,7 @@ import home_guard  # noqa: E402
 
 home_guard.ensure()
 from live_fakes import Host  # noqa: E402
+from parts_source import module_source  # noqa: E402
 
 
 def load(name, path):
@@ -159,7 +160,7 @@ def test_openvpn_twice_warns_tor_and_an_ephemeral_node_are_each_their_own(home):
 
 def test_every_lock_names_what_holds_it():
     """Each place that brings a tunnel up hands the lock its holder (the session, the MCP server, the check)."""
-    text = (ROOT / "sandbox/vpn.py").read_text()
+    text = module_source("vpn")
     assert "profile_lock(profile)" not in text
     assert "profile_lock(profile, holder_of(a), say)" in text
     assert v.holder_of(argparse.Namespace(session="review-claude", name=None, helper_of=None)) == \

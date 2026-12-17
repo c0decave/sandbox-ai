@@ -44,7 +44,8 @@ def texts():
     files += [path for path in sorted((ROOT / "scripts" / "skill_source").rglob("*")) if path.is_file()]
     files += sorted(ROOT.glob("sandbox/builtin/*/skills/sandbox-ai/SKILL.md"))
     files += sorted((ROOT / "sandbox" / "presets").glob("*.json"))
-    files += [ROOT / "sandbox/web/help.json", ROOT / "sandbox/web/i18n.js", APP / "help_content.py", APP / "i18n.py"]
+    files += [ROOT / "sandbox/web/help.json", ROOT / "sandbox/web/i18n.js", APP / "help_content.py", APP / "i18n.py",
+              *sorted((APP / "texts").glob("en_de_*.py")), *sorted(APP.glob("help_sections_*.py"))]
     return files
 
 
@@ -69,7 +70,7 @@ def test_no_shipped_text_says_not_tested_where_it_has_no_data():
             if not QUOTE.search(line) and NEGATIVE.search(line):
                 found.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()[:160]}")
     for path in modules():
-        if path.parent == APP and path.name in ("i18n.py", "help_content.py"):
+        if path.parent == APP and (path.name in ("i18n.py", "help_content.py") or path.name.startswith("help_sections_")):
             continue  # (read as text above)
         for number, text in shown_strings(path):
             if text.strip().lower() not in IDS and not QUOTE.search(text) and NEGATIVE.search(text):

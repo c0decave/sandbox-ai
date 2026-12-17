@@ -215,6 +215,6 @@ def test_the_german_wordings_of_review_6():
         assert i18n.tr("Privacy & VPN") == "Datenschutz und VPN"
     finally:
         i18n.set_language("en")
-    german = Path(help_content.__file__).read_text(encoding="utf-8")
+    german = "".join(path.read_text(encoding="utf-8") for path in sorted(Path(help_content.__file__).parent.glob("help_sections_*.py")))
     assert "Privatsphäre" not in german and not any("Privatsphäre" in text for text in texts)
     assert "Datenschutz und VPN, Teams und Richtlinien" in german

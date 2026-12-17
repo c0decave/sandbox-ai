@@ -13,6 +13,7 @@ import sys
 import time
 
 import pytest
+from runtime_source import runtime_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -133,7 +134,7 @@ def test_a_run_without_tmux_ends_with_its_agent():
     assert rt.ends_with_its_agent({"tmux": False}) and rt.ends_with_its_agent({})
     assert rt.ends_with_its_agent({"tmux": "detached"})
     assert not rt.ends_with_its_agent({"tmux": True})
-    source = Path(rt.__file__).read_text()
+    source = runtime_source()
     assert "shutdown=ends_with_its_agent(cfg)" in source  # the supervisor's own Firejail start
 
 

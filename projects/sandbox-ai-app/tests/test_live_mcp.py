@@ -199,7 +199,8 @@ def test_every_agent_the_launcher_takes_as_a_helper_is_offered_and_recognised(sa
     spec.loader.exec_module(launcher)
     choices = next(action.choices for action in launcher.build_parser()._actions if "--helper" in action.option_strings)
     assert '"--helper", metavar="AGENT", choices=' + repr(list(backend.AGENTS)).replace("'", '"') in \
-        (root / "mcp.py").read_text(), "mcp attach --helper takes the same agents"
+        "".join(path.read_text() for path in [root / "mcp.py", *sorted(root.glob("mcp_[0-9][0-9]_*.py"))]), \
+        "mcp attach --helper takes the same agents"
     assert set(backend.LIVE_HELPERS) == set(choices)
     for agent in choices:
         assert backend.helper_of(f"helper-{agent}-0123abcd") == agent

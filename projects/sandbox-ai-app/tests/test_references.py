@@ -6,6 +6,8 @@ import ast
 import re
 from pathlib import Path
 
+from backend_source import backend_tree, head_of, is_backend_file
+
 PACKAGE = Path(__file__).resolve().parents[1] / "sandbox_ai_app"
 
 
@@ -51,7 +53,7 @@ def is_sai(node):
 def references():
     """(file, line, "backend" or "sai", name) of every use in the package outside backend.py."""
     for path in sorted(PACKAGE.glob("*.py")):
-        if path.name == "backend.py":
+        if is_backend_file(path.name):
             continue
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Attribute):
@@ -65,7 +67,7 @@ def references():
 
 
 def test_pages_use_only_what_backend_defines():
-    tree = ast.parse((PACKAGE / "backend.py").read_text())
+    tree = backend_tree()
     known = {"backend": module_names(tree), "sai": class_attributes(tree, "SandboxAI")}
     found = list(references())
     assert any(kind == "sai" for *_, kind, _ in found) and any(kind == "backend" for *_, kind, _ in found)
@@ -223,7 +225,7 @@ ON_PURPOSE_MARK = "on the GUI thread on purpose"
 # Start's `podman image exists` marked so (prerequisites.agent_images_built, up to 5 s); round 2 moved it into the
 # background (look_at_agent_image) and took it off this list.
 ON_PURPOSE_SITES = {("single_instance.py", "ask"), ("single_instance.py", "tell"), ("single_instance.py", "meet"),
-                    ("single_instance.py", "claim"), ("instance_probe.py", "command_line"), ("ui.py", "stop_work")}
+                    ("single_instance.py", "claim"), ("instance_probe.py", "command_line"), ("ui_window_life.py", "stop_work")}
 BLOCKING_MODULES = {"subprocess"}
 BLOCKING_TIME = {"sleep"}  # time.sleep: never in a handler (a QTimer waits instead)
 # QProcess's waits (and QThread.wait) block the event loop until the process (thread) is done: AsyncCommand's signals
@@ -560,8 +562,8 @@ def blocking_calls(source, module=""):
 
 def test_pages_run_commands_and_slow_reads_only_in_the_background():
     """Every module of the app but the helpers (HELPER_MODULES): pages, dialogs, the window, tours, menus."""
-    names = sorted(path.name for path in PACKAGE.glob("*.py") if path.name not in HELPER_MODULES)
-    assert {"ui.py", "kits_page.py", "hosts_page.py", "tours.py", "intro.py", "main.py"} <= set(names)
+    names = sorted(path.name for path in PACKAGE.glob("*.py") if head_of(path.name) not in HELPER_MODULES and not is_backend_file(path.name))
+    assert {"ui_window.py", "ui_sessions.py", "kits_page.py", "hosts_page.py", "tours.py", "intro.py", "main.py"} <= set(names)
     found = [f"{name}:{line} {what}" for name in names
              for line, what in blocking_calls((PACKAGE / name).read_text(), name)]
     assert not found, "on the GUI thread (use widgets.background, ThreadCall or Task):\n" + "\n".join(found)
@@ -765,7 +767,7 @@ def slow_methods(tree):
 def test_every_slow_backend_method_is_declared():
     """A method that runs `sandbox-ai ...` (here or over SSH), a process, or reads what asks Podman is declared in
     BLOCKING_SAI (or ON_PURPOSE), so the check above holds the pages to the background for it."""
-    tree = ast.parse((PACKAGE / "backend.py").read_text())
+    tree = backend_tree()
     known = class_attributes(tree, "SandboxAI")
     assert not (BLOCKING_SAI | ON_PURPOSE) - known, f"not in backend.py: {sorted((BLOCKING_SAI | ON_PURPOSE) - known)}"
     undeclared = sorted(slow_methods(tree) - BLOCKING_SAI - ON_PURPOSE)
@@ -989,7 +991,7 @@ def test_every_call_that_ends_removes_or_weakens_something_asks_first():
     assert set(MUTATIONS) <= actions
     found, asked = [], set()
     for path in sorted(PACKAGE.glob("*.py")):
-        if path.name in ("backend.py", "widgets.py", "project_store.py"):  # (project_store: the editor asks before it)
+        if is_backend_file(path.name) or head_of(path.name) in ("widgets.py", "project_store.py"):  # (project_store: the editor asks before it)
             continue
         source = path.read_text()
         found += [f"{path.name}:{line} {action}" for line, action in unasked(source)]

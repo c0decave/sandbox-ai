@@ -163,6 +163,28 @@ def models(agent, document=None):
     return list(agent_entry(agent, document).get("models") or [])
 
 
+# The hosts a provider's key is given for (--api-key HOST=NAME) and the table's name of that provider: a start with one
+# key of these and no --model takes the agent's model of that provider (default_model).
+KEY_HOSTS = {"api.anthropic.com": "Anthropic", "api.openai.com": "OpenAI", "openrouter.ai": "OpenRouter",
+             "generativelanguage.googleapis.com": "Google", "api.x.ai": "xAI", "api.deepseek.com": "DeepSeek",
+             "dashscope.aliyuncs.com": "Alibaba Cloud (DashScope)", "dashscope-intl.aliyuncs.com": "Alibaba Cloud (DashScope)",
+             "api.mistral.ai": "Mistral (La Plateforme)", "api.z.ai": "Z.ai (Coding Plan)"}
+
+
+def default_model(agent, host, prefer=None, document=None):
+    """The model AGENT starts with when it has a key for HOST (KEY_HOSTS) and the start names none: PREFER where the
+    agent's table lists it for that provider (an id, or the id after the provider's prefix: "claude-opus-5-5" for
+    "anthropic/claude-opus-5-5"), else the first the table lists for the provider (the provider's newest); None where
+    the table has none (the agent has no model of that provider listed)."""
+    provider = KEY_HOSTS.get(str(host).lower())
+    found = [m["id"] for m in models(agent, document) if m["provider"] == provider] if provider else []
+    if prefer:
+        for model in found:
+            if model == prefer or model.split("/", 1)[-1] == prefer:
+                return model
+    return found[0] if found else None
+
+
 def find(agent, model, document=None):
     """AGENT's entry for the model id MODEL, or None (not listed: it may still be one the agent knows)."""
     model = str(model or "")

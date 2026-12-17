@@ -173,3 +173,19 @@ def test_e2e_kits_detach_one_part_of_a_kept_kit_through_sandbox_ai(live):
     done = run_cli("kits", "detach", "e2e-kept", "two", "--whole-kit", "--json")
     assert done.returncode == 0 and json.loads(done.stdout)["kept_removed"] is True
     assert "review" not in live.sessions.load("e2e-kept")["options"]
+
+
+# --- skill descriptions over 1024 characters are shortened in what an attach copies, for the agents with the limit ----
+
+@pytest.mark.parametrize("agent, shortened", [("codex", True), ("claude", False)])
+def test_an_attach_shortens_a_long_description_for_the_agents_that_have_the_limit(live, agent, shortened):
+    root = Path(os.environ["XDG_DATA_HOME"]) / "sandbox-ai/kits/longs" / agent / "skills"
+    root.mkdir(parents=True)
+    long_text = " ".join(f"Sentence {i} is here." for i in range(200))
+    skill(root, "longone", f'---\nname: longone\ndescription: "{long_text}"\n---\nbody\n')
+    made = live.make(agent=agent)
+    result = L.attach("web", kit="longs", out=live.out, allow_findings=True)
+    text = (made.staging / "skills/longone/SKILL.md").read_text()
+    description = json.loads(text.split("description: ", 1)[1].split("\n", 1)[0])
+    assert (len(description) <= 1024 and description.endswith("…")) if shortened else description == long_text
+    assert any("shortened" in note for note in result["notes"]) == shortened

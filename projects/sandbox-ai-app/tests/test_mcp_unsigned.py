@@ -42,7 +42,8 @@ def test_the_refusal_for_an_unsigned_catalog_is_recognized_and_no_other():
 
 def test_the_web_and_the_app_recognize_the_same_words():
     from pathlib import Path
-    webui = (Path(__file__).resolve().parents[3] / "sandbox" / "webui.py").read_text()
+    sandbox = Path(__file__).resolve().parents[3] / "sandbox"
+    webui = "".join(path.read_text() for path in [sandbox / "webui.py", *sorted(sandbox.glob("webui_[0-9][0-9]_*.py"))])
     assert f'MCP_UNSIGNED_HINT = "{backend.MCP_UNSIGNED_HINT}"' in webui
 
 

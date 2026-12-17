@@ -33,6 +33,7 @@ import home_guard  # noqa: E402
 home_guard.ensure()
 from live_fakes import Host  # noqa: E402
 import test_web_matrix as matrix  # noqa: E402  (the service with a login, as the matrix drives it)
+from parts_source import module_source  # noqa: E402
 
 w = matrix.w
 
@@ -76,7 +77,7 @@ def team_start(runner=None, **query):
 
 def test_the_web_takes_every_member_team_py_takes_from_team_py_itself():
     assert tuple(w.team_agents()) == team.AGENTS and len(team.AGENTS) == 15  # every agent (0.1.98; oh-my-pi, Mistral Vibe 0.2.78, ZCode 0.2.82)
-    source = (ROOT / "sandbox/webui.py").read_text()
+    source = module_source("webui")
     assert "TEAM_AGENTS" not in source, "no copy of team.AGENTS of its own"
     argv = team_start(agents=",".join(reversed(team.AGENTS)))
     assert argv[:3] == ["team", "start", "--agents=" + ",".join(reversed(team.AGENTS))]

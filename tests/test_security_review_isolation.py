@@ -27,6 +27,7 @@ from unittest.mock import Mock
 import pytest
 
 import test_feature_matrix as fm
+from runtime_source import runtime_source  # noqa: E402
 
 s = fm.s
 rt = s.RUNTIME
@@ -231,7 +232,7 @@ def test_the_supervisor_seals_first_and_a_strict_mode_does_not_start_unsealed(mo
     plain = rt.isolation_settings({"isolation": {"sealed": reason}})
     assert rt.isolation_ready({}, plain, None, ["firejail"]) is None
     assert "--noprofile" in capsys.readouterr().err
-    source = Path(rt.__file__).read_text()
+    source = runtime_source()
     boot = source[source.index("def inner_bootstrap("):source.index("def start_gui(")]
     assert boot.index("seal_firejail_config()") < boot.index("firejail_command(")
 
@@ -249,6 +250,9 @@ def bootstrap(monkeypatch, tmp_path, isolation, ready=None, container=None):
     monkeypatch.setattr(rt, "MCP_RUN_DIR", tmp_path / "mcp-run")
     monkeypatch.setattr(rt, "GUI_CONFIG", tmp_path / "absent-gui.json")  # (not those of a sandbox running the tests)
     monkeypatch.setattr(rt, "AUDIO_CONFIG", tmp_path / "absent-audio.json")
+    firewall = tmp_path / "firewall.nft"  # (its own: not the real one of a sandbox running the tests)
+    firewall.write_text("table inet agent_sandbox {\n}\n")
+    monkeypatch.setattr(rt, "FIREWALL_FILE", firewall)
     monkeypatch.setattr(rt.os, "getpid", lambda: 1)
     monkeypatch.setattr(rt.ctypes, "CDLL", lambda *a, **kw: Mock(prctl=Mock(return_value=0)))
     monkeypatch.setattr(rt, "SANDBOX_PROCESS", True)

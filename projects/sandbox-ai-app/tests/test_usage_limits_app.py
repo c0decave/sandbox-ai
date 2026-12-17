@@ -39,7 +39,8 @@ def english(monkeypatch):
 
 def test_the_line_is_the_one_the_command_prints_in_english():
     assert limits_text.line(ACCOUNT, NOW) == limits.windows_text(ACCOUNT, NOW)
-    assert limits_text.line(ACCOUNT, NOW).startswith("5h 54%, weekly 8%, tokens/min 25% (30,000 left)")
+    assert limits_text.line(ACCOUNT, NOW).startswith("5h 46%, weekly 92%, tokens/min 75% (30,000 left)")  # (left: the default)
+    assert limits_text.line(ACCOUNT, NOW, show="used") == limits.windows_text(ACCOUNT, NOW, show="used")
     assert limits_text.line({"windows": [{"name": "5h", "bucket": "window", "used_pct": 90, "resets_at": NOW - 5}]}, NOW) \
         == "5h reset"
     assert limits_text.line({"windows": [{"name": "minute", "bucket": "minute", "scope": "requests", "remaining": 3}]},
@@ -51,13 +52,13 @@ def test_the_line_is_the_one_the_command_prints_in_english():
 def test_the_line_in_german_polish_and_finnish():
     try:
         i18n.set_language("de")
-        text = limits_text.line(ACCOUNT, NOW)
+        text = limits_text.line(ACCOUNT, NOW, show="used")
         assert "wöchentlich 8%" in text and "genutzt" in text and "Reset" in text and "Guthaben 12,5 USD" in text
         assert "übrig" in text and "weekly" not in text and "used" not in text
         i18n.set_language("pl")
-        assert "tygodniowy 8%" in limits_text.line(ACCOUNT, NOW) and "wykorzystano" in limits_text.line(ACCOUNT, NOW)
+        assert "tygodniowy 8%" in limits_text.line(ACCOUNT, NOW, show="used") and "wykorzystano" in limits_text.line(ACCOUNT, NOW, show="used")
         i18n.set_language("fi")
-        assert "viikoittainen 8%" in limits_text.line(ACCOUNT, NOW) and "käytetty" in limits_text.line(ACCOUNT, NOW)
+        assert "viikoittainen 8%" in limits_text.line(ACCOUNT, NOW, show="used") and "käytetty" in limits_text.line(ACCOUNT, NOW, show="used")
     finally:
         i18n.set_language("en")
 
@@ -96,9 +97,9 @@ def test_the_connections_page_has_the_column_and_filters_on_it(qapp):
     model = page.table.model()
     headers = [model.headerData(c, QtCore.Qt.Orientation.Horizontal) for c in range(page.table.columnCount())]
     assert headers[-1] == "Limit / left" and len(headers) == 7
-    assert page.table.item(0, 6).text() == "" and "5h 54%" in page.table.item(1, 6).text()
+    assert page.table.item(0, 6).text() == "" and "5h 46%" in page.table.item(1, 6).text()
     assert backend.summary(RECORD)[:6] == ("2026-12-11T10:00:00Z", "http", "POST", "200", "https://api.anthropic.com/v1/messages", "")
-    page.filter.setText("weekly 8%")
+    page.filter.setText("weekly 92%")
     page.show_records()
     assert page.table.rowCount() == 1
     assert "per-minute" in model.headerData(6, QtCore.Qt.Orientation.Horizontal, QtCore.Qt.ItemDataRole.ToolTipRole)
@@ -111,10 +112,10 @@ def test_the_status_of_an_llm_server_names_its_limits():
                          "probes": {"openrouter/orr": {"at": NOW - 60, "ok": True, "unofficial": False},
                                     "melious/orr": {"at": NOW - 60, "ok": False, "error": "HTTP 429", "unofficial": True}}}]}
     status = wizard_llm.parse_status(entry)
-    assert status["limits"][0]["label"] == "OpenRouter key orr" and "5h 54%" in status["limits"][0]["line"]
-    assert "5h 54%" not in wizard_llm.status_text(status, "orr")  # (the limits have a block of their own)
+    assert status["limits"][0]["label"] == "OpenRouter key orr" and "5h 46%" in status["limits"][0]["line"]
+    assert "5h 46%" not in wizard_llm.status_text(status, "orr")  # (the limits have a block of their own)
     detail = "\n".join(wizard_llm.limits_lines(status["limits"]))
-    assert "OpenRouter key orr: 5h 54%" in detail and "active poll openrouter/orr: asked" in detail
+    assert "OpenRouter key orr: 5h 46%" in detail and "active poll openrouter/orr: asked" in detail
     assert "active poll melious/orr: failed" in detail and "HTTP 429" in detail and "(unofficial endpoint)" in detail
     assert "limits" not in wizard_llm.parse_status({**entry, "limits": "x"}) and \
         "limits" not in wizard_llm.parse_status({k: v for k, v in entry.items() if k != "limits"})
@@ -238,7 +239,7 @@ def test_the_llm_page_has_a_limits_block_with_the_poll_and_its_age(qapp, tmp_pat
     page.show()
     assert not page.server_limits.isHidden()
     text = page.server_limits.text()
-    assert text.startswith("orr\nOpenRouter key orr: monthly USD 60% used; resets") and "active poll openrouter/orr: asked" in text
+    assert text.startswith("orr\nOpenRouter key orr: monthly USD 40% left; resets") and "active poll openrouter/orr: asked" in text
     assert "seen" in text and "box" not in text
     answers[("llm", "status", "--json")] = (0, json.dumps([{**status[0], "limits": []}]), "")
     page.status_timer.timeout.emit()

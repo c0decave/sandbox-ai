@@ -35,14 +35,11 @@ as well (`sandbox-ai vpn` there): its check says so when it is missing.
 
 Standard library only; llm.py loads it by its path and hands itself over (bind)."""
 import contextlib
-import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
-import secrets
-import socket
 import sys
 import time
 
@@ -179,6 +176,8 @@ def origin_name(document):
     random hex digits, made and kept in the file at the first share (a host name that changes later leaves the copies
     this machine's). The host name alone is no identity: two containers both called "ubuntu" would replace and remove
     each other's copies on a host."""
+    import secrets
+    import socket
     if not document.get("origin"):
         name = re.sub(r"[^A-Za-z0-9_.-]+", "-", socket.gethostname() or "").strip("-._")[:56]
         name = name if ORIGIN.fullmatch(name or "") else "sandbox-ai"
@@ -224,6 +223,7 @@ def payload(endpoint):
 
 
 def digest(found):
+    import hashlib
     return hashlib.sha256(json.dumps(found, sort_keys=True).encode()).hexdigest()[:24]
 
 

@@ -148,11 +148,11 @@ def test_the_line_names_windows_buckets_credits_and_the_reset(monkeypatch):
                            {"name": "weekly", "bucket": "window", "used_pct": 8.0, "resets_at": NOW + 86400 * 3},
                            {"name": "minute", "bucket": "minute", "scope": "tokens", "limit": 40000, "remaining": 30000,
                             "used_pct": 25.0}], "credits": {"balance": 12.5, "currency": "USD"}}
-    text = lim.windows_text(account, NOW)
+    text = lim.windows_text(account, NOW, show="used")
     assert text.startswith("5h 54%, weekly 8%, tokens/min 25% (30,000 left) used") and "balance 12.5 USD" in text
     assert text.endswith(f"resets {lim.clock_text(NOW + 600, NOW)}")
     german = lim.windows_text(account, NOW, {"used": "genutzt", "resets": "zurückgesetzt", "left": "übrig",
-                                             "reset": "zurückgesetzt", "balance": "Guthaben"}.get)
+                                             "reset": "zurückgesetzt", "balance": "Guthaben"}.get, show="used")
     assert "genutzt" in german and "übrig" in german and "Guthaben" in german
 
 
@@ -549,7 +549,7 @@ def test_the_command_shows_each_account_and_its_probe_and_json(tmp_path, capsys)
     assert lim.main([], out.append) == 0
     text = "\n".join(out)
     assert "Anthropic plan login" in text and "OpenRouter key mine" in text
-    assert "  [######------]  54 %  5h  resets in " in text
+    assert "  [######------]  46 % left  5h  resets in " in text
     assert "per minute: tokens/min 40 of 100 left" in text and "active probe openrouter/mine: ok" in text
     only, js = [], []
     assert lim.main(["mine"], only.append) == 0 and "Anthropic" not in "\n".join(only)
@@ -720,8 +720,8 @@ def test_llm_status_has_the_limits_line_of_a_server_and_json(tmp_path):
     found = llm.statuses("mine", read=lambda endpoint: {"name": "mine", "kind": "openai-compatible", "url": "http://127.0.0.1:9",
                                                        "reachable": True, "models": 1, "loaded": None, "usage": {},
                                                        "read_at": "now", "not_reported": []})
-    assert found[0]["limits"][0]["line"].startswith("daily 40% used")
-    assert any(line.startswith("  limits: daily 40% used") for line in llm.status_lines(found[0]))
+    assert found[0]["limits"][0]["line"].startswith("daily 60% left")
+    assert any(line.startswith("  limits: daily 60% left") for line in llm.status_lines(found[0]))
     other = llm.statuses("mine", read=lambda endpoint: {"name": "mine", "kind": "openai", "url": "x", "reachable": True})
     assert other[0]["limits"]  # (alias match only: a server named like a provider is not that provider's)
     add_endpoint(llm, "anthropic", "http://127.0.0.1:9", None)
@@ -851,10 +851,10 @@ def test_llm_status_one_bad_entry_never_drops_the_limits_of_the_later_ones(tmp_p
     module = llm.limits_module()
     real = module.usage_models
 
-    def broken_for_aaa(accounts, now=None, warn=80):
+    def broken_for_aaa(accounts, now=None, warn=80, show="left"):
         if any(account.get("alias") == "aaa" for account in accounts):
             raise RuntimeError("a record nobody expected")
-        return real(accounts, now, warn)
+        return real(accounts, now, warn, show)
     monkeypatch.setattr(module, "usage_models", broken_for_aaa)
     found = llm.statuses(read=lambda endpoint: {"name": endpoint["name"], "kind": "openai", "url": "x", "reachable": True})
     by_name = {entry["name"]: entry for entry in found}

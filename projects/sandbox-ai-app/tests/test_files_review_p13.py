@@ -12,6 +12,7 @@ import time
 
 import pytest
 
+from backend_source import files_of
 from sandbox_ai_app import files
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
@@ -325,6 +326,6 @@ def test_every_dialog_and_menu_of_the_file_manager_made_for_one_use_is_freed():
     from pathlib import Path
     from test_stability_round2 import made_and_run
     app = Path(files_page.__file__).resolve().parent
-    left = {name: found for name in ("files_page.py", "file_editor.py", "file_properties.py", "markdown_view.py",
-                                      "remote.py", "files.py") for found in [made_and_run(app / name)] if found}
+    left = {path.name: found for name in ("files_page.py", "file_editor.py", "file_properties.py", "markdown_view.py",
+                                           "remote.py", "files.py") for path in files_of(name) for found in [made_and_run(path)] if found}
     assert left == {}

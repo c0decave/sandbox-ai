@@ -21,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_llm_traffic as tl  # noqa: E402
 import test_proxy as tp  # noqa: E402
 from test_proxy import pki  # noqa: E402,F401
+from parts_source import module_source  # noqa: E402
 from test_egress_dlp import API_TOKEN, GIT_TOKEN, OTHER_GITHUB, settings, world  # noqa: E402,F401
+from launcher_source import launcher_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 rt = tp.rt
@@ -487,6 +489,6 @@ def test_a_process_of_a_connection_keeps_its_command_off_and_a_question_about_it
 
 
 def test_the_runs_record_says_its_setting_for_what_the_host_writes_later():
-    source = Path(launcher.__file__).read_text()
+    source = launcher_source()
     assert '"redact_activity": redact_activity(a),' in source  # run.json: session events, bridge events, the canary log
-    assert '"redact_activity": record.get("redact_activity") is True,' in (ROOT / "sandbox" / "bridge.py").read_text()
+    assert '"redact_activity": record.get("redact_activity") is True,' in module_source("bridge")

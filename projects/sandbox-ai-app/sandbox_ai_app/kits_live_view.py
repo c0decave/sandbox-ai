@@ -16,7 +16,7 @@ from .files import printable, printable_text
 from .host_choice import LOCAL, HostChooser, on_host
 from .i18n import N_, tr
 from .short_notices import short_notice
-from .widgets import ask_first, background, choose, explanation, plain_label, warn
+from .widgets import ask_first, background, choose, explanation, fill_session_combo, plain_label, warn
 
 KINDS = (("kit", N_("A kit")), ("skill", N_("A skill folder")), ("command", N_("A command file")),
          ("agent_file", N_("A subagent file")), ("plugin", N_("A plugin (NAME@MARKETPLACE)")))
@@ -165,10 +165,9 @@ class GiveDialog(QDialog):
             self.starts_note.setText(tr("The running starts could not be read: {error}",
                                         error=printable_text(error)[:300]))
             return
-        for row in rows or []:
-            name = str(row.get("name") or "")
-            if backend.valid_run(name):
-                self.starts.addItem(printable(f"{name} ({row.get('agent') or '?'})"), name)
+        fill_session_combo(self.starts, [
+            (printable(f"{name} ({row.get('agent') or '?'})"), name, True, name)  # (running starts: A-Z)
+            for row, name in ((row, str(row.get("name") or "")) for row in rows or []) if backend.valid_run(name)])
         self.starts_note.setText("" if self.starts.count() else tr("No kept start runs there now."))
         self.load_inventory()
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.starts.count()))

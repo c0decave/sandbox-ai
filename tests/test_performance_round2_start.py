@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 import pytest
+from launcher_source import launcher_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SANDBOX = ROOT / "sandbox"
@@ -68,7 +69,7 @@ def test_outdated_without_a_policy_loads_no_launcher(home):
 # -- configio: one implementation, the launcher's names are its objects ------------------------------------------------------
 
 def test_the_launcher_defines_none_of_configios_functions_itself():
-    source = (SANDBOX / "agent_sandbox.py").read_text()
+    source = launcher_source()
     for name in ("def read_config_bytes", "def defaults_file", "CONFIG_LIMIT = 1 << 20", "POLICY_FILE = Path("):
         assert name not in source, name
     for name in ("read_config_bytes = CONFIGIO.read_config_bytes", "defaults_file = CONFIGIO.defaults_file",

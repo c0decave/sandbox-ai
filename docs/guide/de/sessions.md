@@ -316,6 +316,11 @@ gestartet hat**:
   `rename` ändert nur `"name"`. Jeder Befehl nimmt den Namen, die Start-ID oder
   die Lauf-ID. Eine MCP-Server-Sandbox ist
   `~/.local/state/sandbox-ai/mcp/NAME/mcp.json` (`mcp-NAME` in der Liste).
+  Das Verzeichnis einer umbenannten Sitzung behält den alten Namen. Die App zeigt es (*Sitzungsordner* im Tooltip der
+  Zeile und in der Zeile unter der Liste; `sandbox-ai list --json`: `directory`), laufend oder gestoppt, auch auf einem
+  Host, und bietet *Einsehen › Im Dateimanager öffnen › Sitzungsordner* (dieser Rechner) und *Pfad des Sitzungsordners
+  kopieren* (auch für eine Sitzung auf einem Host: ihr Pfad dort). Eine gestoppte Sitzung listet dort auch ihre
+  Arbeitsordner und ihr HOME.
 - **Sein Podman-Pod**: `agent-RUN` (ein MCP-Server: `agent-mcp-NAME`), mit den
   Labels `sandbox-ai.run=RUN` und, bei einer Sitzung, `sandbox-ai.session=ID`,
   im **eigenen rootless Podman des Benutzers** (Speicher in

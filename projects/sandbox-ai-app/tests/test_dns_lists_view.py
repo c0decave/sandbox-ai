@@ -399,13 +399,13 @@ def test_the_hits_of_the_newest_run_are_listed_with_who_asked_how_often_and_when
     view = loaded(DnsListsView(sai), wait)
     assert wait(lambda: view.hit_tree.topLevelItemCount() == 2)
     assert view.chosen_run() == "claude-2", "the newest run first"
-    assert [view.run_box.itemData(i) for i in range(view.run_box.count())] == ["claude-2", "claude-1"]
+    assert [view.run_box.itemData(i) for i in range(view.run_box.count())] == ["claude-1", "claude-2"]  # (A-Z)
     first, second = view.hit_tree.topLevelItem(0), view.hit_tree.topLevelItem(1)
     assert [first.text(i) for i in range(5)] == ["ads.example.org", "HaGeZi Pro", "all-in-one", "agent", "42"]
     assert first.text(5) != "" and second.text(0) == "<b>t.example.net</b>", "plain text, never markup"
     assert "Through: dns" in first.toolTip(0) and "42 times" in first.toolTip(0)
     assert view.hit_summary.text() == "45 refusals of 2 names: HaGeZi Pro ×45"
-    view.run_box.setCurrentIndex(1)
+    view.run_box.setCurrentIndex(view.run_box.findData("claude-1"))
     assert wait(lambda: view.hit_tree.topLevelItemCount() == 1)
     assert ("hits", ("local", "claude-1"), False) in sai.calls
     empty = loaded(DnsListsView(FakeSai(runs=[])), wait)
@@ -699,8 +699,8 @@ def test_the_runs_with_hits_come_from_the_safeguard_records_newest_first(api):
                      record("-bad", "x.example.org", "2026-12-01T00:00:00Z"), "not json"])
     runner = Runner(api, {("safeguards",): (0, out, "")})
     assert api.dns_hit_runs("local") == [
-        {"run": "claude-2", "last": "2026-11-30T09:01:00Z", "names": 2, "records": 3},
-        {"run": "claude-1", "last": "2026-11-29T08:00:00Z", "names": 1, "records": 1}]
+        {"run": "claude-2", "last": "2026-11-30T09:01:00Z", "names": 2, "records": 3, "running": False},
+        {"run": "claude-1", "last": "2026-11-29T08:00:00Z", "names": 1, "records": 1, "running": False}]
     assert runner.asked[0][1] == ("safeguards", "--all", "--kind", "dns-list", "--json", "--tail", "5000")
     Runner(api, {("safeguards",): (2, "", "boom")})
     with pytest.raises(ValueError, match="boom"):

@@ -10,6 +10,7 @@ import pytest
 import test_decide_approvals as base
 from test_decide_approvals import ap, command, net, rt, sandbox  # noqa: F401  (fixtures)
 import sys
+from runtime_source import runtime_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sandbox"))
@@ -52,7 +53,7 @@ def test_a_question_the_human_denied_stays_denied_not_a_guard_kind():
 def runtime_reasons():
     """Every refusal reason the proxy's code writes as a text (literal, or the start of an f-string), as the sandbox
     would log it, and the ones it takes from an expression (not listed: their texts are tested where they are made)."""
-    tree = ast.parse((ROOT / "sandbox/runtime.py").read_text())
+    tree = ast.parse(runtime_source())
     found = []
 
     def text(node):
@@ -62,7 +63,7 @@ def runtime_reasons():
             return "".join(part.value if isinstance(part, ast.Constant) else "example.org" for part in node.values)
         return None
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and node.name in ("ProxyServer",):
+        if isinstance(node, ast.ClassDef) and node.name in ("ProxyServer", "ProxyServerExchange"):  # (its base: the split)
             for inner in ast.walk(node):
                 if isinstance(inner, ast.Dict):
                     for key, value in zip(inner.keys, inner.values):

@@ -5,10 +5,13 @@ import re
 import os
 from pathlib import Path
 import subprocess
+import sys
 from unittest.mock import Mock
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nft_sim  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("sandbox_matrix", ROOT / "sandbox/agent_sandbox.py")
@@ -169,8 +172,12 @@ def test_network_policy_matrix(agent, backend, mode, tmp_path):
         assert hosts == ([] if mode == "offline" else ["example.org"])
     rules = s.firewall_rules([], ["203.0.113.1"] if hosts else [])
     assert rules.count("policy drop") == 3
-    assert ("tcp dport 443 accept" in rules) == bool(hosts)
-    assert "dport 53" not in rules
+    table = nft_sim.Ruleset(rules)
+    assert (table.verdict(nft_sim.Packet("203.0.113.1", "tcp", 443)) == "accept") == bool(hosts)
+    assert table.verdict(nft_sim.Packet("203.0.113.1", "tcp", 80)) == "drop"
+    for proto in ("udp", "tcp"):  # (no nameserver: not a lookup out of the sandbox)
+        assert table.verdict(nft_sim.Packet("1.1.1.1", proto, 53)) == "drop"
+    assert "add element inet agent_sandbox start_dns" not in rules
 
 
 @pytest.mark.parametrize("agent", AGENTS)
@@ -296,6 +303,11 @@ def test_bootstrap_failure_matrix(failure, monkeypatch, tmp_path):
     # Inside a sandbox-ai sandbox these paths exist (e.g. gui.json starts Xvfb through Popen).
     for name in ("SESSION_CONFIG", "GUI_CONFIG", "LOG_DIR", "CONTROL_DIR"):
         monkeypatch.setattr(s.RUNTIME, name, tmp_path / "missing" / name)
+    # (its own firewall file: the sandbox's real /sandbox/session/firewall.nft may hold the SYN gate's record rules,
+    # and a refused load is then tried once more without them - one more nft call than this table has)
+    firewall = tmp_path / "firewall.nft"
+    firewall.write_text("table inet agent_sandbox {\n chain output { type filter hook output priority 0; }\n}\n")
+    monkeypatch.setattr(s.RUNTIME, "FIREWALL_FILE", firewall)
     monkeypatch.setattr(s.os, "getpid", lambda: 1)
     libc = Mock()
     libc.prctl.return_value = -1 if failure == "prctl" else 0
@@ -309,6 +321,6 @@ def test_bootstrap_failure_matrix(failure, monkeypatch, tmp_path):
     monkeypatch.setattr(sr, "firejail_command", Mock(side_effect=OSError("guard") if failure == "guard-command" else None))
     popen = Mock(side_effect=OSError("spawn"))
     monkeypatch.setattr(s.subprocess, "Popen", popen)
-    with pytest.raises((OSError, subprocess.CalledProcessError)):
+    with pytest.raises((OSError, RuntimeError, subprocess.CalledProcessError)):
         s.inner_bootstrap()
     assert popen.call_count == (1 if failure == "spawn" else 0)

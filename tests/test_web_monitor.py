@@ -499,7 +499,8 @@ def test_the_monitor_page_has_a_usage_limits_section_with_a_bar_per_account_and_
     assert result["heading"] == "Usage limits" and result["labelled"] and result["asked"] == ["GET"]
     assert [a.split(" - ")[0] for a in result["accounts"]] == ["OpenAI plan login", "Anthropic plan login",
                                                                  "OpenAI API key a1b2c3d4"]  # (the most used first)
-    assert result["bars"] == [["full", 100], ["ok", 20], ["ok", 63], ["warn", 85], ["ok", 60], ["muted", 0]]
+    # (what is left, as the bars show by default: a reached window empty and red, 15 % left orange)
+    assert result["bars"] == [["full", 0], ["ok", 80], ["ok", 37], ["warn", 15], ["ok", 40], ["muted", 0]]
     assert result["order"][:2] == ["Usage limits", "History"]  # (between the runs and the history)
     assert result["old"].endswith("sandbox-ai update") and "older sandbox-ai" in result["old"]
     assert "No usage limits seen yet" in result["none"]

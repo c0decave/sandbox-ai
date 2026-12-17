@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from backend_source import head_of
 from sandbox_ai_app import files
 
 PACKAGE = Path(__file__).resolve().parents[1] / "sandbox_ai_app"
@@ -49,7 +50,7 @@ def test_no_message_goes_through_the_names_printable():
     a message would show "\\x0a" again."""
     found = []
     for path in sorted(PACKAGE.glob("*.py")):
-        if path.name in FILE_MANAGER:
+        if head_of(path.name) in FILE_MANAGER:
             continue
         found += [f"{path.name}:{line}: {call}" for line, call in message_calls(ast.parse(path.read_text()))]
     assert found == []

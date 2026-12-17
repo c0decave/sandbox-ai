@@ -102,7 +102,7 @@ def test_e2e_why_one_start_and_several_that_ended_together(host):
     lines = one.stdout.splitlines()
     assert lines[0].startswith(f"{first} ended ") and "the agent ended by itself - the agent exited with status 3" in \
         lines[0]
-    assert "What to do: its last lines say why; continue it with: sandbox-ai resume " + first in one.stdout
+    assert "What to do: continue it with: sandbox-ai resume " + first in one.stdout  # (no error in its log: it does not say "its last lines say why")
     data = json.loads(host.run("why", first, "--json").stdout)
     assert data["ended_by"] == "agent-exit" and data["supervisor_tail"] is not None
     every = host.run("why")
@@ -409,7 +409,7 @@ def test_e2e_why_with_the_provider_side_and_the_hosts(host, tmp_path):
     log = Path(facts["logs"]) / f"connections-20261127-160000-{facts['run']}.jsonl"
     log.write_text("\n".join(json.dumps(http("api.anthropic.com", 401)) for _ in range(3)) + "\n")
     one = host.run("why", name)
-    assert "its last 3 answers from api.anthropic.com were 401 (the login or API key was refused)" in one.stdout
+    assert "its last 3 answers from api.anthropic.com [model provider (Anthropic)] were 401 (the login or API key was refused)" in one.stdout
     assert f"What to do: its provider refused its login: log in again (sandbox-ai login claude), then: sandbox-ai " \
         f"resume {name}" in one.stdout
     # another host (over SSH) whose start ended in the same minute
@@ -629,3 +629,12 @@ def test_stamps_are_utc_in_a_zone_with_summer_time(monkeypatch):
 def test_the_help_without_commands_does_not_point_at_commands_above():
     found = E.at_end(143)
     assert "above" in E.help_for(found, "q1") and "above" not in E.help_for(found, "q1", commands=False)
+
+
+def test_the_providers_host_says_what_it_is_where_the_list_knows_it():
+    """sandbox/host_kinds.json: a label beside the host, for the human; a host it does not know stays as it is."""
+    entries = [http("api.anthropic.com", 429), http("api.example.com", 429)]
+    assert E.provider_side(entries[:1], ["api.anthropic.com"]) == \
+        "its last answer from api.anthropic.com [model provider (Anthropic)] was 429 (a rate or usage limit)"
+    assert E.provider_side(entries[1:], ["api.example.com"]) == \
+        "its last answer from api.example.com was 429 (a rate or usage limit)"

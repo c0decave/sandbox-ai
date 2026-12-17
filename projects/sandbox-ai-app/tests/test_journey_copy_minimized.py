@@ -13,7 +13,7 @@ from PySide6.QtCore import QEvent, QTimer  # noqa: E402
 
 from sandbox_ai_app import backend, minimized, session_transfer, widgets  # noqa: E402
 from test_session_transfer import dialog_of, make_session, page_on, session, sai, ui  # noqa: E402,F401
-from test_minimize_windows import clean, mini  # noqa: E402,F401
+from test_minimize_windows import clean, close_controls_installed, mini  # noqa: E402,F401
 
 SCRIPT = """
 import json, os, signal, subprocess, sys, time

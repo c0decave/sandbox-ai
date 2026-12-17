@@ -538,7 +538,7 @@ def test_e2e_a_restart_that_fails_after_the_stop_says_so_first(qwen):
     assert "q1 is stopped, its HOME and conversation kept: it was stopped to start it again, and that start " \
         "failed. Start it again as it was with: sandbox-ai resume q1" in first
     after = result.stderr[result.stderr.index(first):]
-    assert "Why: Session failed to start (status 1): Podman did not create the pod" in after
+    assert "Why: Session failed to start: Podman did not create the pod" in after
     assert "its words below" in after and "\nPodman said:\nError: something broke the pod" in after
     assert "Traceback" not in result.stderr
 
@@ -550,7 +550,7 @@ def test_e2e_a_session_whose_start_fails_says_it_in_one_block_cause_first(host):
     assert result.returncode != 0
     err = result.stderr
     assert "Traceback" not in err and 'File "<string>"' not in err
-    head = err.index("Session failed to start (status 1): The start is refused: 1 name it cannot work without")
+    head = err.index("Session failed to start: The start is refused: 1 name it cannot work without")
     block = err[head:]
     lines = block.splitlines()
     assert lines[1].strip() == "chat.qwen.ai: no answer from the resolver"  # the cause's lines follow it at once
@@ -586,3 +586,26 @@ def test_a_pending_names_lookup_answered_by_the_host_is_recorded_as_automatic(tm
     assert ap.net().approval_scopes(record) == {}
     (approvals_dir / "1-2-3.done").write_text(json.dumps({**reply, "reason": "answered"}))
     assert ap.net().approval_scopes(record) == {("host", "pypi.org"): ("run", False)}
+
+
+def test_e2e_a_restart_that_fails_says_its_reason_red_and_bold_on_a_terminal_only(qwen):
+    host, env = qwen
+    fail = {"FAKE_PODMAN_POD_CREATE_FAIL": "125:Error: something broke the pod"}
+    result = host.run("resume", "q1", "--restart", env={**env, **fail, "FORCE_COLOR": "1"})
+    assert result.returncode == 1
+    assert "\033[1;31mSession failed to start: Podman did not create the pod" in result.stderr, result.stderr
+    plain = host.run("resume", "q1", "--restart", env={**env, **fail})
+    assert "\033" not in plain.stderr and "Session failed to start: Podman did not create the pod" in plain.stderr
+
+
+def test_e2e_why_a_restart_that_failed_says_the_start_failed_with_its_cause(qwen):
+    host, env = qwen
+    host.run("resume", "q1", "--restart", env={**env, "FAKE_PODMAN_POD_CREATE_FAIL": "125:Error: something broke the pod"})
+    one = host.run("why", "q1", env=env)
+    assert one.returncode == 0, one.stderr
+    first = one.stdout.splitlines()[0]
+    assert "the start failed - Podman did not create the pod" in first and "the agent ended by itself" not in one.stdout
+    assert "What to do: fix the cause above, then: sandbox-ai resume q1" in one.stdout
+    assert "workspace exists" not in one.stdout and "privacy:" not in one.stdout
+    data = json.loads(host.run("why", "q1", "--json", env=env).stdout)
+    assert data["ended_by"] == "start-failed" and data["start_error"].startswith("Podman did not create the pod")

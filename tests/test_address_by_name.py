@@ -192,7 +192,7 @@ def test_a_released_name_passes_at_an_address_nobody_released_when_its_certifica
     assert record["by_name"] == {"name": NAME, "proof": "certificate", "released": "pinned", "checked": "near"}
     assert record["destination"] == f"{PUBLIC}:443" and record["host"] == NAME
     # Opened for that name alone: the firewall reaches it, the proxy's allow-list keeps it apart from what you released.
-    assert f"ip daddr {PUBLIC} tcp dport 443 accept" in run.rules[-1]
+    assert f"add element inet agent_sandbox run_tcp4 {{ {PUBLIC} . 6 . 443 }}" in run.rules[-1]  # (the lists are in sets: 0.2.83)
     allow = run.allow()
     assert allow["by_name"] == [[PUBLIC, 443, [NAME]]] and [PUBLIC, 443] not in allow.get("tcp", [])
     assert not rt.allowed_destination(allow, PUBLIC, 443) and rt.by_name_allowed(allow, PUBLIC, 443, NAME)

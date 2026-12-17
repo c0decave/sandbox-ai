@@ -1180,7 +1180,10 @@ def outdated_along(out=print):
 # -- the command line's hint ------------------------------------------------------------------------------------------
 
 def spawn_check():
-    """The daily check in a process of its own (it outlives the command that starts it)."""
+    """The daily check in a process of its own (it outlives the command that starts it). Not on a host that runs its
+    timers some other way (SANDBOX_AI_NO_TIMER=1, as keep_timer): it runs the daily check that way too."""
+    if os.environ.get("SANDBOX_AI_NO_TIMER") == "1":
+        return
     subprocess.Popen([sys.executable, "-I", str(HERE / "main.py"), "update", "--scheduled"],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True)

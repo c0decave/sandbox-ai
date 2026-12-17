@@ -215,7 +215,8 @@ def test_the_command_runners_watching_is_still_the_context_manager():
     assert callable(getattr(backend.SandboxAI, "questions_watched"))
     import ast
     import textwrap
-    tree = ast.parse(textwrap.dedent(inspect.getsource(backend.SandboxAI)))
-    names = [node.name for node in tree.body[0].body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    from backend_source import backend_tree
+    tree = backend_tree()
+    names = [node.name for node in next(n for n in tree.body if getattr(n, "name", "") == "SandboxAI").body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
     duplicated = {name for name in names if names.count(name) > 1}
     assert not duplicated, f"methods defined twice in SandboxAI: {duplicated}"

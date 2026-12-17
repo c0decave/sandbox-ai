@@ -156,6 +156,28 @@ Der Starter, das Board und der Assistent der App und das Startformular der Webob
 
 Die Modelle eines eigenen Servers wählen Sie stattdessen mit `--llm NAME:MODEL` (`sandbox-ai llm models`).
 
+### Mit welcher Modellquelle jeder Agent startet
+
+Eine Regel für jeden Agenten (ein Test geht die Tabelle durch den Launcher): **der Start gibt dem Agenten, was er bei seinem ersten Prompt liest; danach ist nichts mehr in ihm einzurichten.** Die Reihenfolge des Starts: `--llm` (ein eigener Server; kein Cloud-Anbieter erreichbar, kein Login kopiert) vor `--api-key` (ein Schlüssel eines Anbieters, der außerhalb der Sandbox bleibt) vor dem Login des Agenten (von sandbox-ai kopiert oder behalten).
+
+| Agent | Login | `--llm NAME[:MODEL]` | `--api-key HOST=NAME` (Anbieter) |
+|---|---|---|---|
+| Claude Code | ja (Ihr Claude-Login; mit `ANTHROPIC_API_KEY` sind Einrichtung und Schlüsselfrage beantwortet) | Umgebung | Anthropic: die Variable |
+| Codex | ja (ChatGPT oder Schlüssel) | `--profile`-Datei | OpenAI: die Variable |
+| OpenCode, OpenCode 2 | OpenCode: ja; OpenCode 2: keiner | Provider-Datei | die Variablen der Anbieter (OpenCode wählt das Modell) |
+| Hermes, DSH, Qwen Code | ja | verwaltete Konfiguration | Hermes: die Variablen; DSH: DeepSeek; Qwen Code: DashScope, OpenAI, OpenRouter samt Modell in seine Einstellungen geschrieben |
+| Pi | ja (`sandbox-ai login pi`) | `--model sandbox-ai/MODEL` | die Variablen (Pi wählt das Modell) |
+| oh-my-pi | keiner | `~/.omp/agent/models.yml` und jede Modellrolle | die Variablen (oh-my-pi wählt das Modell; `--model Anbieter/id` nennt es) |
+| Goose, OpenHands, nanobot | keiner | Variablen, Einstellungen | der Anbieter und **ein Modell** in ihre Konfiguration geschrieben (`--model` nennt ein anderes) |
+| Letta Code | keiner | `--model llama-cpp/MODEL` | Anthropic, OpenAI: `--model`-Handle (das erste seiner Tabelle, sonst Ihres) |
+| Mistral Vibe, ZCode | keiner | Variablen, Provider-Datei | Mistrals Schlüssel, Z.ais Schlüssel (ihr eigener Anbieter) |
+
+- Ein Schlüssel und kein `--model` bei Goose, OpenHands, nanobot, Letta Code und Qwen Code: der Start nimmt das erste Modell, das ihre Tabelle für den Anbieter nennt (bei Anthropic Claude Codes eigene Vorgabe, wo die Tabelle sie hat), sagt es, und `--model` nennt ein anderes.
+- Ein Agent ohne eigenen Login und ohne Quelle im Start sagt es (`note: oh-my-pi has no login ... gets no model from this start`): geben Sie `--llm` oder `--api-key`, oder melden Sie sich in ihm an (nur mit `--state-dir` behalten). Ausnahme OpenCode 2: seine kostenlosen OpenCode-Zen-Modelle brauchen kein Konto.
+- Mit dem Agenten selbst nicht möglich: ein Claude- oder Codex-Abonnement für jeden Agenten außer Claude Code und Codex (sandbox-ai nimmt kein Abo-Token in einen anderen Agenten; oh-my-pi und Pi haben ihr eigenes `/login`); der Schlüssel eines anderen Anbieters für Claude Code, Codex, DSH, Vibe, ZCode (nehmen Sie `--llm`, das die API übersetzt, wo es nötig ist).
+- `--with` und `--helper` folgen derselben Tabelle; Codex, Letta Code und Pi als `--with` in einem Lauf mit `--llm` werden mit dem Ausweg (`--helper`) abgelehnt, nie ohne Modell gestartet.
+- Die App (Board) bietet dieselben Quellen: Modell neben dem Agenten (ein LLM-Server: `--llm`), die API-Schlüssel-Zeilen des Agenten-Teils (`--api-key`), ein Preset. Ein Modell mit einem LLM-Server, eine Anmeldung aus einer Sitzung für einen Agenten, der keine übernimmt, oder eine kopierte Anmeldung für einen ohne eigene Anmeldung ist im Board sofort ein Fehler.
+
 ### Hermes Agent
 
 **Hermes Agent** (Nous Research, MIT) ist der vierte Agent, `sandbox-ai hermes`. Zuerst sein Image:

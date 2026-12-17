@@ -294,6 +294,10 @@ started it**:
   and never changes; `rename` changes only `"name"`. Every command takes the
   name, the start id or the run id. An MCP server sandbox is
   `~/.local/state/sandbox-ai/mcp/NAME/mcp.json` (`mcp-NAME` in the list).
+  A renamed session's directory keeps the old name. The app shows it (*Session folder* in the row's tooltip and in the
+  line below the list; `sandbox-ai list --json`: `directory`), running or stopped, on a host too, and offers *Look
+  inside › Open in the file manager › Session folder* (this machine) and *Copy session folder path* (also for a host's
+  session: its path there). A stopped session lists its workspaces and HOME there as well.
 - **Its Podman pod**: `agent-RUN` (an MCP server: `agent-mcp-NAME`), labelled
   `sandbox-ai.run=RUN` and, for a session, `sandbox-ai.session=ID`, in **the
   user's own rootless Podman** (its storage in `~/.local/share/containers`, its

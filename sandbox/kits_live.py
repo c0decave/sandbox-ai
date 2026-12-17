@@ -639,6 +639,8 @@ def attach(start, kit=None, skill=None, command=None, agent_file=None, agent=Non
                 (incoming / kind).mkdir(mode=0o755)
                 for name, (source_label, path) in items.items():
                     kits().copy_tree(path, incoming / kind / name, check, source_label, budget, notes)
+                    if kind == "skills" and kits().has_description_limit(live["agent"]):
+                        kits().shorten_staged_skill(incoming / kind / name, name, source_label, notes)
             # Whole first, then each moved into the read-only folder in one step: the agent never sees half of one.
             for kind, items in entries.items():
                 for name in items:

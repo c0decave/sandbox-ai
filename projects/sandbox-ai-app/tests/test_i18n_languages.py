@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[1]
 
 
+PL_PARTS = sorted(path.stem for path in (ROOT / "sandbox_ai_app" / "lang").glob("pl_app_[0-9][0-9].py"))
+
+
 @pytest.fixture(autouse=True)
 def english_after():
     yield
@@ -45,7 +48,8 @@ def test_a_language_file_is_read_when_it_is_chosen_not_at_import():
     run = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60,
                          env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert run.returncode == 0, run.stderr
-    assert run.stdout.split() == ["['sandbox_ai_app.lang.pl']"], "only the app's texts; the Help's when it is shown"
+    assert run.stdout.strip() == str(sorted(["sandbox_ai_app.lang.pl", *[f"sandbox_ai_app.lang.{n}" for n in PL_PARTS]])), \
+        "only the app's texts (lang/pl.py and its parts); the Help's when it is shown"
 
 
 def test_an_added_language_shows_its_texts_and_english_for_the_rest(monkeypatch):
@@ -212,7 +216,10 @@ def test_no_language_file_says_a_key_twice():
 def test_each_language_file_has_every_chunks_marker():
     for language in i18n.ADDED:
         for area in i18n.AREAS:
-            text = (ROOT / "sandbox_ai_app" / "lang" / f"{i18n.file_name(language, area)}.py").read_text()
+            name = i18n.file_name(language, area)
+            files = sorted((ROOT / "sandbox_ai_app" / "lang").glob(f"{name}_app_[0-9][0-9].py")) if area == "app" else \
+                [ROOT / "sandbox_ai_app" / "lang" / f"{name}.py"]  # the app's texts: lang/pl_app_01.py ...
+            text = "\n".join(path.read_text() for path in files)
             markers = [C.marker(area, n) for n in range(1, C.CHUNKS[area] + 1)]
             assert [line.strip() for line in text.splitlines() if line.strip().startswith("# == ")] == markers
 
@@ -240,7 +247,7 @@ def test_the_coverage_script_reports_and_writes_the_chunks(tmp_path):
     assert "app-99.json" not in written, "a chunk with nothing missing has no file"
     assert {f"app-{n:02d}.json" for n in range(1, C.CHUNKS["app"] + 1)} <= set(written)
     chunk = json.loads((tmp_path / "chunks" / "pl" / "app-12.json").read_text())
-    assert chunk["file"] == "projects/sandbox-ai-app/sandbox_ai_app/lang/pl.py" and chunk["marker"] == "# == app-12 =="
+    assert chunk["file"] == "projects/sandbox-ai-app/sandbox_ai_app/lang/pl_app_02.py" and chunk["marker"] == "# == app-12 =="
     assert chunk["missing"] == len(chunk["entries"]) and "Approvals" not in [e["key"] for e in chunk["entries"]]
     counted = [e for p in (tmp_path / "chunks" / "pl").glob("app-*.json") for e in json.loads(p.read_text())["entries"]
                if e["key"] == "{count} item(s) cut: Paste ({shortcut}) moves them into the folder shown."]
@@ -309,3 +316,26 @@ def test_a_list_placeholder_is_not_counted():
                 "SHA-256, its files.",
                 "On this machine, its configuration gives the sandbox:\n{items}\nImport it with these options?"):
         assert key in i18n.TEXTS and C.counted(key) == [], key
+
+
+def test_the_apps_texts_are_in_files_of_at_most_3000_lines_that_the_aggregators_all_read():
+    """lang/pl.py (fi.py) is the merge of lang/pl_app_NN.py: every part file is in its PARTS (none left out, none
+    missing), each part is a literal dict TEXTS, and each stays under the size guard."""
+    import importlib
+    for language in i18n.ADDED:
+        files = sorted((ROOT / "sandbox_ai_app" / "lang").glob(f"{language}_app_[0-9][0-9].py"))
+        module = importlib.import_module(f"sandbox_ai_app.lang.{language}")
+        assert list(module.PARTS) == [path.stem for path in files] and files
+        assert all(len(path.read_text().splitlines()) <= 3000 for path in files)
+        assert len(module.TEXTS) == sum(len(importlib.import_module(f"sandbox_ai_app.lang.{n}").TEXTS) for n in module.PARTS)
+        assert i18n.table(language) == module.TEXTS
+
+
+def test_the_coverage_script_names_the_part_file_a_chunk_is_in():
+    spec = __import__("importlib.util").util.spec_from_file_location("i18n_coverage_files", REPO / "scripts" / "i18n_coverage.py")
+    coverage = __import__("importlib.util").util.module_from_spec(spec)
+    spec.loader.exec_module(coverage)
+    for language in i18n.ADDED:
+        for chunk in range(1, C.CHUNKS["app"] + 1):
+            path = coverage.chunk_file(i18n, C, language, "app", chunk)
+            assert path.name.startswith(f"{language}_app_") and C.marker("app", chunk) in path.read_text(), (language, chunk)

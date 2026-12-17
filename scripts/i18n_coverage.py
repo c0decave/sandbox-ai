@@ -7,7 +7,7 @@ chunks for the translators (docs/design/i18n-languages.md).
   python3 scripts/i18n_coverage.py --check         report and check only (exit 1 on a problem)
   python3 scripts/i18n_coverage.py --language pl   only Polish
 
-The areas: the app's texts (lang/pl.py), its Help (lang/pl_help.py), its (?) texts (lang/pl_tips.py), its tours
+The areas: the app's texts (lang/pl.py, in parts: lang/pl_app_01.py ...), its Help (lang/pl_help.py), its (?) texts (lang/pl_tips.py), its tours
 (lang/pl_tours.py), the options' labels (lang/pl_labels.py) - all in projects/sandbox-ai-app/sandbox_ai_app/lang/ -
 and the web interface's texts (sandbox/web/lang/pl.js). A problem is a translation whose key is not an English text
 (an orphan), whose {placeholders} or `code` are not its English text's, that is empty, has HTML where the English
@@ -83,6 +83,17 @@ def area_file(i18n, language, area):
     return APP / "sandbox_ai_app" / "lang" / f"{i18n.file_name(language, area)}.py"
 
 
+def chunk_file(i18n, catalog, language, area, chunk):
+    """The file a chunk's marker is in: the app's texts are in lang/pl_app_01.py ... (parts of lang/pl.py), the
+    others in their one file."""
+    if area == "app":
+        marker = catalog.marker(area, chunk)
+        for path in sorted((APP / "sandbox_ai_app" / "lang").glob(f"{language}_app_[0-9][0-9].py")):
+            if any(line.strip() == marker for line in path.read_text(encoding="utf-8").splitlines()):
+                return path
+    return area_file(i18n, language, area)
+
+
 def areas(i18n, catalog):
     """{area: ({key: English}, {key: German to translate from}, None or why it is left out)}."""
     found = {}
@@ -154,7 +165,7 @@ def main(argv):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps({
                     "language": language, "area": area, "chunk": chunk,
-                    "file": shown_path(area_file(i18n, language, area)),
+                    "file": shown_path(chunk_file(i18n, catalog, language, area, chunk)),
                     "marker": catalog.marker(area, chunk).replace("#", "//") if area == "web"
                     else catalog.marker(area, chunk),
                     "missing": len(items), "entries": items}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")

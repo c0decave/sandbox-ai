@@ -818,17 +818,25 @@ def test_the_growth_measure_sees_a_leak_and_not_the_work_a_call_left_in_flight()
     assert traced_growth(leak, 80, attempts=3) >= 0.9 * 80 * 4096
 
     def in_flight():
-        # (the last call of the measured round: a thread of its own holds 1 MB for a while after the call returned)
+        # (the last call of the measured round: a thread of its own holds 1 MB after the call returned, until its work
+        # ends - RELEASE, not a fixed time: a measure that came later than 0.8 s on a busy machine missed it, 0.2.83)
         calls[0] += 1
         if calls[0] == 40:
-            held = bytearray(1 << 20)
-            threading.Thread(target=lambda: (time.sleep(0.8), len(held)), daemon=True, name="held-in-flight").start()
-    calls = [0]
-    assert traced_growth(in_flight, 20, settled=lambda: not [
-        t for t in threading.enumerate() if t.name == "held-in-flight"]) < 100_000
+            held, release = bytearray(1 << 20), releases[-1]
+            threading.Thread(target=lambda: (release.wait(30), len(held)), daemon=True, name="held-in-flight").start()
+
+    def done():
+        releases[-1].set()  # (the work ends once it is waited for)
+        return not [t for t in threading.enumerate() if t.name == "held-in-flight"]
+    calls, releases = [0], [threading.Event()]
+    assert traced_growth(in_flight, 20, settled=done) < 100_000
     calls[0] = 0
-    # (without the wait for the work it started, the same measure catches the megabyte in flight)
-    assert traced_growth(in_flight, 20) >= 1 << 20
+    releases.append(threading.Event())
+    try:
+        # (without the wait for the work it started, the same measure catches the megabyte in flight)
+        assert traced_growth(in_flight, 20) >= 1 << 20
+    finally:
+        releases[-1].set()
 
 
 @needs_openssl

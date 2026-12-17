@@ -66,27 +66,46 @@ def answer(entry, tail_lines=8):
     record = read_json(directory / "exit.json") if directory else None
     if facts and isinstance(record, dict) and record.get("run") not in (None, facts.get("run")):
         result["ended"] = None  # (exit.json is the run before's: when this one ended was not recorded)
-    found = cause.explain(record,
+    failed = sessions.start_error(directory) if directory else None  # (what ended its last start: its cause)
+    found = cause.explain(record, start_error=failed,
                           stop=sessions.stop_reason(entry["id"], data) if directory else None,
                           tmux=sessions.tmux_ended(entry["id"]) if directory else None, facts=facts,
                           words=cause.read_record(directory, cause.LAST_WORDS, run=run) if directory and run else None,
                           boot=cause.boot_time(), look=look)
     tail = sessions.log_tail(directory, tail_lines) if directory else ""
+    shown, warnings = last_lines(tail.splitlines())
     if entry.get("state") == "orphaned":  # its supervisor ended, its sandbox runs on: why the supervisor ended
         return {**result, "ended_by": None, "evidence": "its sandbox runs on without its supervisor: "
                 + found["evidence"] + f"; save your work in it, then: sandbox-ai stop {name}",
-                "supervisor_tail": tail.splitlines() if tail else []}
+                "supervisor_tail": shown, "warnings": warnings}
     provider = cause.provider_of(facts, run) if facts else None  # its model API's last answers (its connection log)
     commands = last_commands(found, record, facts, run, entry, data) if directory else []
+    help_text = ((cause.provider_help(provider, entry.get("agent") or "AGENT", name)
+                  if found["ended_by"] in cause.PROVIDER_ENDS else None)
+                 or cause.help_for(found, name, bool(commands)))
+    if found["ended_by"] == "agent-exit" and not shown:  # (no line of its log says why: never "its last lines say why")
+        help_text = help_text.replace("its last lines say why; ", "")
     return {**result, "ended_by": found["ended_by"], "provider": provider, "last_commands": commands,
             "evidence": found["evidence"] + (f"; {provider}" if provider else ""),
             "words": cause.WORDS[found["ended_by"]],
-            # (the provider's help where its answers can be why: the agent ended by itself, or nothing else is known -
-            # never over an end of the host's, yours or the memory's)
-            "help": (cause.provider_help(provider, entry.get("agent") or "AGENT", name)
-                     if found["ended_by"] in cause.PROVIDER_ENDS else None)
-            or cause.help_for(found, name, bool(commands)),
-            "supervisor_tail": tail.splitlines() if tail else []}
+            "help": help_text, "supervisor_tail": shown, "warnings": warnings,
+            **({"start_error": failed} if failed and found["ended_by"] == "start-failed" else {})}
+
+
+def last_lines(lines):
+    """(errors, warnings) of a start's last LINES of its supervisor.log: the lines that look like an error (not its notes,
+    its privacy listings, its progress, "MCP server ... stopped"), at most 5; its warnings, each once, short."""
+    sessions = starts().module("sessions")
+    errors = []
+    for line in lines:
+        text = sessions.failure_text(line)
+        if (text.startswith(sessions.NOT_THE_FAILURE) or text.startswith("warning:") or " stopped" in text
+                and text.startswith(("sandbox-ai mcp:", "MCP server"))):
+            continue
+        if sessions.LOOKS_LIKE_AN_ERROR.search(text) and text not in errors:
+            errors.append(text)
+    warnings, _ = sessions.failure_warnings(lines)
+    return errors[-5:], warnings
 
 
 def last_commands(found, record, facts, run, entry, data):
@@ -216,16 +235,21 @@ def main(argv, out=print):
         if result["ended_by"] is None:
             out(f"{printable(result['name'])}: {printable(result['evidence'])}")
             return 0
-        out(f"{printable(result['name'])} ended {printable(result.get('ended') or '(when: not recorded)')}: "
-            f"{result['words']} - {printable(result['evidence'])}")
+        paint = starts().module("textout")
+        colour = paint.colour_enabled(sys.stdout)  # (the real errors red; warnings yellow: the user's rule)
+        out(paint.style(f"{printable(result['name'])} ended {printable(result.get('ended') or '(when: not recorded)')}: "
+                        f"{result['words']} - {printable(result['evidence'])}",
+                        "failure" if result["ended_by"] == "start-failed" else None, colour))
         if result.get("last_commands"):
             out("The agent's last commands (its transcript):")
             for item in result["last_commands"]:
                 out(f"  [{printable(str(item.get('at') or '?'))}] {printable(str(item.get('command') or ''))}")
         if result["supervisor_tail"]:
-            out("Its last lines (supervisor.log):")
+            out("Its last errors (supervisor.log):")
             for line in result["supervisor_tail"]:
-                out(f"  {line}")
+                out(paint.style(f"  {line}", "failure", colour))
+        for line in result.get("warnings") or []:
+            out(paint.style(line, "warning", colour))
         out(f"What to do: {printable(result['help'])}")
         return 0
     ended = recent(found)

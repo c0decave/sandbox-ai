@@ -26,11 +26,8 @@ and report) and in launcher.log.
 
 Standard library only.
 """
-import base64
 import contextlib
 import errno
-import hmac
-import html
 import importlib.util
 import ipaddress
 import json
@@ -38,7 +35,6 @@ import os
 from pathlib import Path
 import re
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -181,6 +177,7 @@ def fields(url):
 
 def bind(target):
     """A listening socket on the callback's loopback address and port only (OSError when it is busy)."""
+    import socket
     family = socket.AF_INET6 if target["bind"] == "::1" else socket.AF_INET
     listener = socket.socket(family, socket.SOCK_STREAM)
     try:
@@ -215,6 +212,7 @@ class Catcher:
         self.state = target_state(target)
 
     def serve(self):
+        import socket
         try:
             while True:
                 left = self.deadline - self.clock()
@@ -272,6 +270,7 @@ class Catcher:
 
     def carries_state(self, target, headers, body):
         """Whether the request (its TARGET's query, or a form POST's BODY) carries the login's state, once."""
+        import hmac
         found = []
         with contextlib.suppress(ValueError, UnicodeDecodeError):
             found += [value for name, value in urllib.parse.parse_qsl(target.partition("?")[2], keep_blank_values=True,
@@ -348,6 +347,7 @@ class Catcher:
 
 
 def page(title, text):
+    import html
     return (f"<!doctype html><meta charset=utf-8><title>sandbox-ai: {html.escape(title)}</title>"
             f"<body style=\"font-family:sans-serif;max-width:40em;margin:3em auto\"><h1>{html.escape(title)}</h1>"
             f"<p>{html.escape(text)}</p></body>").encode()
@@ -365,6 +365,7 @@ def send(connection, status, body, content_type="text/html; charset=utf-8"):
 def send_answer(connection, answer):
     """The agent's answer to the browser: its status and page (inert, PAGE_CSP); a redirect elsewhere as a page with
     the link (nothing is followed without the human; sandbox-ai sets no cookie)."""
+    import html
     status = answer.get("status") if isinstance(answer.get("status"), int) else 502
     body = answer.get("body") if isinstance(answer.get("body"), bytes) else b""
     kind = str(answer.get("content_type") or "")
@@ -509,6 +510,7 @@ def relay_once(ident, request, runs=None, ask=None, clock=time.time):
     the question (allowed, its callback's port and path, within WAIT_SECONDS + LATE_SECONDS of the answer), taken once
     (ID.callback, O_EXCL), sent through the run's control socket (ASK: net.ask). The sandbox's answer
     {"status", "content_type", "body" (bytes), "location"}, or ValueError."""
+    import base64
     name, record, question = find_question(ident, runs)
     target = callback_target(question.get("url"))
     if target is None:
@@ -575,14 +577,17 @@ def relay_once(ident, request, runs=None, ask=None, clock=time.time):
 
 def wire_request(request):
     """REQUEST as JSON-safe (its body in base64), for `approvals callback ID` on another host."""
+    import base64
     return {**request, "body": base64.b64encode(request.get("body") or b"").decode("ascii")}
 
 
 def wire_answer(answer):
+    import base64
     return {**answer, "body": base64.b64encode(answer.get("body") or b"").decode("ascii")}
 
 
 def unwire(data, what):
+    import base64
     try:
         found = json.loads(data)
         if not isinstance(found, dict):
@@ -767,6 +772,7 @@ def unregister(target):
 
 def catch(fd, ident, target, host=None, wait=WAIT_SECONDS):
     """--internal-catch: the catcher process (start) on the socket FD."""
+    import socket
     listener = socket.socket(fileno=fd)
     send_on = remote_forward(host, ident) if host else (lambda request: relay_once(ident, request))
 

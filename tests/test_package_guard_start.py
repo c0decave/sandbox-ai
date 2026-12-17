@@ -7,6 +7,7 @@ from pathlib import Path
 
 import test_feature_matrix as fm
 from test_feature_matrix import m  # noqa: F401  (fixture)
+from runtime_source import runtime_source  # noqa: E402
 
 s = fm.s
 rt = s.RUNTIME
@@ -46,7 +47,7 @@ def test_the_copy_is_mounted_for_the_proxy_alone(m):
     # what was mounted is what the proxy's lists read
     assert rt.open_package_lists(copy)["npm"].find("evil-pkg") == [("MAL-2025-1", None)]
     # hidden from the agent (Firejail's blacklist of the sandbox's private folders)
-    source = (Path(s.__file__).parent / "runtime.py").read_text()
+    source = runtime_source()
     assert "MCP_UPSTREAM_DIR, VM_CONTROL_DIR,\n                    PACKAGES_DIR)" in source
 
 

@@ -560,7 +560,12 @@ sys.exit(0)
 # as `fake_tor.py tor` (each start one attempt: it writes the Bootstrapped lines FAKE_TOR_SCHEDULE gives for it, a JSON
 # list per attempt of [seconds, percent, summary], then stays), the data directory and /run/vpn lie in FAKE_TOR_DIR,
 # and the checks after the bootstrap answer as a clean Tor exit would. Time runs FAKE_TOR_SPEED times as fast (the
-# bootstrap's clock and tor's schedule alike). What happened goes to FAKE_TOR_DIR/events.jsonl: each nft command, each
+# bootstrap's clock and tor's schedule alike) - each on its own wall clock, so a machine under load lets the two drift
+# apart (a tor that starts late stalls at 0%, a late look reads "still at 31 s"). FAKE_TOR_VIRTUAL=1: no wall clock
+# at all. The bootstrap's clock is a counter that only its sleep advances; tor's lines are due by that counter (it
+# reads it from FAKE_TOR_DIR/vclock and says how far it got in vclock-ack-PID), and the sleep returns only once tor
+# has caught up - whatever the load, a look sees exactly the lines due by then, and "30 s" is 30 s. FAKE_TOR_SPEED is
+# then unused. What happened goes to FAKE_TOR_DIR/events.jsonl: each nft command, each
 # tor start (whether tor's state file - its guard - was still there) and each tor that ended.
 FAKE_TOR = r'''
 import importlib.util, json, os, re, signal, subprocess, sys, time
@@ -576,7 +581,14 @@ def event(**fields):
         stream.write(json.dumps({"at": time.time(), **fields}) + "\n")
 
 
-def tor():
+def publish(path, value):
+    """VALUE in the file PATH, whole or not at all (a reader never sees half of it)."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(repr(value))
+    os.replace(temporary, path)
+
+
+def tor(started=None):
     attempts = DIRECTORY / "attempts"
     number = int(attempts.read_text()) + 1 if attempts.exists() else 1
     attempts.write_text(str(number))
@@ -588,6 +600,24 @@ def tor():
     schedule = json.loads(os.environ["FAKE_TOR_SCHEDULE"])
     lines = schedule[min(number, len(schedule)) - 1]
     print("Nov 14 12:00:00.000 [notice] Tor 0.4.8.13 opening log file.", flush=True)
+    if started is not None:  # (FAKE_TOR_VIRTUAL: the counter of the bootstrap's clock, as it stood when it started tor)
+        counter = DIRECTORY / "vclock"
+        ack = DIRECTORY / f"vclock-ack-{os.getpid()}"
+        shown, acked = 0, None
+        while True:
+            try:
+                now = float(counter.read_text())
+            except (OSError, ValueError):
+                now = None
+            if now is not None:
+                while shown < len(lines) and lines[shown][0] <= now - started:
+                    print(f"Nov 14 12:00:00.000 [notice] Bootstrapped {lines[shown][1]}% (fake): {lines[shown][2]}",
+                          flush=True)
+                    shown += 1
+                if now != acked:
+                    publish(ack, now)
+                    acked = now
+            time.sleep(0.0005)
     begun = time.monotonic()
     for at, percent, summary in lines:
         time.sleep(max(0.0, begun + at / SPEED - time.monotonic()))
@@ -630,13 +660,38 @@ def container(args):
 
         def spawn(self, command, log):
             assert command[0] == "tor", command
-            return super().spawn([sys.executable, __file__, "tor"], log)
+            if not virtual:
+                return super().spawn([sys.executable, __file__, "tor"], log)
+            process = super().spawn([sys.executable, __file__, "tor", repr(counter[0])], log)
+            tors.append(process)
+            return process
 
+    virtual = bool(os.environ.get("FAKE_TOR_VIRTUAL"))
+    counter, tors = [1000.0], []  # (the virtual clock; the tors the runner started)
     begun = time.monotonic()
-    clock = lambda: begun + (time.monotonic() - begun) * SPEED  # noqa: E731
+
+    def pause(seconds):
+        if not virtual:
+            time.sleep(seconds / SPEED)
+            return
+        counter[0] += seconds
+        publish(DIRECTORY / "vclock", counter[0])
+        if not tors:
+            return
+        # (the newest tor must have written what is due by now; one that ended has nothing more to write)
+        tor_ack, give_up = DIRECTORY / f"vclock-ack-{tors[-1].pid}", time.monotonic() + 120
+        while tors[-1].poll() is None:
+            try:
+                if float(tor_ack.read_text()) >= counter[0]:
+                    return
+            except (OSError, ValueError):
+                pass
+            assert time.monotonic() < give_up, "the fake tor does not follow the virtual clock"
+            time.sleep(0.0005)
+
+    clock = (lambda: counter[0]) if virtual else (lambda: begun + (time.monotonic() - begun) * SPEED)  # noqa: E731
     up_tor = rt.up_tor
-    rt.up_tor = lambda payload, runner, out=None: up_tor(payload, runner, out=out, clock=clock,
-                                                         sleep=lambda seconds: time.sleep(seconds / SPEED))
+    rt.up_tor = lambda payload, runner, out=None: up_tor(payload, runner, out=out, clock=clock, sleep=pause)
     plan = json.loads(os.environ.get("FAKE_TOR_DNS") or "null")
     if plan is None:
         rt.gather_checks = lambda payload, tunnel, runner, **kw: {
@@ -661,7 +716,7 @@ def container(args):
             named.setdefault(name, now)
             onion = name.endswith(".onion")
             if now - first[0] < plan.get("silent_for", 0):
-                time.sleep(timeout / SPEED)
+                pause(timeout)
                 event(dns=name, server=server, port=port, answer="none")
                 raise TimeoutError(f"no answer from {server}")
             failing = not onion and (name in plan.get("failing", []) or now - first[0] < plan.get("servfail_for", 0)
@@ -679,7 +734,7 @@ def container(args):
     runner = Runner()
     try:
         import inspect
-        timed = {"clock": clock, "sleep": lambda seconds: time.sleep(seconds / SPEED)} \
+        timed = {"clock": clock, "sleep": pause} \
             if "clock" in inspect.signature(rt.main).parameters else {}  # (a vpn_runtime.py before 0.1.95's fix)
         return rt.main([args[-1]], runner=runner, **timed)
     finally:
@@ -687,8 +742,8 @@ def container(args):
             child.terminate()
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["tor"]:
-    tor()
+if __name__ == "__main__" and sys.argv[1:2] == ["tor"]:
+    tor(float(sys.argv[2]) if sys.argv[2:] else None)
 '''
 
 # A VPN container of a WireGuard (or Tailscale, OpenVPN) profile (podman run ... localhost/sandbox-ai-vpn:latest, with

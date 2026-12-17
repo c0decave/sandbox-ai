@@ -8,6 +8,7 @@ import pytest
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
 from sandbox_ai_app import backend, pages, widgets  # noqa: E402
+import page_stubs  # noqa: E402
 from test_approvals_buttons import env, fake_run, page, question, select  # noqa: E402,F401  (fixtures)
 
 YOUNG = {"kind": "http", "method": "GET", "url": "https://registry.npmjs.org/y/-/y-1.0.0.tgz", "rule": "min-age",
@@ -154,10 +155,8 @@ def test_allowed_now_says_the_decisions_of_the_run(qapp):
 
 
 def test_the_sandboxes_row_says_what_the_start_decides(qapp):
-    from types import SimpleNamespace
     from sandbox_ai_app import ui
-    stub = SimpleNamespace(stale=lambda i: None, is_asking=lambda i: False, mine=lambda i: False, remote_seen={},
-                           ended_time=lambda i: "")
+    stub = page_stubs.sandboxes_page()
     start = backend.Instance("run", "run:web", "web", run="web", project="/w", agent="claude", backend="podman",
                              started="", state="running", proxy=True,
                              record={"decide": {"young-packages": "allow", "pushes": "deny", "new-packages": "ask"}})

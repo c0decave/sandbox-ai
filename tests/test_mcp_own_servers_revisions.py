@@ -17,6 +17,8 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from parts_source import module_source  # noqa: E402
 
 
 def load(name, file):
@@ -124,7 +126,7 @@ def test_a_modern_request_without_its_meta_is_invalid(handle):
 def test_the_five_servers_carry_the_same_revision_lines():
     """Each server runs alone (no sibling imports): the lines that say what they speak are the same in each."""
     def block(name):
-        text = (ROOT / "sandbox" / name).read_text()
+        text = module_source(name[:-3])  # (bridge.py's code is in its parts: the lines of the others are in their file)
         start = text.index("# The MCP revisions this server answers")
         end = text.index("    return result\n", text.index("def modern_result")) + len("    return result\n")
         return text[start:end]

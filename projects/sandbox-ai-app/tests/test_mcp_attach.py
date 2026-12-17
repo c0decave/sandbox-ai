@@ -47,8 +47,9 @@ def test_attach_to_a_start(page, monkeypatch):
     dialogs = []
 
     def accept(dialog):
-        dialogs.append([dialog.start.itemText(i) for i in range(dialog.start.count())])
-        dialog.start.setCurrentIndex(1)
+        dialogs.append([dialog.start.itemText(i) for i in range(dialog.start.count())
+                        if not page.ui.widgets.is_separator(dialog.start, i)])  # (running above a line, stopped below)
+        dialog.start.setCurrentIndex(dialog.start.findData("docs"))
         dialog.restart.setChecked(True)
         return QtWidgets.QDialog.DialogCode.Accepted
     monkeypatch.setattr(page.ui.AttachServerDialog, "exec", accept)

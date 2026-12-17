@@ -310,7 +310,8 @@ def test_look_inside_lists_the_folders_and_opens_one(window, monkeypatch):  # no
         {"kind": "run-dir", "path": "/s/sessions/web", "why": None}], None)
     group = page.folders_group(instance)
     texts = [(entry[0], entry[1]) for entry in group.entries]
-    assert texts == [("Workspace: /srv/web", True), ("HOME", False), ("Run folder: /s/sessions/web", True)]
+    assert texts == [("Workspace: /srv/web", True), ("HOME", False), ("Session folder: /s/sessions/web", True),
+                     ("Copy session folder path", True)]
     assert "packed" in group.entries[1][2]
     opened = []
     monkeypatch.setattr(page, "folder_request", lambda path, host="local": opened.append((host, path)))

@@ -8,10 +8,15 @@ must be taught here, which is the point - a test that guards the default deny mu
     table = Ruleset(firewall_rules(...) + runtime_rules(state) + ...)    # text with `add rule` lines too
     table.verdict(Packet(dst="192.0.2.1", proto="udp", dport=53))        # "accept" or "drop"
 
+The allow-lists are in named sets (`set NAME { type ipv4_addr; flags interval; }`, filled by `add element`, changed by
+`delete element` and `flush set`; a rule looks one up with `ip daddr @NAME` or a concatenation `ip daddr . meta l4proto .
+th dport @NAME`): a lookup whose key does not have the set's types is refused as nft refuses it.
+
 The hook order is the kernel's: base chains of one hook by priority (the connection proxy's NAT chain at -100 first,
 then the filter chain at 0), a chain's policy when no rule ends the packet. A packet the NAT chain redirects is
 judged afterwards as the kernel judges it: its destination is the proxy's loopback port, `ct status dnat`, and its
 output interface is still the one it was routed to. Standard library only."""
+import bisect
 import ipaddress
 import re
 from dataclasses import dataclass, field
@@ -49,6 +54,10 @@ class Ruleset:
         # `add @NAME { KEY }` put into them (the elements, in the order they came) - state that outlives a packet,
         # as in the kernel. denied(NAME) is what `nft -j list set` shows of one.
         self.set_types, self.sets = {}, {}
+        # The named sets of allow-lists: NAME -> set of elements (an address or network as text; a concatenation as the
+        # tuple of its parts), kept as the kernel keeps them across the commands of a script.
+        self.members, self.intervals = {}, set()
+        self.ranges = {}  # an interval set's elements as sorted (first address, last address) numbers, for lookups
         self.parse(text)
 
     # --- parsing ------------------------------------------------------------------------------------------------
@@ -59,10 +68,26 @@ class Ruleset:
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
-            declared = re.match(r"set (\w+) \{ type ([\w. ]+?);", line)
+            declared = re.match(r"set (\w+) \{ type ([\w. ]+?);( flags interval;)?", line)
             if declared:
+                if declared[3]:
+                    self.intervals.add(declared[1])
+                    self.ranges.setdefault(declared[1], [])
                 self.set_types[declared[1]] = tuple(word for word in declared[2].split() if word != ".")
                 self.sets.setdefault(declared[1], [])
+                self.members.setdefault(declared[1], set())
+                continue
+            element = re.match(r"(add|delete|create) element inet \w+ (\w+) \{ (.*) \}$", line)
+            if element:
+                self.change_elements(element[1], element[2], element[3])
+                continue
+            flushed = re.match(r"flush set inet \w+ (\w+)$", line)
+            if flushed:
+                if flushed[1] not in self.members:
+                    raise ValueError(f"nft: set {flushed[1]!r} is not declared")
+                self.members[flushed[1]] = set()
+                if flushed[1] in self.ranges:
+                    self.ranges[flushed[1]] = []
                 continue
             if line.startswith("table ") or line.startswith("set ") or line == "}":
                 chain = None if line == "}" or line.startswith("table ") else chain
@@ -93,6 +118,47 @@ class Ruleset:
                 self.chains[chain].append(tokens(line))
                 continue
             raise NotImplementedError(f"nft line not understood: {line!r}")
+
+    def change_elements(self, verb, name, text):
+        """`add element` / `delete element` of the elements in TEXT (separated by commas), checked as nft checks them: the
+        set is declared, a concatenation has the parts of the set's type, an interval set takes no overlapping
+        elements and never one it does not hold is taken back."""
+        if name not in self.members:
+            raise ValueError(f"nft: set {name!r} is not declared")
+        types = self.set_types[name]
+        for raw in text.split(","):
+            parts = [part.strip() for part in raw.split(" . ")]
+            if len(parts) != len(types):
+                raise ValueError(f"nft: element {raw.strip()!r} does not fit the set {name!r} of {list(types)}")
+            key = []
+            for part, kind in zip(parts, types):
+                if kind in ("ipv4_addr", "ipv6_addr"):
+                    version = int(kind[3])
+                    net = ipaddress.ip_network(part, strict=False)
+                    if net.version != version or (net.prefixlen != net.max_prefixlen and "/" not in part):
+                        raise ValueError(f"nft: element {part!r} is no {kind}")
+                    key.append(net)
+                else:
+                    key.append(int(part))  # (a protocol or a port by its number: no /etc/protocols in the images)
+            key = tuple(key)
+            span = (int(key[0].network_address), int(key[0].broadcast_address)) if name in self.ranges else None
+            if verb == "delete":
+                if key not in self.members[name]:
+                    raise ValueError(f"nft: Error: Could not process rule: No such file or directory: {raw.strip()}")
+                self.members[name].discard(key)
+                if span:
+                    self.ranges[name].remove(span)
+                continue
+            if span and key not in self.members[name]:
+                found, at = self.ranges[name], bisect.bisect_left(self.ranges[name], span)
+                for other in found[max(at - 1, 0):at + 1]:
+                    if other[0] <= span[1] and span[0] <= other[1]:
+                        raise ValueError(f"nft: Error: conflicting intervals specified: {raw.strip()}")
+                found.insert(at, span)
+            self.members[name].add(key)
+
+    def interval(self, name):
+        return name in self.intervals
 
     # --- evaluation ---------------------------------------------------------------------------------------------
 
@@ -137,6 +203,11 @@ class Ruleset:
                 packet.dst = "127.0.0.1" if packet.version == 4 else "::1"
                 packet.dport = int(words[at + 2].lstrip(":"))
                 return ("accept",)
+            if word != "add" and self.is_lookup(words, at):
+                held, at = self.lookup(words, at, packet)
+                if not held:
+                    return None
+                continue
             if word == "add":  # `add @denied4 { KEY }`: the destination goes into a set the supervisor reads; no verdict
                 self.add_to_set(words, at, packet)
                 return None
@@ -147,6 +218,60 @@ class Ruleset:
                 return None
         return None  # (matched, and nothing to decide)
 
+
+    def is_lookup(self, words, at):
+        """The words from AT are a lookup in a named set: a key (expressions joined by ".") then `@NAME`."""
+        for end in range(at, len(words)):
+            if words[end].startswith("@"):
+                return end > at
+            if words[end] not in KEY_WORDS:
+                return False
+        return False
+
+    def lookup(self, words, at, packet):
+        """(whether the key of the concatenation at WORDS[at] is in the set that follows it, next index): the key's parts
+        must have the types of the set, as nft checks when it loads the rule."""
+        key, kinds, nxt, other = [], [], at, False
+        typed = transport_known(words[:at])
+        while True:
+            try:
+                kind, value, nxt = key_expression(words, nxt, packet, typed)
+            except OtherFamily:
+                other = True  # (the rule does not match: the rest of the key is read for its types all the same)
+                original = words[nxt] == "ct"
+                kind, value, nxt = (f"ipv{4 if words[nxt + (2 if original else 0)] == 'ip' else 6}_addr", None,
+                                    nxt + (4 if original else 2))
+            key.append(value)
+            kinds.append(kind)
+            if words[nxt] != ".":
+                break
+            nxt += 1
+        if other:
+            self.member(words[nxt][1:], [part or "0" for part in key], kinds, check=True)
+            return False, nxt + 1
+        return self.member(words[nxt][1:], key, kinds), nxt + 1
+
+    def member(self, name, key, kinds, check=False):
+        """Whether KEY (parts of the types KINDS) is an element of the set NAME (a network holds its addresses)."""
+        if name not in self.set_types:
+            raise ValueError(f"nft: set {name!r} is not declared")
+        if INVALID_TYPE in kinds:
+            known = kinds[:kinds.index(INVALID_TYPE)]
+            raise ValueError("nft: Error: datatype mismatch: expected concatenation of "
+                             f"({', '.join(TYPE_NAMES[kind] for kind in self.set_types[name])}), expression has type "
+                             f"concatenation of ({', '.join(TYPE_NAMES[kind] for kind in known)})")
+        if tuple(kinds) != self.set_types[name]:
+            raise ValueError(f"nft: the key {kinds} does not fit the set {name!r} of {list(self.set_types[name])}")
+        if check:
+            return False
+        if name in self.ranges:  # (one address in the intervals: the last that starts at or before it)
+            found, number = self.ranges[name], int(ipaddress.ip_address(key[0]))
+            at = bisect.bisect_right(found, (number, 1 << 129)) - 1
+            return at >= 0 and found[at][0] <= number <= found[at][1]
+        exact = tuple(ipaddress.ip_network(part) if kind in ("ipv4_addr", "ipv6_addr") else
+                      int(PROTOCOL_NUMBERS.get(part, part)) if kind == "inet_proto" else int(part)
+                      for kind, part in zip(kinds, key))
+        return exact in self.members[name]
 
     def add_to_set(self, words, at, packet):
         """`add @NAME { KEY }`: KEY (expressions joined by ".") evaluated for PACKET, into the set NAME - which must be
@@ -191,7 +316,9 @@ class Ruleset:
 
 
 INVALID_TYPE = "invalid_type"
-PROTOCOL_NUMBERS = {"icmp": 1, "tcp": 6, "udp": 17, "ipv6-icmp": 58}
+KEY_WORDS = {"ip", "ip6", "daddr", "meta", "l4proto", "th", "dport", "ct", "original", "proto-dst", "."}
+PROTOCOL_NUMBERS = {"icmp": 1, "ipip": 4, "tcp": 6, "udp": 17, "dccp": 33, "gre": 47, "esp": 50, "ah": 51, "ospf": 89,
+                    "icmpv6": 58, "ipv6-icmp": 58, "sctp": 132, "udplite": 136}
 TYPE_NAMES = {"ipv4_addr": "IPv4 address", "ipv6_addr": "IPv6 address", "inet_proto": "Internet protocol",
               "inet_service": "internet network service"}
 # The transport protocols nft knows the ports of (its protocol descriptions with a port field): after a rule matched
@@ -209,6 +336,11 @@ def transport_known(before):
     return False
 
 
+class OtherFamily(ValueError):
+    """A key of one address family looked at in a packet of the other: a lookup does not match it (nft adds the
+    family as a condition of the rule), a set key of it is an error."""
+
+
 def key_expression(words, at, packet, typed=True):
     """(type, value, next index) of the key expression at WORDS[at] of a set element: the packet's destination and
     protocol and port as they are NOW (`ip daddr`, `th dport`: after a redirect those of the proxy), or those of the
@@ -219,7 +351,7 @@ def key_expression(words, at, packet, typed=True):
     if expression == ["ip", "daddr"] or expression == ["ip6", "daddr"]:
         version = 4 if expression[0] == "ip" else 6
         if ipaddress.ip_address(address).version != version:
-            raise ValueError(f"nft: {' '.join(expression)} of an IPv{ipaddress.ip_address(address).version} packet")
+            raise OtherFamily(f"nft: {' '.join(expression)} of an IPv{ipaddress.ip_address(address).version} packet")
         return f"ipv{version}_addr", address, at + (4 if original else 2)
     if expression == ["meta", "l4proto"] and not original:
         return "inet_proto", packet.proto, at + 2
@@ -346,3 +478,14 @@ def m_port(self, words, at, p):
 
 MATCHES = {"meta": m_meta, "oifname": m_ifname, "iifname": m_ifname, "ct": m_ct, "ip": m_ip, "ip6": m_ip,
            "icmpv6": m_icmpv6, "tcp": m_port, "udp": m_port}
+
+
+def elements(text, name):
+    """The elements, in order, that the `add element` commands of TEXT put into the set NAME (a concatenation as its text
+    "ADDRESS . 6 . PORT"): the allow-lists are in sets, not in the rules."""
+    found = []
+    for line in text.splitlines():
+        match = re.match(rf"add element inet \w+ {name} \{{ (.*) \}}$", line.strip())
+        if match:
+            found += [part.strip() for part in match[1].split(",")]
+    return found

@@ -262,7 +262,8 @@ def job(name):
 
 
 @pytest.mark.parametrize("name, title, steps", [
-    ("killswitch", "kill switch in the kernel failed", 2), ("nested", "nested containers failed", 1),
+    # killswitch: the live kill switch, the firewall sets in the kernel, the sets with bookworm's nft 1.0.6, Tor
+    ("killswitch", "kill switch in the kernel failed", 4), ("nested", "nested containers failed", 1),
     ("services", "services failed", 1)])
 def test_the_red_jobs_say_what_failed_in_full(name, title, steps):
     """The three jobs that stayed red: every pytest step lists the failed tests in its summary (-rfEs: FAILED lines,

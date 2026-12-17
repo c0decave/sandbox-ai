@@ -3455,6 +3455,10 @@ const TEXTS = {
   "{minutes} min": {"de": "{minutes} min"},
   "{hours} h": {"de": "{hours} h"},
   "nearly used up": {"de": "fast aufgebraucht"},
+  "running low": {"de": "wird knapp"},
+  "{label}: {percent} % left": { "de": "{label}: noch {percent} %" },
+  "Show the share used": { "de": "Den verbrauchten Anteil zeigen" },
+  "Off (the default): the bars and lines say what is left of each window. On: the share used. The colour follows what is left: green, orange at 30 % left or less, red at 5 % or less.": { "de": "Aus (Standard): Balken und Zeilen zeigen, was von jedem Fenster noch übrig ist. An: den verbrauchten Anteil. Die Farbe folgt dem Rest: grün, orange ab 30 % Rest, rot ab 5 % Rest." },
   "{left} of {limit} left": {"de": "{left} von {limit} übrig"},
   "{left} left": {"de": "{left} übrig"},
   "as of {age}": {"de": "Stand: {age}"},
@@ -3466,9 +3470,22 @@ const TEXTS = {
   "No daily, weekly or monthly allowance reported for this account.": {"de": "Für dieses Konto wurde kein Tages-, Wochen- oder Monatskontingent gemeldet."},
   "No usage limits seen yet. Use an agent or an API once - the connection proxy reads the limits out of the answers - or allow polling in Defaults > Usage limits.": {"de": "Noch keine Nutzungslimits gesehen. Nutzen Sie einmal einen Agenten oder eine API - der Verbindungs-Proxy liest die Limits aus den Antworten - oder erlauben Sie das Abfragen unter Standards > Nutzungslimits."},
   "Usage limits": {"de": "Nutzungslimits"},
-  "How much of its allowance each plan login and API key has used, per window (5 hours, weekly, daily, monthly): what is left, when it resets and how old the reading is. The bars change colour at the warning share of Defaults > Usage limits.": {"de": "Wie viel seines Kontingents jede Plan-Anmeldung und jeder API-Schlüssel verbraucht hat, je Zeitfenster (5 Stunden, wöchentlich, täglich, monatlich): was übrig ist, wann es zurückgesetzt wird und wie alt die Ablesung ist. Die Balken wechseln die Farbe beim Warnanteil unter Standards > Nutzungslimits."},
+  "How much of its allowance each plan login and API key has left, per window (5 hours, weekly, daily, monthly): when it resets and how old the reading is. The bars show what is left: green, orange at 30 % left or less, red at 5 % or less (Defaults > Usage limits can show the share used instead).": {"de": "Wie viel seines Kontingents jede Plan-Anmeldung und jeder API-Schlüssel noch übrig hat, je Zeitfenster (5 Stunden, wöchentlich, täglich, monatlich): wann es zurückgesetzt wird und wie alt die Ablesung ist. Die Balken zeigen, was übrig ist: grün, orange bei 30 % übrig oder weniger, rot bei 5 % oder weniger (unter Standards > Nutzungslimits lässt sich stattdessen der verbrauchte Anteil zeigen)."},
   "{error} (an older sandbox-ai there has no usage limits: sandbox-ai update)": {"de": "{error} (ein älteres sandbox-ai dort kennt keine Nutzungslimits: sandbox-ai update)"},
-  "An older sandbox-ai there gives no usage limits as bars: sandbox-ai update": {"de": "Ein älteres sandbox-ai dort liefert die Nutzungslimits nicht als Balken: sandbox-ai update"}
+  "An older sandbox-ai there gives no usage limits as bars: sandbox-ai update": {"de": "Ein älteres sandbox-ai dort liefert die Nutzungslimits nicht als Balken: sandbox-ai update"},
+  // == What a question's host is: a label beside it (host_kinds.json, 2026-12-16) ==
+  "kind|telemetry": { "de": "Telemetrie" },
+  "kind|analytics": { "de": "Analyse" },
+  "kind|crash reporting": { "de": "Absturzberichte" },
+  "kind|ads": { "de": "Werbung" },
+  "kind|tracker": { "de": "Tracker" },
+  "kind|model provider": { "de": "Modellanbieter" },
+  "kind|package registry": { "de": "Paket-Registry" },
+  "kind|code host": { "de": "Code-Hosting" },
+  "kind|CDN": { "de": "CDN" },
+  "kind|OS update": { "de": "Systemupdate" },
+  "kind|sign-in": { "de": "Anmeldung" },
+  "kind|web search API": { "de": "Websuche-API" }
 };
 
 loadLanguage(LANGUAGE);

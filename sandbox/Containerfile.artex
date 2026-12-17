@@ -56,8 +56,8 @@ RUN cd /src \
     && test ! -e selfupdate && test ! -e server/update.go && test ! -e server/update_settings.go \
     && ! grep -rIq --include='*.go' -e 'artex/selfupdate' -e 'HandleFunc("[A-Z]* /api/update/' \
          -e 'HandleFunc("POST /api/auth/init"' -e 'Set("Access-Control-Allow-Origin"' -e 'dnsx.DefaultResolvers' \
-         -e '"https://api.ipify.org' -e '"https://ifconfig.me' \
          -e '简洁中文' -e '准确的中文' -e '全程\*\*中文\*\*' -e '中文优先' . \
+    && ! grep -rIq --include='*.go' --exclude='*_test.go' -e '"https://api.ipify.org' -e '"https://ifconfig.me' . \
     && grep -q 'admin-password-file' cmd/artex/main.go && grep -q 'loopbackOnly("-addr"' cmd/artex/main.go \
     && grep -q 'return sandboxOrigin(top)' server/server.go && grep -q 'func SetAdminPassword' server/auth.go \
     && grep -q 'func RestartRequested' server/restart.go && grep -q "'playwright-mcp'" db/db.go \

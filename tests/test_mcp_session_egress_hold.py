@@ -22,6 +22,8 @@ import time
 
 import pytest
 
+from mcp_source import mcp_source  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 SANDBOX = ROOT / "sandbox"
 
@@ -201,7 +203,7 @@ def test_a_server_started_on_its_own_forgets_its_runs_answers_when_it_starts_aga
 
 
 def test_mcp_start_and_stop_forget_the_answers_of_a_server_started_on_its_own():
-    source = (SANDBOX / "mcp.py").read_text()
+    source = mcp_source()
     assert source.count("forget_decisions(") >= 2, "where egress-released.json is removed: its start and its stop"
 
 

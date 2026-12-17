@@ -20,7 +20,7 @@ def sai():
 
 def window_pages():
     """The page keys of the navigation (ui.SECTIONS), read without importing Qt."""
-    tree = ast.parse((ROOT / "sandbox_ai_app/ui.py").read_text())
+    tree = ast.parse((ROOT / "sandbox_ai_app/ui_shell.py").read_text())
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "SECTIONS" for t in node.targets):
             keys = []
@@ -28,7 +28,7 @@ def window_pages():
                 for page in section.elts[1].elts:
                     keys.append(page.elts[0].value)
             return keys
-    raise AssertionError("no SECTIONS in ui.py")
+    raise AssertionError("no SECTIONS in ui_shell.py")
 
 
 def test_the_tour_walks_every_page_in_the_windows_order():

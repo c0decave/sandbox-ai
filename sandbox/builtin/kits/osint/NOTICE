@@ -1,0 +1,15 @@
+This kit of sandbox-ai contains files of https://github.com/elementalsouls/Claude-OSINT
+at commit c359ec1b44d01d324ba98698277e96ccbcd3e890 (2026-10-21T03:50:34+05:30), unchanged.
+Licences of the upstream repository (copyright Sachin Sharma, https://github.com/elementalsouls):
+- the code (LICENSE: the scripts build_xlsx.py, findings_gen.py, host_enum.workflow.js, recon_pipeline.sh): MIT;
+- the documentation and skill content (LICENSE-CONTENT: SKILL.md, README.md, wordlist.txt; requirements.txt, one package name, with them): Creative Commons Attribution 4.0 International (CC BY 4.0).
+Attribution under CC BY 4.0: the skills osint-autopilot, cloud-saas-exposure, continuous-exposure-monitoring,
+email-domain-security, exposure-risk-quantification, identity-provider-recon and org-attack-surface are the work of
+Sachin Sharma (elementalsouls), taken from
+https://github.com/elementalsouls/Claude-OSINT, licence CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/);
+the files are unchanged, sandbox-ai only chose which to include. One adaptation, marked as such: for an agent that takes
+a skill description of at most 1024 characters only (every agent but Claude Code), a longer description in the front matter of
+a SKILL.md is shortened in the copy the sandbox gets (it ends in an ellipsis; the launch note names the skill); the files of
+this kit are never changed.
+sandbox-ai chose which files to include (kit.json: "files", "left_out") and added README.md, NOTICE,
+kit.json and the agent folders' markers. Security review: docs/skills-review.md.

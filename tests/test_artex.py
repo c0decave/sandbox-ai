@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -33,6 +34,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import home_guard  # noqa: E402
+from parts_source import module_source  # noqa: E402
 
 home_guard.ensure()
 
@@ -576,6 +578,29 @@ def test_the_patches_apply_to_the_pinned_source_and_pass_the_build_s_checks(tmp_
     assert "{{.Goal}}" in (tree / "agent/promptcatalog.go").read_text() + (tree / "agent/planner.go").read_text()
 
 
+def source_stage_check():
+    """The source stage's own RUN of Containerfile.artex (REMOVE, the patches, the checks), as a shell script."""
+    text = CONTAINERFILE.split("FROM ${DEBIAN_IMAGE} AS source", 1)[1].split("\nFROM ", 1)[0]
+    run = text.split("COPY artex-build/patches/ /sandbox-ai/patches/\nRUN ", 1)[1]
+    return run.replace("\\\n", " ")
+
+
+@pytest.mark.skipif(not os.environ.get("ARTEX_SOURCE"), reason="ARTEX_SOURCE: a checkout of the pinned commit")
+def test_the_source_stage_s_own_check_passes_on_the_pinned_source(tmp_path):
+    """Live 2026-12-17: `sandbox-ai build artex` failed at the source stage although every patch applied - its grep
+    for the public exit-IP services read the tests too, and upstream's egress_probe_test.go names api.ipify.org as a
+    URL it builds a request for (no request is sent; a test is not in the binary). The test above checked the
+    programs only. Here the stage's own shell lines run, with ARTEX_SOURCE (GitHub's archive of the commit, unpacked)."""
+    import shutil
+    tree = tmp_path / "src"
+    shutil.copytree(os.environ["ARTEX_SOURCE"], tree, symlinks=True)
+    script = source_stage_check().replace("cd /src", f"cd {shlex.quote(str(tree))}", 1)
+    script = script.replace("/sandbox-ai/REMOVE", shlex.quote(str(BUILD / "REMOVE")))
+    script = script.replace("/sandbox-ai/patches/", shlex.quote(str(BUILD / "patches")) + "/")
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+
+
 # -- v0.3.31: the pins, the patches as diffs, English by default --
 
 CJK = re.compile("[\u4e00-\u9fff]")
@@ -825,7 +850,7 @@ def test_the_mode_paranoid_refuses_it_and_it_weakens():
 def test_the_build_target_and_the_lists_know_artex():
     assert "artex" in images.BUILD_TARGETS and "artex" not in images.AGENTS
     assert '"artex"' in (ROOT / "sandbox/web/app.js").read_text()
-    assert "artex" in (ROOT / "sandbox/webui.py").read_text()
+    assert "artex" in module_source("webui")
     assert s.ARTEX_IMAGE == artex.IMAGE == "localhost/sandbox-ai-artex:latest"
     assert s.image_fix(start(), "claude", artex.IMAGE) == "sandbox-ai build artex"
     main = load("main_artex_tests", "sandbox/main.py")

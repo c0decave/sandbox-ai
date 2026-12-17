@@ -1321,9 +1321,21 @@ function questionToast() {
   const canary = open.find(q => q.kind === "canary");
   const first = canary || open[open.length - 1];
   const more = open.length > 1 ? t(" and {count} more", { count: open.length - 1 }) : "";
-  const item = toast(canary ? "error" : "warning", t("sandbox-ai asks: {sandbox} on {host}", { sandbox: first.sandbox || first.run || t("a sandbox"), host: first.host }), `${first.question || first.kind || ""}${more}`,
+  const item = toast(canary ? "error" : "warning", t("sandbox-ai asks: {sandbox} on {host}", { sandbox: first.sandbox || first.run || t("a sandbox"), host: first.host }), `${questionText(first) || first.kind || ""}${more}`,
     { action: [t("Open approvals"), () => show("approvals")], seconds: 0, onClose: () => { state.toastQuestions.clear(); state.questionToast = null; } });
   state.questionToast = { item, signature };
+}
+
+// What a question's host is (q.host_kind: {category, service, label}, from the server): its English tag in the question's
+// text ("[crash reporting (Sentry)]") said in the page's language. A label only: no answer reads it.
+const HOST_KINDS = { "telemetry": N_("kind|telemetry"), "analytics": N_("kind|analytics"), "crash-reporting": N_("kind|crash reporting"),
+  "ads": N_("kind|ads"), "tracker": N_("kind|tracker"), "model-provider": N_("kind|model provider"), "package-registry": N_("kind|package registry"),
+  "code-host": N_("kind|code host"), "cdn": N_("kind|CDN"), "os-update": N_("kind|OS update"), "auth": N_("kind|sign-in"), "web-search": N_("kind|web search API") };
+function questionText(q) {
+  const text = String((q && q.question) || "");
+  const kind = q && q.host_kind;
+  if (!kind || !kind.label || !Object.prototype.hasOwnProperty.call(HOST_KINDS, kind.category)) return text;
+  return text.replace(` [${kind.label}]`, ` [${t(HOST_KINDS[kind.category])}${kind.service ? ` (${kind.service})` : ""}]`);
 }
 
 // A question answered here: never shown again with live buttons (see openQuestions), and out of the toast.
@@ -1345,7 +1357,7 @@ function notifyDesktop(questions) {
   if (!notificationsOn() || (typeof document.hidden === "boolean" && !document.hidden && state.page === "approvals")) return;
   for (const q of questions.slice(0, 3)) {
     try {
-      const note = new window.Notification(t("sandbox-ai asks: {sandbox} on {host}", { sandbox: q.sandbox || q.run || t("a sandbox"), host: q.host }), { body: String(q.question || q.kind || ""), tag: questionKey(q) });
+      const note = new window.Notification(t("sandbox-ai asks: {sandbox} on {host}", { sandbox: q.sandbox || q.run || t("a sandbox"), host: q.host }), { body: String(questionText(q) || q.kind || ""), tag: questionKey(q) });
 
       note.onclick = () => { if (window.focus) window.focus(); show("approvals"); };
     } catch (e) { /* a browser without them for pages: the toast and the badge say it */ }
@@ -5355,16 +5367,16 @@ async function approvalAct(view, items, action, scope, extra, label) {
     }
     catch (e) { failures.push([q, e]); }
   }
-  for (const [q, e] of failures) approvalError(view, t("Not done: {question} ({sandbox} on {host})", { question: q.question || q.kind || q.id, sandbox: q.sandbox || q.run || t("a sandbox"), host: q.host }), e);
+  for (const [q, e] of failures) approvalError(view, t("Not done: {question} ({sandbox} on {host})", { question: questionText(q) || q.kind || q.id, sandbox: q.sandbox || q.run || t("a sandbox"), host: q.host }), e);
   if (done.length) {
-    const what = done.length === 1 ? (done[0].question || done[0].kind || done[0].id) : t("{count} questions", { count: done.length });
+    const what = done.length === 1 ? (questionText(done[0]) || done[0].kind || done[0].id) : t("{count} questions", { count: done.length });
     const always = scope === "always" && done.some(q => q.always) ? ` ${done.find(q => q.always).always}` : "";
     // (a page opened has no Undo: the run decides nothing about it)
     approvalDone(view, `${label}: ${what}${always}`, done.every(q => q.kind === "browser") || (extra && extra.keep) ? null : async () => {
       const undone = [];
       for (const q of done) {
         const [back, backScope] = approvalUndo(q, action);
-        try { await approvalSend(q, back, backScope); undone.push(q); } catch (e) { approvalError(view, t("Could not undo: {question}", { question: q.question || q.id }), e); }
+        try { await approvalSend(q, back, backScope); undone.push(q); } catch (e) { approvalError(view, t("Could not undo: {question}", { question: questionText(q) || q.id }), e); }
       }
       if (undone.length) approvalDone(view, t("Undone: {count}", { count: undone.length }) + (scope === "always" ? ` ${t("(remembered always for the project: forget it under Remembered answers)")}` : ""), null);
       refreshApprovals(view);
@@ -5412,7 +5424,7 @@ function approvalRow(q, view) {
     el("summary", {}, t("The call's arguments in full")),
     el("div", { class: "hint" }, t("As the call will send them (pretty-printed JSON; credentials redacted).")),
     el("pre", { class: "mono", tabindex: 0, "aria-label": t("The call's arguments in full") }, q.details)) : null;
-  const question = el("td", {}, q.question, details, link ? el("div", {}, link) : null, destination, refused, tooOld,
+  const question = el("td", {}, questionText(q), details, link ? el("div", {}, link) : null, destination, refused, tooOld,
     packageNote(q), secretNote(q),
     q.url_truncated ? el("div", { class: "hint" }, t("the URL was cut")) : null,
     q.always ? el("div", { class: "hint" }, q.always) : null,
@@ -5438,7 +5450,7 @@ function approvalRow(q, view) {
     for (const mark of [20, 10]) {
       if (seconds !== null && seconds > 0 && seconds <= mark && (entry.said === null || entry.said > mark)) {
         entry.said = mark;
-        say(t("{seconds} seconds left: {question} ({sandbox} on {host})", { seconds: mark, question: q.question || q.kind || "", sandbox: where, host }));
+        say(t("{seconds} seconds left: {question} ({sandbox} on {host})", { seconds: mark, question: questionText(q) || q.kind || "", sandbox: where, host }));
       }
     }
   };
@@ -5574,7 +5586,7 @@ function releaseMenu(q, view, offered) {
 
 // The box that selects Q's row for the answers to several at once.
 function selectCell(q, view) {
-  const box = el("input", { type: "checkbox", "aria-label": t("Select {question}", { question: q.question || q.kind || q.id }) });
+  const box = el("input", { type: "checkbox", "aria-label": t("Select {question}", { question: questionText(q) || q.kind || q.id }) });
   box.checked = view.selected.has(questionKey(q));
   box.addEventListener("change", () => { if (box.checked) view.selected.add(questionKey(q)); else view.selected.delete(questionKey(q)); drawBulk(view); });
   const cell = el("td", { class: "select" }, box);
@@ -5606,7 +5618,7 @@ function pastRow(q, view) {
   const select = selectCell(q, view);
   const row = el("tr", { "data-id": String(q.id), "data-host": host, "data-state": approvalState(q) },
     select, el("td", { class: "mono" }, host),
-    el("td", {}, q.question, result.reason && result.reason !== "answered" ? el("div", { class: "hint" }, result.reason) : null),
+    el("td", {}, questionText(q), result.reason && result.reason !== "answered" ? el("div", { class: "hint" }, result.reason) : null),
     el("td", { class: "mono" }, where),
     el("td", { class: approvalState(q) === "allowed" ? "status-ok" : approvalState(q) === "refused" ? "status-bad" : "status-warn" }, said), actions);
   row.box = select.box;
@@ -6831,6 +6843,14 @@ const LIMIT_KINDS = { api: N_("limit|API key"), subscription: N_("limit|plan log
 const LIMIT_PROVIDERS = { anthropic: "Anthropic", openai: "OpenAI", openrouter: "OpenRouter", mistral: "Mistral", melious: "Melious", opencode: "OpenCode Go", deepseek: "DeepSeek", groq: "Groq", xai: "xAI", google: "Google" };
 const limitFinite = (v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 1e15;
 const limitWord = (w) => LIMIT_WORDS[w] ? t(LIMIT_WORDS[w]) : w;
+// The whole number every view says of a window USED percent (as limits.shown_whole): what is left, 100 less it rounded
+// half up (Math.round), never less than 0; SHOW "used": its complement (the two add up to 100; past the limit the
+// share rounded). null without a finite number.
+const limitWhole = (used, show) => {
+  if (!limitFinite(used)) return null;
+  const left = Math.max(0, Math.round(100 - Math.max(0, used)));
+  return show !== "used" ? left : used > 100 ? Math.round(used) : 100 - left;
+};
 function llmLimitAccounts(s) { return Array.isArray(s && s.limits) ? s.limits.filter(a => a && typeof a === "object" && Array.isArray(a.windows || [])).slice(0, 8) : []; }
 function limitLabel(a) {
   const provider = String(a.provider || ""), kind = String(a.kind || ""), alias = String(a.alias || "");
@@ -6855,7 +6875,7 @@ function limitLine(a) {
     const label = limitWindowLabel(w);
     if (gone(w)) { parts.push(`${label} ${limitWord("reset")}`); continue; }
     let text;
-    if (limitFinite(w.used_pct)) { text = `${label} ${Math.round(w.used_pct)}%`; used = true; }
+    if (limitFinite(w.used_pct)) { text = `${label} ${limitWhole(w.used_pct, a.show)}%`; used = true; }
     else if (limitFinite(w.remaining)) text = `${label} ${numberText(w.remaining)} ${limitWord("left")}`;
     else continue;
     if (w.bucket === "minute" && limitFinite(w.remaining)) text += ` (${numberText(w.remaining)} ${limitWord("left")})`;
@@ -6863,7 +6883,7 @@ function limitLine(a) {
     if (w.bucket === "window" && limitFinite(w.resets_at)) soonest = soonest === null ? w.resets_at : Math.min(soonest, w.resets_at);
   }
   let text = parts.join(", ");
-  if (text && used) text += " " + limitWord("used");
+  if (text && used) text += " " + limitWord(a.show === "used" ? "used" : "left");
   const credits = a.credits && typeof a.credits === "object" ? a.credits : null;
   if (credits && limitFinite(credits.balance)) text += (text ? "; " : "") + `${limitWord("balance")} ${numberText(credits.balance)}` + (credits.currency ? ` ${String(credits.currency).slice(0, 8)}` : "");
   const reached = a.status === "reached" && Array.isArray(a.reached) ? a.reached : null;  // (a 429: which limit, and when it resets)
@@ -6875,11 +6895,12 @@ function limitLine(a) {
   return text;
 }
 
-// A bar per account and window (the desktop app's Usage limits section, `sandbox-ai llm limits`): the share used, in the
-// colour of its level (the warn share of the usage_limits setting, red at 100 %: the bar is full, the number says
-// more) and in words (a colour alone says nothing to everyone), what is left, when it resets, how old the reading is.
+// A bar per account and window (the desktop app's Usage limits section, `sandbox-ai llm limits`): what is left (the
+// share used with the usage_limits setting "show": "used"), in the colour of its level (green, orange at 30 % left or
+// less, red at 5 % or less: decided on the number shown; the bar is empty when the limit is reached, the number says
+// more used) and in words (a colour alone says nothing to everyone), when it resets, how old the reading is.
 // The numbers are the host's usage model (`llm limits --json`: "models", `llm status --json`: "limit_models"), the one
-// the apps draw, at the warn share of the setting: this page only draws them. Per-minute buckets refill as they are
+// the apps draw, with the setting's "show": this page only draws them. Per-minute buckets refill as they are
 // used and a window that only says what is left has no share: smaller lines below the bars.
 function limitDuration(seconds) {
   seconds = Math.max(0, Math.floor(seconds));
@@ -6912,26 +6933,43 @@ function limitAge(seconds) {
   if (!limitFinite(seconds)) return "";
   return t("as of {age}", { age: seconds < 60 ? t("just now") : t("{age} ago", { age: limitDuration(seconds) }) });
 }
-const LIMIT_LEVELS = { ok: "ok", warn: "warn", full: "full", reset: "muted", unknown: "muted" };
+// The colour by what is left, decided on the whole number the bar says (orange at 30 % left or less, red at 5 % or less,
+// as limits.window_level; the host's "level" only for a row without a share), drawn with the classes of the page (red
+// is "full").
+const LIMIT_LEVELS = { ok: "ok", warn: "warn", bad: "full", muted: "muted" };
+const LIMIT_STATES = { ok: "ok", warn: "warn", full: "full", reset: "muted", unknown: "muted" };
+const LIMIT_LEFT_WARN = 30, LIMIT_LEFT_BAD = 5;
+function limitLevel(row) {
+  const own = (map, key) => Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+  if (row.state === "reset" || row.state === "unknown") return "muted";
+  if (limitFinite(row.used_pct)) {
+    const left = limitWhole(Math.min(100, row.used_pct), "left");
+    return row.state === "full" || left <= LIMIT_LEFT_BAD ? "full" : left <= LIMIT_LEFT_WARN ? "warn" : "ok";
+  }
+  return own(LIMIT_LEVELS, row.level) || own(LIMIT_STATES, row.state) || "ok";
+}
 // One bar: the name, the bar (a native progress: its label says the share and the level), and the words after it.
-function limitBar(row, name, left = false) {
-  const gone = row.state === "reset", level = Object.prototype.hasOwnProperty.call(LIMIT_LEVELS, row.state) ? LIMIT_LEVELS[row.state] : "ok";
-  const percent = gone || !limitFinite(row.used_pct) ? "--" : String(Math.round(row.used_pct));
-  const flag = row.state === "warn" ? t("nearly used up") : row.state === "full" ? limitWord("reached") : "";
-  const words = [`${percent} %`, left && limitLeft(row) ? limitLeft(row) : "", limitResets(row), flag ? `(${flag})` : "",
+// SHOW (the usage_limits setting, the model's "show"): "left" (the default) fills the bar with what is left, "used"
+// with the share used.
+function limitBar(row, name, left = false, show = "left") {
+  const gone = row.state === "reset", level = limitLevel(row);
+  const used = show === "used", shown = limitFinite(row.used_pct) ? (used ? row.used_pct : Math.max(0, 100 - row.used_pct)) : null;
+  const percent = gone || shown === null ? "--" : String(limitWhole(row.used_pct, show));
+  const flag = row.state === "full" ? limitWord("reached") : level === "full" ? t("nearly used up") : level === "warn" ? t("running low") : "";
+  const words = [`${percent} % ${limitWord(used ? "used" : "left")}`, left && limitLeft(row) ? limitLeft(row) : "", limitResets(row), flag ? `(${flag})` : "",
     row.stale ? `(${t("may be out of date")})` : ""].filter(Boolean).join(" - ");
   const when = limitFinite(row.resets_at) ? `${limitWord(gone ? "reset" : "resets")} ${limitMoment(row.resets_at)}` : "";
   const tip = [when, limitLeft(row), limitAge(row.age)].filter(Boolean).join("\n");
   return el("div", { class: `limit-bar ${level}`, title: tip || null },
     el("span", { class: "limit-name" }, name),
-    el("progress", { max: 100, value: gone ? 0 : Math.min(100, Math.max(0, limitFinite(row.used_pct) ? row.used_pct : 0)), "data-level": level,
-      "aria-label": t("{label}: {percent} % used", { label: name, percent }) + (flag ? `, ${flag}` : "") }),
+    el("progress", { max: 100, value: gone ? 0 : Math.min(100, Math.max(0, shown === null ? 0 : shown)), "data-level": level,
+      "aria-label": (used ? t("{label}: {percent} % used", { label: name, percent }) : t("{label}: {percent} % left", { label: name, percent })) + (flag ? `, ${flag}` : "") }),
     el("span", { class: "hint" }, words));
 }
 // The bars of MODELS (accounts): the compact view of an LLM server's card (null: none).
 function limitBars(models) {
   const accounts = limitModels(models), rows = [];
-  for (const m of accounts) for (const row of limitRows(m.bars)) rows.push(limitBar(row, (accounts.length > 1 ? limitLabel(m) + " " : "") + limitWindowLabel(row)));
+  for (const m of accounts) for (const row of limitRows(m.bars)) rows.push(limitBar(row, (accounts.length > 1 ? limitLabel(m) + " " : "") + limitWindowLabel(row), false, m.show));
   return rows.length ? el("div", { class: "limit-bars" }, ...rows) : null;
 }
 // What has no bar of an account: windows that only say what is left, a balance, the per-minute buckets, a refusal.
@@ -6942,7 +6980,7 @@ function limitExtras(m) {
   if (credits && limitFinite(credits.balance)) lines.push(`${limitWord("balance")} ${numberText(credits.balance)}` + (credits.currency ? ` ${String(credits.currency).slice(0, 8)}` : ""));
   else if (credits && limitFinite(credits.usage)) lines.push(t("Used so far: USD {usd}", { usd: numberText(credits.usage) }));
   const buckets = limitRows(m.buckets).slice(0, 6);
-  if (buckets.length) lines.push(t("Per minute (refills as it is used): {items}", { items: buckets.map(r => `${limitWindowLabel(r)} ${limitLeft(r, false) || (limitFinite(r.used_pct) ? `${Math.round(r.used_pct)} %` : "")}`.trim()).join(", ") }));
+  if (buckets.length) lines.push(t("Per minute (refills as it is used): {items}", { items: buckets.map(r => `${limitWindowLabel(r)} ${limitLeft(r, false) || (limitFinite(r.used_pct) ? `${limitWhole(r.used_pct, m.show)} % ${limitWord(m.show === "used" ? "used" : "left")}` : "")}`.trim()).join(", ") }));
   if (Array.isArray(m.reached) && m.reached.length) lines.push(`${limitWord("reached")}: ${m.reached.slice(0, 6).map(n => limitWord(String(n))).join(", ")}`);
   if (!lines.length && !limitRows(m.bars).length) lines.push(t("No daily, weekly or monthly allowance reported for this account."));
   return lines;
@@ -6962,7 +7000,7 @@ function usageLimitsView(data) {
     return el("section", { class: "card usage-account", "aria-labelledby": id },
       el("h3", { id }, limitLabel(m), m.plan ? el("span", { class: "hint" }, ` - ${m.plan}`) : null,
         limitFinite(m.age) ? el("span", { class: `hint usage-age${m.stale ? " status-warn" : ""}` }, ` - ${limitAge(m.age)}${old}`) : null),
-      el("div", { class: "limit-bars" }, ...limitRows(m.bars).map(row => limitBar(row, limitWindowLabel(row), true))),
+      el("div", { class: "limit-bars" }, ...limitRows(m.bars).map(row => limitBar(row, limitWindowLabel(row), true, m.show))),
       ...limitExtras(m).map(line => el("p", { class: "hint" }, line)));
   }));
 }
@@ -8345,7 +8383,7 @@ pages.monitor = async (main) => {
   const usageBody = el("div");  // (the usage limits' cards: made again when the reading changed)
   const usageBox = el("section", { class: "usage-limits", "aria-labelledby": "usage-limits-title" },
     el("h2", { id: "usage-limits-title" }, t("Usage limits")),
-    el("p", { class: "hint" }, t("How much of its allowance each plan login and API key has used, per window (5 hours, weekly, daily, monthly): what is left, when it resets and how old the reading is. The bars change colour at the warning share of Defaults > Usage limits.")),
+    el("p", { class: "hint" }, t("How much of its allowance each plan login and API key has left, per window (5 hours, weekly, daily, monthly): when it resets and how old the reading is. The bars show what is left: green, orange at 30 % left or less, red at 5 % or less (Defaults > Usage limits can show the share used instead).")),
     usageBody);
   let usageAt = 0, usageSeen = null, usageSeq = 0;  // (usageSeq: the reading asked last is the one drawn)
   const windowSelect = el("select", { id: "monitor-window", "aria-label": t("History") },
@@ -8903,7 +8941,7 @@ pages.settings = async (main) => {
     if (await save("redact_activity", on ? true : null) !== true) redactActivity.checked = !on;
   });
   // the limits an account or key has left (usage_limits): what the proxy reads out of the answers, the threshold, the polls
-  const usage = Object.assign({ passive: true, warn: 80, interval: 10, poll: [] }, values.usage_limits && typeof values.usage_limits === "object" ? values.usage_limits : {});
+  const usage = Object.assign({ passive: true, warn: 80, interval: 10, show: "left", poll: [] }, values.usage_limits && typeof values.usage_limits === "object" ? values.usage_limits : {});
   usage.subscription = Object.assign({ claude: false, codex: false }, usage.subscription);
   usage.admin = Object.assign({ anthropic: false, openai: false }, usage.admin);
   const usageObject = () => {
@@ -8911,6 +8949,7 @@ pages.settings = async (main) => {
     if (usage.passive === false) found.passive = false;
     if (usage.warn !== 80) found.warn = usage.warn;
     if (usage.interval !== 10) found.interval = usage.interval;
+    if (usage.show === "used") found.show = "used";
     if (usage.poll.length) found.poll = usage.poll;
     for (const group of ["subscription", "admin"]) if (Object.values(usage[group]).some(Boolean)) found[group] = usage[group];
     return Object.keys(found).length ? found : null;
@@ -8940,6 +8979,8 @@ pages.settings = async (main) => {
   const limitsCard = el("div", { class: "card" }, el("div", { class: "form" },
     el("label", { for: "usage-limits-passive" }, t("Read the limits out of the answers of the model APIs")),
     el("div", {}, usageBox("usage-limits-passive", usage.passive !== false, (on) => { usage.passive = on; }), el("p", { class: "hint" }, t("On (the default): the connection proxy reads what an account or API key has left from the headers of the answers the agents get - a Claude or ChatGPT plan's 5 hour and weekly windows, an API key's per-minute buckets - and keeps the latest (sandbox-ai llm limits); never the key itself. Nothing is asked of a provider."))),
+    el("label", { for: "usage-limits-used" }, t("Show the share used")),
+    el("div", {}, usageBox("usage-limits-used", usage.show === "used", (on) => { usage.show = on ? "used" : "left"; }), el("p", { class: "hint" }, t("Off (the default): the bars and lines say what is left of each window. On: the share used. The colour follows what is left: green, orange at 30 % left or less, red at 5 % or less."))),
     el("label", { for: "usage-limits-warn" }, t("Tell me at this share of a window used (%)")), usageNumber("usage-limits-warn", "warn", 1, 100),
     el("label", { for: "usage-limits-interval" }, t("Minutes between two active polls")), usageNumber("usage-limits-interval", "interval", 1, 1440),
     el("label", { for: "usage-limits-poll" }, t("LLM servers asked their limits")),

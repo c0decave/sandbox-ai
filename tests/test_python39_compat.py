@@ -21,7 +21,10 @@ CONTAINER_ONLY = {"sandbox/hermes_guard.py", "sandbox/openhands_cli.py"}
 
 
 def host_files():
-    found = sorted(p for p in (ROOT / "sandbox").rglob("*.py") if "node_modules" not in p.parts)
+    # (the built-in kits' vendored skill scripts run in a sandbox, by its agent, never with the host's Python)
+    kits = ROOT / "sandbox/builtin/kits"
+    found = sorted(p for p in (ROOT / "sandbox").rglob("*.py") if "node_modules" not in p.parts
+                   and kits not in p.parents)
     found += sorted((ROOT / "scripts").glob("*.py"))
     return [p for p in found if str(p.relative_to(ROOT)) not in CONTAINER_ONLY]
 

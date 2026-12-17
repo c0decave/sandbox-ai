@@ -115,7 +115,7 @@ Siehe [Anmeldung und Zustand](workspace.md#anmeldung-und-zustand).
 
 | Option | Bedeutung |
 |---|---|
-| `-k`, `--kit NAME` | Zusätzlich das Kit `~/.local/share/sandbox-ai/kits/NAME/AGENT`, sonst das eingebaute Kit NAME von sandbox-ai (`egm` und `hallmark-hook`, nur Claude; die [Skills von Dritten](workspace.md#skills-von-dritten-eingebaute-kits-für-jeden-agenten) `hallmark`, `superpowers`, `playwright-skill`, `hyperframes`, `security-audit`, `design-system`, `ffuf`, `tdd`, `bughunter`); wiederholbar |
+| `-k`, `--kit NAME` | Zusätzlich das Kit `~/.local/share/sandbox-ai/kits/NAME/AGENT`, sonst das eingebaute Kit NAME von sandbox-ai (`egm` und `hallmark-hook`, nur Claude; die [Skills von Dritten](workspace.md#skills-von-dritten-eingebaute-kits-für-jeden-agenten) `hallmark`, `superpowers`, `playwright-skill`, `hyperframes`, `security-audit`, `design-system`, `ffuf`, `tdd`, `bughunter`, `cloudflare`, `trailofbits`, `specterops`, `osint`); wiederholbar |
 | `-K`, `--kit-dir DIR` | Zusätzlich das Kit in `DIR/AGENT`; wiederholbar |
 | `-ks`, `--skip-kit NAME` | Ohne eines der Kits, die jeder Start bekommt: `superpowers`, `security-audit` oder `hallmark`; wiederholbar |
 | `-nk`, `--no-default-kit` | Ohne das Standard-Kit `~/.local/share/sandbox-ai/home/AGENT`, den eingebauten Skill `sandbox-ai` und die Kits, die jeder Start bekommt (`superpowers`, `security-audit`, `hallmark`) |

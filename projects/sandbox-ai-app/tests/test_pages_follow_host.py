@@ -14,6 +14,7 @@ import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
 from sandbox_ai_app import backend, widgets  # noqa: E402
+from backend_source import is_backend_file, mixin_owner  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                 reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
@@ -48,8 +49,8 @@ def callers(depth=2):
     thread (widgets.background)."""
     found, frame = [], sys._getframe(depth)
     while frame is not None:
-        if "sandbox_ai_app" in frame.f_code.co_filename and not frame.f_code.co_filename.endswith("backend.py"):
-            found.append(frame.f_code.co_qualname.split(".")[0])
+        if "sandbox_ai_app" in frame.f_code.co_filename and not is_backend_file(os.path.basename(frame.f_code.co_filename)):
+            found.append(mixin_owner(frame.f_code.co_qualname.split(".")[0]))
         frame = frame.f_back
     return found + list(getattr(TRACE, "who", []))
 

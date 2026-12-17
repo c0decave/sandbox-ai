@@ -625,7 +625,15 @@ def guard(config, command, run=None, popen=None, own=None, lookup=None, read=Non
             # (by their full paths: podman unshare runs them with your PATH, which may not name /usr/sbin)
             nsenter, nft = tool_path("nsenter") or "nsenter", tool_path("nft") or "nft"
             enter = [*podman, "unshare", nsenter, f"--net={key}"]
-            checked(run, [*enter, nft, "-f", "-"], "loading the egress rules", data=rules)
+            try:
+                for call in runtime().egress_calls(rules):  # (a long list of pins: in calls of bounded size)
+                    checked(run, [*enter, nft, "-f", "-"], "loading the egress rules", data=call)
+            except BaseException:
+                if len(runtime().egress_calls(rules)) > 1:  # (nothing half loaded)
+                    with contextlib.suppress(Exception):
+                        checked(run, [*enter, nft, "delete", "table", "inet", runtime().EGRESS_TABLE],
+                                "taking the egress table back")
+                raise
             listing = checked(run, [*enter, nft, "list", "table", "inet", runtime().EGRESS_TABLE],
                               "listing the egress rules").stdout
             problem = runtime().egress_problem(listing, config["kind"])
@@ -1300,14 +1308,19 @@ def load_into_sandbox(pid, rules, kind, run=None, nft=None):
         libc = ctypes.CDLL(None, use_errno=True)
         run = lambda command, **options: subprocess.run(  # noqa: E731
             command, preexec_fn=lambda: enter_namespaces(pid, libc), **options)
-    for command, data, what in (([nft, "-f", "-"], rules, "loading the egress rules"),
-                                ([nft, "list", "table", "inet", runtime().EGRESS_TABLE], None,
-                                 "listing the egress rules")):
+    calls = runtime().egress_calls(rules)  # (a long list of pins: in calls of bounded size)
+    steps = [([nft, "-f", "-"], call, "loading the egress rules") for call in calls]
+    steps.append(([nft, "list", "table", "inet", runtime().EGRESS_TABLE], None, "listing the egress rules"))
+    for number, (command, data, what) in enumerate(steps):
         try:
             done = run(command, input=data, capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError(f"{what}: {exc}") from None
         if done.returncode != 0:
+            if number and data is not None:  # (a call after the first failed: nothing half loaded)
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    run([nft, "delete", "table", "inet", runtime().EGRESS_TABLE], capture_output=True, text=True,
+                        timeout=30)
             raise ValueError(f"{what} failed: {(done.stderr or '').strip()[-300:] or done.returncode}")
     problem = runtime().egress_problem(done.stdout, kind)
     if problem:

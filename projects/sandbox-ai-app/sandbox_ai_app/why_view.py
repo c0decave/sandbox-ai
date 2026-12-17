@@ -15,7 +15,7 @@ from .i18n import N_, tr
 
 LOCAL = "local"
 # Why a stopped start ended, in a few words. A stop and the agent's own end are no news in the State column (ui.py).
-ENDED_BY = {"signal": N_("ended by a signal"), "oom": N_("out of memory"), "memory-guard": N_("ended by the memory guard"),
+ENDED_BY = {"start-failed": N_("the start failed"), "signal": N_("ended by a signal"), "oom": N_("out of memory"), "memory-guard": N_("ended by the memory guard"),
             "network-helper-gone": N_("its network helper ended"), "pod-gone": N_("its pod was removed"),
             "user-session-ended": N_("your user session ended"), "host-shutdown": N_("the machine shut down"),
             "unknown": N_("ended, cause unknown")}
@@ -140,11 +140,55 @@ def tip_line(record, name):
               evidence=printable_text(str(record.get("evidence") or ""))[:400], name=printable(name))
 
 
+def why_parts(sai, host, name):
+    """What the why window shows of NAME on HOST: {"error": the cause line (the end's reason and its evidence; for an end
+    that is news) or None, "warnings": [...], "text": the rest}. From `sandbox-ai why NAME --json`; a host whose
+    sandbox-ai has no such answer (older): its plain text (a failed start's message split as failure.split does).
+    No NAME, "--hosts": the text of several starts, plain."""
+    from . import failure
+    record = why_record(sai, host, name) if name not in (None, "--hosts") else None
+    if record is None or "evidence" not in record:
+        text = why_text(sai, host, name)
+        split = failure.split(text)
+        if split is None:
+            return {"error": None, "warnings": [], "text": text.strip()}
+        # (what the message also says: the count of the warnings it left out and the log: the same as widgets.inform keeps)
+        return {"error": split["error"],
+                "warnings": [*split["warnings"], *([tr("More warnings in the log: {count}", count=split["skipped"])]
+                                                  if split["skipped"] else [])],
+                "text": "\n".join(line for line in (split["body"], f"Log: {split['log']}" if split["log"] else "") if line)}
+    ended_by = record.get("ended_by")
+    why = cause_words({"ended_by": ended_by}) or printable(str(record.get("words") or ""))
+    cause = f"{why} - {printable_text(str(record.get('evidence') or ''))}" if ended_by else \
+        printable_text(str(record.get("evidence") or ""))
+    lines = []
+    if ended_by:
+        lines.append(tr("Ended {when}", when=printable(str(record.get("ended") or tr("(when: not recorded)")))))
+    commands = [item for item in record.get("last_commands") or [] if isinstance(item, dict)]
+    if commands:
+        lines += ["", tr("The agent's last commands (its transcript):")]
+        lines += [f"  [{printable(str(item.get('at') or '?'))}] {printable(str(item.get('command') or ''))}"
+                  for item in commands]
+    tail = [printable_text(str(line)) for line in record.get("supervisor_tail") or []]
+    if tail:
+        lines += ["", tr("Its last errors (supervisor.log):")] + [f"  {line}" for line in tail]
+    if record.get("help"):
+        lines += ["", tr("What to do: {help}", help=printable_text(str(record["help"])))]
+    warnings = [printable_text(str(line)) for line in record.get("warnings") or []]
+    if ended_by in ENDED_BY:  # an end that is news: its cause is the error line
+        return {"error": cause, "warnings": warnings, "text": "\n".join(lines).strip()}
+    return {"error": None, "warnings": warnings, "text": "\n".join([cause, *lines]).strip()}
+
+
 def show_why(parent, sai, host, name, owner=None):
-    """`sandbox-ai why NAME` of the start on HOST in a window of its own (in the background: over SSH for a host)."""
+    """`sandbox-ai why NAME` of the start on HOST in a window of its own (in the background: over SSH for a host): the
+    cause first in the error colour, bold, the warnings below it (why_parts)."""
     from . import widgets
     title = tr("Why {name} ended", name=printable(name)) if name not in (None, "--hosts") else \
         tr("Why the sandboxes ended")
-    widgets.background(why_text, sai, host, name, owner=owner, what=f"sandbox-ai why on {host}",
-                       done=lambda result, error: widgets.show_text(parent, title, result if error is None else
-                                                                    printable_text(str(error)), modal=False))
+
+    def show(parts, error):
+        if error is not None:
+            parts = {"error": None, "warnings": [], "text": printable_text(str(error))}
+        widgets.show_text(parent, title, parts["text"], modal=False, error=parts["error"], warnings=parts["warnings"])
+    widgets.background(why_parts, sai, host, name, owner=owner, what=f"sandbox-ai why on {host}", done=show)

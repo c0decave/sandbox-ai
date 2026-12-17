@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import ssl
 import stat
 import threading
@@ -758,13 +759,13 @@ def test_review6_check_and_models_send_no_key_over_plain_http_to_a_public_addres
         assert any("FAIL" in line and "the key is not sent" in line for line in lines)
         assert seen == []
         # A local address: the key goes, to the address that was checked (the name is not resolved again).
-        real = llm.socket.create_connection
+        real = socket.create_connection
 
         def to_test_server(address, *args, **kwargs):
             connected.append(address)
             return real(("127.0.0.1", address[1]), *args, **kwargs)
         monkeypatch.setattr(llm, "resolve", lambda host, port: ["10.0.0.5"])
-        monkeypatch.setattr(llm.socket, "create_connection", to_test_server)
+        monkeypatch.setattr(socket, "create_connection", to_test_server)
         assert [m["name"] for m in llm.endpoint_models(endpoint)] == ["m1"]
         assert connected and set(connected) == {("10.0.0.5", server.server_port)}
         assert seen and set(seen) == {(f"gpu-box.lan:{server.server_port}", f"Bearer {KEY}")}

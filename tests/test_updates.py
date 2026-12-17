@@ -954,3 +954,18 @@ def test_the_status_says_whether_this_user_can_roll_back(home, tmp_path, monkeyp
     assert found["rollback"] == "0.9.0" and found["rollback_now"] is False
     monkeypatch.setattr(U.os, "access", lambda path, mode: True)
     assert U.status(info)["rollback_now"] is True
+
+
+def test_a_host_that_runs_its_timers_another_way_gets_no_check_started_by_a_command(monkeypatch):
+    """SANDBOX_AI_NO_TIMER=1: the host runs the daily check some other way (and every test sets it). A command on a
+    terminal started it in the background all the same: a start on a terminal in test_presets_out_of_the_box.py left
+    `sandbox-ai update --scheduled`, checking the real release source, running after the test. Without the switch it
+    is started as before."""
+    started = []
+    monkeypatch.setattr(U.subprocess, "Popen", lambda argv, **kw: started.append(argv))
+    monkeypatch.setenv("SANDBOX_AI_NO_TIMER", "1")
+    U.spawn_check()
+    assert started == []
+    monkeypatch.delenv("SANDBOX_AI_NO_TIMER")
+    U.spawn_check()
+    assert len(started) == 1 and started[0][-2:] == ["update", "--scheduled"]

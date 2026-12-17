@@ -5,6 +5,7 @@ import pytest
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
 from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
+from backend_source import head_of  # noqa: E402
 from sandbox_ai_app import widgets  # noqa: E402
 
 LONG = ("sandbox-ai mcp: telegram: its catalog is not signed by a trusted key "
@@ -102,7 +103,7 @@ def code_lines(text):
 def test_no_source_of_the_app_makes_a_qt_message_box_but_widgets():
     found = []
     for path in sorted(SOURCES.rglob("*.py")):
-        if path.name == "widgets.py":
+        if head_of(path.name) == "widgets.py":
             continue
         text = path.read_text(encoding="utf-8")
         source = text.splitlines()

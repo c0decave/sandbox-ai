@@ -9,11 +9,11 @@ QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not inst
 from PySide6.QtCore import Qt  # noqa: E402
 from sandbox_ai_app import activity_page, backend, canaries_view, i18n, widgets  # noqa: E402
 
-DIVIDER = widgets.SOURCE_DIVIDER
+DIVIDER = "|"  # (a separator line of the combo: widgets.fill_session_combo's insertSeparator)
 
 
 def items(combo):
-    return [combo.itemText(i) for i in range(combo.count())]
+    return [DIVIDER if widgets.is_separator(combo, i) else combo.itemText(i) for i in range(combo.count())]
 
 
 def instance(kind, name, state, project="/srv/app"):
@@ -73,10 +73,11 @@ def test_running_sources_come_first_then_a_line_then_the_stopped_ones(page, tmp_
     fill_local(page, sai)
     shown = items(page.source)
     divider = shown.index(DIVIDER)
-    assert shown[:divider] == ["Running: claude-1 (/srv/one)", "Session: busy (running)", "Session: pausing (paused)",
-                               "Session: lost (orphaned)"]
-    assert shown[divider + 1:] == ["Session: old (stopped)", "Session: dead (damaged)",
-                                   "Project: app-1234 (every run)"]
+    # (A-Z by the name of the session or run, not by the word before it)
+    assert shown[:divider] == ["Session: busy (running)", "Running: claude-1 (/srv/one)", "Session: lost (orphaned)",
+                               "Session: pausing (paused)"]
+    assert shown[divider + 1:] == ["Session: dead (damaged)", "Session: old (stopped)",
+                                   "Project: app-1234 (every run)"]  # (a folder after the sessions)
     assert shown.count(DIVIDER) == 1
 
 
@@ -127,8 +128,8 @@ def test_the_runs_the_canaries_tab_lists_are_offered_too(page):
     # claude-1 runs (already listed above the line) and session-old is the session "old" (its run): neither twice;
     # an unsafe name is dropped; the others are listed, as the Canaries tab shows them.
     assert shown[:divider] == ["Running: claude-1 (/srv/one)"]
-    assert shown[divider + 1:] == ["Session: old (stopped)", "Run: session-ghost (ended, 2026-12-02 10:00)",
-                                   "Run: codex-9 (abandoned, 2026-12-03 10:00)"]
+    assert shown[divider + 1:] == ["Run: codex-9 (abandoned, 2026-12-03 10:00)", "Session: old (stopped)",
+                                   "Run: session-ghost (ended, 2026-12-02 10:00)"]
     ended = page.source.findText("Run: session-ghost (ended, 2026-12-02 10:00)")
     assert page.source.itemData(ended) == ["session-ghost"]
 
@@ -157,7 +158,7 @@ def test_another_hosts_sources_are_grouped_the_same_way(page, monkeypatch):
     page.remote_listed("ct1", 5, found, None)
     shown = items(page.source)
     divider = shown.index(DIVIDER)
-    assert shown[:divider] == ["Running: claude-2 (/srv/app)", "Session: busy (running)"]
+    assert shown[:divider] == ["Session: busy (running)", "Running: claude-2 (/srv/app)"]
     assert shown[divider + 1:] == ["Session: old (stopped)", "Run: session-ghost (ended, 2026-12-02 10:00)"]
     # The remote listing without the canary runs (an older sandbox-ai there) is a plain list, as before.
     page.listing_token = 6

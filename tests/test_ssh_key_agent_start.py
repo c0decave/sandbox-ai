@@ -15,6 +15,7 @@ import pytest
 from ssh_key_agent_helpers import (Client, Host, RealHost, blob_of, fake_private_key, keygen, openssh_ok, public_line,
                                     sign_request, userauth_data, k, ROOT)
 from docs_text import docs  # noqa: E402
+from launcher_source import launcher_source  # noqa: E402
 
 real_openssh = pytest.mark.skipif(not openssh_ok(), reason="OpenSSH 8.9 or later (ssh-agent, ssh-add, ssh-keygen) is "
                                                            "absent")
@@ -545,7 +546,7 @@ def test_an_image_without_a_recent_openssh_stops_the_start_before_a_container_or
 
 
 def test_the_launcher_has_the_hooks_and_the_environment_line():
-    source = (ROOT / "sandbox" / "agent_sandbox.py").read_text()
+    source = launcher_source()
     assert source.count("load_ssh_key_agent_module()") == 4
     assert 'env.update(getattr(a, "ssh_agent_env", None) or {})' in source
 

@@ -100,7 +100,10 @@ def test_a_question_the_broker_refuses_outright_gets_a_reset_at_once(network):
     broker = Broker({"1.1.1.1:443": {"decision": "deny", "scope": "run", "reason": "blocked always for this project"}})
     watch(network, who, broker).look()
     assert network.refused == {("1.1.1.1", 443)}
-    assert "refused ct original ip daddr 1.1.1.1 meta l4proto tcp ct original proto-dst 443 reject with tcp reset" in network.applied[-1]
+    # (the refused destinations are in a set, 0.2.83: the chain has one rule for it)
+    assert "add rule inet agent_sandbox refused meta nfproto ipv4 meta l4proto tcp ct original ip daddr . meta l4proto . ct original " \
+           "proto-dst @refused_tcp4 reject with tcp reset" in network.applied[-1]
+    assert "add element inet agent_sandbox refused_tcp4 { 1.1.1.1 . 6 . 443 }" in network.applied[-1]
 
 
 def test_what_the_human_denied_is_reset_and_what_the_human_allowed_is_not(network):
@@ -134,14 +137,16 @@ def test_a_run_without_the_gate_is_left_alone(tmp_path):
 def test_every_change_of_what_is_allowed_changes_the_gate_with_it(network):
     network.change({"op": "allow", "https": ["203.0.113.77/32"], "tcp": [["192.0.2.80", 22]]})
     script = network.applied[-1]
-    assert "add rule inet agent_sandbox gate ct original ip daddr 203.0.113.77/32 meta l4proto tcp ct original proto-dst 443 accept" in script
-    assert "gate ct original ip daddr 192.0.2.80 meta l4proto tcp ct original proto-dst 22 accept" in script
-    assert "gate ct original ip daddr 192.0.2.10/32 meta l4proto tcp ct original proto-dst 443 accept" in script  # the start's own
+    assert "add rule inet agent_sandbox gate ct original ip daddr @gate_https4 meta l4proto tcp ct original " \
+           "proto-dst 443 accept" in script
+    assert "add element inet agent_sandbox gate_https4 { 192.0.2.10, 203.0.113.77 }" in script  # the start's own, and new
+    assert "add element inet agent_sandbox gate_tcp4 { 192.0.2.80 . 6 . 22 }" in script
     network.change({"op": "revoke", "https": ["203.0.113.77/32"]})
-    assert "203.0.113.77" not in network.applied[-1].split("flush chain inet agent_sandbox gate")[1]
+    assert "delete element inet agent_sandbox gate_https4 { 203.0.113.77 }" in network.applied[-1]
+    assert "add element inet agent_sandbox gate_https4" not in network.applied[-1]  # (nothing is sent again)
     network.allow_once("198.51.100.9", 25, timer=lambda seconds, function: seen.append(seconds) or threading.Timer(
         3600, function))
-    assert "gate ct original ip daddr 198.51.100.9 meta l4proto tcp ct original proto-dst 25 accept" in network.applied[-1]
+    assert "add element inet agent_sandbox gate_tcp4 { 198.51.100.9 . 6 . 25 }" in network.applied[-1]
 
 
 seen = []
@@ -216,7 +221,7 @@ def test_allow_once_at_the_gate_opens_the_gate_and_the_proxy_asks_about_the_conn
     deadline = time.monotonic() + 5
     while broker.pending and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert network.applied and ("gate ct original ip daddr 1.1.1.1 meta l4proto tcp ct original proto-dst 443 accept"
+    assert network.applied and ("add element inet agent_sandbox gate_tcp4 { 1.1.1.1 . 6 . 443 }"
                                 in network.applied[-1])
     assert not network.allows("1.1.1.1", 443) and broker.granted == {}
     got = []

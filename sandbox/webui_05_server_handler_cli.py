@@ -1,0 +1,1632 @@
+# Part 5 of 5 of sandbox/webui.py: not a module. webui.py runs it in its own namespace (run_part), after the part before
+# it and before the part after it, so that the names are the ones of webui.py.
+def no_canaries(value):
+    """Whether VALUE (as `defaults set canaries` takes it) names no canary category at all, whatever the host's
+    categories are: false, [], "none", ["none"]."""
+    if value is False:
+        return True
+    items = value.split(",") if isinstance(value, str) else value if isinstance(value, list) else None
+    if items is None or not all(isinstance(item, str) for item in items):
+        return False
+    return {item.strip() for item in items if item.strip()} <= {"none"}
+
+
+def canary_set(value, categories):
+    """The canary categories VALUE names, as `defaults set canaries` takes it (canary.parse_categories): false, a list,
+    "a,b", "all" or "none"; [] and ["none"] are none. Anything else: refused (400)."""
+    if value is False:
+        return set()
+    if isinstance(value, str):
+        items = value.split(",")
+    elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+        items = value
+    else:
+        raise Refused(400, "canaries is false, a list of categories, all or none")
+    names = {item.strip() for item in items if item.strip()}
+    if names == {"all"}:
+        return set(categories)
+    if names <= {"none"}:
+        return set()
+    if names - set(categories):
+        raise Refused(400, f"canary categories are {', '.join(categories)}, all or none")
+    return names
+
+
+def names_workspace(options):
+    """Whether OPTIONS (a start's, before a "--") name a workspace: --workspace DIR, --workspace=DIR, -w DIR, -wDIR."""
+    for word in options:
+        if word == "--":
+            return False
+        if word in ("--workspace", "-w") or word.startswith("--workspace=") or \
+                (word.startswith("-w") and not word.startswith("-wa")):
+            return True
+    return False
+
+
+def as_given_on(host, runner=None):
+    """HOST's sandbox-ai takes --workspaces-as-given (hosts.knows_workspaces_as_given), a host whose version is not
+    known yet asked first: through RUNNER (Api.runner's form) when given."""
+    ask = (lambda name, args, timeout: runner(name, args, timeout=timeout)) if runner else True
+    return module("hosts").knows_workspaces_as_given(host, ask=ask)
+
+
+FIX_ID = re.compile(r"[a-z]{2,12}:[A-Za-z0-9@._:/+=-]{1,200}")  # a fix's id as --fix-plan names it (fixes.py)
+
+
+def start_args(host, query, runner=None):
+    """`sandbox-ai AGENT ...` of a new start as the page's form describes it (QUERY: agent, name, workspace, options -
+    a JSON list -, fix - a JSON list of the ids of the fixes the page asked about: --fix-only each)."""
+    agent = query.get("agent")
+    if agent not in AGENTS:
+        raise Refused(400, agent_words())
+    args = [agent]
+    if query.get("name"):
+        args += ["--name", new_start_name(query["name"])]
+    options = strings(json.loads(query.get("options") or "[]"), "options")
+    if query.get("workspace"):
+        workspace = query["workspace"]
+        # (a folder of another machine, sshfs://...: that host mounts it with sshfs for the start)
+        workspace = remote_source(workspace, "the workspace") or workspace
+        if not workspace.startswith(("/", "~")) and not remote_source(workspace, "the workspace") \
+                or "\0" in workspace:
+            raise Refused(400, "the workspace is an absolute path (or ~/..., or sshfs://[USER@]HOST/PATH)")
+        args += ["--workspace", workspace]
+    elif not names_workspace(options):
+        # Without one the launcher takes the directory it runs in: this service's own, or the SSH login's HOME.
+        raise Refused(400, "which workspace? Name the folder the agent works on (its /work), in the field or "
+                           "with --workspace in the options")
+    if as_given_on(host, runner):
+        # The workspace is the one chosen here (or in the options): a project file in the directory the start
+        # runs in (the web service's own, the SSH login's HOME) must not take the start over. Passed wherever
+        # the host's sandbox-ai knows it (0.1.78, which brought that rule; an older one has neither); a host
+        # whose version is not known yet (just added) is asked for it first.
+        args.append("--workspaces-as-given")
+    # What the start lacked and the page asked about (POST .../fix-plan): exactly those fixes, done by the start in
+    # its terminal before it goes on (--fix-only ID); never --fix (everything unasked) from a page.
+    fixes = strings(json.loads(query.get("fix") or "[]"), "fix", 32)
+    for ident in fixes:
+        if not FIX_ID.fullmatch(ident):
+            raise Refused(400, "fix is a list of fix ids (KIND:NAME, as the fix plan names them)")
+        args += ["--fix-only", ident]
+    if any(word in ("--fix", "-fx") or word.startswith(("--fix-only", "-fo", "--fix=")) for word in options[
+            :options.index("--") if "--" in options else len(options)]):
+        raise Refused(400, "--fix and --fix-only are not options of the form: the page asks what the start lacks and "
+                           "names the fixes itself")
+    args += options
+    older = newer_needed(host, args)  # an option value that host's sandbox-ai does not know (--ask allow)
+    if older:
+        raise older
+    return args
+
+
+def terminal_command(query, runner=None):
+    """argv of a terminal the browser opens (QUERY: the WebSocket URL's parameters): attach to a start, a shell in a
+    running one, or a new start of an agent (in its own terminal, detachable as every start)."""
+    hosts = module("hosts")
+    host = host_name(query.get("host", ""))
+    kind = query.get("kind")
+    if kind == "attach":
+        return host, hosts.argv(host, ["attach", start_name(query.get("name"))], tty=True)
+    if kind == "shell":  # a shell of the human in a running start, under the agent's rules (sandbox-ai shell)
+        args = ["shell", start_name(query.get("name"))]
+        older = newer_needed(host, args)
+        if older:
+            raise older
+        return host, hosts.argv(host, args, tty=True)
+    if kind == "start":
+        args = start_args(host, query, runner)
+        return host, hosts.argv(host, args, tty=True)
+    if kind == "update":
+        # The host's update where sudo may ask for its password (hosts update said it wants one).
+        version = query.get("version") or None
+        if version is not None and not hosts.VERSION.fullmatch(version):
+            raise Refused(400, "version is X.Y.Z")
+        if host == hosts.LOCAL:
+            raise Refused(400, "this machine updates with: sandbox-ai update (in a terminal of its own)")
+        which = query.get("installation") or None
+        if which not in (None, "user", "system"):
+            raise Refused(400, "installation is user or system")
+        try:
+            return host, hosts.update_terminal(host, version, **({"installation_": which} if which else {}))
+        except ValueError as exc:
+            raise Refused(400, printable(exc)) from None
+    if kind == "uninstall":
+        # The host's uninstall where sudo may ask for its password (hosts uninstall said it wants one).
+        if host == hosts.LOCAL:
+            raise Refused(400, "this machine: sandbox-ai uninstall (in a terminal of its own)")
+        if host not in hosts_file():
+            raise Refused(404, "no such host", code="no-host", params={"host": host})
+        if query.get("confirm") != "1":  # asked in the page first, as the uninstall route asks (host-uninstall)
+            raise Refused(400, f"{NEEDS_CONFIRM['host-uninstall']}: confirm=1", confirm="host-uninstall")
+        which = query.get("installation") or None
+        if which not in (None, "user", "system"):
+            raise Refused(400, "installation is user or system")
+        flags = {key: query.get(key) == "1" for key in ("purge", "secrets", "mcp_data")}
+        try:
+            return host, hosts.uninstall_terminal(host, which, flags["purge"], flags["secrets"], flags["mcp_data"])
+        except ValueError as exc:
+            raise Refused(400, printable(exc)) from None
+    if kind == "install":
+        # The host's install where sudo may ask for its password (hosts install said it wants one): the local
+        # sandbox-ai's hosts install in this terminal, which asks there (ssh -tt ... sudo).
+        if host == hosts.LOCAL:
+            raise Refused(400, "this machine installs with install.sh itself")
+        if host not in hosts_file():
+            raise Refused(404, "no such host", code="no-host", params={"host": host})
+        if query.get("confirm") != "1":  # asked in the page first, as the install route asks (host-install)
+            raise Refused(400, f"{NEEDS_CONFIRM['host-install']}: confirm=1", confirm="host-install")
+        sudo = {"1": True, "0": False, None: None, "": None}.get(query.get("sudo"), "bad")
+        if sudo == "bad":
+            raise Refused(400, "sudo is 1, 0 or not given")
+        choice = install_choice({key: query[key] for key in ("mode", "prefix", "source", "version") if query.get(key)}
+                                | ({"sudo": sudo} if sudo is not None else {}))
+        return host, hosts.argv(hosts.LOCAL, install_argv(host, choice, as_json=False), tty=True)
+    args = tool_command(kind, query, runner)
+    if args is None:
+        raise Refused(400, "kind is attach, start, update, install, uninstall, login, plugins, build, trust-hooks, "
+                           "team-start, demo-device or install-items")
+    older = newer_needed(host, args)  # an option that host's sandbox-ai does not know: said, not run
+    if older:
+        raise older
+    return host, hosts.argv(host, args, tty=True)
+
+
+def terminal_confirmed(query, action, detail):
+    """A terminal that NEEDS_CONFIRM ACTION: its query carries confirm=1 (the page asked first, naming the host)."""
+    if query.get("confirm") != "1":
+        raise Refused(400, f"{detail}: {NEEDS_CONFIRM[action]}: confirm=1", confirm=action)
+
+
+def team_vpn_profiles(host, runner=None):
+    """{name: {"profile", "type", "provider", "ephemeral"}} of `vpn list --json` on HOST (RUNNER: Api.runner's
+    form, default hosts.run): what a new team's form offers, and what its --vpn and --member-vpn are checked against.
+    An entry whose name is no profile name (agent_sandbox.VPN_PROFILE_NAME: never a leading "-") is left out.
+    Refused when the listing fails."""
+    runner = runner or (lambda name, args, timeout=120, input=None:
+                        module("hosts").run(name, args, input=input, timeout=timeout))
+    try:
+        status, out, err = runner(host, ["vpn", "list", "--json"], timeout=30)
+    except ValueError as exc:  # hosts.run: no such host, or hosts.json cannot be read
+        raise Refused(400, printable(exc)[:600]) from None
+    try:
+        data = json.loads(out) if status == 0 else None
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, list):
+        said = printable((err or out or "").strip())[-300:] or f"exit status {status}"
+        raise Refused(502, f"the VPN profiles of {host} could not be listed: {said}")
+    pattern, found = module("agent_sandbox").VPN_PROFILE_NAME, {}
+    for entry in data:
+        if not (isinstance(entry, dict) and isinstance(entry.get("profile"), str)
+                and re.fullmatch(pattern, entry["profile"])):
+            continue
+        word = {key: printable(entry[key])[:32] if isinstance(entry.get(key), str) else "?"
+                for key in ("type", "provider")}
+        found[entry["profile"]] = {"profile": entry["profile"], **word, "ephemeral": entry.get("ephemeral") is True}
+    return found
+
+
+def team_vpn_args(host, agents, query, runner=None):
+    """The VPN options of a team start from QUERY: vpn (the profile in front of every member), member_vpn (a JSON
+    object {agent: profile}: another one for a member of AGENTS) and shared_openvpn (1: one OpenVPN profile in
+    several members, confirmed). Each profile is one of HOST's (team_vpn_profiles, asked only when one is named);
+    whether one may run in several members is team start's to say (vpn.sharing), with its own reason."""
+    def profile_name(value):
+        if not (isinstance(value, str) and re.fullmatch(module("agent_sandbox").VPN_PROFILE_NAME, value)):
+            raise Refused(400, "a VPN profile name is 1-32 letters, digits, '_' or '-', starting with a letter or "
+                               "digit")
+        return value
+
+    vpn = query.get("vpn") or None
+    try:
+        own = json.loads(query.get("member_vpn") or "{}")
+    except (ValueError, RecursionError):
+        own = None
+    if not isinstance(own, dict) or not all(isinstance(value, str) for value in own.values()):
+        raise Refused(400, "member_vpn is a JSON object {agent: profile}")
+    for agent in own:
+        if agent not in agents:
+            raise Refused(400, f"member_vpn: {printable(agent)[:40]} is no member of this team ({', '.join(agents)})")
+    own = {agent: profile_name(profile) for agent, profile in own.items() if profile}
+    shared = {"1": True, "0": False, None: False, "": False}.get(query.get("shared_openvpn"), "bad")
+    if shared == "bad":
+        raise Refused(400, "shared_openvpn is 1 or 0")
+    named = [profile_name(vpn)] if vpn is not None else []
+    named += own.values()
+    if named:
+        known = team_vpn_profiles(host, runner)
+        missing = next((profile for profile in named if profile not in known), None)
+        if missing:
+            raise Refused(400, f"no VPN profile {missing} on {host}; see: sandbox-ai vpn list")
+    return [*([f"--vpn={vpn}"] if vpn else []), *[f"--member-vpn={agent}={profile}" for agent, profile in own.items()],
+            *(["--allow-shared-openvpn"] if shared else [])]
+
+
+TEAM_MEMBER_KEYS = {"model": "--member-model", "llm": "--member-llm", "mode": "--member-mode"}
+
+
+def team_member_args(agents, query):
+    """Each member's role and its own model, LLM server and mode from QUERY: roles (a JSON object {agent: text}) and
+    member_options (a JSON object {agent: {model, llm, mode}}), for members of AGENTS: --role=AGENT=TEXT,
+    --member-model=AGENT=MODEL ... Their values are team start's to check (team.check_roles, check_member_options);
+    here only their shape and that they are strings of one line."""
+    def json_object(key):
+        try:
+            value = json.loads(query.get(key) or "{}")
+        except (ValueError, RecursionError):
+            value = None
+        if not isinstance(value, dict):
+            raise Refused(400, f"{key} is a JSON object {{agent: ...}}")
+        for agent in value:
+            if agent not in agents:
+                raise Refused(400, f"{key}: {printable(agent)[:40]} is no member of this team ({', '.join(agents)})")
+        return value
+
+    def line(value, what):
+        if not isinstance(value, str) or not value.isprintable() or len(value) > 1000:
+            raise Refused(400, f"{what} is one line of text (at most 1000 characters)")
+        return value.strip()
+
+    args = [f"--role={agent}={line(text, 'a role')}" for agent, text in json_object("roles").items()
+            if line(text, "a role")]
+    for agent, own in json_object("member_options").items():
+        if not isinstance(own, dict) or set(own) - set(TEAM_MEMBER_KEYS):
+            raise Refused(400, "member_options: {agent: {model, llm, mode}}")
+        args += [f"{TEAM_MEMBER_KEYS[key]}={agent}={line(value, key)}" for key, value in own.items()
+                 if line(value, key)]
+    return args
+
+
+def tool_command(kind, query, runner=None):
+    """The sandbox-ai arguments of the interactive tools a terminal runs (None: no such kind): an agent's login (or
+    its logout, asked first), the plugin store, an image build, a kit's hooks trusted (asked first; the command
+    shows them and asks again) or revoked, the demo device. Every value is checked; nothing starts with "-"."""
+    if kind == "login":
+        agent = query.get("agent")
+        if agent not in LOGIN_AGENTS:
+            raise Refused(400, agent_words(LOGIN_AGENTS))
+        logout = {"1": True, "0": False, None: False, "": False}.get(query.get("logout"), "bad")
+        if logout == "bad":
+            raise Refused(400, "logout is 1 or 0")
+        if logout:
+            terminal_confirmed(query, "login-logout", agent)
+        return ["login", *(["--logout"] if logout else []), agent]
+    if kind == "wizard":
+        # the project wizard, interactive in its terminal (review 5 W6): a new project file (it asks for the folder),
+        # or that of PATH changed; it shows what it writes and trusts and asks there
+        path = query.get("path") or ""
+        return ["wizard", "edit", clean_path(path, "path")] if path else ["wizard", "new"]
+    if kind == "plugins":
+        agent = query.get("agent") or "claude"
+        if agent not in PLUGIN_AGENTS:
+            raise Refused(400, agent_words(PLUGIN_AGENTS))
+        update = {"1": True, "0": False, None: False, "": False}.get(query.get("update"), "bad")
+        if update == "bad":
+            raise Refused(400, "update is 1 or 0")
+        kits = [k for k in (query.get("kits") or "").split(",") if k]
+        if len(kits) > 8 or not all(KIT_NAME.fullmatch(k) for k in kits):
+            raise Refused(400, "kits: names of built-in kits, comma-separated")
+        only = {"1": True, "0": False, None: False, "": False}.get(query.get("marketplaces_only"), "bad")
+        if only == "bad":
+            raise Refused(400, "marketplaces_only is 1 or 0")
+        return ["plugins", *(["--update"] if update else []), *(["--marketplaces-only"] if only else []),
+                *[f"--kit={k}" for k in kits], agent]
+    if kind == "build":
+        target = query.get("target")
+        if not (isinstance(target, str) and BUILD_TARGET.fullmatch(target)):
+            raise Refused(400, "target is codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, omp, all, team, cairn, artex, vpn, tor, browser "
+                                "or a "
+                                "variant's name")
+        only = {"1": True, "0": False, None: False, "": False}.get(query.get("extension_only"), "bad")
+        if only == "bad" or only and target in ("team", "vpn", "tor"):
+            raise Refused(400, "extension_only is 1 or 0, and not for team, vpn or tor")
+        # --pin VERSION (one agent's own version), --uv TAG, --node IMAGE (the base images): as build checks them
+        pin, uv, node = (query.get(key) or "" for key in ("pin", "uv", "node"))
+        if pin and not (re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", pin) and target in AGENTS):
+            raise Refused(400, f"pin is X.Y.Z, for one agent's image ({', '.join(AGENTS)})")
+        if uv and not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,127}", uv) or \
+                node and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./:@_-]{0,255}", node):
+            raise Refused(400, "uv is an image tag, node an image name (with a tag or an @sha256 digest)")
+        if (uv or node) and target in ("vpn", "tor"):
+            raise Refused(400, "uv and node are for the agents' images, not vpn or tor")
+        more = [*(["--pin", pin] if pin else []), *(["--uv", uv] if uv else []), *(["--node", node] if node else [])]
+        return ["build", *more, *(["--extension-only"] if only else []), *(["--variant"] if "@" in target else []),
+                target]
+    if kind == "trust-hooks":
+        kit = query.get("kit")
+        if not (isinstance(kit, str) and KIT_NAME.fullmatch(kit)):
+            raise Refused(400, "kit is a kit's name (or default)")
+        revoke = {"1": True, "0": False, None: False, "": False}.get(query.get("revoke"), "bad")
+        agents = [a for a in (query.get("agents") or "").split(",") if a]
+        if revoke == "bad" or not all(a in AGENTS for a in agents):
+            raise Refused(400, "revoke is 1 or 0; agents: claude, codex, opencode (comma-separated)")
+        if not revoke:
+            terminal_confirmed(query, "kit-hooks-trust", kit)
+        return ["kits", "trust-hooks", *[f"--agent={a}" for a in dict.fromkeys(agents)],
+                *(["--revoke"] if revoke else []), "--", kit]
+    if kind == "team-start":
+        # sandbox-ai team start --agents=A,B[,...] --workspace=DIR [--vpn=PROFILE] [--member-vpn=AGENT=PROFILE]...
+        # [--allow-shared-openvpn] NAME -- OPTIONS: the first agent leads; the options (as a start's: strings, never
+        # a shell line) hold for every member
+        name = query.get("team")
+        if not (isinstance(name, str) and TEAM_NAME.fullmatch(name)):
+            raise Refused(400, "a team's name is 1-20 of a-z, 0-9, '_' and '-', starting with a letter or digit",
+                          code="bad-name", params={"what": "team"})
+        agents, members = (query.get("agents") or "").split(","), team_agents()
+        if len(agents) < 2 or len(set(agents)) != len(agents) or not set(agents) <= set(members):
+            raise Refused(400, f"agents: two or more of {', '.join(members)}, comma-separated; the first leads")
+        workspace = query.get("workspace") or ""
+        if not workspace.startswith(("/", "~")) or "\0" in workspace:  # never the service's own directory (team's ".")
+            raise Refused(400, "the shared workspace is an absolute path (or ~/...)")
+        try:
+            options = strings(json.loads(query.get("options") or "[]"), "options")
+        except (ValueError, RecursionError):
+            raise Refused(400, "options is a JSON list of strings") from None
+        hosts = module("hosts")
+        host = host_name(query.get("host") or hosts.LOCAL)
+        vpns = team_vpn_args(host, agents, query, runner)
+        vpns += team_member_args(agents, query)
+        # Every member's /work is the team's workspace (team.py passes --workspaces-as-given itself from 0.1.78 on;
+        # a remote host of that version whose team.py is older gets it here).
+        given = ["--workspaces-as-given"] if host != hosts.LOCAL and as_given_on(host, runner) \
+            and "--workspaces-as-given" not in options else []
+        # NAME after the options: 0.1.76 and 0.1.77 took everything after NAME as NAME's own (their team start
+        # refused "--agents" then); this order works on every version, as the app's does.
+        return ["team", "start", f"--agents={','.join(agents)}", f"--workspace={workspace}", *vpns, name,
+                "--", *given, *options]
+    if kind == "demo-device":
+        port = query.get("port")
+        if port not in (None, ""):
+            port = whole(port, "port", 1024, 65535)
+        return ["demo-device", "start", *([f"--port={port}"] if port not in (None, "") else [])]
+    if kind == "install-items":
+        # sandbox-ai install ITEM...: each item's own command (build, mcp add, toolchain add) in this terminal, its
+        # questions asked there (a pending MCP server's build); signed entries only (install.py)
+        items = [i for i in (query.get("items") or "").split(",") if i]
+        if not items or len(items) > INSTALL_ITEMS_LIMIT or not all(INSTALL_ITEM.fullmatch(i) for i in items):
+            raise Refused(400, f"items: 1 to {INSTALL_ITEMS_LIMIT} of KIND:NAME (image:claude, mcp:duckduckgo, "
+                               "toolchain:go, preset:python), comma-separated")
+        return ["install", *dict.fromkeys(items)]
+    return None
+
+
+# --- WebSocket (RFC 6455) ---------------------------------------------------------------------------------
+
+def unmask(data, mask):
+    key = (mask * (len(data) // 4 + 1))[:len(data)]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(key, "big")).to_bytes(len(data), "big")
+
+
+class WebSocket:
+    """A server end over a connected (TLS) socket: frames from the browser must be masked; fragmented
+    messages are put together; ping is answered; a message larger than FRAME_LIMIT closes with 1009."""
+
+    def __init__(self, stream, hang_up=None):
+        self.stream, self.send_lock, self.closed = stream, threading.Lock(), False
+        self.hang_up = hang_up  # ends the connection when the browser does not answer a close
+
+    def read_exact(self, count):
+        data = b""
+        while len(data) < count:
+            chunk = self.stream.read(count - len(data))
+            if not chunk:
+                raise ConnectionError("closed")
+            data += chunk
+        return data
+
+    def receive(self):
+        """(opcode, payload) of the next message (1 text, 2 binary, 8 close)."""
+        message, kind = b"", None
+        while True:
+            first, second = self.read_exact(2)
+            fin, opcode, masked, length = first & 0x80, first & 0x0F, second & 0x80, second & 0x7F
+            if first & 0x70 or not masked:
+                self.close(1002)
+                raise ConnectionError("protocol error")
+            if length == 126:
+                (length,) = struct.unpack(">H", self.read_exact(2))
+            elif length == 127:
+                (length,) = struct.unpack(">Q", self.read_exact(8))
+            if length > FRAME_LIMIT or len(message) + length > FRAME_LIMIT:
+                self.close(1009, f"a message larger than {FRAME_LIMIT >> 20} MiB")
+                raise ConnectionError("message too big")
+            mask = self.read_exact(4)
+            payload = unmask(self.read_exact(length), mask) if length else b""
+            if opcode >= 8:  # control frames: never fragmented, at most 125 bytes
+                if not fin or length > 125:
+                    self.close(1002)
+                    raise ConnectionError("protocol error")
+                if opcode == 9:
+                    self.send(payload, 10)
+                    continue
+                if opcode == 10:
+                    continue
+                if opcode == 8:
+                    self.close(1000)
+                    return 8, payload
+                self.close(1002)
+                raise ConnectionError("protocol error")
+            if opcode == 0 and kind is None or opcode in (1, 2) and kind is not None or opcode > 2:
+                self.close(1002)
+                raise ConnectionError("protocol error")
+            kind = kind or opcode
+            message += payload
+            if fin:
+                return kind, message
+
+    def send(self, payload, opcode=2):
+        """One frame; nothing after the close frame (opcode 8, sent once) or a failed write. Checked under the send
+        lock: checked before it, another thread's frame could follow the close frame, or a second close frame."""
+        header = bytes([0x80 | opcode])
+        length = len(payload)
+        if length < 126:
+            header += bytes([length])
+        elif length < 1 << 16:
+            header += bytes([126]) + struct.pack(">H", length)
+        else:
+            header += bytes([127]) + struct.pack(">Q", length)
+        with self.send_lock:
+            if self.closed:
+                return
+            if opcode == 8:
+                self.closed = True
+            try:
+                self.stream.write(header + payload)
+                self.stream.flush()
+            except (OSError, ValueError):
+                self.closed = True
+
+    def close(self, code=1000, reason=""):
+        """A close frame with CODE and REASON, which the page shows (UTF-8, cut to the 123 bytes a frame has); only
+        the first one is sent."""
+        text = reason.encode()[:123].decode(errors="ignore").encode()
+        self.send(struct.pack(">H", code) + text, 8)
+
+
+def terminal_size(query):
+    """(cols, rows) of a terminal's WebSocket URL parameters: 1-1000 each, else 100 and 30."""
+    def one(key, default):
+        value = query.get(key) or ""
+        return min(1000, max(1, int(value))) if re.fullmatch(r"[0-9]{1,6}", value) else default
+    return one("cols", 100), one("rows", 30)
+
+
+def bridge(ws, argv, cols=100, rows=30, alive=None, every=2.0, clock=time.monotonic, used=None):
+    """ARGV in a terminal of its own, its output to WS (binary frames), WS's binary frames to its input, and
+    {"resize": [cols, rows]} as text frames; ends when either side does. The command's process group gets SIGHUP
+    at the end: an attach then simply detaches, the start runs on. USED() is called when the user types (at most
+    once a second): typing is use of the session, the output is not."""
+    pid, master = pty.fork()
+    if pid == 0:  # the child: the command, in the new terminal
+        try:
+            os.execvp(argv[0], argv)
+        finally:
+            os._exit(127)
+    # From here on the child is always ended and reaped. MASTER is closed by the last of the two threads that use
+    # it: closed earlier, its number could be another connection's by the time the other thread reads or writes.
+    users, users_lock, ending, reader = [2], threading.Lock(), threading.Event(), None
+
+    def let_go():
+        with users_lock:
+            users[0] -= 1
+            last = users[0] == 0
+        if last:
+            with contextlib.suppress(OSError):
+                os.close(master)
+
+    checked, pinged, typed = [clock()], [clock()], [None]
+
+    def gone():
+        """True once ALIVE says the session ended (logout, its idle or 12-hour limit, its user removed or reset):
+        an open terminal ends with it. Asked every EVERY seconds, not at each key."""
+        if alive is None or clock() - checked[0] < every:
+            return False
+        checked[0] = clock()
+        return not alive()
+
+    def write(data):
+        """DATA to the command's input, False when that cannot be: it ended, or it takes nothing for WS_DEADLINE
+        seconds (a blocking write would hold this thread, and so the terminal, for as long as it reads nothing)."""
+        view, since = memoryview(data), clock()
+        while view:
+            if ws.closed:
+                return False
+            try:
+                view = view[os.write(master, view):]
+                since = clock()
+            except BlockingIOError:
+                if clock() - since > WS_DEADLINE:
+                    return False
+                ready_fds((), [master], 0.5)
+            except OSError:
+                return False
+        return True
+
+    def output():
+        try:
+            while True:
+                try:
+                    ready = ready_fds([master], (), 0.5)[0]
+                    if ws.closed or ending.is_set():
+                        break
+                    if gone():
+                        ws.close(1008, SESSION_ENDED)
+                        break
+                    if clock() - pinged[0] >= WS_PING:  # a browser that is still there answers (the read deadline)
+                        pinged[0] = clock()
+                        ws.send(b"", 9)
+                    if not ready:
+                        continue
+                    try:
+                        data = os.read(master, 65536)
+                    except BlockingIOError:
+                        continue
+                except (OSError, ValueError):
+                    break
+                if not data:
+                    break
+                ws.send(data, 2)
+            ws.close(1000)
+            if ws.hang_up:  # the browser answers the close at once; if not, the connection ends anyway
+                threading.Timer(3, ws.hang_up).start()
+        finally:
+            let_go()
+
+    try:
+        os.set_blocking(master, False)
+        set_size(master, min(1000, max(1, int(cols))), min(1000, max(1, int(rows))))
+        reader = threading.Thread(target=output, daemon=True)
+        reader.start()
+        while not ws.closed:
+            try:
+                kind, payload = ws.receive()
+            except (ConnectionError, OSError):
+                break
+            if kind == 8:
+                break
+            if gone():
+                ws.close(1008, SESSION_ENDED)
+                break
+            if kind == 2:
+                if not write(payload):
+                    break
+                if used is not None and payload and (typed[0] is None or clock() - typed[0] >= 1):
+                    typed[0] = clock()
+                    used()
+            elif kind == 1:
+                with contextlib.suppress(ValueError, TypeError, KeyError, OverflowError, RecursionError):
+                    message = json.loads(payload)
+                    cols, rows = (int(v) for v in message["resize"])
+                    if 1 <= cols <= 1000 and 1 <= rows <= 1000:
+                        set_size(master, cols, rows)
+    finally:
+        ending.set()
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pid, signal.SIGHUP)
+        if reader is None:
+            let_go()  # the output thread's share: it never started
+        else:
+            reader.join(5)
+        let_go()
+        with contextlib.suppress(ChildProcessError):
+            for _ in range(50):
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    break
+                time.sleep(0.1)
+            else:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+
+
+def set_size(fd, cols, rows):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+# --- the HTTP service -------------------------------------------------------------------------------------
+
+class Service:
+    """Everything but the sockets: the HTTP handler hands each request to handle() (tests call it directly)."""
+
+    def __init__(self, names, api=None, limiter=None, sessions=None, terminal=None):
+        self.names = {name.lower() for name in names}  # what the Host header may say
+        self.api, self.limiter = api or Api(), limiter or Limiter()
+        self.login_lock = threading.Lock()
+        self.sessions = sessions or Sessions()
+        self.terminal = terminal or (lambda query: terminal_command(query, runner=self.api.runner))
+
+    @staticmethod
+    def cookie(headers):
+        for part in (headers.get("Cookie") or "").split(";"):
+            key, _, value = part.strip().partition("=")
+            if key == COOKIE:
+                return value
+        return None
+
+    def host_ok(self, headers):
+        host = (headers.get("Host") or "").strip().lower()
+        return bool(host) and host in self.names
+
+    def same_origin(self, headers):
+        origin = headers.get("Origin")
+        if origin is None:
+            referer = headers.get("Referer") or ""
+            parsed = urllib.parse.urlsplit(referer)
+            origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme else None
+        return origin is not None and origin.lower() == "https://" + (headers.get("Host") or "").lower()
+
+    def handle(self, method, target, headers, body, address):
+        """(status, headers, body bytes) of one request. Every answer to a request of a live session says how long
+        it lives without use (X-Session-Idle-Left, seconds; the page's background polls do not count as use) and at
+        most (X-Session-Lifetime-Left): the page warns before the end and offers to stay logged in."""
+        seen = []
+        try:
+            status, out_headers, data = self.respond(method, target, headers, body, address, seen)
+        except Exception as exc:  # noqa: BLE001 - an error nobody expected: a 500 with its kind, never no answer
+            LOG.error("webui", f"{method} {urllib.parse.urlsplit(target).path} failed unexpectedly (500)", exc)
+            LOG.debug("webui", "where: " + " <- ".join(
+                f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
+                for frame in reversed(__import__("traceback").extract_tb(exc.__traceback__)[-6:])))
+            with contextlib.suppress(Exception):
+                audit("error", address=address, method=method, path=urllib.parse.urlsplit(target).path,
+                      why=f"{type(exc).__name__}: {printable(exc)[:300]}")
+            return self.error(500, f"the service failed: {type(exc).__name__}")
+        if seen and self.sessions.get(self.cookie(headers), touch=False) is seen[0]:
+            idle, lifetime = self.sessions.left(seen[0])
+            out_headers = [*out_headers, ("X-Session-Idle-Left", str(idle)),
+                           ("X-Session-Lifetime-Left", str(lifetime))]
+        return status, out_headers, data
+
+    def respond(self, method, target, headers, body, address, seen):
+        if not self.host_ok(headers):
+            return self.error(421, "unknown host name; start the service with --hostname NAME for it")
+        path = urllib.parse.urlsplit(target).path
+        if method == "GET" and not path.startswith("/api/"):
+            return self.static(path, headers)
+        session = None
+        try:
+            try:
+                users = load_users()
+            except ValueError as exc:
+                raise users_unreadable(exc) from None
+            # The page's polls (approvals, the running starts) say X-Background: 1. They are no use of the page by
+            # its user: a tab left open would otherwise keep its session from ever reaching its idle limit.
+            session = self.sessions.current(self.cookie(headers), users,
+                                            touch=(headers.get("X-Background") or "").strip() != "1")
+            if method != "GET":
+                if not self.same_origin(headers):
+                    raise Refused(403, "a change must come from this page")
+                if (headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+                    raise Refused(415, "send JSON")
+            data = None
+            if body:
+                try:
+                    data = json.loads(body)
+                except (ValueError, UnicodeDecodeError, RecursionError):  # nested too deep: RecursionError
+                    raise Refused(400, "invalid JSON") from None
+            if path == "/api/login" and method == "POST":
+                return self.login(data if isinstance(data, dict) else {}, address)
+            if session is None:
+                raise Refused(401, "log in", code="login-needed")
+            seen.append(session)
+            if method != "GET" and not hmac.compare_digest(headers.get("X-CSRF-Token") or "", session["csrf"]):
+                raise Refused(403, "the page is out of date: reload it", code="page-outdated")
+            if path == "/api/me":
+                return self.json(200, {"user": session["user"], "csrf": session["csrf"],
+                                       "version": self.version(), "terminals": vendored()})
+            if path == "/api/logout" and method == "POST":
+                self.sessions.drop(self.cookie(headers))
+                audit("logout", user=session["user"], address=address)
+                return self.json(200, {"ok": True}, [("Set-Cookie", self.set_cookie("", 0))])
+            REQUEST.address = address
+            result = self.api.dispatch(method, path, data)
+            if method != "GET":
+                LOG.info("webui", f"{session['user']} from {address}: {method} {path}: done")
+                audit("action", user=session["user"], address=address, method=method, path=path,
+                      body=redacted(data))
+            return self.json(200, result)
+        except Refused as exc:
+            LOG.log("INFO" if method != "GET" else "DEBUG", "webui",
+                    f"{session['user'] if session else 'nobody logged in'} from {address}: {method} {path}: refused "
+                    f"({exc.status}): {printable(exc)[:300]}")
+            if method != "GET" and session is not None:
+                audit("refused", user=session["user"], address=address, method=method, path=path, why=str(exc))
+            params = exc.params
+            if exc.code == "secrets-locked" and "host" not in params:  # (the host the request was for: Unlock… there)
+                found = re.match(r"/api/hosts/([^/?]+)/", path)
+                params = {**params, "host": printable(found.group(1))[:64] if found else "local"}
+            return self.error(exc.status, str(exc), confirm=exc.confirm, code=exc.code, params=params)
+        # What no route turned into a Refused: an answer all the same.
+        except (OSError, ValueError, RecursionError) as exc:
+            why = printable(f"{type(exc).__name__}: {exc}")[:600]
+            LOG.warning("webui", f"{method} {path} failed (500): {why}")
+            with contextlib.suppress(OSError):
+                audit("failed", user=session and session["user"], address=address, method=method, path=path, why=why)
+            return self.error(500, f"the service could not do that: {why}")
+
+    def login(self, data, address):
+        user, password, code = data.get("user"), data.get("password"), data.get("code")
+        if not all(isinstance(v, str) and 0 < len(v) <= 1024 for v in (user, password)) or \
+                not (isinstance(code, str) and len(code) <= 1024):
+            raise Refused(400, "user, password and code are needed")  # (a login without TOTP: an empty code)
+        # ADDRESS is the socket's peer (Handler.answer): no X-Forwarded-For is read, there is no trusted proxy to
+        # take it from, and a header any client can send would let it choose the address it is throttled as.
+        local = (f"address:{address}", f"address-user:{address}|{user}")
+        # One login check at a time: parallel tries all passed wait() before any failure was counted, so each got a
+        # full password and TOTP check (thousands of codes per lockout). scrypt makes one check take ~0.1 s.
+        with self.login_lock:
+            return self._login(user, password, code, local, f"user:{user}", address)
+
+    def _login(self, user, password, code, local, user_key, address):
+        """LOCAL: the keys of this address (and of this address with this user), whose wait is always kept; USER_KEY
+        throttles the user from every address. Only that one may not lock the user out: whoever knows the name could
+        keep it locked. While it waits, a try is still checked, but each failure then locks its address at once (one
+        guess per address and wait, not FREE), and the right password with its code gets in."""
+        wait = self.limiter.wait(*local)
+        if wait:
+            audit("login-throttled", user=printable(user)[:64], address=address)
+            return self.error(429, f"too many failed logins: try again in {int(wait) + 1} seconds",
+                              [("Retry-After", str(int(wait) + 1))], code="too-many-logins",
+                              params={"seconds": str(int(wait) + 1)})
+        user_waits = self.limiter.wait(user_key) > 0
+        try:
+            with users_locked() as users:
+                record = users.get(user) if USER_NAME.fullmatch(user) else None
+                ok = check_password(password, (record or {}).get("password"))
+                second = bool(ok and record.get("totp"))  # False: a login you made without TOTP (--no-totp)
+                counter = (check_totp(record["totp"], code, record.get("totp_counter")) if second else
+                           "password only") if ok else None
+                if second and counter is not None:
+                    record["totp_counter"] = counter
+        except ValueError as exc:
+            raise users_unreadable(exc) from None
+        if not ok or counter is None:
+            self.limiter.failed(*local, at_least=self.limiter.free if user_waits else 0)
+            self.limiter.failed(user_key)
+            audit("login-failed", user=printable(user)[:64], address=address, **({"user_throttled": True}
+                                                                                  if user_waits else {}))
+            raise Refused(401, "wrong user, password or code")
+        self.limiter.succeeded(*local, user_key)
+        token = self.sessions.new(user, address, user_fingerprint(record))
+        audit("login", user=user, address=address, **({} if second else {"second_factor": False}))
+        session = self.sessions.get(token)
+        return self.json(200, {"user": user, "csrf": session["csrf"], "second_factor": second},
+                         [("Set-Cookie", self.set_cookie(token, LIFETIME))])
+
+    def claim_terminal(self, session):
+        """One of the session's TERMINALS_PER_SESSION terminals, checked and counted at once (False: none left);
+        two browser tabs opening terminals at the same moment must not both pass the check."""
+        with self.sessions.lock:
+            if session["terminals"] >= TERMINALS_PER_SESSION:
+                return False
+            session["terminals"] += 1
+            return True
+
+    def release_terminal(self, session):
+        with self.sessions.lock:
+            session["terminals"] -= 1
+
+    @staticmethod
+    def set_cookie(token, age):
+        return f"{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={age}"
+
+    def websocket(self, target, headers, address):
+        """(argv, session) for a terminal WebSocket at TARGET, or Refused."""
+        if not self.host_ok(headers):
+            raise Refused(421, "unknown host name")
+        if not self.same_origin(headers):
+            raise Refused(403, "a terminal must come from this page")
+        try:
+            users = load_users()
+        except ValueError as exc:
+            raise users_unreadable(exc) from None
+        session = self.sessions.current(self.cookie(headers), users)
+        if session is None:
+            raise Refused(401, "log in")
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(target).query))
+        if not hmac.compare_digest(query.get("csrf", ""), session["csrf"]):
+            raise Refused(403, "the page is out of date: reload it")
+        try:
+            host, argv = self.terminal(query)
+        except (ValueError, RecursionError) as exc:  # options: JSON nested too deep is a RecursionError
+            raise Refused(400, printable(exc)[:300]) from None
+        installing = getattr(self.api, "installing", {})
+        if query.get("kind") == "install" and host in installing:  # one install per host: the route's runs now
+            since = round(time.monotonic() - installing[host])
+            raise Refused(409, f"sandbox-ai is being installed on {host} (for {since} s): wait for its end",
+                          code="busy", params={"host": host})
+        if session["terminals"] >= TERMINALS_PER_SESSION:
+            raise Refused(429, f"at most {TERMINALS_PER_SESSION} terminals at once")
+        # What runs: a start's agent, workspace and options too (terminal_command checked them; strings only).
+        started = {}
+        if query.get("kind") in ("start", "team-start"):
+            try:
+                options = redacted(json.loads(query.get("options") or "[]"))
+            except (ValueError, RecursionError):
+                options = printable(query.get("options"))[:500]
+            started = {"agent": query.get("agent") or query.get("agents"), "workspace": query.get("workspace"),
+                       "options": options}
+        audit("terminal", user=session["user"], address=address, host=host,
+              kind=query.get("kind"), name=query.get("name") or query.get("team") or query.get("agent")
+              or query.get("target") or query.get("kit"), **started)
+        return argv, session
+
+    @staticmethod
+    def version():
+        try:
+            return module("agent_sandbox").__version__
+        except Exception:  # noqa: BLE001 - the page works without it
+            return None
+
+    def static(self, path, headers=None):
+        name = "index.html" if path in ("/", "/index.html") else path[len("/static/"):] \
+            if path.startswith("/static/") else None
+        if name in STATIC_FILES:
+            file, kind = STATIC / name, STATIC_FILES[name]
+        elif name and name.startswith("lang/") and name[len("lang/"):] in LANGUAGE_FILES:
+            file, kind = STATIC / name, LANGUAGE_FILES[name[len("lang/"):]]
+        elif name and name.startswith("fonts/") and name[len("fonts/"):] in FONT_FILES:
+            file, kind = STATIC / name, FONT_FILES[name[len("fonts/"):]]
+        elif name and name.startswith("vendor/") and name[len("vendor/"):] in VENDOR_FILES:
+            file, kind = vendor_dir() / name[len("vendor/"):], VENDOR_FILES[name[len("vendor/"):]]
+        else:
+            return self.error(404, "not found")
+        try:
+            data = file.read_bytes()
+        except OSError:
+            return self.error(404, "not found")
+        # no-cache: the browser asks each time, and an unchanged file is answered with 304 and no body (xterm.js
+        # alone is about 300 KB per terminal view; without an ETag it was sent again on every page load).
+        tag = '"' + hashlib.sha256(data).hexdigest()[:32] + '"'
+        if headers is not None and tag in [t.strip() for t in str(headers.get("If-None-Match") or "").split(",")]:
+            return 304, [("ETag", tag), ("Cache-Control", "no-cache")], b""
+        return 200, [("Content-Type", kind), ("Cache-Control", "no-cache"), ("ETag", tag)], data
+
+    def json(self, status, data, extra=()):
+        return status, [("Content-Type", "application/json"), ("Cache-Control", "no-store"), *extra], \
+            json.dumps(data).encode()
+
+    def error(self, status, message, extra=(), confirm=None, code=None, params=None):
+        """{"error": MESSAGE}, "confirm": the NEEDS_CONFIRM action a refusal names (the page asks for it), and "code"
+        with its "params": which common refusal it is (ERROR_CODES), for the page's own words."""
+        return self.json(status, {"error": message, **({"confirm": confirm} if confirm else {}),
+                                  **({"code": code, "params": params or {}} if code else {})}, extra)
+
+
+# Fields whose values the audit log leaves out, by their exact name (lower case, "-" as "_"), and names ending in
+# "_" and one of SECRET_ENDINGS. Not a search for "key" in a name: a defaults change ({"key": "telemetry"}) and the
+# like must stay readable in the log.
+SECRET_FIELDS = {"password", "passphrase", "passwd", "code", "otp", "totp", "secret", "token", "csrf", "cookie",
+                 "authorization", "api_key", "apikey", "auth_key", "private_key", "secret_key", "access_token",
+                 "refresh_token", "client_secret", "session"}
+SECRET_ENDINGS = ("password", "secret", "token", "api_key", "private_key")
+
+
+def secret_field(name):
+    name = str(name).lower().replace("-", "_")
+    return name in SECRET_FIELDS or name.endswith(tuple("_" + ending for ending in SECRET_ENDINGS))
+
+
+def redacted(data):
+    """DATA for the audit log: the values of fields that hold secrets (secret_field) replaced."""
+    if isinstance(data, dict):
+        return {k: "***" if secret_field(k) else redacted(v) for k, v in data.items()}
+    if isinstance(data, list):
+        return [redacted(v) for v in data[:64]]
+    return data if not isinstance(data, str) else data[:500]
+
+
+# xterm.js for the terminals (MIT): the versions and SRI hashes the desktop app pins (its vendor/xterm.json).
+XTERM = {"@xterm/xterm": ("6.0.0", "sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kI"
+                                   "M2WD3sMOYg==", {"package/lib/xterm.js": "xterm.js", "package/css/xterm.css":
+                                                    "xterm.css", "package/LICENSE": "LICENSE.xterm"}),
+         "@xterm/addon-fit": ("0.11.0", "sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19Vw"
+                                        "Qei89QCiZZP86DCPF7g==", {"package/lib/addon-fit.js": "addon-fit.js",
+                                                                 "package/LICENSE": "LICENSE.addon-fit"})}
+
+
+def vendor_dir():
+    """Where `sandbox-ai web vendor` puts xterm.js (outside the installation, which updates replace)."""
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "sandbox-ai" / "web-vendor"
+
+
+def vendor(fetch=None, out=print):
+    """xterm.js and its fit add-on from registry.npmjs.org, each tarball checked against its pinned SHA-512
+    before a file of it is used; only the listed files are taken from it."""
+    import io
+    import tarfile
+    import urllib.request
+    fetch = fetch or (lambda url: urllib.request.urlopen(url, timeout=60).read(16 << 20))
+    target = vendor_dir()
+    for package, (version, integrity, files) in XTERM.items():
+        url = f"https://registry.npmjs.org/{package}/-/{package.split('/')[-1]}-{version}.tgz"
+        data = fetch(url)
+        algorithm, _, expected = integrity.partition("-")
+        if base64.b64encode(hashlib.new(algorithm, data).digest()).decode() != expected:
+            raise ValueError(f"{package} {version}: the download does not match its pinned {algorithm}")
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            for member, name in files.items():
+                entry = archive.getmember(member)
+                if not entry.isfile() or entry.size > 8 << 20:
+                    raise ValueError(f"{package}: {member} is not a plain file")
+                write_private(target / name, archive.extractfile(entry).read())
+        out(f"{package} {version}: checked, in {target}")
+    return target
+
+
+def vendored():
+    return all((vendor_dir() / name).is_file() for name in VENDOR_FILES)
+
+
+def loopback_address(address):
+    """ADDRESS (a client's) is this machine's loopback (127.0.0.0/8, ::1, ::ffff:127.x)."""
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return False
+    return ip.is_loopback or (ip.version == 6 and ip.ipv4_mapped is not None and ip.ipv4_mapped.is_loopback)
+
+
+class Reaper:
+    """Deadlines for whole reads, not single ones: a socket's timeout bounds each recv, so a client that sends a byte
+    just before every timeout keeps one readline (or a TLS handshake) going without end. A socket armed here is shut
+    down once its deadline passes (one thread for all of them), which ends whatever read waits on it."""
+
+    def __init__(self):
+        self.due, self.condition, self.thread = {}, threading.Condition(), None
+
+    @contextlib.contextmanager
+    def bounded(self, sock, deadline):
+        """Within the block, SOCK is shut down at DEADLINE (time.monotonic()); TimeoutError when it was (or the block
+        ended after it)."""
+        with self.condition:
+            self.due[sock] = deadline
+            if self.thread is None:
+                self.thread = threading.Thread(target=self.run, name="web-deadlines", daemon=True)
+                self.thread.start()
+            self.condition.notify()
+        try:
+            yield
+        except (OSError, ValueError):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("the request took too long to arrive") from None
+            raise
+        finally:
+            with self.condition:
+                self.due.pop(sock, None)
+        if time.monotonic() >= deadline:  # cut off while reading: what was read is no whole request
+            raise TimeoutError("the request took too long to arrive")
+
+    def run(self):
+        while True:
+            with self.condition:
+                now = time.monotonic()
+                expired = [sock for sock, deadline in self.due.items() if deadline <= now]
+                for sock in expired:
+                    del self.due[sock]
+                if not expired:
+                    soonest = min(self.due.values(), default=None)
+                    self.condition.wait(None if soonest is None else max(0.01, soonest - now))
+                    continue
+            for sock in expired:
+                with contextlib.suppress(OSError):
+                    # the plain socket's shutdown (an SSLSocket's own would drop its TLS state under its reader)
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+REAPER = Reaper()
+
+
+def address_key(address):
+    """What one client's connections are counted under (Server.per_address): its IPv4 address (also when written
+    IPv4-mapped), or the /64 of its IPv6 address, which one client usually has whole."""
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return str(address)
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    if ip.version == 6 and not ip.is_loopback:
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
+class Deadline:
+    """A reader of the connection's file (RFILE) that ends at DEADLINE (time.monotonic()) whatever the per-read
+    timeout: every read waits at most what is left, none starts once it is over, and the connection is shut down when
+    it passes during one (Reaper): TimeoutError."""
+
+    def __init__(self, rfile, connection, deadline):
+        self.rfile, self.connection, self.deadline = rfile, connection, deadline
+
+    def bounded(self, read, *args):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the request took too long to arrive")
+        before = self.connection.gettimeout()
+        self.connection.settimeout(min(left, before) if before else left)
+        try:
+            with REAPER.bounded(self.connection, self.deadline):
+                return read(*args)
+        finally:
+            with contextlib.suppress(OSError):
+                self.connection.settimeout(before)
+
+    def readline(self, *args):
+        return self.bounded(self.rfile.readline, *args)
+
+    def read(self, *args):
+        return self.bounded(self.rfile.read, *args)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version, sys_version = "sandbox-ai", ""
+    service = None  # set by serve()
+    # TCP_NODELAY (socketserver sets it in setup): what is written goes out at once. With Nagle's algorithm a small
+    # piece waited for the browser's ACK of the one before, which the browser's system holds back (40 ms on Linux, up
+    # to 200 ms on Windows): a terminal's output frame behind the frame before it, an answer's body behind its headers.
+    disable_nagle_algorithm = True
+
+    def setup(self):
+        handshake = getattr(self.request, "do_handshake", None)
+        if handshake is not None:  # TLS, in this connection's thread, bounded: never the accept loop's
+            self.request.settimeout(HEAD_DEADLINE)
+            with REAPER.bounded(self.request, time.monotonic() + HEAD_DEADLINE):  # the whole handshake
+                handshake()
+        # Seconds the idle connection is kept: GUEST_KEEPALIVE until a request shows a session (keep_alive); a
+        # terminal sets its own (WS_DEADLINE: it may be quiet for long, its browser answers the pings).
+        self.timeout = GUEST_KEEPALIVE
+        super().setup()
+
+    def keep_alive(self, headers):
+        """KEEPALIVE seconds for the next request once this one carried a live session or made one (a login's
+        Set-Cookie with HEADERS), else GUEST_KEEPALIVE."""
+        tokens = [self.service.cookie(self.headers)] + [
+            value.split(";")[0].partition("=")[2] for key, value in headers
+            if key == "Set-Cookie" and value.startswith(COOKIE + "=")]
+        known = any(token and self.service.sessions.get(token, touch=False) for token in tokens)
+        with contextlib.suppress(OSError):
+            self.connection.settimeout(KEEPALIVE if known else GUEST_KEEPALIVE)
+
+    def log_message(self, format, *args):  # noqa: A002 - the audit log has what matters
+        pass
+
+    def handle_one_request(self):
+        """One request: the idle wait for its first byte is the connection's keep-alive time; from that byte on, its
+        request line and headers have HEAD_DEADLINE seconds in all (however slowly they arrive)."""
+        original = self.rfile
+        peek = getattr(original, "peek", None)
+        if peek is not None:
+            try:
+                peek(1)
+            except (OSError, ValueError):  # idle too long, or gone
+                self.close_connection = True
+                return
+        self.rfile = Deadline(original, self.connection, time.monotonic() + HEAD_DEADLINE)
+        try:
+            super().handle_one_request()
+        finally:
+            self.rfile = original
+
+    def parse_request(self):
+        """The headers, still within HEAD_DEADLINE of the request's first byte (handle_one_request); the request is
+        then read and answered from the connection itself (its body has a deadline of its own)."""
+        head = self.rfile
+        try:
+            return super().parse_request()
+        finally:
+            self.rfile = head.rfile if isinstance(head, Deadline) else head
+
+    def send(self, status, headers, body):
+        """The answer in one write: its status line and headers (which http.server writes when they end) are taken
+        into a buffer and go out with the body. In two writes the body waited for the browser's ACK of the headers
+        (Nagle's algorithm; see disable_nagle_algorithm): every request of the page took 42 ms and more, on this
+        machine itself, and was two TLS records."""
+        wire, self.wfile = self.wfile, io.BytesIO()
+        try:
+            self.send_response(status)
+            for key, value in [*headers, ("Content-Length", str(len(body))), ("Content-Security-Policy", CSP),
+                               ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+                               ("X-Frame-Options", "DENY"), ("Cross-Origin-Opener-Policy", "same-origin"),
+                               ("Strict-Transport-Security", "max-age=31536000")]:
+                self.send_header(key, value)
+            self.end_headers()
+            head = self.wfile.getvalue()
+        finally:
+            self.wfile = wire
+        self.wfile.write(head if self.command == "HEAD" else head + body)
+
+    def answer(self):
+        length = self.headers.get("Content-Length")
+        if self.headers.get("Transfer-Encoding"):
+            self.send(*self.service.error(411, "send a Content-Length"))
+            return
+        try:
+            size = int(length or 0)
+        except ValueError:
+            size = -1
+        if not 0 <= size <= BODY_LIMIT:
+            self.send(*self.service.error(413, "too big"))
+            self.close_connection = True
+            return
+        body = Deadline(self.rfile, self.connection, time.monotonic() + BODY_DEADLINE).read(size) if size else b""
+        status, headers, data = self.service.handle(self.command, self.path, self.headers, body,
+                                                    self.client_address[0])
+        self.send(status, headers, data)
+        self.keep_alive(headers)
+
+    def do_GET(self):  # noqa: N802
+        if (self.headers.get("Upgrade") or "").lower() == "websocket":
+            return self.upgrade()
+        self.answer()
+
+    do_POST = do_DELETE = do_PUT = do_PATCH = answer  # noqa: N815
+
+    def upgrade(self):
+        key = self.headers.get("Sec-WebSocket-Key") or ""
+        try:
+            good = self.headers.get("Sec-WebSocket-Version") == "13" and len(base64.b64decode(key, validate=True)) == 16
+        except ValueError:
+            good = False
+        if not good:  # a broken handshake, from anyone: a plain refusal, never a WebSocket
+            self.close_connection = True
+            self.send(*self.service.error(400, "a WebSocket version 13 handshake is needed"))
+            return
+        try:
+            argv, session = self.service.websocket(self.path, self.headers, self.client_address[0])
+            # The limit counted at once with its check, under the lock: tabs opening terminals at the same moment
+            # all passed websocket()'s check.
+            if not self.service.claim_terminal(session):
+                raise Refused(429, f"at most {TERMINALS_PER_SESSION} terminals at once")
+        except Exception as exc:  # noqa: BLE001 - refused with an answer, before anything runs
+            self.close_connection = True
+            status = exc.status if isinstance(exc, Refused) else 400 if isinstance(exc, ValueError) else 500
+            if status in (401, 403, 421, 503) or not isinstance(exc, Refused):
+                # No WebSocket for a browser that is not logged in, another page or name, a broken handshake.
+                self.send(*self.service.error(status, str(exc) if status != 500 else type(exc).__name__))
+                return
+            # Logged in, from this page, but not this terminal (a query that is not one, too many terminals): the
+            # WebSocket opens only to say why in its close frame, as a browser shows a refused handshake as code
+            # 1006 and nothing more.
+            self.accept_websocket(key)
+            ws = WebSocket(Stream(self.rfile, self.wfile))
+            ws.close(1008, f"refused: {exc}")
+            with contextlib.suppress(OSError, ConnectionError, ValueError):
+                self.connection.settimeout(3)
+                ws.receive()  # the browser's answer to the close
+            return
+        try:
+            self.close_connection = True
+            self.accept_websocket(key)
+            cols, rows = terminal_size(dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query)))
+            token = self.service.cookie(self.headers)
+            sessions = self.service.sessions
+            # A terminal may be quiet for long, its browser is not: it answers the pings. Nothing heard for
+            # WS_DEADLINE seconds (a browser that is gone), or output not taken for that long (one that reads
+            # nothing: the send lock is never held longer), ends the terminal.
+            self.connection.settimeout(WS_DEADLINE)
+            with contextlib.suppress(OSError):
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+
+            def alive():
+                try:
+                    users = load_users()
+                except ValueError:  # users.json became unreadable: no session holds any more
+                    return False
+                return sessions.current(token, users, touch=False) is session
+            bridge(WebSocket(Stream(self.rfile, self.wfile), hang_up=self.hang_up), argv, cols, rows, alive=alive,
+                   used=lambda: sessions.get(token, touch=True))
+        finally:
+            self.service.release_terminal(session)
+
+    def accept_websocket(self, key):
+        accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.wfile.flush()
+
+    def hang_up(self):
+        with contextlib.suppress(OSError):
+            self.connection.shutdown(socket.SHUT_RDWR)
+
+
+class Stream:
+    """The handler's reader and writer as one stream for WebSocket."""
+
+    def __init__(self, reader, writer):
+        self.reader, self.writer = reader, writer
+
+    def read(self, count):
+        return self.reader.read1(count) if hasattr(self.reader, "read1") else self.reader.read(count)
+
+    def write(self, data):
+        self.writer.write(data)
+
+    def flush(self):
+        self.writer.flush()
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, address, context, ipv6=False, limit=None):
+        self.address_family = socket.AF_INET6 if ipv6 else socket.AF_INET
+        self.context = context
+        self.limit = MAX_CONNECTIONS if limit is None else limit
+        self.per_address = MAX_PER_ADDRESS
+        self.active, self.active_lock, self.by_address = 0, threading.Lock(), {}
+        super().__init__(address, Handler)
+
+    def process_request(self, request, client_address):
+        """A thread for the connection, while fewer than LIMIT are served and its address holds fewer than
+        PER_ADDRESS of them: else it is closed at once. The accept loop never waits for a free place, a flood of
+        connections cannot start threads without bound, and one address cannot take every place."""
+        address = address_key(client_address[0] if isinstance(client_address, tuple) else str(client_address))
+        with self.active_lock:
+            # This machine's own address shares one count: the browser here (and a reverse proxy) is not capped.
+            full = self.active >= self.limit or (not loopback_address(address)
+                                                 and self.by_address.get(address, 0) >= self.per_address)
+            if not full:
+                self.active += 1
+                self.by_address[address] = self.by_address.get(address, 0) + 1
+        if full:
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.finished(address)
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.finished(address_key(client_address[0] if isinstance(client_address, tuple) else str(client_address)))
+
+    def finished(self, address=None):
+        with self.active_lock:
+            self.active -= 1
+            if address is not None:
+                left = self.by_address.get(address, 1) - 1
+                if left > 0:
+                    self.by_address[address] = left
+                else:
+                    self.by_address.pop(address, None)
+
+    def get_request(self):
+        sock, address = super().get_request()
+        # The handshake runs in the connection's own thread (Handler.setup): here, one client that never says
+        # hello would hold every other one up.
+        try:
+            wrapped = self.context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        except (ssl.SSLError, OSError):
+            sock.close()
+            raise
+        return wrapped, address
+
+    def handle_error(self, request, client_address):  # noqa: D102 - a broken client is no news
+        pass
+
+
+# --- the certificate --------------------------------------------------------------------------------------
+
+def cert_files():
+    return config_dir() / "cert.pem", config_dir() / "key.pem"
+
+
+def make_certificate(names, renew=False):
+    """The service's own certificate (EC P-256, 825 days) for NAMES, made with openssl unless it exists."""
+    cert, key = cert_files()
+    if cert.is_file() and key.is_file() and not renew:
+        return cert, key
+    config_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
+    alt = []
+    for name in sorted(set(names)):
+        try:
+            alt.append(f"IP:{ipaddress.ip_address(name.strip('[]'))}")
+        except ValueError:
+            alt.append(f"DNS:{name}")
+    temporary = key.with_name(f".key.{os.getpid()}.pem")
+    old = os.umask(0o077)
+    try:
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                        "-nodes", "-keyout", str(temporary), "-out", str(cert), "-days", "825",
+                        "-subj", "/CN=sandbox-ai web", "-addext", "subjectAltName=" + ",".join(alt),
+                        "-addext", "extendedKeyUsage=serverAuth"],
+                       check=True, capture_output=True, text=True)
+    except FileNotFoundError:
+        raise ValueError("openssl is needed to make the certificate (or pass --cert and --key)") from None
+    except subprocess.CalledProcessError as exc:
+        raise ValueError(f"openssl failed: {exc.stderr.strip()[-300:]}") from None
+    finally:
+        os.umask(old)
+    os.replace(temporary, key)
+    return cert, key
+
+
+def certificate_names(cert):
+    """The names (DNS: lower case) and addresses the certificate CERT is for (its subjectAltName, read with openssl),
+    or None when they cannot be read."""
+    try:
+        done = subprocess.run(["openssl", "x509", "-in", str(cert), "-noout", "-ext", "subjectAltName"],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    found = set()
+    for entry in done.stdout.replace("\n", ",").split(","):
+        kind, _, value = entry.strip().partition(":")
+        if kind == "DNS":
+            found.add(value.strip().lower())
+        elif kind in ("IP Address", "IP"):
+            with contextlib.suppress(ValueError):
+                found.add(str(ipaddress.ip_address(value.strip())))
+    return found
+
+
+def unnamed_by(cert, names):
+    """Which of NAMES (service_names': a name, an address, an IPv6 address in brackets) the certificate CERT does not
+    name, sorted ([] when it names them all or its names cannot be read)."""
+    found = certificate_names(cert)
+    if found is None:
+        return []
+    missing = []
+    for name in names:
+        bare = name.strip("[]")
+        try:
+            key = str(ipaddress.ip_address(bare))
+        except ValueError:
+            key = bare.lower().rstrip(".")
+        if key not in found:
+            missing.append(name)
+    return sorted(missing)
+
+
+def fingerprint(cert):
+    der = ssl.PEM_cert_to_DER_cert(Path(cert).read_text())
+    digest = hashlib.sha256(der).hexdigest().upper()
+    return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
+
+
+def context_for(cert, key):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key)
+    context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
+def parse_listen(value):
+    host, sep, port = value.rpartition(":")
+    if not sep or not port.isdigit() or not 0 <= int(port) <= 65535:  # 0: any free port
+        raise ValueError(f"--listen {value}: ADDRESS:PORT, e.g. 127.0.0.1:8443 or [::]:8443")
+    host = host.strip("[]") or "127.0.0.1"
+    ipaddress.ip_address(host)
+    return host, int(port)
+
+
+def service_names(host, port, extra):
+    names = {"localhost", "127.0.0.1", "[::1]", host if ":" not in host else f"[{host}]", *extra}
+    if ipaddress.ip_address(host).is_unspecified:
+        names |= {socket.gethostname(), socket.getfqdn()}
+        with contextlib.suppress(OSError):
+            names |= {info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None)}
+    # An IPv6 address as a browser's Host header names it: in brackets ("[fd00::7]:8443"; an address found here or
+    # given as --hostname fd00::7 was compared as "fd00::7:8443", which no browser sends - refused with 421).
+    names = {f"[{name}]" if ":" in name and not name.startswith("[") else name for name in names if name}
+    return names, {f"{name}:{port}" for name in names}
+
+
+def serve(listen=DEFAULT_LISTEN, hostnames=(), cert=None, key=None, out=print, ready=None):
+    host, port = parse_listen(listen)
+    if not load_users():
+        raise ValueError("no login yet: sandbox-ai web user add NAME")
+    names, with_port = service_names(host, port, hostnames)
+    cert_given, unnamed = bool(cert or key), []
+    if cert or key:
+        if not (cert and key):
+            raise ValueError("--cert and --key go together")
+    else:
+        cert, key = make_certificate(names)
+        # Made at the first start, for the names of then: a name given (or found) later is not in it, and a browser
+        # there says the name does not match. Said, with the command that makes one for every name (no new one
+        # unasked: its fingerprint, which you trusted, would change).
+        unnamed = unnamed_by(cert, names)
+    server = Server((host, port), context_for(cert, key), ipv6=":" in host)
+    actual = server.server_address[1]
+    names, with_port = service_names(host, actual, hostnames)
+    Handler.service = Service(with_port | (names if actual == 443 else set()))
+    previous = {}
+    try:
+        if threading.current_thread() is threading.main_thread():
+            # SIGTERM (systemd, kill) and SIGHUP (its terminal closed) end it as Ctrl-C does, through the clean-up
+            # below: they ended the process at once, and listen.json stayed with its port (the launcher refused
+            # --allow-host-port for that port while another process had the PID). Installed before listen.json is
+            # written, and inside the try: a signal right after the write still removes it.
+            def ended(signum, _frame):
+                raise SystemExit(128 + signum)
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                previous[sig] = signal.signal(sig, ended)
+        write_private(listen_file(), json.dumps({"address": host, "port": actual, "pid": os.getpid()}).encode())
+        audit("serve", address=host, port=actual)
+        shown = host if ":" not in host else f"[{host}]"
+        out(f"sandbox-ai web: https://{'localhost' if shown in ('127.0.0.1', '[::1]') else shown}:{actual}/")
+        out(f"  certificate SHA-256 {fingerprint(cert)}")
+        for line in no_totp_warnings(load_users(), listen):
+            out(line)
+        if unnamed and not cert_given:
+            renew = ["sandbox-ai", "web", "cert", "--renew", "--listen", listen,
+                     *[word for name in hostnames for word in ("--hostname", name)]]
+            out(f"warning: the certificate does not name {printable(', '.join(unnamed))}: a browser there says the "
+                f"name does not match; {printable(shlex.join(renew))} makes one that does (a new fingerprint to "
+                "trust)")
+        # Into a log or a pipe (nohup, systemd, | tee) at once: Python buffers a non-terminal's output, and the
+        # service runs until it ends (-I: PYTHONUNBUFFERED is not read) - the address, the fingerprint and the
+        # warning about logins without TOTP stayed unseen.
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            sys.stdout.flush()
+        if ready:
+            ready(server)
+        server.serve_forever()
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        with contextlib.suppress(OSError):
+            listen_file().unlink()
+        module("approvals").end_heartbeat()  # no page here watches the questions any more
+        server.server_close()
+
+
+# --- the command line -------------------------------------------------------------------------------------
+
+def ask(prompt, from_stdin):
+    if from_stdin:
+        line = sys.stdin.readline()
+        if not line:
+            raise ValueError("standard input ended")
+        return line.rstrip("\n")
+    return getpass.getpass(prompt)
+
+
+def no_totp_warnings(users, listen):
+    """The lines `web serve` says at its start about the logins without TOTP (USERS: load_users()), louder when it
+    listens beyond this machine (LISTEN: ADDRESS:PORT); [] when every login has TOTP."""
+    names = sorted(name for name, record in users.items() if isinstance(record, dict) and not record.get("totp"))
+    if not names:
+        return []
+    host, _ = parse_listen(listen)
+    wide = not loopback_address(host.strip("[]"))
+    return [f"warning: login{'s' if len(names) > 1 else ''} without a second factor (TOTP): {', '.join(names)}"
+            + (" - and this service listens beyond this machine: anyone who reaches it and learns a password gets "
+               "in (sandbox-ai web user reset NAME gives a login TOTP)" if wide else
+               " (sandbox-ai web user reset NAME gives a login TOTP)")]
+
+
+NO_TOTP_RISK = ("a login without a second factor: whoever learns its password can do everything this service does - "
+                "terminals in the sandboxes, starts, approvals - here and on every host of sandbox-ai hosts")
+
+
+def enrol(name, from_stdin, out, totp=True):
+    """A password and a TOTP secret for NAME, the secret confirmed with a code; TOTP False (--no-totp, your choice):
+    the password only, with the warning of what that means."""
+    password = ask("Password (12 characters or more): ", from_stdin)
+    if len(password) < MIN_PASSWORD:
+        raise ValueError(f"the password needs {MIN_PASSWORD} characters or more")
+    if ask("Again: ", from_stdin) != password:
+        raise ValueError("the two passwords differ")
+    if not totp:
+        out(f"warning: {name}: {NO_TOTP_RISK} (add it later: sandbox-ai web user reset {name})")
+        return {"password": hash_password(password), "totp": None, "totp_counter": None,
+                "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    secret = new_totp_secret()
+    out("Add this to your TOTP app (it is shown only now):")
+    out(f"  {otpauth_uri(name, secret)}")
+    out(f"  or the secret {secret} (SHA1, 6 digits, 30 seconds)")
+    sys.stdout.flush()  # shown before the code is asked for, also through a pipe
+    code = (ask("Code from the app: ", True) if from_stdin else input("Code from the app: ")).strip()
+    counter = check_totp(secret, code, None)
+    if counter is None:
+        raise ValueError("that code does not match: nothing was saved, try again")
+    return {"password": hash_password(password), "totp": secret, "totp_counter": counter,
+            "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+
+def help_style(prog):
+    """The layout of this command's help, the one of every command with subcommands (helpstyle.py)."""
+    loaded = sys.modules.get("sandbox_ai_helpstyle")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_helpstyle", HERE / "helpstyle.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        sys.modules["sandbox_ai_helpstyle"] = loaded
+    return loaded.CommandsFormatter(prog)
+
+
+def cli(argv, out=print):
+    parser = argparse.ArgumentParser(prog="sandbox-ai web", formatter_class=help_style,
+                                     description=__doc__.split("\n\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    user = commands.add_parser("user", help="the logins", formatter_class=help_style,
+                               description="The logins of the web interface: a password and a TOTP app each.")
+    users = user.add_subparsers(dest="action", required=True)
+    for action, text in (("add", "a login: a password (12 characters or more) and a TOTP app"),
+                         ("remove", "forget a login"), ("reset", "a new password and TOTP app for a login")):
+        sub = users.add_parser(action, help=text)
+        sub.add_argument("name")
+        if action != "remove":
+            sub.add_argument("--stdin", action="store_true", help="read the password twice and the code from "
+                                                                  "standard input, one per line")
+            sub.add_argument("--no-totp", dest="no_totp", action="store_true",
+                             help="the password only, without a TOTP app (your choice; warned about here, in the "
+                                  "list, when the service starts and at each login)")
+    users.add_parser("list", help="the logins")
+    commands.add_parser("vendor", help="download xterm.js for the terminals (pinned, checked)")
+    run = commands.add_parser("serve", help="run the service")
+    run.add_argument("--listen", default=DEFAULT_LISTEN, metavar="ADDRESS:PORT", help="the address and port to listen on")
+    run.add_argument("--hostname", action="append", default=[], metavar="NAME",
+                     help="a further name the browser uses for this machine (repeatable)")
+    run.add_argument("--cert", type=Path, help="the TLS certificate (PEM) to serve with")
+    run.add_argument("--key", type=Path, help="the TLS private key (PEM) of that certificate")
+    cert = commands.add_parser("cert", help="the certificate's fingerprint")
+    cert.add_argument("--renew", action="store_true", help="make a new certificate even if the current one is still valid")
+    cert.add_argument("--listen", default=DEFAULT_LISTEN, metavar="ADDRESS:PORT", help="the address and port to listen on")
+    cert.add_argument("--hostname", action="append", default=[], metavar="NAME", help="a name the certificate is valid for (repeatable)")
+    a = parser.parse_args(argv)
+    if a.command == "user":
+        if a.action == "list":
+            for name, record in sorted(load_users().items()):
+                out(f"{name}  since {record.get('created', '?')}" + ("" if record.get("totp") else "  (no TOTP)"))
+            return 0
+        if not USER_NAME.fullmatch(a.name):
+            raise ValueError("a user name is 1-32 lowercase letters, digits, '_', '.' or '-', starting with a letter")
+        if a.action == "remove":
+            with users_locked() as current:
+                if current.pop(a.name, None) is None:
+                    raise ValueError(f"no user {a.name}")
+            audit("user-removed", user=a.name)
+            out(f"removed {a.name} (sessions of the running service end at their next request)")
+            return 0
+        exists = a.name in load_users()
+        if a.action == "add" and exists:
+            raise ValueError(f"user {a.name} exists; sandbox-ai web user reset {a.name} gives it a new password")
+        if a.action == "reset" and not exists:
+            raise ValueError(f"no user {a.name}")
+        record = enrol(a.name, a.stdin, out, totp=not a.no_totp)
+        with users_locked() as current:
+            current[a.name] = record
+        audit("user-" + ("added" if a.action == "add" else "reset"), user=a.name,
+              **({"second_factor": False} if a.no_totp else {}))
+        out(f"{'added' if a.action == 'add' else 'reset'} {a.name}")
+        return 0
+    if a.command == "vendor":
+        vendor(out=out)
+        return 0
+    if a.command == "cert":
+        host, port = parse_listen(a.listen)
+        made, _ = make_certificate(service_names(host, port, a.hostname)[0], renew=a.renew)
+        out(f"{made}: SHA-256 {fingerprint(made)}")
+        return 0
+    serve(a.listen, a.hostname, a.cert, a.key, out)
+    return 0
+
+
+def main(argv=None):
+    try:
+        return cli(sys.argv[1:] if argv is None else argv)
+    except ValueError as exc:
+        print(f"sandbox-ai web: {printable(exc)}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            print("sandbox-ai web: that address is in use (another service?)", file=sys.stderr)
+            return 1
+        raise

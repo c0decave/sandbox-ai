@@ -15,6 +15,7 @@ import sys
 import threading
 
 import pytest
+from runtime_source import runtime_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
@@ -66,7 +67,7 @@ def test_the_supervisors_waits_take_descriptors_of_any_number():
     """No select.select() left in the sandbox's supervisor where a busy proxy's descriptor numbers reach it (only the
     clients' own terminals on the host wait with it: few descriptors, and poll() does not take a macOS terminal)."""
     import ast
-    tree = ast.parse((ROOT / "sandbox" / "runtime.py").read_text())
+    tree = ast.parse(runtime_source())
     calls = {}
     for function in ast.walk(tree):
         if isinstance(function, ast.FunctionDef):

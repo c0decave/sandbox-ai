@@ -1,0 +1,53 @@
+This kit of sandbox-ai contains files of https://github.com/SpecterOps/skills
+at commit 8d7ba514c342758b0c31878080be73a431d5e678 (committed 2026-12-01T10:58:45-08:00), unchanged.
+
+Licence of the upstream repository (SpecterOps): Apache License 2.0 (LICENSE, kept at the kit's top level).
+It covers SpecterOps' own files of the kit. It does NOT cover the files named below, which carry the terms of the
+works they are taken or condensed from (the upstream repository states Apache-2.0 for the whole, which cannot give
+rights the authors of those works did not give; the terms named here are the original works' own, taken from their
+projects and not re-verified for this review):
+
+- skills/cobalt-strike-beacon-interpreter/LICENSE: a second, separate Apache-2.0 licence that covers only that
+  skill's bundled resources (references/interpreter-includes/*.h, references/provenance.json,
+  assets/interpreter_demo.c), taken by SpecterOps from https://github.com/Cobalt-Strike/beacon-interpreter at the
+  commit its references/provenance.json records; kept beside that skill, not at the kit's top level, because it
+  applies to that skill's files only.
+- skills/cwe-code-review/references/cwe-records.jsonl, cwe-catalog-metadata.json, cwe-weakness-index.md,
+  cwe-catalog-summary.md, cwe-schema-guide.md, cwe-review-views.md: derived from the MITRE CWE catalogue (CWE 4.20,
+  2026-04-30) and its XSD schema (Core Definition 7.3), copyright The MITRE Corporation, under the CWE Terms of Use
+  (https://cwe.mitre.org/about/termsofuse.html: free to use for research, development and commercial purposes, with
+  attribution to CWE/MITRE and a note that MITRE gives no warranty); this file is that attribution. The two largest
+  files are about 6.6 MiB combined (cwe-records.jsonl ~5.5 MiB, cwe-catalog-metadata.json ~1.0 MiB); they are vendored
+  because the skill's scripts/cwe_lookup.py reads them directly and the skill is not useful without them.
+- skills/owasp-security-code-review/references/ (13 files: owasp-authentication.md, owasp-authorization.md,
+  owasp-cryptographic-storage.md, owasp-deserialization.md, owasp-file-upload.md, owasp-input-validation.md,
+  owasp-nosql-security.md, owasp-os-command-injection.md, owasp-secure-code-review.md, owasp-session-management.md,
+  owasp-sql-injection.md, owasp-xss.md, owasp-xxe.md): each opens "Local summary based on the OWASP ... Cheat Sheet".
+  The OWASP Cheat Sheet Series is licensed CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/;
+  https://cheatsheetseries.owasp.org/): these summaries are adaptations of it, so share-alike applies to them and to
+  what you share of them, with attribution to the OWASP Cheat Sheet Series and its authors and a note that they were
+  condensed. The skill's SKILL.md, attack-trees.md and common-vulnerability-patterns.md are SpecterOps' own text.
+- skills/openssf-python-review/references/openssf-python-rule-index.md ("Source: OpenSSF Secure Coding One Stop Shop
+  for Python"; the skill's other references and its SKILL.md name the guide too): condensed from the
+  OpenSSF Secure Coding One Stop Shop for Python (https://github.com/ossf/secure-coding-guide-for-python), whose content
+  is licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/): attribution to the Open Source Security
+  Foundation (OpenSSF) and its contributors, with a note that the pages are condensed and changed.
+- skills/cpp-core-guidelines/references/core-guidelines-condensed.md: a condensed version of the ISO C++ Core Guidelines
+  (https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines; Bjarne Stroustrup, Herb Sutter and the editors,
+  copyright the Standard C++ Foundation and contributors), which their repository publishes under a permissive
+  MIT-style licence that asks for its copyright and permission notice to be kept: it is the Foundation's, named here.
+- skills/cobalt-strike-aggressor-development (and its stub cobalt-strike-aggressor-reference) and
+  skills/cobalt-strike-malleable-c2-development: NOT vendored. Its
+  references/aggressor-functions/ are Cobalt Strike's Aggressor function documentation converted from Fortra's
+  documentation (copyright Fortra, LLC, not under an open licence), which Apache-2.0 of the upstream repository cannot
+  license; they are left out of this kit (kit.json "left_out_skills"). The Malleable C2 skill's 22 references
+  (malleable-c2/, malleable-postex/) read like Cobalt Strike's user guide too, with no stated source or licence that
+  allows redistribution, so that skill is left out whole.
+- plugins/bloodhound/references/examples/jamfhound/* (not vendored: the whole bloodhound plugin is left out; see
+  docs/skills-review.md) would have carried its own separate notices (SpecterOps/GitHound, SpecterOps/JamfHound
+  samples; BloodHoundQueryLibrary MIT, GitHound/openhound-jamf/openhound-okta Apache-2.0 query snapshots) - named
+  here only so their absence is not mistaken for an oversight.
+
+sandbox-ai chose which files to include (kit.json: "skills", "left_out", "left_out_skills", "left_out_files") and
+added README.md, NOTICE and kit.json, and each agent folder's `.shared-skills` marker. Security review:
+docs/skills-review.md.

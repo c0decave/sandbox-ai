@@ -15,6 +15,9 @@ import sys
 import time
 
 import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from parts_source import module_source  # noqa: E402
+from runtime_source import runtime_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -139,7 +142,7 @@ def test_a_repeated_block_is_found():
     "0, " * 6000,                                                        # an array of zeros
     "".join(f"    assert value[{i}] == {i * 7}\n" for i in range(800)),  # similar, never equal lines
     "".join(f"| {i:4} | row {i % 7} | ok |\n" for i in range(600)),      # a table
-    (ROOT / "sandbox/llm.py").read_text()[:30000],                      # real code
+    module_source("llm")[:30000],                                        # real code
     "the the " * 4000,                                                   # a short run: max_tokens' matter
 ])
 def test_what_is_no_loop(text):
@@ -190,7 +193,7 @@ def test_the_stream_guard_ends_anthropic_and_responses_answers_in_their_own_even
 
 def test_the_stream_guard_lets_a_long_varied_answer_pass():
     guard = rt.LlmStreamGuard("chat", 10)
-    text = (ROOT / "sandbox/runtime.py").read_text()[:60000]
+    text = runtime_source()[:60000]
     for start in range(0, len(text), 200):
         assert guard.feed(sse({"choices": [{"index": 0, "delta": {"content": text[start:start + 200]}}]})) is None
 

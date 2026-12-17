@@ -269,7 +269,7 @@ def test_a_terminal_tabs_menu_has_the_same_submenu(window, monkeypatch, wait):
     page = type("Page", (), {"mode_menu_request": staticmethod(lambda parent, chosen: ("menu", chosen)),
                              "mode_menu": terminal.TerminalsPage.mode_menu})()
     assert page.mode_menu(instance) == ("menu", instance) and page.mode_menu(None) is None
-    assert "page.mode_menu_request = self.mode_menu_for" in Path(terminal.__file__).with_name("ui.py").read_text()
+    assert "page.mode_menu_request = self.mode_menu_for" in Path(terminal.__file__).with_name("ui_window_chrome.py").read_text()
 
 
 def test_german(window, monkeypatch, wait):

@@ -57,7 +57,7 @@ def test_without_the_built_in_allows_the_kit_would_block_so_they_are_needed():
 
 
 def test_every_built_in_allow_covers_a_line_of_the_kit_and_nothing_dead():
-    allows = privacy.builtin_rules().allows
+    allows = [a for a in privacy.builtin_rules().allows if a.id.startswith("bughunter")]
     assert allows
     for allow in allows:
         assert allow.path_glob and allow.path_glob.startswith("sandbox/builtin/kits/bughunter/"), allow.id

@@ -15,6 +15,7 @@ import pytest
 
 from test_keep import keep, run  # noqa: F401  (fixtures: the run, its project file)
 from test_net import fake_resolver, net, no_login_runtime, rt, sandbox  # noqa: F401
+from runtime_source import runtime_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 VALUE = "sk-live-Zq81tFvW0pX3nRk7Lm2Ys9Dh"  # the secret's value: nowhere but where it belongs
@@ -203,7 +204,7 @@ def test_the_policy_forbids_it_in_the_command_and_the_supervisor(live, monkeypat
         live["module"].give("codex-1234abcd", "OPENAI", VARIABLE)
     assert VALUE not in rt.LIVE_SECRETS.values
     assert rt.LiveSecrets().add(["short"]) == 0  # (fewer than 6 characters: never a redaction, as at a start)
-    source = (ROOT / "sandbox/runtime.py").read_text()
+    source = runtime_source()
     op = source[source.index('if request.get("op") == "secret-env":'):]
     op = op[:op.index("continue")]
     assert '"--secret-env" in forbid' in op and 'mode.get("refuses")' in op, "the supervisor checks it too"

@@ -7,6 +7,7 @@ control socket: tests/test_mode_cmd.py."""
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 import shutil
 import socket
@@ -15,6 +16,11 @@ import threading
 import time
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from nft_sim import elements  # noqa: E402
+from runtime_source import runtime_source  # noqa: E402
+from launcher_source import launcher_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("sandbox_net_mode_live", ROOT / "sandbox/net.py")
@@ -111,29 +117,35 @@ def test_what_is_no_base_is_refused(bad):
 
 def test_no_change_is_an_empty_chain():
     start = rt.mode_base(START)
-    assert rt.mode_rules(None, {"nets": set(), "https": set(), "tcp": set(), "dns": set()}, start) == \
-        "flush chain inet agent_sandbox mode\n"
+    script = rt.mode_rules(None, {"nets": set(), "https": set(), "tcp": set(), "dns": set()}, start)
+    # the chain flushed and its sets emptied (0.2.83: the lists are in sets), nothing added
+    assert script == "flush chain inet agent_sandbox mode\n" + "".join(
+        f"flush set inet agent_sandbox {name}\n" for name in rt.allow_elements("mode"))
 
 
 def test_a_narrowed_base_is_an_allow_list_that_drops_the_rest():
     start = rt.mode_base(START)
     state = {"nets": set(), "https": {"203.0.113.77/32"}, "tcp": {("192.0.2.99", 22)}, "dns": {"9.9.9.9"}}
-    lines = rt.mode_rules(rt.mode_base_within(PROVIDER, start), state, start).splitlines()
+    script = rt.mode_rules(rt.mode_base_within(PROVIDER, start), state, start)
+    lines = script.splitlines()
     chain = "add rule inet agent_sandbox mode "
     assert lines[0] == "flush chain inet agent_sandbox mode"
     # the redirect to the proxy passes only for what the new mode leaves reachable, by the destination the agent meant
     # (the SYN gate: a connection to anything else never completes its handshake with the proxy), not for every one
     redirect = chain + "ct status dnat ip daddr 127.0.0.1 tcp dport 3128 "
-    assert lines[1] == redirect + "ct original ip daddr 192.0.2.10/32 meta l4proto tcp ct original proto-dst 443 return"
     assert redirect + "return" not in lines
-    assert redirect + "ct original ip daddr 203.0.113.77/32 meta l4proto tcp ct original proto-dst 443 return" in lines  # allowed now
-    assert redirect + "ct original ip daddr 192.0.2.99 meta l4proto tcp ct original proto-dst 22 return" in lines
-    assert not [line for line in lines if line.startswith(redirect) and "198.51.100.7" in line]  # taken away
-    assert chain + "ip daddr 203.0.113.77/32 tcp dport 443 return" in lines  # allowed during the run
-    assert chain + "ip daddr 192.0.2.99 tcp dport 22 return" in lines
-    assert chain + f"meta mark {rt.DNS_STUB_MARK:#x} ip daddr 9.9.9.9 udp dport 53 return" in lines
-    assert chain + "ip daddr 192.0.2.10/32 tcp dport 443 return" in lines  # what the new mode leaves of the start
-    assert lines[-1] == chain + "drop" and "@denied4" in lines[-3] and "@denied6" in lines[-2]
+    assert [line for line in lines if line.startswith(redirect)] == \
+        [redirect + match + " return" for match in rt.gate_matches([("mode", True)], False, [], 4)]
+    # ... and what those sets hold: what the new mode leaves of the start and what was allowed during the run
+    assert elements(script, "mode_https4") == ["192.0.2.10", "203.0.113.77"]
+    assert elements(script, "mode_tcp4") == ["192.0.2.99 . 6 . 22"]
+    assert elements(script, "mode_stub4") == ["9.9.9.9"]
+    assert not elements(script, "mode_nets4") and not elements(script, "mode_dns4")
+    assert chain + "ip daddr @mode_https4 tcp dport 443 return" in lines
+    assert chain + "meta nfproto ipv4 ip daddr . meta l4proto . th dport @mode_tcp4 return" in lines
+    assert chain + f"meta mark {rt.DNS_STUB_MARK:#x} ip daddr @mode_stub4 udp dport 53 return" in lines
+    assert lines[lines.index(chain + "drop") - 1].endswith("@denied6 { ip6 daddr . meta l4proto . th dport }")
+    assert "@denied4" in lines[lines.index(chain + "drop") - 2]
     text = "\n".join(lines)
     assert "198.51.100.7" not in text and "203.0.113.0/24" not in text and "10.0.0.5" not in text  # taken away
     assert " accept" not in text  # it only passes on to the output chain, or drops
@@ -168,7 +180,8 @@ def test_a_stricter_base_narrows_the_proxys_list_and_fills_the_chain(network, tm
     assert "add rule inet agent_sandbox mode drop" in network.applied[-1]
     # a later change keeps the chain: what it allows passes there too
     network.change({"op": "allow", "tcp": [["192.0.2.99", 22]]})
-    assert "agent_sandbox mode ip daddr 192.0.2.99 tcp dport 22 return" in network.applied[-1]
+    assert "add rule inet agent_sandbox mode meta nfproto ipv4 ip daddr . meta l4proto . th dport @mode_tcp4 return" in network.applied[-1]
+    assert "add element inet agent_sandbox mode_tcp4 { 192.0.2.99 . 6 . 22 }" in network.applied[-1]
 
 
 def test_reset_takes_back_what_was_allowed_during_the_run(network, tmp_path):
@@ -186,7 +199,11 @@ def test_back_to_the_start_gives_back_exactly_what_the_run_had(network, tmp_path
     after = allow_now(tmp_path)
     assert after.pop("mode_serial") == 2 and after == before
     assert network.mode_base is None
-    assert network.applied[-1].endswith("flush chain inet agent_sandbox mode\n")
+    # the chain empty again (its rules flushed, none added), its sets emptied after it
+    last = network.applied[-1]
+    assert "flush chain inet agent_sandbox mode\n" in last and "add rule inet agent_sandbox mode " not in last
+    assert "delete element inet agent_sandbox mode_https4 { 192.0.2.10 }" in last
+    assert not any(network.loaded.get(name) for name in rt.allow_elements("mode"))
     network.set_base(PROVIDER)
     network.set_base(None)
     assert network.mode_base is None and allow_now(tmp_path)["https"] == START["https"]
@@ -603,7 +620,7 @@ def test_the_start_gives_its_supervisor_the_base_and_always_the_mode():
     assert base["tcp"] == [["10.0.0.5", 5432]] and base["loopback"] == [8080] and base["all"] is False
     assert rt.mode_base(base)["passes"] == base["passes"]  # the supervisor takes it as it is
     assert L.start_mode_base(a, {}, False) is None  # without the connection proxy: a restart only
-    source = (ROOT / "sandbox/agent_sandbox.py").read_text()
+    source = launcher_source()
     assert '"mode": mode["name"],' in source and '"mode_live": 1' in source
 
 
@@ -624,9 +641,9 @@ def test_a_start_in_medium_gives_its_supervisor_the_floor_with_the_base(tmp_path
         mode.switch(request({**MEDIUM, "name": "low"}))
     assert mode.record["name"] == "high"
     assert rt.RunMode({}, network, started="medium", floor={"mode": "strict"}).floor is None  # none: none
-    source = (ROOT / "sandbox/agent_sandbox.py").read_text()
+    source = launcher_source()
     assert '"floor": a.mode_floor_record' in source and 'floor=(cfg.get("mode_base") or {}).get("floor")' in \
-        (ROOT / "sandbox/runtime.py").read_text()
+        runtime_source()
 
 
 def test_the_record_keeps_the_floor_of_the_start():

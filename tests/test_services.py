@@ -17,6 +17,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import home_guard  # noqa: E402
+from runtime_source import runtime_source  # noqa: E402
+from launcher_source import launcher_source  # noqa: E402
 
 home_guard.ensure()
 
@@ -1476,14 +1478,14 @@ def test_the_supervisors_python_is_debians_own_without_site(tmp_path):
     assert run[at + 2:at + 5] == ["-I", "-S", "/sandbox/runtime.py"] and run[-1] == "--internal-bootstrap"
     assert s.machine_exec({"pod": "agent-x"}, ["--internal-control-client"])[-4:-1] == \
         ["-I", "-S", "/sandbox/runtime.py"]
-    source = (ROOT / "sandbox" / "runtime.py").read_text()
+    source = runtime_source()
     for entry in ("--internal-guard", "--internal-attach-relay", "--internal-proxy", 'PROXY_DIR / "privacy.py"'):
         line = next(line for line in source.splitlines() if entry in line and ("Popen" in line or "join(" in line
                                                                               or "/sandbox/runtime.py" in line))
         assert "SUPERVISOR_PYTHON" in line, line
     import re as re_
     assert not re_.search(r"""["']python3["'], ["']-I["']""", source), "no python3 found on PATH"
-    launcher = (ROOT / "sandbox" / "agent_sandbox.py").read_text()
+    launcher = launcher_source()
     assert '"--entrypoint=/usr/bin/python3", a.image, "-I"' not in launcher
 
 

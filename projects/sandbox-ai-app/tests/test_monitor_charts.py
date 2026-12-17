@@ -32,7 +32,9 @@ def rising(count=30, start=1_800_000_000, step=10):
 
 
 def test_the_thresholds_are_those_of_the_sandbox_and_the_warnings():
-    agent = (ROOT / "sandbox" / "agent_sandbox.py").read_text()
+    # (the launcher and its parts: launcher_NN_*.py beside it, run in its namespace)
+    agent = "".join(path.read_text() for path in [ROOT / "sandbox" / "agent_sandbox.py",
+                                                  *sorted((ROOT / "sandbox").glob("launcher_[0-9][0-9]_*.py"))])
     monitor = (ROOT / "sandbox" / "monitor.py").read_text()
     for text, pattern, value in (
             (agent, r"^MEMORY_HIGH, MEMORY_STALL = ([0-9.]+),", mc.SLOW_SHARE),

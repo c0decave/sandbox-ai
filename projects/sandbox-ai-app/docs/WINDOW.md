@@ -87,7 +87,7 @@ the column titles shows where a column is grabbed to make it wider or narrower.
 
 ### The window's least size
 
-The main window has one least size, 640 x 480 px (`MAIN_MIN_WIDTH`, `MAIN_MIN_HEIGHT` in `ui.py`), set once when it is
+The main window has one least size, 640 x 480 px (`MAIN_MIN_WIDTH`, `MAIN_MIN_HEIGHT` in `ui_shell.py`), set once when it is
 made and never changed: not by the page shown, not by its panels, not by the language of the navigation's titles. It used
 to be what the layout needed (570 to 900 px wide, depending on the page), and the window system was told each change
 (`WM_NORMAL_HINTS`). A tiling window manager (spectrwm, i3, dwm) keeps to that size, grows the window to it and never

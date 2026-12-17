@@ -11,6 +11,7 @@ import pytest
 
 import test_browser_runtime as T
 from test_browser_runtime import ALL_LIMITS, L, NS, bl, live  # noqa: F401 - the running session's fixture
+from launcher_source import launcher_source  # noqa: E402
 
 sl = T.load("service_live_test", "service_live.py")
 sl._live = bl  # (one copy of the shared code: the fixture's stand-ins hold for it)
@@ -153,7 +154,7 @@ def test_the_agent_reads_the_hosts_file_service_add_changes():
     container (as the browser's and each service's), Firejail inside keeps that bind (no --private-etc, no profile),
     and service add writes that file in place under net allow's lock - never a new file in its place."""
     import inspect
-    launcher = (T.ROOT / "sandbox/agent_sandbox.py").read_text()
+    launcher = launcher_source()
     assert '(session / "hosts", "/etc/hosts", "ro")' in launcher
     assert '(session / "hosts", "/etc/hosts", "ro")' in (T.ROOT / "sandbox/browser.py").read_text()
     source = inspect.getsource(T.rt.firejail_command)

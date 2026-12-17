@@ -30,14 +30,15 @@ import json
 import subprocess
 import threading
 
-CAUSES = ("agent-exit", "signal", "oom", "memory-guard", "network-helper-gone", "pod-gone", "user-session-ended",
+CAUSES = ("start-failed", "agent-exit", "signal", "oom", "memory-guard", "network-helper-gone", "pod-gone", "user-session-ended",
           "host-shutdown", "stop", "unknown")
-WORDS = {"agent-exit": "the agent ended by itself", "signal": "it was ended by a signal",
+WORDS = {"start-failed": "the start failed", "agent-exit": "the agent ended by itself", "signal": "it was ended by a signal",
          "oom": "the kernel's OOM killer (the sandbox ran out of memory)",
          "memory-guard": "sandbox-ai's memory guard", "network-helper-gone": "its network helper (pasta) was gone",
          "pod-gone": "its pod was removed from outside", "user-session-ended": "your user session ended",
          "stop": "it was stopped", "unknown": "not known"}
-HELP = {"agent-exit": "its last lines say why; continue it with: sandbox-ai resume {name}",
+HELP = {"start-failed": "fix the cause above, then: sandbox-ai resume {name}",
+        "agent-exit": "its last lines say why; continue it with: sandbox-ai resume {name}",
         "signal": "a signal from outside (a shutdown, a logout, kill): continue it with: sandbox-ai resume {name}",
         "oom": "start it with a larger --memory (sandbox-ai resume {name} --memory 16g), or run fewer things at once",
         "memory-guard": "start it with a larger --memory (sandbox-ai resume {name} --memory 16g)",
@@ -65,7 +66,7 @@ TRANSCRIPT_GLOBS = (".claude/projects/*/*.jsonl",  # Claude Code
                     ".codex/sessions/*/*/*/rollout-*.jsonl")  # Codex
 TOGETHER = 5  # seconds: starts that ended within so long of each other ended together
 # Ends that are each start's own (its agent exited, you stopped it): never "ended together by a cause outside".
-OWN = ("agent-exit", "stop")
+OWN = ("start-failed", "agent-exit", "stop")
 # Ends its model provider's answers can explain (provider_help): the agent ended by itself, or nothing else is known.
 PROVIDER_ENDS = ("agent-exit", "unknown")
 END_FACTS = "run-facts.json"  # the launcher's facts at the run's start (start_facts), in the start's directory
@@ -205,16 +206,19 @@ def cause_at_end(status, exc, oom, guard_ended, received, words, facts):
 
 
 def explain(exit_record=None, stop=None, tmux=None, supervisor_end=None, alive=None, facts=None, words=None,
-            boot=None, look=None):
-    """{"ended_by", "evidence", "by"?} of a start's last run from its records: STOP (stopped.json "by": who stopped it)
-    first - a stop is no failure -, then what the launcher recorded at the end (exit.json "ended_by", when it is this
+            boot=None, look=None, start_error=None):
+    """{"ended_by", "evidence", "by"?} of a start's last run from its records: START_ERROR (its last start failed)
+    first, STOP (stopped.json "by": who stopped it) - a stop is no failure -, then what the launcher recorded at the end (exit.json "ended_by", when it is this
     run's), its supervisor's last words (LAST_WORDS: the clean-up after them was cut short), then a supervisor that
     ended while its sandbox ran on (supervisor-ended.json), then the agent's own exit (tmux/ended: the sandbox's own
     word - with this run's FACTS and no end recorded by its launcher the host's evidence comes first), else unknown
     with what was seen. ALIVE: False when nothing of it runs any more. FACTS: the run's facts at its start (END_FACTS:
     which run, its boot, its supervisor's PID and cgroup); BOOT: this host's boot time now; LOOK(FACTS): what the host
     still shows of a supervisor that ended without a word ({"cgroup_oom": (cgroup, kills), "journal": lines or None
-    (not readable)}), asked only then."""
+    (not readable)}), asked only then. START_ERROR: the message that ended its last start (sessions.start_error): the
+    start failed, and that is the cause - before everything its records say of how its supervisor ended."""
+    if isinstance(start_error, str) and start_error.strip():  # (a launch removes it: it belongs to the last start)
+        return {"ended_by": "start-failed", "evidence": start_error.strip().splitlines()[0][:300]}
     if stop:
         return {"ended_by": "stop", "evidence": f"stopped by {stop}", "by": stop}
     facts = facts if isinstance(facts, dict) else {}
@@ -786,6 +790,26 @@ def entry_host(entry):
     return names[0].lower() if isinstance(names, list) and names and isinstance(names[0], str) else None
 
 
+_labels = []  # [host_labels.py], loaded when a host is labelled
+
+
+def labelled(host):
+    """HOST followed by what it is where sandbox/host_kinds.json knows it ("api.anthropic.com [model provider
+    (Anthropic)]"): a label for the human that reads why a start ended; HOST alone where it is not known or the list cannot
+    be read (a label is never worth a failure of what it labels)."""
+    try:
+        if not _labels:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("host_labels_for_endcause", Path(__file__).resolve().parent / "host_labels.py")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _labels.append(module)
+        label = _labels[0].kind_label(_labels[0].host_kind(host))
+    except Exception:  # noqa: BLE001
+        return host
+    return f"{host} [{label}]" if label else host
+
+
 def meaning(status):
     return MEANINGS.get(status) or ("the provider's own failure" if 500 <= status < 600 else "refused")
 
@@ -811,6 +835,7 @@ def provider_side(entries, hosts):
     if not streak:
         return None
     host, last = streak[0]
+    host = labelled(host)
     if isinstance(last, int):
         count = next((index for index, (_, status) in enumerate(streak) if status != last), len(streak))
         return (f"its last {count} answers from {host} were {last} ({meaning(last)})" if count > 1 else

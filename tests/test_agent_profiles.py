@@ -12,6 +12,9 @@ import sys
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nft_sim  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -61,7 +64,8 @@ def test_generated_firewall_and_hosts_only_include_selected_agent(agent, tmp_pat
         pinned = (session / "hosts").read_text()
         for host, address in addresses.items():
             assert (f" {host}\n" in pinned) == (host in HOSTS[agent])
-            assert (f"ip daddr {address} tcp dport 443 accept" in rules) == (host in HOSTS[agent])
+            # (the allow-list is in a set since 0.2.83: the packet's verdict says what is let through)
+            assert (nft_sim.Ruleset(rules).verdict(nft_sim.Packet(address, "tcp", 443)) == "accept") == (host in HOSTS[agent])
         assert rules.count("policy drop") == 3
         return 0
     monkeypatch.setattr(s, "run_pod", run)

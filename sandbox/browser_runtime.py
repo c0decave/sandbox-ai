@@ -87,8 +87,13 @@ def load_runtime(path=None):
     path = Path(path or MOUNT / "runtime.py")
     spec = importlib.util.spec_from_file_location("sandbox_browser_runtime", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    exec(source_code(path), module.__dict__)
     return module
+
+
+def source_code(path):
+    """The code of PATH compiled from its source alone: never a bytecode cache beside it (runtime.py's part_code)."""
+    return compile(Path(path).read_bytes(), str(path), "exec", dont_inherit=True)
 
 
 def screen_size(screen):
@@ -103,7 +108,7 @@ def load_x11(path=None):
         return None
     spec = importlib.util.spec_from_file_location("sandbox_browser_x11_size", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    exec(source_code(path), module.__dict__)
     return module
 
 

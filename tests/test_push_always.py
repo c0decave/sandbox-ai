@@ -21,6 +21,8 @@ import test_publish_check as pc  # noqa: E402
 import test_privacy as tpv  # noqa: E402
 from test_privacy_writes import host, launcher, pushes  # noqa: E402,F401  (fixtures)
 from test_proxy import pki  # noqa: E402,F401  (fixture)
+from runtime_source import runtime_source  # noqa: E402
+from launcher_source import launcher_source  # noqa: E402
 
 rt, approvals = pc.rt, pc.approvals
 pytestmark = pc.pytestmark
@@ -503,9 +505,9 @@ def test_what_is_allowed_always_for_pushes_reaches_the_supervisor(host, tmp_path
 
 
 def test_the_source_of_the_supervisor_config_carries_the_entries():
-    text = (pc.ROOT / "sandbox/agent_sandbox.py").read_text()
+    text = launcher_source()
     assert '"ask_push_allowed": list(getattr(a, "push_allowed", None) or [])' in text
-    assert 'push_allowed=cfg.get("ask_push_allowed") or ()' in (pc.ROOT / "sandbox/runtime.py").read_text()
+    assert 'push_allowed=cfg.get("ask_push_allowed") or ()' in runtime_source()
 
 
 def test_the_documentation_and_the_other_front_ends_know_the_entry():
@@ -515,7 +517,8 @@ def test_the_documentation_and_the_other_front_ends_know_the_entry():
     assert not webui.REMEMBERED_ENTRY.fullmatch("push:x@https://user:pw@h.example/a b")
     assert not webui.REMEMBERED_ENTRY.fullmatch("push:x@ftp://h.example/a")
     assert '["push_warnings", N_("allowed")]' in (pc.ROOT / "sandbox/web/app.js").read_text()
-    backend = (pc.ROOT / "projects/sandbox-ai-app/sandbox_ai_app/backend.py").read_text()
+    from backend_source import backend_source
+    backend = backend_source()
     assert '("push-warning", "push_warnings")' in backend
 
 

@@ -8,7 +8,7 @@ step 2 writes the Polish and Finnish texts into the files below. The words of th
 
 | Area | Where | English + German | Polish, Finnish |
 |---|---|---|---|
-| The app's texts | `projects/sandbox-ai-app/sandbox_ai_app/i18n.py` `TEXTS` (8186 entries, `tr()`, `N_()`) | in the table | `lang/pl.py`, `lang/fi.py` |
+| The app's texts | `projects/sandbox-ai-app/sandbox_ai_app/texts/en_de_NN.py` `TEXTS`, merged by `i18n.py` (`tr()`, `N_()`) | in the table | `lang/pl.py`, `lang/fi.py` (each the merge of `lang/pl_app_NN.py`) |
 | The Help's sections | `help_content.py` (`Section`: title, body), `help_pages.py` (first view: summary, "How do I…" steps) | `tours.Text(en, de)` pairs | `lang/pl_help.py`, `lang/fi_help.py` (line by line) |
 | The (?) texts, the columns' and settings' explanations | `help_texts.py` (`TIPS`, `TERMS`, `SETTING_TIPS`; the parts' and pages' (?)s are app keys) | `Text` pairs | `lang/pl_tips.py`, `lang/fi_tips.py` |
 | The tours | `tours.py` (`AREA_TOURS`, `TASK_TOURS`); the guided tour (`guide.py`) uses app keys | `Text` pairs | `lang/pl_tours.py`, `lang/fi_tours.py` |
@@ -68,11 +68,11 @@ and ISO too (they go to the log and to files).
 
 ## The design
 
-- `i18n.LANGUAGES = ("en", "de", "pl", "fi")`; `BUILT_IN = ("en", "de")` stay in `i18n.py` as they are;
+- `i18n.LANGUAGES = ("en", "de", "pl", "fi")`; `BUILT_IN = ("en", "de")` stay in `texts/en_de_NN.py` (data modules of at most 3000 lines, merged into `i18n.TEXTS`; a key may be in one part only, `texts.merge` refuses a second one, `tests/test_i18n_parts.py` reads the parts as source too);
   `ADDED = ("pl", "fi")` each in files of their own, `NAMES` each in its own language (English, Deutsch, Polski,
   Suomi). Settings > Appearance, the Help's language and the web interface list them so.
 - A file per added language and area, keyed exactly as the English is given today (an app key with its
-  `context|`): `{English key: text}`. `lang/pl.py` is read by `set_language("pl")` at start, never at import;
+  `context|`): `{English key: text}`. `lang/pl.py` (the merge of its parts `lang/pl_app_01.py` ..., at most 3000 lines each, each holding whole chunks under their markers) is read by `set_language("pl")` at start, never at import;
   the Help's, tips', tours' and labels' files when a text of them is first shown (`i18n.texts_of`). English and
   German start as before (measured: below).
 - A text a language does not have yet is the English one: `tr()`, `i18n.say(Text)`, `i18n.text_in()`; a text of
@@ -120,7 +120,7 @@ On 2026-11-26 (with the sample of step 1): app 54 / 8131, help 7 / 1329, tips 2 
 A chunk file:
 
 ```json
-{"language": "pl", "area": "app", "chunk": 12, "file": "projects/sandbox-ai-app/sandbox_ai_app/lang/pl.py",
+{"language": "pl", "area": "app", "chunk": 12, "file": "projects/sandbox-ai-app/sandbox_ai_app/lang/pl_app_02.py",
  "marker": "# == app-12 ==", "missing": 405,
  "entries": [{"key": "tab|Open", "en": "Open", "de": "Offen", "context": "tab"},
              {"key": "{count} item(s) cut: ...", "en": "...", "de": "...", "counts": ["count"]}]}
@@ -131,7 +131,7 @@ A chunk file:
 1. Take one chunk: `python3 scripts/i18n_coverage.py --language pl`, then `scripts/i18n_chunks/pl/app-12.json`
    (one translator per chunk file).
 2. Write each entry into the file the chunk names, directly under its marker line (`# == app-12 ==` in
-   `lang/pl.py`, `// == web-03 ==` in `sandbox/web/lang/pl.js`): `'English key': 'Polish',` - the key copied
+   the part file the chunk's `file` names, `lang/pl_app_NN.py`, `// == web-03 ==` in `sandbox/web/lang/pl.js`): `'English key': 'Polish',` - the key copied
    exactly from `"key"` (with its `context|`), the text without it. Entries of different chunks never meet in a
    merge. Python files: a string literal per entry (`repr()` quoting); the web files: JSON strings, one entry a
    line.

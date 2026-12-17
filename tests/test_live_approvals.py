@@ -204,7 +204,7 @@ def test_decide_keeps_to_the_mode_the_policy_and_the_kill_switch(tmp_path):
     made = broker(tmp_path / "c")
     ident = unanswered(made, "connect", CONNECT)
     made.control({"op": "decide", "action": "allow", "question": ident})
-    assert "ip daddr 192.0.2.7 tcp dport 8443 accept" in made.rules[-1]
+    assert "add element inet agent_sandbox run_tcp4 { 192.0.2.7 . 6 . 8443 }" in made.rules[-1]
     # A name is allowed with net allow (the host looks it up), not here.
     ident = unanswered(made, "dns", {"name": "pypi.org"})
     with pytest.raises(ValueError, match="sandbox-ai net allow RUN --allow-host NAME"):

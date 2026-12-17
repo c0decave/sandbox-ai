@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 
 import pytest
+from launcher_source import launcher_source  # noqa: E402
+from parts_source import module_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -93,9 +95,9 @@ def test_the_watch_trims_with_the_supervisor_limits_until_stopped(tmp_path, monk
 
 def test_a_session_start_gives_its_supervisor_the_path_of_its_log(tmp_path):
     """sessions.launch sets SANDBOX_AI_SUPERVISOR_LOG for the supervisor's thread (agent_sandbox reads it)."""
-    source = (ROOT / "sandbox" / "sessions.py").read_text()
+    source = module_source("sessions")
     assert '"SANDBOX_AI_SUPERVISOR_LOG": str(directory / "supervisor.log")' in source
-    assert 'os.environ.get("SANDBOX_AI_SUPERVISOR_LOG")' in (ROOT / "sandbox" / "agent_sandbox.py").read_text()
+    assert 'os.environ.get("SANDBOX_AI_SUPERVISOR_LOG")' in launcher_source()
 
 
 def test_the_web_uis_log_beside_the_dsh_chat_is_cut_at_its_limit(tmp_path, monkeypatch):

@@ -98,6 +98,16 @@ Bubblewrap aus; Fehlschläge erscheinen als Annotationen des Jobs.
 Zuerst `sandbox-ai doctor` ausführen: Es prüft alle Voraussetzungen und nennt
 zu jedem Problem den Befehl, der es behebt.
 
+Ein Start oder Resume, der fehlschlug, nennt den Grund in der ersten Zeile (rot und fett im Terminal; in der App die
+erste Zeile des Meldungsfensters in der Fehlerfarbe des Themes): `Session failed to start: URSACHE`, bei der Firewall
+z. B. `the firewall could not be set up: nft refused its rules (netlink: Error: Could not process rule: Message too
+long)`. Darunter nur die Warnungen, die für diesen Start zählen, je eine einmal (höchstens fünf, dann `+N more warnings
+in the log`), und der Pfad des Logs; die Hinweise und der Fortschritt des Starts stehen in diesem Log. Der Hinweis,
+die NAT-Module zu laden (`sudo modprobe -a nft_chain_nat nft_redir` oder mit `--no-proxy` starten), kommt nur, wenn
+nft selbst sagt, dass NAT-Unterstützung fehlt. Das *Warum…*-Fenster der App (`sandbox-ai why NAME --json`, auch auf
+dem Host des Starts) ist genauso gebaut: die Ursache zuerst in der Fehlerfarbe des Themes (fett), die Warnungen darunter
+in der Warnfarbe, der Rest schlicht; ein Host mit älterem sandbox-ai zeigt seinen Text unverändert.
+
 Eine Sandbox, die unerwartet endete: `sandbox-ai why NAME` sagt, wann sie
 endete, wodurch (das eigene Ende ihres Agenten, ein Signal, der OOM-Killer des
 Kernels, der Speicherwächter von sandbox-ai, ein Stopp - oder "unknown" mit dem,

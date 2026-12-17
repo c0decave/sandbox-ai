@@ -7,6 +7,7 @@ import os
 
 import pytest
 
+from backend_source import head_of
 from sandbox_ai_app import backend, presets as PR
 
 needs_sai = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
@@ -393,7 +394,7 @@ def test_no_field_hides_its_value_but_through_the_show_value_toggle():
     package = Path(backend.__file__).parent
     found = []
     for path in sorted(package.glob("*.py")):
-        if path.name == "widgets.py":
+        if head_of(path.name) == "widgets.py":
             continue
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Attribute) and node.attr == "Password":

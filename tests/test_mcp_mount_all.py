@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 
 import pytest
+from launcher_source import launcher_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -249,7 +250,7 @@ def test_intro_lists_the_folder_the_server_has_by_the_star(tmp_path):
 def test_the_help_names_the_form_and_the_completion_offers_it(tmp_path):
     helps = [action.help for action in s.parser_for_help()._actions if "--mcp-mount" in action.option_strings] \
         if hasattr(s, "parser_for_help") else None
-    text = (ROOT / "sandbox" / "agent_sandbox.py").read_text()
+    text = launcher_source()
     assert "*:/work=workspace" in text.split('"--mcp-mount", action', 1)[1][:2400], helps
     completion = load("sandbox_completion_mount_all_test", "completion.py")
     assert completion.VALUES["--mcp-mount"]()[0] == "*:"

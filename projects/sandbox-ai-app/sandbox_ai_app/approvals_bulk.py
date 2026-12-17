@@ -111,14 +111,8 @@ class BulkMixin:
         self.sandbox_for = (host, entries)
         wanted = self.sandbox_memory.get(host)
         combo = self.sandbox_filter
-        combo.blockSignals(True)
-        combo.clear()
-        combo.addItem(tr("All sandboxes"), None)
-        widgets.fill_grouped(combo, entries)
-        index = next((i for i in range(combo.count()) if wanted is not None and combo.itemData(i) == wanted), 0)
-        combo.setCurrentIndex(index)
-        combo.blockSignals(False)
-        if wanted is not None and index == 0:
+        widgets.fill_session_combo(combo, entries, first=[(tr("All sandboxes"), None)], current=wanted)
+        if wanted is not None and combo.currentData() != wanted:
             self.sandbox_memory.pop(host, None)  # (it ended and has no rows any more: found under All sandboxes)
 
     def chosen_sandbox(self):

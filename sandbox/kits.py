@@ -360,6 +360,153 @@ def summary(plan):
     return {kind: sorted(items) for kind, items in plan["entries"].items() if items}
 
 
+# --- skill descriptions: the limit of 1024 characters -----------------------------------------------------------------
+#
+# A SKILL.md's description may be at most 1024 characters for Codex and OpenCode (the agentskills.io format both follow;
+# tests/test_vendored_skills.py holds every shipped skill to it). Claude Code takes longer ones. A vendored file is never
+# edited, so where the limit holds the staged copy gets a shortened description (stage(); the kit's own file stays as it
+# is). Of the 15 agents only Claude Code is known to accept a long one: for each other agent the limit is assumed -
+# Codex and OpenCode enforce it, OpenCode 2 is OpenCode's successor with the same skill loader, the rest follow the
+# agentskills.io format or are unknown, and cutting a description is harmless where it was not needed.
+SKILL_DESCRIPTION_LIMIT = 1024
+NO_DESCRIPTION_LIMIT = ("claude",)
+ELLIPSIS = "…"
+FRONT_MATTER = LazyRegex(r"\A---[ \t]*\r?\n(.*?\r?\n)---[ \t]*(?:\r?\n|\Z)", re.S)
+ABBREVIATION = LazyRegex(r"(?:\be\.g|\bi\.e|\betc|\bvs|\bcf|\bno)\.\Z", re.I)
+YAML_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0", "\\": "\\", '"': '"', "/": "/", " ": " ", "e": "\x1b",
+                "a": "\a", "b": "\b", "f": "\f", "v": "\v", "N": "\x85", "_": "\xa0", "L": " ", "P": " "}
+YAML_ESCAPE = LazyRegex(r"\\(?:([xuU])([0-9A-Fa-f]{2}|[0-9A-Fa-f]{4}|[0-9A-Fa-f]{8})|(.))", re.S)
+
+
+def has_description_limit(agent):
+    """True where a skill's description may be at most SKILL_DESCRIPTION_LIMIT characters (every agent but Claude Code)."""
+    return agent not in NO_DESCRIPTION_LIMIT
+
+
+def yaml_double_quoted(raw):
+    """The text of a YAML double-quoted scalar whose inside is RAW (lines fold to a space, a blank line is a newline)."""
+    text, blanks = "", 0
+    for number, part in enumerate(re.split(r"[ \t]*\r?\n[ \t]*", raw)):
+        if number and not part:
+            blanks += 1
+            continue
+        text += (("\n" * blanks) if blanks else (" " if number else "")) + part
+        blanks = 0
+
+    def escape(match):
+        if match.group(2):
+            try:
+                return chr(int(match.group(2), 16))
+            except (ValueError, OverflowError):
+                return match.group(0)
+        return YAML_ESCAPES.get(match.group(3), match.group(0))
+    return YAML_ESCAPE.sub(escape, text)
+
+
+def read_description(lines):
+    """(start, end, text): where a front matter's top-level `description` lies (LINES[start:end]: its first line and
+    the indented lines after it) and its value as a YAML loader reads it; None when there is none."""
+    for start, line in enumerate(lines):
+        found = re.match(r"description[ \t]*:(.*?)(?:\r?\n)?\Z", line, re.S)
+        if not found:
+            continue
+        end = start + 1
+        while end < len(lines) and (not lines[end].strip() or lines[end][0] in " \t"):
+            end += 1
+        while end > start + 1 and not lines[end - 1].strip():
+            end -= 1  # blank lines after the value belong to what follows
+        first = found.group(1).strip()
+        rest = [row.strip() for row in lines[start + 1:end]]
+        block = re.fullmatch(r"([>|])[+-]?\d*(?:[ \t]+#.*)?", first)
+        if block:
+            if block.group(1) == "|":
+                return start, end, "\n".join(rest).strip("\n")
+            return start, end, re.sub(r" ?\n ?", "\n", " ".join(part if part else "\n" for part in rest)).strip()
+        whole = "\n".join([first] + rest).strip()
+        if len(whole) > 1 and whole[0] == whole[-1] == '"':
+            return start, end, yaml_double_quoted(whole[1:-1])
+        if len(whole) > 1 and whole[0] == whole[-1] == "'":
+            return start, end, re.sub(r"[ \t]*\n[ \t]*", " ", whole[1:-1]).replace("''", "'")
+        return start, end, " ".join(part for part in [first] + rest if part)
+    return None
+
+
+def shorten_description(text, limit=SKILL_DESCRIPTION_LIMIT):
+    """TEXT cut to at most LIMIT characters ending in an ellipsis: after the last sentence end that fits (not an
+    abbreviation such as "e.g.", and not so early that little is left), else at the last word boundary that fits, else
+    hard. TEXT itself when it fits."""
+    if len(text) <= limit:
+        return text
+    window = text[:limit - 1]  # room for the ellipsis
+    for match in reversed(list(re.finditer(r"[.!?](?=\s)", text[:limit]))):
+        end = match.end()
+        if limit // 4 <= end <= limit - 1 and not ABBREVIATION.search(window[:end]):
+            return window[:end] + ELLIPSIS
+    space = max(window.rfind(" "), window.rfind("\n"), window.rfind("\t"))
+    if space > 0 and not text[limit - 1].isspace():
+        return window[:space].rstrip(" ,;:\n\t") + ELLIPSIS
+    if space > 0:
+        return window.rstrip() + ELLIPSIS
+    return window + ELLIPSIS
+
+
+def shorten_skill_description(path, limit=SKILL_DESCRIPTION_LIMIT):
+    """Rewrite the description in the front matter of the file PATH (a staged copy) to at most LIMIT characters;
+    (length before, length after) when it did, None when it fits or the file has no readable description. The
+    description becomes one double-quoted line (valid YAML); every other byte of the file stays."""
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    matter = FRONT_MATTER.match(text)
+    if not matter:
+        return None
+    lines = re.findall(r"[^\n]*\n|[^\n]+", matter.group(1))
+    found = read_description(lines)
+    if not found or len(found[2]) <= limit:
+        return None
+    start, end, description = found
+    short = shorten_description(description, limit)
+    newline = "\r\n" if lines[start].endswith("\r\n") else "\n"
+    lines[start:end] = [f"description: {json.dumps(short, ensure_ascii=False)}{newline}"]
+    mode = path.stat().st_mode
+    path.chmod(mode | 0o200)
+    path.write_bytes((text[:matter.start(1)] + "".join(lines) + text[matter.end(1):]).encode("utf-8"))
+    path.chmod(mode)
+    return len(description), len(short)
+
+
+def description_notes(agent, plan):
+    """For the dry run: a note for each skill of PLAN whose description a start shortens for AGENT (staged copies only)."""
+    notes = []
+    if not has_description_limit(agent):
+        return notes
+    for name, (label, source) in sorted(plan["entries"].get("skills", {}).items()):
+        try:
+            text = (Path(source) / "SKILL.md").read_bytes().decode("utf-8")
+            matter = FRONT_MATTER.match(text)
+            found = read_description(re.findall(r"[^\n]*\n|[^\n]+", matter.group(1))) if matter else None
+        except (OSError, UnicodeDecodeError):
+            continue
+        if found and len(found[2]) > SKILL_DESCRIPTION_LIMIT:
+            notes.append(shortened_note(label, name, len(found[2]), SKILL_DESCRIPTION_LIMIT, "will be shortened to at most"))
+    return notes
+
+
+def shortened_note(label, name, before, after, verb="shortened to"):
+    return (f"{label}: skill {name}: description of {before} characters {verb} {after} at install "
+            f"(the limit of this agent; the kit's file keeps the full text)")
+
+
+def shorten_staged_skill(folder, name, label, notes):
+    """The staged skill FOLDER (a copy, never the kit's own file): its SKILL.md description cut to the limit, with a note."""
+    skill = folder / "SKILL.md"
+    if folder.is_dir() and not folder.is_symlink() and skill.is_file() and not skill.is_symlink():
+        done = shorten_skill_description(skill)
+        if done:
+            notes.append(shortened_note(label, name, done[0], done[1]))
+
+
 def stage(agent, plan, staging, check, every_kind=False):
     """Copy the kits' entries to STAGING (a fresh launcher-owned directory), one directory per kind;
     returns [(staged directory, sandbox path)] to mount read-only, and notes. EVERY_KIND: every kind of the agent's
@@ -379,6 +526,8 @@ def stage(agent, plan, staging, check, every_kind=False):
         target.mkdir(mode=0o755)
         for name, (label, source) in items.items():
             copy_tree(source, target / name, check, label, budget, notes)
+            if kind == "skills" and has_description_limit(agent):
+                shorten_staged_skill(target / name, name, label, notes)
         mounts.append((target, f"/root/{LAYOUT[agent][kind]}"))
     return mounts, notes
 

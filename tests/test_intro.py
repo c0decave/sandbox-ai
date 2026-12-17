@@ -20,6 +20,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mcp_source import mcp_source  # noqa: E402
 from live_fakes import Host  # noqa: E402
 import test_toolchains as tt  # noqa: E402
 from test_toolchains import data_home, running, signing_key  # noqa: E402,F401  (fixtures)
@@ -465,7 +466,7 @@ def test_mcp_attach_and_detach_live_write_the_intro_again(tmp_path):
     mcp.record_server(record, "fetch", add=False)  # (as detach --live does)
     assert mcp.intro_refreshed(record, said.append) is True and "## MCP servers" not in target.read_text()
     assert mcp.intro_refreshed({"directory": str(tmp_path / "none")}, said.append) is False
-    source = (ROOT / "sandbox" / "mcp.py").read_text()
+    source = mcp_source()
     attach = source[source.index("def attach_live("):source.index("def detach(")]
     detach = source[source.index("def detach("):source.index("class LauncherVersion")]
     assert "intro_refreshed(record, out)" in attach and "intro_refreshed(record, out)" in detach, \

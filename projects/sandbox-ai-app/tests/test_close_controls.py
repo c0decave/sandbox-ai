@@ -4,6 +4,8 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import pytest  # noqa: E402
+
 from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QMainWindow, QMenu, QMessageBox, QVBoxLayout, QWidget  # noqa: E402
@@ -11,7 +13,12 @@ from PySide6.QtWidgets import QApplication, QDialog, QLineEdit, QMainWindow, QMe
 from sandbox_ai_app import widgets  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
-widgets.window_close_controls(app)
+
+
+@pytest.fixture(autouse=True)
+def close_controls_installed():
+    """As the app does (main.py), for each test: the conftest gives every test Qt's own dialog methods."""
+    widgets.window_close_controls(app)
 
 
 def corner(window):

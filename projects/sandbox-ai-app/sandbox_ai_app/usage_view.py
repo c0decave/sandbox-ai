@@ -12,7 +12,8 @@ Two views of one reading (`sandbox-ai llm limits --json`, in the background: nev
                   tooltip lists them all, a click opens the section. Hidden until there is something to show; of a fixed
                   size, so that the header never jumps.
 
-The numbers and what they mean (the share used, the state at the warn share, "reset" past the reset time) are limits.py's
+The numbers and what they mean (what is left or the share used, the colour by what is left - green, orange at 30 % or
+less, red at 5 % or less -, "reset" past the reset time) are limits.py's
 usage_model(), one implementation with the command's text bars; the words are the app's (limits_text.py).
 """
 from __future__ import annotations
@@ -44,7 +45,8 @@ ROOM_SURE = 2           # accounts always in sight without scrolling (the sectio
 ROOM_ASK = 3            # accounts the section asks the page for when they come (more: a scrollbar)
 ROOM_CLICK = 6          # accounts the header's indicator opens it for
 SCROLL_MIN = 48         # the accounts' scroll area is never smaller than that: the room comes from the page's splitter
-LEVELS = {"ok": "ok", "warn": "warn", "full": "bad", "reset": "muted", "unknown": "muted"}
+LEVELS = {"ok": "ok", "warn": "warn", "full": "bad", "reset": "muted", "unknown": "muted"}  # (by the state: before 0.2.83)
+COLOURS = ("ok", "warn", "bad", "muted")  # a row's "level" (limits.window_level: by what is left) is one of these
 
 
 # -- the words -------------------------------------------------------------------------------------------------------
@@ -108,8 +110,38 @@ def window_name(row):
     return limits_text.window_label({"name": row.get("name"), "scope": row.get("scope"), "bucket": row.get("bucket")})
 
 
-def percent_text(row):
-    return "--" if row["state"] == "reset" or row["used_pct"] is None else f"{l10n.general(round(row['used_pct']))} %"
+def shown(model):
+    """What the views say of a window of MODEL: "used" (the usage_limits setting "show") or "left" (the default)."""
+    return "used" if isinstance(model, dict) and model.get("show") == "used" else "left"
+
+
+def percent_text(row, show="left"):
+    """"37 %": what is left of ROW's window (SHOW "used": the share used, "63 %"); "--" after its reset or without one."""
+    if row["state"] == "reset" or row["used_pct"] is None:
+        return "--"
+    return f"{l10n.general(limits_text.whole(row['used_pct'], show))} %"
+
+
+def bucket_percent(row, show="left"):
+    """"75 % left" (SHOW "used": "25 % used") of a per-minute bucket that only has a share; "" without one."""
+    number = percent_text(row, show)
+    return "" if number == "--" else f"{number} {limits_text.say(show)}"
+
+
+def level_of(row):
+    """The colour of ROW, decided here on the whole number it says (green, orange at 30 % left or less, red at 5 % or
+    less - whatever the host's own level, which may have been decided on the share before its rounding); a row without a
+    share has its host's level, else the colour of its state (a sandbox-ai before 0.2.83)."""
+    if limits_text.number(row.get("used_pct")) is not None:
+        return limits_text.level(row.get("state"), row["used_pct"])
+    return row["level"] if row.get("level") in COLOURS else LEVELS.get(row.get("state"), "muted")
+
+
+def bar_share(row, show="left"):
+    """How full ROW's bar is drawn: what is left (SHOW "used": the share used); 0 after its reset."""
+    if row["state"] == "reset" or row.get("share") is None:
+        return 0
+    return row["share"] if show == "used" else 100.0 - row["share"]
 
 
 def short_label(model):
@@ -124,10 +156,11 @@ def short_label(model):
     return name + ("" if alias in ("login", "key", "") or hashed else f" {alias}")
 
 
-def bar_tooltip(row, now):
+def bar_tooltip(row, now, show="left"):
     """All of a window: its share, what is left, when it resets (the time as well), how old the reading is."""
     short, absolute = resets_text(row, now)
-    lines = [f"{window_name(row)}: {percent_text(row)} " + tr("used") if row["state"] != "reset" else window_name(row)]
+    lines = [f"{window_name(row)}: {percent_text(row, show)} " + limits_text.say(show) if row["state"] != "reset"
+             else window_name(row)]
     if left_text(row):
         lines.append(left_text(row))
     lines.append(short + (f" ({absolute})" if absolute else ""))
@@ -149,7 +182,8 @@ def account_lines(model, now):
     elif isinstance(credits, dict) and limits_text.number(credits.get("usage")) is not None:
         lines.append(tr("Used so far: USD {usd}", usd=limits_text.amount(credits["usage"])))
     if model["buckets"]:
-        items = ", ".join(f"{window_name(row)} {left_text(row, False) or percent_text(row)}".strip() for row in model["buckets"][:6])
+        show = shown(model)
+        items = ", ".join(f"{window_name(row)} {left_text(row, False) or bucket_percent(row, show)}".strip() for row in model["buckets"][:6])
         lines.append(tr("Per minute (refills as it is used): {items}", items=items))
     if model.get("reached"):
         lines.append(f"{limits_text.say('reached')}: " + ", ".join(
@@ -297,7 +331,10 @@ class UsageFeed(QObject):
             return []
         now = time.time() if now is None else now
         try:
-            models = self.sai.module("limits").usage_models(self.data["accounts"], now, self.data["warn"])
+            show = "used" if self.data.get("show") == "used" else "left"
+            models = self.sai.module("limits").usage_models(self.data["accounts"], now, self.data["warn"], show)
+            for model in models:  # (a sandbox-ai before 0.2.83 has no "show" in its models: what was asked)
+                model.setdefault("show", show)
             for model in models:
                 if not isinstance(model["key"], str) or not isinstance(model["label"], str) \
                         or not (model.get("reached") is None or isinstance(model["reached"], list)):
@@ -315,8 +352,9 @@ class UsageFeed(QObject):
 # -- the bar ---------------------------------------------------------------------------------------------------------
 
 class UsageBar(QWidget):
-    """A bar of the share used, in the colour of its state (ok, warn at the warn share, bad at 100 %), with its text
-    (the share, "63 %") inside. Painted: no style sheet to apply anew, no child widgets."""
+    """A bar of what is left of a window (the share used, with the setting "show": "used"), in the colour of its level
+    (ok: green, warn: orange at 30 % left or less, bad: red at 5 % or less), with its text (the number, "37 % left")
+    inside. Painted: no style sheet to apply anew, no child widgets."""
 
     def __init__(self):
         super().__init__()
@@ -406,22 +444,25 @@ class BarRow(QWidget):
         layout.addWidget(self.detail, 2)
         self.signature = None
 
-    def show_row(self, row, now):
-        """ROW (a limits.py window row) shown: unchanged text and share touch nothing."""
+    def show_row(self, row, now, show="left"):
+        """ROW (a limits.py window row) shown, what is left of it (SHOW "used": the share used): unchanged text and share
+        touch nothing."""
         short, _absolute = resets_text(row, now)
         left = left_text(row)
         name = window_name(row)
-        percent = percent_text(row)
-        tip = bar_tooltip(row, now)
+        number = percent_text(row, show)
+        percent = number if number == "--" else f"{number} {limits_text.say(show)}"
+        tip = bar_tooltip(row, now, show)
         detail = short + (f" - {left}" if left else "")
-        signature = (name, percent, row["share"], row["state"], detail, tip)
+        signature = (name, percent, row["share"], row["state"], level_of(row), detail, tip)
         if signature == self.signature:
             return
         self.signature = signature
         set_text(self.name, name)
         set_text(self.detail, detail, tip)
-        self.bar.set_value(row["share"] if row["state"] != "reset" else 0, percent, LEVELS[row["state"]], tip,
-                           tr("{label}: {percent} % used", label=name, percent=percent.replace(" %", "")))
+        self.bar.set_value(bar_share(row, show), percent, level_of(row), tip,
+                           tr("{label}: {percent} % used", label=name, percent=number.replace(" %", "")) if show == "used"
+                           else tr("{label}: {percent} % left", label=name, percent=number.replace(" %", "")))
 
 
 class AccountBox(QWidget):
@@ -469,7 +510,7 @@ class AccountBox(QWidget):
         for index, row in enumerate(self.rows):
             row.setVisible(index < len(bars))
             if index < len(bars):
-                row.show_row(bars[index], now)
+                row.show_row(bars[index], now, shown(model))
         title = limits_text.label(model) + (f" - {model['plan']}" if model.get("plan") else "")
         set_text(self.title, printable_text(title))
         if model["age"] is None:
@@ -512,9 +553,9 @@ class UsageSection(QGroupBox):
         self.feed.state.connect(self.show_buttons)
         layout = QVBoxLayout(self)
         layout.addWidget(explanation(tr(
-            "How much of its allowance each plan and API key has used, per window (5 hours, weekly, daily, monthly): "
-            "what is left, when it resets and how old the reading is. The colour changes at the warning share "
-            "(Settings > Usage limits) and at 100 %.")))
+            "How much of its allowance each plan and API key has left, per window (5 hours, weekly, daily, monthly): when it "
+            "resets and how old the reading is. The bar is green, orange at 30 % left or less and red at 5 % or less "
+            "(Settings > Usage limits can show the share used instead).")))
         # FIT: as high as its text wraps (its text comes with a background read, after the page was laid out: the splitter
         # kept it at one line - the Model spend line's lesson, GitHub CI 0.2.81).
         self.status = plain_label(selectable=True, log="monitor", fit=True)
@@ -820,7 +861,7 @@ class UsageSection(QGroupBox):
         lines = []
         for model in self.models_shown:
             lines.append(f"{model['label']}:" + (f" {age_text(model['age'])}" if model["age"] is not None else ""))
-            lines += limits.usage_lines(model, now)
+            lines += limits.usage_lines(model, now, show=shown(model))  # (what the screen says)
         QApplication.clipboard().setText("\n".join(lines))
 
 
@@ -842,7 +883,7 @@ class UsageIndicator(QToolButton):
         # NO kept place while hidden: a user without usage limits would see a blank 210 px gap in the header for ever;
         # the buttons beside it shift once, at the first reading.
         self.text, self.share, self.level, self.shown_tip = "", None, "muted", ""
-        self.what, self.percent, self.short = "", "", ""  # (the text as painted: "Claude 5h" at the left, "63 %" always whole beside the bar)
+        self.what, self.percent, self.short, self.word = "", "", "", ""  # (as painted: "Claude 5h" at the left, "63 %" always whole beside the bar, "left" or "used" after it when there is room)
         self.host = host  # (the host the Monitor's chooser has: the header shows the same as the page it leads to)
         self.feed = UsageFeed(sai, lambda: self.host() or "local", HEADER_MS, parent=self)
         self.feed.changed.connect(self.follow)
@@ -890,13 +931,15 @@ class UsageIndicator(QToolButton):
             return
         model, row = best
         what = f"{short_label(model)} " + limits_text.window_label({"name": row["name"], "bucket": row["bucket"]})
-        text = f"{what} {percent_text(row)}"
-        level = LEVELS[row["state"]]
+        show = shown(model)
+        text = f"{what} {percent_text(row, show)}"
+        level, share = level_of(row), bar_share(row, show)
         tip = self.tooltip_of(models, now)
-        name = tr("Usage limit: {what}", what=text)
-        changed = (text, row["share"], level) != (self.text, self.share, self.level)
-        self.text, self.share, self.level = text, row["share"], level
-        self.what, self.percent, self.short = what, percent_text(row), short_label(model)
+        name = tr("Usage limit: {what}", what=f"{text} {limits_text.say(show)}")
+        changed = (text, share, level) != (self.text, self.share, self.level)
+        self.text, self.share, self.level = text, share, level
+        self.what, self.percent, self.short = what, percent_text(row, show), short_label(model)
+        self.word = limits_text.say(show) or show
         if tip != self.shown_tip:
             self.shown_tip = tip
             self.setToolTip(safe_tooltip(tip))
@@ -919,7 +962,10 @@ class UsageIndicator(QToolButton):
             lines.append(limits_text.label(model) + (f" - {age_text(model['age'])}" if model["age"] is not None else ""))
             for row in model["bars"][:8]:
                 short, _absolute = resets_text(row, now)
-                lines.append(f"  {window_name(row)}: {percent_text(row)} - {short}")
+                show = shown(model)
+                number = percent_text(row, show)
+                lines.append(f"  {window_name(row)}: {number}" + ("" if number == "--" else f" {limits_text.say(show)}")
+                             + f" - {short}")
             for row in model["others"][:4]:
                 lines.append(f"  {window_name(row)}: {left_text(row)}")
         return "\n".join(lines)
@@ -935,6 +981,23 @@ class UsageIndicator(QToolButton):
             if candidate and metrics.horizontalAdvance(candidate) <= room:
                 return candidate
         return metrics.elidedText(self.short or self.what, Qt.TextElideMode.ElideRight, max(0, int(room)))
+
+    def drawn(self, width=None):
+        """(label, number) as painted in WIDTH px (the button's own): the number says its word ("37 % left", "63 % used")
+        when the label and the word fit beside the bar - the whole label ("Claude 5h") before the word, the word before
+        the short label ("Claude") - else the number alone ("37 %", the word is in the tooltip and the accessible name):
+        the button never grows for it, so the header does not jump. The label alone is cut with "…" only when even the
+        short one does not fit; the number without its word always has the room of "100 %"."""
+        metrics = self.fontMetrics()
+        room = (self.width() if width is None else width) - 2 - 62  # (the frame, the margin and the bar)
+        worst = metrics.horizontalAdvance("100 %") + 4
+        number = f"{self.percent} {self.word}" if self.word and self.percent != "--" else self.percent
+        spoken = metrics.horizontalAdvance(number) + 4
+        for label, text, taken in ((self.what, number, spoken), (self.what, self.percent, worst),
+                                   (self.short, number, spoken), (self.short, self.percent, worst)):
+            if label and taken <= room and metrics.horizontalAdvance(label) <= room - taken:
+                return label, text
+        return self.label_for(room - worst), self.percent
 
     def paintEvent(self, _event):  # noqa: N802
         painter = QPainter(self)
@@ -957,9 +1020,8 @@ class UsageIndicator(QToolButton):
             painter.fillRect(QRectF(bar.left() + 1, bar.top() + 1, (bar.width() - 2) * self.share / 100.0,
                                     bar.height() - 2), fill)
         painter.setPen(text)
-        metrics = painter.fontMetrics()
-        percent_width = metrics.horizontalAdvance("100 %") + 4
-        painter.drawText(box.adjusted(0, 0, -54, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-                         self.percent)
+        label, number = self.drawn()
+        percent_width = painter.fontMetrics().horizontalAdvance(number) + 4
+        painter.drawText(box.adjusted(0, 0, -54, 0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, number)
         painter.drawText(box.adjusted(8, 0, -54 - percent_width, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                         self.label_for(box.width() - 62 - percent_width))
+                         label)

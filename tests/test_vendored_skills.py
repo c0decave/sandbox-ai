@@ -1,5 +1,5 @@
 """The third-party skills sandbox-ai ships as built-in kits (hallmark, superpowers, playwright-skill, hyperframes,
-security-audit, design-system, ffuf, tdd, bughunter; hallmark-hook for hallmark's edit-time lint hook): vendored, reviewed
+security-audit, design-system, ffuf, tdd, bughunter, cloudflare, trailofbits, specterops, osint; hallmark-hook for hallmark's edit-time lint hook): vendored, reviewed
 (docs/skills-review.md), pinned to an upstream commit at least 14 days old, the same files for Claude Code, Codex
 and OpenCode, off unless a start names the kit, their hooks off until approved, their telemetry off, and nothing
 fetched at run time.
@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import subprocess
@@ -32,7 +33,36 @@ AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "
 # The latest commit date a pin may have: 14 days before the release that brought these kits (0.1.94, 2026-11-12).
 NEWEST_PIN = "2026-10-29"
 # bughunter came with 0.2.54 (2026-11-30): its pin is the newest commit at least 14 days old (2026-11-16).
-PIN_LIMIT = {"bughunter": "2026-11-16"}
+# cloudflare came with 0.2.83 (2026-12-16): its pin (2026-11-24) was the newest eligible when it was chosen; two commits of
+# 2026-12-02 were not taken (docs/skills-review.md, cloudflare), so the limit here is the pinned commit's own date.
+CLOUDFLARE_SKILLS = [
+    "agents-sdk", "artifacts", "basin", "cf-cli", "cloudflare", "cloudflare-app-bootstrap",
+    "cloudflare-email-service", "cloudflare-one", "cloudflare-one-migrations", "durable-objects", "flagship",
+    "frameworks-on-cloudflare", "gateway-workers", "k2", "nextjs-on-cloudflare", "sandbox-migrate-to-next",
+    "sandbox-next", "sandbox-stable", "turnstile-spin", "web-perf", "workers-best-practices",
+    "workers-development", "workers-profiling", "wrangler"]
+# trailofbits came with 0.2.83 (2026-12-16): its pin is the newest first-parent commit at least 14 days old (2026-11-12).
+# specterops came with 0.2.83 (2026-12-16): its pin is the newest first-parent commit at least 14 days old (2026-12-02).
+PIN_LIMIT = {"bughunter": "2026-11-16", "cloudflare": "2026-11-24", "osint": "2026-12-02", "specterops": "2026-12-02",
+             "trailofbits": "2026-11-12"}
+
+SPECTEROPS_SKILLS = [
+    "beacon-object-file-development", "binary-ninja-mcp-analysis", "c2-bof-development",
+    "cobalt-strike-beacon-interpreter",
+    "cobalt-strike-ops", "code-review", "codex-activity-report",
+    "com-proxy-triage", "cpp-core-guidelines", "cwe-code-review",
+    "electron-app-audit", "electron-candidate-discovery", "electron-install-persistence",
+    "electron-squirrel-repackage", "finding-report", "ghidra-mcp-analysis", "ghostwriter-mcp", "ghostwriter-oplog",
+    "git-cleanup", "git-merge", "git-preflight", "iac-attack-surface", "linux-process-injection",
+    "ludus-development", "macos-initial-access", "mythic-implant-development", "mythic-profiles",
+    "mythic-translation-containers", "nftables-allow-source", "nmap-parse", "oc2-bof-script-development",
+    "oc2-bot-development", "oc2-ops", "openhound-development", "openssf-python-review", "opentelemetry-codex",
+    "osint-recon", "owasp-security-code-review", "proxychains-tunnel", "readme-generation", "scaffold-python",
+    "scaffold-security", "sccm-recon", "sccm-takeover-relay", "sccmhunter-install-local", "secret-scan",
+    "security-review", "shodan", "source-research", "ssh-ops", "timeline-asciinema", "timeline-cobaltstrike",
+    "timeline-consolidator", "timeline-ghostwriter", "timeline-markdown-notes", "timeline-mythic",
+    "timeline-pdf-notes", "timeline-workflow", "webapp-qa", "webapp-review"]
+# osint came with 0.2.83 (2026-12-16): its pin is at least 14 days old (2026-12-02 or older).
 
 BUGHUNTER_SKILLS = [
     "apk-redteam-pipeline", "bb-local-toolkit", "bb-methodology", "bug-bounty", "bugcrowd-reporting",
@@ -51,6 +81,33 @@ BUGHUNTER_SKILLS = [
     "offensive-osint", "okta-attack", "osint-methodology", "recon-scope-triage", "redteam-mindset",
     "redteam-report-template", "report-writing", "security-arsenal", "supply-chain-attack-recon",
     "triage-validation", "vmware-vcenter-attack", "web2-recon", "web3-audit"]
+
+TRAILOFBITS_SKILLS = [
+    "address-sanitizer", "aflpp", "agentic-actions-auditor", "algorand-vulnerability-scanner", "atheris",
+    "audit-augmentation", "audit-context-building", "audit-prep-assistant", "burpsuite-project-parser",
+    "cairo-vulnerability-scanner", "cargo-fuzz", "code-maturity-assessor",
+    "codeql", "constant-time-analysis", "constant-time-testing", "cosmos-vulnerability-scanner",
+    "coverage-analysis", "crypto-protocol-diagram", "cvss-scoring", "devcontainer-setup",
+    "diagramming-code", "differential-review", "dwarf-expert", "entry-point-analyzer",
+    "firebase-apk-scanner", "fp-check", "fuzzing-dictionary", "fuzzing-obstacles", "genotoxic", "gh-cli",
+    "github-triage", "goal-prompt", "graph-evolution", "guidelines-advisor", "harness-writing",
+    "interpreting-culture-index", "let-fate-decide", "libafl", "libfuzzer", "mermaid-to-proverif",
+    "modern-cpp", "modern-python", "mutation-testing", "open-sourcing", "ossfuzz", "post-patch-validation",
+    "property-based-testing", "review-walkthrough", "ruzzy", "sarif-parsing", "second-opinion",
+    "secure-workflow-guide", "semgrep", "semgrep-rule-creator", "semgrep-rule-variant-creator",
+    "sharp-edges", "slicing-code-context", "solana-vulnerability-scanner", "spec-to-code-compliance",
+    "substrate-vulnerability-scanner", "taint-trace",
+    "testing-handbook-generator", "token-integration-analyzer", "ton-vulnerability-scanner", "trailmark",
+    "trailmark-finding-triage", "trailmark-review-gate", "trailmark-structural", "trailmark-summary",
+    "trailmark-variant-neighborhood", "variant-analysis", "vector-forge", "vulnerability-triage-brocards",
+    "writing-lean-proofs", "wycheproof"]
+# osint (Claude-OSINT): of its 9 skills seven ship (six have a description over 1024 characters, which the staged copy
+# gets shortened for the agents that have the limit; bughunter ships its own osint-methodology and offensive-osint);
+# docs/skills-review.md.
+OSINT_LONG = ["cloud-saas-exposure", "continuous-exposure-monitoring", "email-domain-security",
+              "exposure-risk-quantification", "identity-provider-recon", "org-attack-surface"]
+OSINT_SKILLS = sorted(["osint-autopilot", *OSINT_LONG])
+OSINT_LEFT_OUT_NAMES = ["offensive-osint", "osint-methodology"]
 
 # kit -> (upstream repository, pinned commit, the skills it brings)
 VENDORED = {
@@ -75,6 +132,14 @@ VENDORED = {
     "tdd": ("https://github.com/mattpocock/skills", "59db609eb1e18aaf59b63284d0e52255aff0c63c", ["tdd"]),
     "bughunter": ("https://github.com/elementalsouls/Claude-BugHunter", "64410edb7f445e1837665e2fd713d47958a51094",
                   BUGHUNTER_SKILLS),
+    "cloudflare": ("https://github.com/cloudflare/skills", "ff191de7d903788eceaf516a514ae7d3b56b924a",
+                   CLOUDFLARE_SKILLS),
+    "trailofbits": ("https://github.com/trailofbits/skills", "149d7b21f4067765b82e67029730b42d228ef4b4",
+                    TRAILOFBITS_SKILLS),
+    "specterops": ("https://github.com/SpecterOps/skills", "8d7ba514c342758b0c31878080be73a431d5e678",
+                   SPECTEROPS_SKILLS),
+    "osint": ("https://github.com/elementalsouls/Claude-OSINT", "c359ec1b44d01d324ba98698277e96ccbcd3e890",
+              OSINT_SKILLS),
 }
 # Files of sandbox-ai's own in a vendored kit (kit.json lists every upstream file).
 OWN = {"kit.json", "README.md", "NOTICE"}
@@ -106,11 +171,53 @@ def blob_id(data):
 
 
 def front_matter(path):
+    """The top-level keys of a SKILL.md's front matter as text: plain, quoted, folded (`>`, `>-`) and literal (`|`)
+    scalars alike, so a description's length is the real one (a one-line regex saw `>-`, two characters)."""
     text = path.read_text()
     match = re.match(r"---\n(.*?)\n---\n", text, re.S)
     assert match, f"{path}: no front matter"
-    return {key: value.strip().strip("\"'") for key, value in re.findall(r"^([A-Za-z][\w-]*):(.*)$", match.group(1),
-                                                                        re.M)}
+    lines = match.group(1).split("\n")
+    meta = {}
+    i = 0
+    while i < len(lines):
+        found = re.match(r"([A-Za-z][\w-]*):(.*)$", lines[i])
+        i += 1
+        if not found:
+            continue
+        key, value = found.group(1), found.group(2).strip()
+        rest = []
+        while i < len(lines) and (not lines[i].strip() or lines[i][0] in " \t"):
+            rest.append(lines[i].strip())
+            i += 1
+        while rest and not rest[-1]:
+            rest.pop()
+        block = re.fullmatch(r"([>|])[+-]?\d*", value)
+        if block and block.group(1) == "|":
+            value = "\n".join(rest)
+        elif block:  # folded: lines joined by a space, a blank line is a line break
+            value = re.sub(r" ?\n ?", "\n", " ".join(part if part else "\n" for part in rest)).strip()
+        else:
+            value = " ".join([value, *[part for part in rest if part]]).strip().strip("\"'")
+        meta[key] = value
+    return meta
+
+
+def test_front_matter_reads_folded_and_literal_descriptions_in_full(tmp_path):
+    """A `>-` or `|` description is measured by its text, not by the indicator (nine trailofbits skills use `>-`)."""
+    def meta(body):
+        path = tmp_path / "SKILL.md"
+        path.write_text(f"---\n{body}\n---\nbody\n")
+        return front_matter(path)
+    assert meta("name: a\ndescription: plain one") == {"name": "a", "description": "plain one"}
+    assert meta('name: a\ndescription: "quoted"')["description"] == "quoted"
+    assert meta("name: a\ndescription: >-\n  first line\n  second line\nlicense: MIT")["description"] == \
+        "first line second line"
+    assert meta("name: a\ndescription: >\n  folded\n  text\n")["description"] == "folded text"
+    assert meta("name: a\ndescription: |\n  literal\n  text\nmetadata:\n  author: x")["description"] == "literal\ntext"
+    assert meta("name: a\ndescription: plain\n  continued here")["description"] == "plain continued here"
+    assert "author" not in meta("name: a\ndescription: d\nmetadata:\n  author: x")
+    long = meta("name: a\ndescription: >-\n" + "".join("  " + "word " * 10 + "\n" for _ in range(30)))["description"]
+    assert len(long) > 1000
 
 
 # --- provenance: pinned, unchanged, licensed --------------------------------------------------------------------
@@ -168,7 +275,7 @@ def test_the_pins_are_the_ones_the_review_names():
     for kit, (repository, commit, _) in VENDORED.items():
         assert commit in review and repository in review, kit
     for heading in ("## hallmark", "## superpowers", "## playwright-skill", "## claude-d3js-skill", "## hyperframes",
-                    "## security-audit", "## design-system", "## ffuf", "## tdd", "## bughunter"):
+                    "## security-audit", "## design-system", "## ffuf", "## tdd", "## bughunter", "## cloudflare", "## trailofbits", "## specterops", "## osint"):
         assert heading in review, heading
 
 
@@ -179,15 +286,23 @@ def test_the_unlicensed_d3js_skill_is_not_vendored():
 
 
 @pytest.mark.parametrize("kit", sorted(VENDORED))
-def test_every_skill_is_valid_for_claude_codex_and_opencode(kit):
+def test_every_skill_is_valid_for_claude_codex_and_opencode(kit, tmp_path):
     """Each skill folder has a SKILL.md whose name is the folder's (OpenCode requires it; ^[a-z0-9]+(-[a-z0-9]+)*$)
-    and a description of 1 to 1024 characters (OpenCode's and Codex's limit); no SKILL.md sits deeper (OpenCode
-    would take it for another skill)."""
+    and a description of 1 to 1024 characters (OpenCode's and Codex's limit) AS INSTALLED for an agent that has the
+    limit (kits.stage shortens a longer one in the staged copy; the kit's file is upstream's, unchanged); no SKILL.md
+    sits deeper (OpenCode would take it for another skill)."""
     for skill in VENDORED[kit][2]:
         folder = k.BUILTIN_KITS / kit / "skills" / skill
         meta = front_matter(folder / "SKILL.md")
         assert meta["name"] == skill and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", skill)
-        assert 0 < len(meta["description"]) <= 1024
+        assert len(meta["description"]) > 0
+        installed = tmp_path / skill / "SKILL.md"
+        installed.parent.mkdir()
+        installed.write_bytes((folder / "SKILL.md").read_bytes())
+        k.shorten_skill_description(installed)
+        shown = front_matter(installed)
+        assert shown["name"] == skill and 0 < len(shown["description"]) <= 1024, skill
+        assert (len(shown["description"]) == len(meta["description"])) or len(meta["description"]) > 1024
         assert [p for p in folder.rglob("SKILL.md") if p.parent != folder] == []
 
 
@@ -210,7 +325,13 @@ def test_the_kit_brings_its_skills_to_every_agent_in_a_dry_start(tmp_path, kit, 
                         if target == f"/root/{k.LAYOUT[agent]['skills']}" and mode == "ro")
     for skill in VENDORED[kit][2]:
         staged = Path(skills_mount) / skill / "SKILL.md"
-        assert staged.read_bytes() == (k.BUILTIN_KITS / kit / "skills" / skill / "SKILL.md").read_bytes()
+        source = k.BUILTIN_KITS / kit / "skills" / skill / "SKILL.md"
+        if k.has_description_limit(agent) and len(front_matter(source)["description"]) > 1024:
+            # a long description is cut in the staged copy only; the body is upstream's, byte for byte
+            assert front_matter(staged)["description"] != front_matter(source)["description"]
+            assert staged.read_bytes().split(b"\n---\n", 1)[1] == source.read_bytes().split(b"\n---\n", 1)[1]
+        else:
+            assert staged.read_bytes() == source.read_bytes()
     assert "sandbox-ai" in os.listdir(skills_mount)  # sandbox-ai's own skill stays
     assert not any("not used for" in note for note in notes), notes
 
@@ -510,3 +631,454 @@ def test_bughunter_brings_no_commands_or_prompts_to_codex_and_the_others(tmp_pat
         plan = s.kit_plan(args(tmp_path, agent, "--kit", "bughunter"))
         assert "commands" not in plan["entries"] and "prompts" not in plan["entries"]
         assert set(BUGHUNTER_SKILLS) <= set(plan["entries"]["skills"])
+
+
+# --- cloudflare (cloudflare/skills): what is left out, what stays ------------------------------------------------
+
+def test_cloudflare_kit_brings_no_mcp_server_manifest_or_run_time_installer():
+    """cloudflare/skills names Cloudflare's remote MCP server in .mcp.json, mcp.json and mcp_config.json and ships
+    plugin manifests for five tools: none of it is vendored (a kit adds no MCP server: `sandbox-ai mcp` does). Its
+    turnstile-spin skill also has a script (persist-skill.sh) that clones the upstream repository's HEAD into a
+    project at run time: left out, as are the tests and the Cursor rule."""
+    root = k.BUILTIN_KITS / "cloudflare"
+    document = provenance("cloudflare")
+    left_out = set(document["left_out"])
+    for name in (".mcp.json", "mcp.json", "mcp_config.json", "plugin.json", ".claude-plugin", ".codex-plugin",
+                 ".cursor-plugin", ".antigravity-plugin", ".agents", "rules", ".github",
+                 "skills/turnstile-spin/scripts/persist-skill.sh"):
+        assert not (root / name).exists(), name
+    assert {".mcp.json", "mcp.json", "mcp_config.json", "plugin.json", "rules/",
+            "skills/turnstile-spin/scripts/persist-skill.sh"} <= left_out
+    assert not [f for f in left_out if f.startswith("skills/") and "/tests/" not in f and not f.endswith(
+        ("persist-skill.sh", "turnstile-spin/README.md"))], "only a script, a README and tests of skills are left out"
+    present = {p.name for p in root.rglob("*") if p.is_file()}
+    assert not present & {".mcp.json", "mcp.json", "mcp_config.json", "plugin.json", "marketplace.json"}
+    assert sorted(p.name for p in (root / "skills/turnstile-spin/scripts").iterdir()) == [
+        "auth-probe.sh", "validate.sh", "widget-create.sh"]
+    for script in ("auth-probe.sh", "validate.sh", "widget-create.sh"):
+        assert (root / "skills/turnstile-spin/scripts" / script).stat().st_mode & 0o111
+        assert document["files"][f"skills/turnstile-spin/scripts/{script}"]["mode"] == "100755"
+
+
+def test_cloudflare_kit_has_no_second_security_audit_and_no_name_clash_with_the_other_kits():
+    """security-audit is cloudflare/security-audit-skill's, a kit of its own; cloudflare/skills holds no skill of that
+    name. No skill name is brought by two kits (a start with all the kits at once would be refused)."""
+    assert "security-audit" not in VENDORED["cloudflare"][2]
+    assert not (k.BUILTIN_KITS / "cloudflare/skills/security-audit").exists()
+    seen = {}
+    for kit, (_, _, names) in VENDORED.items():
+        for name in names:
+            assert name not in seen, f"{name}: {seen[name]} and {kit}"
+            seen[name] = kit
+    assert not {"sandbox-ai", "sandbox-example"} & set(VENDORED["cloudflare"][2])
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_cloudflare_kit_through_the_real_entry_point_dry_start(tmp_path, agent):
+    """`sandbox-ai AGENT --kit cloudflare --dry-run` (the launcher as a user runs it) lists the kit as a source and
+    the 24 skills for the agent; without --kit none of them."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
+    base = [str(ROOT / "sandbox-ai"), agent, "--workspace", str(tmp_path / "work"), "--no-auth", "--dry-run"]
+    on = subprocess.run(base + ["--kit", "cloudflare"], env=env, capture_output=True, text=True, timeout=120, cwd=tmp_path)
+    off = subprocess.run(base, env=env, capture_output=True, text=True, timeout=120, cwd=tmp_path)
+    assert on.returncode == 0 and off.returncode == 0, on.stderr + off.stderr
+    plan = json.loads(on.stdout[on.stdout.index("{"):])["kits"]
+    assert {"kit": "kit cloudflare", "path": str(k.BUILTIN_KITS / "cloudflare" / agent)} in plan["sources"]
+    assert set(CLOUDFLARE_SKILLS) <= set(plan["entries"]["skills"])
+    without = json.loads(off.stdout[off.stdout.index("{"):])["kits"]
+    assert not set(CLOUDFLARE_SKILLS) & set(without["entries"]["skills"])
+# --- trailofbits (trailofbits/skills): share-alike licence, plugin-bound skills left out, no tests or logos ------------
+
+TRAILOFBITS_PLUGIN_BOUND = [
+    "adjudicate-regression", "c-review", "code-improver", "dimensional-analysis", "hunt-regressions",
+    "implement-patch", "patching-bugs", "pr-improver", "prepare-regression", "prove-patch", "regression-hunt",
+    "replay-regression", "report-regressions", "reproduce-bug", "reproduce-regression", "rust-review",
+    "skill-improver", "validate-bug", "zeroize-audit"]
+# Left out for a different reason: chrome-mcp-troubleshooting is macOS-only (it edits Chrome's native-messaging files
+# under ~/Library); supply-chain-risk-auditor runs `gh auth token` on every run and sends the token to api.github.com
+# without asking (a sandbox may hold a canary login: sending it ends the run); yara-rule-authoring points at the
+# plugin's README (`../../README.md#scripts`), which is not in the kit.
+TRAILOFBITS_LEFT_OUT_OTHER = ["chrome-mcp-troubleshooting", "supply-chain-risk-auditor", "yara-rule-authoring"]
+
+
+def test_trailofbits_is_share_alike_and_says_so_where_the_files_are_and_in_the_third_party_list():
+    """The upstream licence is CC BY-SA 4.0 (one LICENSE, no plugin has its own): the kit keeps the text, names the
+    author in NOTICE and says that share-alike applies to its files; THIRD-PARTY.md says the same."""
+    root = k.BUILTIN_KITS / "trailofbits"
+    document = provenance("trailofbits")
+    assert document["upstream"]["license"] == "CC-BY-SA-4.0" and document["upstream"]["committed"][:10] == "2026-11-12"
+    assert "Attribution-ShareAlike 4.0 International" in (root / "LICENSE").read_text()
+    notice = (root / "NOTICE").read_text()
+    assert "Trail of Bits" in notice and "ShareAlike" in notice and "creativecommons.org/licenses/by-sa/4.0" in notice
+    third = (ROOT / "THIRD-PARTY.md").read_text()
+    row = next(line for line in third.splitlines() if line.startswith("| trailofbits "))
+    assert "github.com/trailofbits/skills" in row and "149d7b21f4067765b82e67029730b42d228ef4b4" in row
+    assert "CC BY-SA 4.0" in row and "share-alike" in row.lower()
+    assert ("Trail of Bits" in row)
+
+
+def test_trailofbits_leaves_out_the_skills_that_need_files_outside_their_folder():
+    """A kit's skills/NAME folder is all an agent gets: a skill that points at ../../agents, ../../scripts, a plugin
+    workflow or the plugin's named subagents would find nothing, so these 19 are not vendored (three more are left out for their own reasons, TRAILOFBITS_LEFT_OUT_OTHER) (kit.json says why);
+    constant-time-analysis is vendored with the analyzer it runs, placed in its own folder (the files are unchanged,
+    only their place differs: `upstream` in kit.json)."""
+    document = provenance("trailofbits")
+    assert not (set(TRAILOFBITS_PLUGIN_BOUND) | set(TRAILOFBITS_LEFT_OUT_OTHER)) & set(document["skills"])
+    for name in TRAILOFBITS_PLUGIN_BOUND + TRAILOFBITS_LEFT_OUT_OTHER:
+        assert name in " ".join(document["left_out_reasons"]), name
+    entry = document["files"]["skills/constant-time-analysis/ct_analyzer/analyzer.py"]
+    assert entry["upstream"] == "plugins/constant-time-analysis/ct_analyzer/analyzer.py"
+    for name, skill in document["skills"].items():
+        assert skill.startswith("plugins/") and skill.endswith(f"/skills/{name}"), name
+    root = k.BUILTIN_KITS / "trailofbits/skills"
+    for path in root.rglob("SKILL.md"):
+        text = path.read_text()
+        assert "../../agents/" not in text and "../../scripts/" not in text and "../../workflows/" not in text, path
+
+
+def test_trailofbits_brings_no_tests_logos_hooks_commands_or_manifests():
+    root = k.BUILTIN_KITS / "trailofbits"
+    for path in root.rglob("*"):
+        relative = path.relative_to(root).as_posix()
+        if not path.is_file() or not relative.startswith("skills/"):
+            continue
+        assert path.suffix != ".svg" and "/assets/" not in relative, relative
+        # the one tests/ folder kept: constant-time-analysis' SKILL.md points at its known-answer triage samples
+        assert ("/tests/" not in relative or "/ct_analyzer/tests/triage_samples/" in relative) \
+            and not path.name.startswith("test_"), relative
+        assert "/.calcifier/" not in relative and "hooks" not in relative.split("/"), relative
+        assert path.name not in ("plugin.json", "marketplace.json", ".mcp.json", "hooks.json"), relative
+    assert not list(root.glob("*/commands")) and not list(root.glob("*/agents")) and not list(root.glob("*/hooks"))
+    # every codex metadata file kept names no icon (the logo it would point at is left out)
+    for path in (root / "skills").rglob("openai.yaml"):
+        assert "icon_" not in path.read_text(), path
+
+
+def test_trailofbits_vendored_files_hold_no_hidden_unicode_or_binary_data():
+    """No NUL byte, every file UTF-8; the only invisible characters are the three the review looked at: a zero width
+    joiner inside a family emoji (sharp-edges' Swift page) and a zero width space before a ``` fence that must not
+    close the example it sits in (the two ANALYSIS_FORMAT.md)."""
+    root = k.BUILTIN_KITS / "trailofbits/skills"
+    hidden = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u00ad]")
+    found = {}
+    for path in root.rglob("*"):
+        if path.is_file():
+            data = path.read_bytes()
+            assert b"\0" not in data, path
+            found_here = hidden.findall(data.decode("utf-8"))
+            if found_here:
+                found[path.relative_to(root).as_posix()] = sorted(set(found_here))
+    assert found == {"audit-context-building/resources/ANALYSIS_FORMAT.md": ["\u200b"],
+                     "spec-to-code-compliance/resources/ANALYSIS_FORMAT.md": ["\u200b"],
+                     "sharp-edges/references/lang-swift.md": ["\u200d"]}
+    for name in ("audit-context-building", "spec-to-code-compliance"):
+        for line in (root / name / "resources/ANALYSIS_FORMAT.md").read_text(encoding="utf-8").splitlines():
+            if "\u200b" in line:
+                assert line.startswith("\u200b```"), line
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "opencode", "goose", "nanobot"])
+def test_trailofbits_through_the_real_entry_point_a_dry_run_shows_its_skills_for_each_agent(tmp_path, capsys, agent):
+    """`sandbox-ai AGENT --kit trailofbits --dry-run` (launch(), the CLI's entry) lists the kit as a source and every one
+    of its 75 skills among the agent's entries; without --kit none of them is there."""
+    assert s.launch([agent, "--workspace", str(tmp_path / "work"), "--no-auth", "--kit", "trailofbits",
+                     "--dry-run"]) == 0
+    plan = json.loads(capsys.readouterr().out)["kits"]
+    assert {"kit": "kit trailofbits", "path": str(k.BUILTIN_KITS / "trailofbits" / agent)} in plan["sources"]
+    assert len(TRAILOFBITS_SKILLS) == 75 and set(TRAILOFBITS_SKILLS) <= set(plan["entries"]["skills"])
+    assert s.launch([agent, "--workspace", str(tmp_path / "work"), "--no-auth", "--dry-run"]) == 0
+    plain = json.loads(capsys.readouterr().out)["kits"]
+    assert not set(TRAILOFBITS_SKILLS) & set(plain["entries"]["skills"])
+# --- osint (Claude-OSINT): the one skill that ships, the seven that cannot, the one bughunter has -----------------
+
+def test_osint_ships_seven_skills_and_leaves_out_the_two_that_bughunter_has():
+    """Claude-OSINT has nine skills. Seven ship (six of them have a description over 1024 characters: the staged copy
+    gets it shortened for the agents that have that limit, the file stays upstream's); osint-methodology and
+    offensive-osint are bughunter's skill names (`--kit osint --kit bughunter` must work) and are left out, each with
+    its reason in kit.json. Of the six, only the SKILL.md ships: the READMEs are repository documentation."""
+    document = provenance("osint")
+    assert sorted(document["skills"]) == OSINT_SKILLS
+    reasons = document["left_out_reasons"]
+    for skill in OSINT_LEFT_OUT_NAMES:
+        assert f"skills/{skill}/" in document["left_out"] and "bughunter" in reasons[f"skills/{skill}/"], skill
+        assert not (k.BUILTIN_KITS / "osint/skills" / skill).exists()
+        assert (k.BUILTIN_KITS / "bughunter/skills" / skill / "SKILL.md").is_file()
+    assert "graphql-cop" in reasons["skills/offensive-osint/"]  # upstream's edition has the unfixed install line
+    for skill in OSINT_LONG:
+        assert f"skills/{skill}/" not in document["left_out"], skill  # no longer left out for its description
+        assert len(front_matter(k.BUILTIN_KITS / "osint/skills" / skill / "SKILL.md")["description"]) > 1024
+        assert sorted(p.name for p in (k.BUILTIN_KITS / "osint/skills" / skill).iterdir()) == ["SKILL.md"]
+        assert f"skills/{skill}/README.md" in document["left_out"] and reasons[f"skills/{skill}/README.md"]
+        assert document["files"][f"skills/{skill}/SKILL.md"]["mode"] == "100644"
+
+
+def test_no_two_builtin_kits_ship_a_skill_of_the_same_name():
+    """kits.scan refuses a skill that comes from two kits named at one start: so no built-in kit may share a skill name
+    with another (the kit osint left out osint-methodology and offensive-osint, which bughunter has)."""
+    seen = {}
+    for kit in k.kit_names(k.BUILTIN_KITS):
+        for folder in sorted((k.BUILTIN_KITS / kit / "skills").glob("*")) if (k.BUILTIN_KITS / kit / "skills").is_dir() else []:
+            assert seen.setdefault(folder.name, kit) == kit, f"{folder.name}: {seen[folder.name]} and {kit}"
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_osint_and_bughunter_named_together_give_the_agent_both_sets(tmp_path, agent):
+    plan = s.kit_plan(args(tmp_path, agent, "--kit", "osint", "--kit", "bughunter"))
+    assert {"osint-autopilot", "osint-methodology", "offensive-osint"} <= set(plan["entries"]["skills"])
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+def test_osint_dry_run_through_the_launcher_shows_its_skill_for_every_agent(tmp_path, capsys, agent):
+    """The real entry point: a dry run of a start with --kit osint plans osint-autopilot for the agent's skills folder
+    and the kit as a source; nothing of it without the flag."""
+    base = [agent, "--workspace", str(tmp_path / "work"), "--no-auth", "--dry-run"]
+    assert s.launch([*base, "--kit", "osint"]) == 0
+    plan = json.loads(capsys.readouterr().out)["kits"]
+    assert {"kit": "kit osint", "path": str(k.BUILTIN_KITS / "osint" / agent)} in plan["sources"]
+    assert "osint-autopilot" in plan["entries"]["skills"]
+    assert s.launch(base) == 0
+    assert "osint-autopilot" not in json.loads(capsys.readouterr().out)["kits"]["entries"]["skills"]
+
+
+@pytest.mark.parametrize("agent", ["codex", "opencode", "claude"])
+def test_osint_and_bughunter_dry_run_then_staged_descriptions_through_the_launcher(tmp_path, capsys, agent):
+    """The real entry point, both kits named: no skill-name clash; the dry run plans all seven osint skills and, where
+    the agent has the 1024-character limit (Codex, OpenCode), says that their long descriptions are shortened at
+    install; what a start stages has at most 1024 characters there and the full text for Claude Code."""
+    base = [agent, "--workspace", str(tmp_path / "work"), "--no-auth", "--dry-run", "--kit", "osint", "--kit", "bughunter"]
+    assert s.launch(base) == 0
+    plan = json.loads(capsys.readouterr().out)["kits"]
+    assert set(OSINT_SKILLS) | {"osint-methodology", "offensive-osint"} <= set(plan["entries"]["skills"])
+    notes = [note for note in plan["notes"] if "description" in note and "1024" in note]
+    assert sorted(re.search(r"skill ([\w-]+):", note).group(1) for note in notes) == \
+        (sorted(OSINT_LONG) if agent != "claude" else [])
+    a = args(tmp_path, agent, "--kit", "osint", "--kit", "bughunter")
+    home, staging = tmp_path / "home", tmp_path / "staging"
+    home.mkdir()
+    mounts, start_notes, _ = s.prepare_kits(a, home, staging)
+    skills_mount = Path(next(source for source, target, mode in mounts
+                             if target == f"/root/{k.LAYOUT[agent]['skills']}" and mode == "ro"))
+    for skill in OSINT_LONG:
+        source = front_matter(k.BUILTIN_KITS / "osint/skills" / skill / "SKILL.md")["description"]
+        staged = front_matter(skills_mount / skill / "SKILL.md")["description"]
+        assert len(source) > 1024
+        if agent == "claude":
+            assert staged == source
+        else:
+            assert 0 < len(staged) <= 1024 and staged.endswith("\u2026") and source.startswith(staged[:-1]), skill
+    assert (skills_mount / "osint-methodology/SKILL.md").is_file() and (skills_mount / "offensive-osint/SKILL.md").is_file()
+    assert any("shortened" in note for note in start_notes) == (agent != "claude")
+
+
+def test_osint_and_bughunter_dry_run_by_the_command_itself(tmp_path):
+    """./sandbox-ai codex --kit osint --kit bughunter --dry-run, as a process: the plan and the note on the shortening."""
+    env = {**os.environ, "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "c"), "XDG_STATE_HOME": str(tmp_path / "s"),
+           "XDG_DATA_HOME": str(tmp_path / "d"), "XDG_RUNTIME_DIR": str(tmp_path / "r"), "XDG_CACHE_HOME": str(tmp_path / "k")}
+    env.pop("SANDBOX_AI_RUN", None)
+    (tmp_path / "r").mkdir()
+    (tmp_path / "w").mkdir()
+    result = subprocess.run([str(ROOT / "sandbox-ai"), "codex", "--kit", "osint", "--kit", "bughunter", "--dry-run",
+                             "--workspace", str(tmp_path / "w"), "--no-tmux", "--no-auth"], capture_output=True, text=True,
+                            env=env, timeout=120, stdin=subprocess.DEVNULL)
+    assert result.returncode == 0, result.stderr
+    plan = json.loads(result.stdout)["kits"]
+    assert "org-attack-surface" in plan["entries"]["skills"] and "comes from both" not in result.stderr
+    assert sum("description" in n and "shortened" in n for n in plan["notes"]) == len(OSINT_LONG)
+
+
+def test_osint_has_both_upstream_licences_and_says_which_covers_what():
+    """Code (the scripts) is MIT, skill content (SKILL.md, README, wordlist) CC BY 4.0: both licence files ship and the
+    NOTICE gives the attribution."""
+    root = k.BUILTIN_KITS / "osint"
+    document = provenance("osint")
+    for name in ("LICENSE", "LICENSE-CONTENT"):
+        assert document["files"][name]["upstream"] == name
+    assert "MIT License" in (root / "LICENSE").read_text()
+    assert "Attribution 4.0 International" in (root / "LICENSE-CONTENT").read_text()
+    assert "MIT" in document["upstream"]["license"] and "CC BY 4.0" in document["upstream"]["license"]
+    notice = (root / "NOTICE").read_text()
+    assert "Sachin Sharma" in notice and "CC BY 4.0" in notice and "LICENSE-CONTENT" in notice
+
+
+def test_osint_autopilot_scripts_are_the_pinned_ones_and_the_test_script_is_left_out():
+    document = provenance("osint")
+    scripts = sorted(path for path in document["files"] if path.startswith("skills/osint-autopilot/scripts/"))
+    assert scripts == [f"skills/osint-autopilot/scripts/{name}" for name in (
+        "build_xlsx.py", "findings_gen.py", "host_enum.workflow.js", "recon_pipeline.sh", "requirements.txt",
+        "wordlist.txt")]
+    assert "skills/osint-autopilot/scripts/test_domain_guard.sh" in document["left_out"]
+    for left in (".claude/", ".githooks/", ".github/", "tests/", "assets/", "scripts/", "docs/", "examples/"):
+        assert left in document["left_out"]
+
+
+# --- review of 0.2.83 (kits): what a shipped file may point at, what the READMEs and the review say ---------------
+
+# Skills left out of specterops after the review: they send the agent to files that are not in the kit, or are the
+# Cobalt Strike Aggressor function documentation converted from Fortra's (copyright Fortra, no licence to redistribute)
+# and the skills that cannot work without it. name -> a phrase its reason in kit.json holds.
+SPECTEROPS_LEFT_OUT_REVIEW = {
+    "phishing-pretext": "persuasion-principles", "vishing-pretext": "persuasion-principles",
+    "pretext-brainstormer": "persuasion-principles", "credential-harvest-landing-page-copy": "persuasion-principles",
+    "phishing-email-html": "persuasion-principles", "phishing-campaign-builder": "five pretext skills",
+    "bloodhound-analysis": "../../references", "cobalt-strike-aggressor-development": "Fortra",
+    "cobalt-strike-aggressor-reference": "cobalt-strike-aggressor-development",
+    "cobalt-strike-malleable-c2-development": "Fortra"}
+
+# A relative path outside the skill's own folder that is not in the kit, or a plugin-root variable. (kit, file below
+# skills/) -> why it stays. Every entry must still be needed (no dead entries).
+DANGLING_ALLOWED = {
+    # attack payload strings, not references
+    ("bughunter", "enterprise-vpn-attack/SKILL.md"): "path-traversal payloads (../../../var/log/pan/test.txt)",
+    ("bughunter", "hunt-file-upload/SKILL.md"): "path-traversal payloads (../../../var/www/html/)",
+    ("bughunter", "hunt-lfi/SKILL.md"): "path-traversal payloads (../../)",
+    # informational links of a skill's README or a table cell to the upstream repository's own files; the skill works
+    ("bughunter", "hunt-http-smuggling/SKILL.md"): "a table cell links the upstream's verification note",
+    ("bughunter", "offensive-osint/README.md"): "README links to the upstream repository's README, tests and LICENSE",
+    ("bughunter", "osint-methodology/README.md"): "README links to the upstream repository's README, tests and LICENSE",
+    ("design-system", "design-system/SKILL.md"): "an optional note: see CONNECTORS.md of the upstream plugin",
+    # hyperframes: plugin launcher and examples of the upstream monorepo (reviewed in 0.1.94; the launcher is never chosen)
+    ("hyperframes", "hyperframes/scripts/plugin-cli.mjs"): "locates the upstream plugin root; the launcher is not used",
+    ("hyperframes", "media-use/scripts/resolve.mjs"): "locates the upstream package root in its own checkout",
+    ("hyperframes", "remotion-to-hyperframes/references/eval.md"): "the upstream's eval harness commands",
+    ("hyperframes", "slideshow/references/standalone-harness.md"): "an HTML example that loads the monorepo's built player",
+    ("playwright-skill", "playwright-skill/package.json"): "an npm test script of the upstream repository, never run",
+    # osint: the companion skills osint-methodology and offensive-osint come with the kit bughunter (--kit bughunter)
+    ("osint", "osint-autopilot/README.md"): "../osint-methodology/ and ../offensive-osint/: bughunter's skills",
+    ("osint", "continuous-exposure-monitoring/SKILL.md"): "../osint-methodology/ and ../offensive-osint/: bughunter's skills",
+    ("osint", "identity-provider-recon/SKILL.md"): "../osint-methodology/ and ../offensive-osint/: bughunter's skills",
+    ("osint", "org-attack-surface/SKILL.md"): "../osint-methodology/ and ../offensive-osint/: bughunter's skills",
+    # trailofbits: the workflow route needs the plugin root; the skill's own phases 1-4 work by hand
+    ("trailofbits", "semgrep-rule-variant-creator/SKILL.md"): "${CLAUDE_PLUGIN_ROOT}: the workflow route; works by hand",
+}
+RELATIVE_REFERENCE = re.compile(r"(?<![\w./~$}-])((?:\.\./)+[\w@%+.-]+(?:/[\w@%+.-]+)*/?)")
+PLUGIN_ROOT_VARIABLE = re.compile(r"\$\{?[A-Z][A-Z_]*PLUGIN_ROOT\}?")
+REFERENCE_SUFFIXES = {".md", ".py", ".js", ".mjs", ".cjs", ".sh", ".json", ".jsonl", ".txt", ".yaml", ".yml", ".sl",
+                      ".ps1", ".toml"}
+
+
+MARKDOWN_LINK = re.compile(r"\]\(([^)\s#]+)(?:#[^)]*)?\)")
+
+
+def dangling_references(root=None):
+    """{(kit, path below skills/): [reference]} for every text file of a built-in kit's skills/ that names a relative path
+    (`../x`) which leaves the file's own skill folder and is not a file or folder of the kit, or a PLUGIN_ROOT variable
+    (a plugin's own folder, which a kit's flat skills/ never is). Only paths that look like a file or a folder (a
+    suffix of a document or script, or a trailing slash) count: `../../../etc/passwd` is not a reference. A SKILL.md's
+    markdown link to a file of its own folder that the kit does not have counts too (a left-out reference). ROOT: the
+    folder of the kits (the built-in ones)."""
+    root = root or k.BUILTIN_KITS
+    found = {}
+    for kit in sorted(p.name for p in root.iterdir() if (p / "skills").is_dir()):
+        base = root / kit / "skills"
+        for path in sorted(base.rglob("*")):
+            if not path.is_file():
+                continue
+            try:
+                text = path.read_text()
+            except (UnicodeDecodeError, OSError):
+                continue
+            relative = path.relative_to(base).as_posix()
+            skill = relative.split("/")[0]
+            hits = [m.group(0) for m in PLUGIN_ROOT_VARIABLE.finditer(text)]
+            if path.name == "SKILL.md" and path.parent.parent == base:
+                for link in MARKDOWN_LINK.findall(text):
+                    if re.fullmatch(r"[\w@%+./-]+", link) and not re.match(r"[a-z][a-z0-9+.-]*:|/", link) \
+                            and Path(link).suffix in REFERENCE_SUFFIXES \
+                            and not (base / posixpath.normpath(posixpath.join(skill, link))).exists():
+                        hits.append(link)
+            for match in RELATIVE_REFERENCE.finditer(text):
+                target = match.group(1)
+                if Path(target.rstrip("/")).suffix not in REFERENCE_SUFFIXES and not target.endswith("/"):
+                    continue
+                resolved = posixpath.normpath(posixpath.join(posixpath.dirname(relative), target))
+                if resolved.startswith("..") or (resolved.split("/")[0] != skill and not (base / resolved).exists()):
+                    hits.append(target)
+            if hits:
+                found[(kit, relative)] = sorted(set(hits))
+    return found
+
+
+def test_no_shipped_file_of_a_builtin_kit_points_at_a_file_the_kit_does_not_have():
+    """A kit's skills/NAME is all an agent gets (skills sit side by side in one folder): a `../../references/...` or a
+    `${CLAUDE_PLUGIN_ROOT}` in a shipped file leads nowhere. Such a skill is left out (kit.json), unless the reference is
+    one of DANGLING_ALLOWED, each with its reason (a payload string, an informational link, a documented route)."""
+    found = dangling_references()
+    assert {key: hits for key, hits in found.items() if key not in DANGLING_ALLOWED} == {}
+    assert sorted(set(DANGLING_ALLOWED) - set(found)) == [], "an allowed reference that no longer exists: drop its entry"
+
+
+def test_the_dangling_reference_check_catches_a_skill_md_that_links_a_left_out_reference(tmp_path):
+    """A SKILL.md that says `[Profiles](./references/malleable-c2/index.md)` when the kit left that file out is found;
+    with the file there, or with an outside link (https:), it is not."""
+    skill = tmp_path / "demo/skills/a"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: a\ndescription: d\n---\n[Profiles](./references/malleable-c2/index.md) "
+                                    "and [site](https://example.org/x.md)\n")
+    assert dangling_references(tmp_path) == {("demo", "a/SKILL.md"): ["./references/malleable-c2/index.md"]}
+    (skill / "references/malleable-c2").mkdir(parents=True)
+    (skill / "references/malleable-c2/index.md").write_text("x")
+    assert dangling_references(tmp_path) == {}
+
+
+def test_the_left_out_skills_of_the_review_are_named_with_their_reason_and_not_in_the_kits():
+    document = provenance("specterops")
+    for name, why in SPECTEROPS_LEFT_OUT_REVIEW.items():
+        assert name in document["left_out_skills"] and why in document["left_out_skills"][name], name
+        assert name not in document["skills"] and not (k.BUILTIN_KITS / "specterops/skills" / name).exists()
+        assert not any(path.startswith(f"skills/{name}/") for path in document["files"]), name
+    assert not list((k.BUILTIN_KITS / "specterops/skills").glob("cobalt-strike-aggressor-*"))
+    assert len(document["skills"]) == len(SPECTEROPS_SKILLS) == 60
+    trail = provenance("trailofbits")
+    for name, plugin in (("supply-chain-risk-auditor", "supply-chain-risk-auditor"), ("yara-rule-authoring", "yara-authoring")):
+        key = f"plugins/{plugin}/skills/{name}"
+        assert key in trail["left_out"] and key in trail["left_out_reasons"], name
+        assert name not in trail["skills"] and not (k.BUILTIN_KITS / "trailofbits/skills" / name).exists()
+        assert not any(path.startswith(f"skills/{name}/") for path in trail["files"]), name
+    reasons = trail["left_out_reasons"]
+    assert "gh auth token" in reasons["plugins/supply-chain-risk-auditor/skills/supply-chain-risk-auditor"]
+    assert "api.github.com" in reasons["plugins/supply-chain-risk-auditor/skills/supply-chain-risk-auditor"]
+    assert "README.md" in reasons["plugins/yara-authoring/skills/yara-rule-authoring"]
+    assert len(trail["skills"]) == len(TRAILOFBITS_SKILLS) == 75
+
+
+def words(text):
+    return " ".join(text.split())
+
+
+def test_the_specterops_notice_says_which_licence_covers_what():
+    """Apache-2.0 does not cover everything: the OWASP-based summaries (CC BY-SA 4.0), OpenSSF's guide (CC BY 4.0), the
+    condensed C++ Core Guidelines and the MITRE and Cobalt Strike Beacon interpreter files each have their own terms;
+    Fortra's Aggressor documentation is not vendored."""
+    notice = words((k.BUILTIN_KITS / "specterops/NOTICE").read_text())
+    for needed in ("owasp-security-code-review", "OWASP", "CC BY-SA 4.0", "share-alike", "openssf-python-review",
+                   "CC BY 4.0", "cpp-core-guidelines", "C++ Core Guidelines", "Fortra", "not vendored"):
+        assert needed in notice, needed
+    assert "It covers every vendored file except" not in notice, "the sentence was too broad"
+    third = words((ROOT / "THIRD-PARTY.md").read_text())
+    assert "60 of 81" in third and "75 skills" in third
+
+
+def test_the_kit_readmes_and_the_review_say_what_the_files_do():
+    """Findings of the review of 0.2.83 that cannot be fixed in a vendored file are said where the human reads."""
+    osint = words((k.BUILTIN_KITS / "osint/README.md").read_text())
+    for needed in ("recon_pipeline.sh", "169.254.169.254", "nip.io", "build_xlsx.py", "Server", "Location", "=HYPERLINK",
+                   "--kit bughunter", "osint-methodology", "prompt-injection"):
+        assert needed in osint, needed
+    trail = words((k.BUILTIN_KITS / "trailofbits/README.md").read_text())
+    for needed in ("semgrep-rule-variant-creator", "{baseDir}", "supply-chain-risk-auditor", "gh auth token"):
+        assert needed in trail, needed
+    cloud = words((k.BUILTIN_KITS / "cloudflare/README.md").read_text())
+    assert "turnstile-spin" in cloud and "step 11" in cloud and "prompt.md" in cloud
+    spec = words((k.BUILTIN_KITS / "specterops/README.md").read_text())
+    for needed in ("phishing-pretext", "Fortra", "bloodhound-analysis", "cobalt-strike-aggressor-development"):
+        assert needed in spec, needed
+    review = (ROOT / "docs/skills-review.md").read_text()
+    section = review[review.index("\n## osint\n"):review.index("\n## supply-chain\n")]
+    assert "none starts with `=`" not in section, "build_xlsx writes the target's Server and Location headers"
+    for needed in ("169.254.169.254", "policy drop", 'oifname "lo" accept', "public_addresses", "=HYPERLINK",
+                   "prompt-injection"):
+        assert needed in words(section), needed
+    cloud_section = review[review.index("\n## cloudflare\n"):review.index("\n## trailofbits\n")]
+    assert "42a677c" in cloud_section and "hosted `prompt.md`" in words(cloud_section)

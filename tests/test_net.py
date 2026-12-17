@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,10 @@ import threading
 import time
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nft_sim  # noqa: E402
+from runtime_source import runtime_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("sandbox_net", ROOT / "sandbox/net.py")
@@ -401,9 +406,10 @@ def test_allow_dns_opens_port_53_of_the_nameservers_only(sandbox):
     for server in net.launcher().DEFAULT_NAMESERVERS:
         # Only the DNS stub's questions (its mark) reach them: the agent asking them directly passes neither the
         # stub's log nor its canary search.
-        assert f"{mark} ip daddr {server} udp dport 53 accept" in rules and f"tcp dport 53" not in rules
+        assert server in nft_sim.elements(rules, "run_stub" + ("6" if ":" in server else "4"))
         assert f"runtime ip daddr {server} udp dport 53" not in rules
-    assert "dport 443" not in rules, "names resolve; their addresses stay closed"
+    assert f"runtime {mark} ip daddr @run_stub4 udp dport 53 accept" in rules and "tcp dport 53" not in rules
+    assert "run_https4 {" not in rules and "run_nets4 {" not in rules, "names resolve; their addresses stay closed"
     allow = json.loads(sandbox["allow"].read_text())
     assert ["1.1.1.1", 53] not in allow["tcp"], "the agent's own DNS over TCP goes past the stub: not through the proxy"
     assert "--dns" in lines[-1] and "DNS (port 53)" in "\n".join(lines)
@@ -414,12 +420,13 @@ def test_allow_dns_opens_port_53_of_the_nameservers_only(sandbox):
     status, lines = run_net(["show", "--json"])
     assert json.loads("\n".join(lines))["dns"] == sorted(net.launcher().DEFAULT_NAMESERVERS)
     assert run_net(["allow", "--nameserver", "9.9.9.9", "--nameserver", "2620:fe::fe"])[0] == 0
-    assert f"{mark} ip6 daddr 2620:fe::fe udp dport 53 accept" in sandbox["applied"][-1]
+    assert "2620:fe::fe" in nft_sim.elements(sandbox["applied"][-1], "run_stub6")
     assert run_net(["revoke", "--dns"])[0] == 0
     rules = sandbox["applied"][-1]
-    assert "1.1.1.1" not in rules and "9.9.9.9 udp dport 53" in rules
+    assert "add element" not in rules and "1.1.1.1" in rules.split("delete element")[1]  # (the defaults are taken back)
     assert run_net(["revoke", "--nameserver", "9.9.9.9", "--nameserver", "2620:fe::fe"])[0] == 0
-    assert "dport 53" not in sandbox["applied"][-1]
+    last = sandbox["applied"][-1]
+    assert "delete element inet agent_sandbox run_stub4 { 9.9.9.9 }" in last and "add element" not in last
 
 
 def test_dns_refusals(sandbox, capsys):
@@ -1858,7 +1865,7 @@ def test_the_supervisor_refuses_keys_the_policy_forbids(tmp_path, monkeypatch):
         deadline = time.monotonic() + 5
         while not socket_path.exists() and time.monotonic() < deadline:
             time.sleep(0.02)
-        with net.socket.socket(net.socket.AF_UNIX) as client:
+        with socket.socket(socket.AF_UNIX) as client:
             client.connect(str(socket_path))
             client.sendall(json.dumps({"op": "api-keys", "api_keys": [entry]}).encode() + b"\n")
             answer = json.loads(client.makefile().readline())
@@ -1889,7 +1896,7 @@ def test_a_key_given_during_the_run_replaces_the_starts_of_that_name():
     head = b"GET / HTTP/1.1\r\nHost: dev.to\r\napi-key: sandbox-ai-api-key-placeholder-K\r\n\r\n"
     swapped, _ = rt.api_key_head(added + start, "https", "dev.to", 443, head)
     assert b"NEW-KEY" in swapped and b"OLD-KEY" not in swapped
-    assert "added_api_keys() + (self.config.get(\"api_keys\") or [])" in (ROOT / "sandbox/runtime.py").read_text()
+    assert "added_api_keys() + (self.config.get(\"api_keys\") or [])" in runtime_source()
 
 
 

@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from launcher_source import launcher_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("sandbox_workspaces_tests", ROOT / "sandbox/workspaces.py")
@@ -428,7 +429,7 @@ def test_every_start_has_a_small_tmpfs_for_workspaces_added_later():
     assert L.WORKSPACES_DIR == w.WORKSPACES_DIR == "/workspaces"
     assert "size=1m" in L.WORKSPACES_TMPFS and "noexec" in L.WORKSPACES_TMPFS
     assert "nr_inodes" not in L.WORKSPACES_TMPFS, "podman refuses nr_inodes in --tmpfs"
-    source = (ROOT / "sandbox/agent_sandbox.py").read_text()
+    source = launcher_source()
     assert 'f"--tmpfs={WORKSPACES_DIR}:{WORKSPACES_TMPFS}"' in source and '"--tmpfs", WORKSPACES_DIR]' in source
 
 

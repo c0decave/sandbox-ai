@@ -236,9 +236,8 @@ class DockFold(QObject):
         if self.dock.isFloating() or not self.dock.isVisible():
             return
         if self.as_strip():
-            fitted = self.dock.property(FITTED)  # (widened for a part's rows, fit_docked: not the user's width)
-            if self.dock.width() > 2 * self.bar.sizeHint().width() and not (
-                    isinstance(fitted, int) and abs(self.dock.width() - fitted) <= 2):
+            # (widened for a part's rows, fit_docked: not the user's width)
+            if self.dock.width() > 2 * self.bar.sizeHint().width() and not app_given(self.dock):
                 self.sizes["width"] = self.dock.width()
         elif self.dock.height() > 2 * self.bar.sizeHint().height():
             self.sizes["height"] = self.dock.height()
@@ -346,6 +345,23 @@ def content_size(dock):
 
 DOCK_SHARE = 0.6  # a panel docked at a side: at most this share of the window's width (the page keeps the rest)
 FITTED = "fittedWidth"  # the width fit_docked gave a panel (a dynamic property): not the user's own choice
+GIVEN = "fittedWidths"  # the last widths fit_docked gave it (the wanted one and the one the window laid out: a fit
+GIVEN_KEPT = 4          # before the window laid out the last sees that width - the app's, not the user's: 0.2.83)
+
+
+def mark_fitted(dock, width):
+    """WIDTH is one fit_docked gave DOCK (the wanted one, the one the window laid out - never the width it leaves,
+    which may be the user's own): FITTED, and among the widths that are not the user's."""
+    given = [width] + [w for w in (dock.property(GIVEN) or []) if abs(int(w) - width) > 2]
+    dock.setProperty(GIVEN, [int(w) for w in given[:GIVEN_KEPT]])
+    dock.setProperty(FITTED, width)
+
+
+def app_given(dock):
+    """True if DOCK's width now is one fit_docked gave it lately (not one the user dragged it to)."""
+    fitted = dock.property(FITTED)
+    widths = [*(dock.property(GIVEN) or []), *([fitted] if isinstance(fitted, int) else [])]
+    return any(abs(dock.width() - int(w)) <= 2 for w in widths)
 
 
 def least_width(dock):
@@ -382,22 +398,19 @@ def fit_docked(dock, window, fold=None, share=DOCK_SHARE):
     the panel goes back to it for a part that needs less. True when its width was changed."""
     if dock.isFloating() or not dock.isVisible() or window.dockWidgetArea(dock) not in SIDES:
         return False
-    fitted = dock.property(FITTED)
     # (not while it is still the strip it was folded to - unfolded a moment ago, not laid out yet: its width then is
     # no width the user chose)
     bar = dock.titleBarWidget()
     strip = min(bar.sizeHint().width(), bar.sizeHint().height()) if bar is not None else 0
-    if fold is not None and (not isinstance(fitted, int) or abs(dock.width() - fitted) > 2) and \
-            dock.width() > 2 * strip:
+    if fold is not None and not app_given(dock) and dock.width() > 2 * strip:
         fold.sizes["width"] = dock.width()  # (not the width this gave it: the user's own, as it is now)
     own = fold.sizes["width"] if fold is not None else dock.width()
     wanted = max(own, min(least_width(dock), int(window.width() * share)))
     if abs(wanted - dock.width()) <= 2:
-        dock.setProperty(FITTED, dock.width())
         return False
     window.resizeDocks([dock], [wanted], Qt.Orientation.Horizontal)
-    dock.setProperty(FITTED, wanted)
-    QTimer.singleShot(0, dock, lambda: dock.setProperty(FITTED, dock.width()))  # (as the window laid it out)
+    mark_fitted(dock, wanted)
+    QTimer.singleShot(0, dock, lambda: mark_fitted(dock, dock.width()))  # (as the window laid it out)
     return True
 
 

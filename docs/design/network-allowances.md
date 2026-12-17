@@ -176,6 +176,8 @@ established.*
 
 Now the first packet of a redirected connection (its SYN) is judged by the destination the agent meant (`ct original`),
 in the firewall's chain `proxied` (`agent_sandbox.firewall_rules(gate=...)`, `runtime.gate_matches`, `gate_rules`):
+(Since 0.2.83 the allow-lists these chains look at are in named nft sets, `runtime.SET_LAYOUT`, one rule per set: a rule per
+address made a long list a batch nft could not send, "Message too long".)
 
 | destination | what happens |
 |---|---|

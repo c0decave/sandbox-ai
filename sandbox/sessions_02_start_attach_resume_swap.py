@@ -1,0 +1,1447 @@
+# Part 2 of 3 of sandbox/sessions.py: not a module. sessions.py runs it in its own namespace (run_part), after the part before
+# it and before the part after it, so that the names are the ones of sessions.py.
+
+
+def start(a, argv):
+    """Entry point for every interactive start (named a.start_name) and for `--session NAME`: a stopped session
+    of that name restarts, else a new one begins (in a directory of its own: KEY)."""
+    if a.session is None:
+        key = new_key(a.start_name)
+    else:
+        try:
+            key = resolve(a.session)
+        except ValueError:
+            key = new_key(a.session)
+    created = not session_dir(key).exists()
+    try:
+        with session_lock(key, create=True):
+            try:
+                result = start_locked(a, argv, key)
+            except BaseException:
+                if created:
+                    discard_unready(key)
+                raise
+    except Locked as exc:
+        # Another command starts (or stops) it right now - the first Start's terminal, still waiting for an image or
+        # a VPN: said with what is seen there, and on a terminal the same agent's session is attached once its
+        # terminal is there (attach waits for it) instead of "try again in a moment" and an exit status of 1.
+        return start_while_locked(a, key, exc)
+    except BaseException:
+        # A start that failed before anything was saved leaves no empty, unlisted directory behind.
+        if created and not (session_dir(key) / "session.json").exists():
+            shutil.rmtree(session_dir(key), ignore_errors=True)
+        raise
+    if created and not result and getattr(a, "preset_bridge", None):
+        # The bridge its preset proposes: the new session is up, before this terminal attaches to it (asked here, made
+        # on the human's yes; said as a command without a terminal). Never for a session that was there already.
+        launcher().propose_preset_bridge(a, load(key).get("name") or key)
+    # Attached after the lock is released: stop/pause from another terminal must work meanwhile.
+    return result if result else attach_if_terminal(key)
+
+
+def start_while_locked(a, key, locked):
+    """A start of the session KEY while another command holds its lock (LOCKED: session_lock's refusal): a session
+    of the same agent that runs in tmux is attached on a terminal (attach waits until its terminal is there);
+    everything else is refused with what is seen there (busy_text) - or with LOCKED's own words while nothing can be
+    read of it yet."""
+    try:
+        data = load(key)
+        state = status(key, data)
+    except (OSError, ValueError):
+        raise locked from None
+    shown = launcher().printable(display(key, data))
+    if state == "running" and data.get("agent") == a.agent and not foreground(data) and \
+            sys.stdin.isatty() and sys.stdout.isatty():
+        print(f"agent-sandbox: session {shown} is being started by another command: attaching to it (it keeps the "
+              "options it was started with)", file=sys.stderr)
+        return attach(key)
+    if state == "stopped":
+        raise locked from None
+    raise ValueError(f"{busy_text(key, data, state, a.agent)}. Another command is starting or stopping it right now; "
+                     "try again in a moment") from None
+
+
+def discard_unready(key):
+    """A new session whose first start failed before it ever ran (its supervisor ended before the terminal was
+    ready): removed again, so that the same start can simply be repeated - with other options too - instead of a
+    stopped session of that name that `--session NAME` or `resume` would start again with the options that failed
+    (its history stays). A session that ran once, or still runs, stays."""
+    try:
+        data = load(key)
+    except (OSError, ValueError):
+        return False
+    if data.get("ready") or status(key, data) != "stopped":
+        return False
+    LOG.info("session", f"{display(key, data)}: not kept, its first start failed")
+    remove_session_dir(key)
+    print(f"agent-sandbox: {launcher().printable(display(key, data))} was not kept: its first start failed (repeat "
+          "the start once the reason is fixed)", file=sys.stderr)
+    return True
+
+
+def check_start_folder(name, data):
+    """The folder the kept start NAME was started in (its cwd: its relative paths and project file are read from
+    there) is there: else a ValueError that says which and what to do - not "[Errno 2] No such file or directory"."""
+    folder = data.get("cwd")
+    if not isinstance(folder, str) or Path(folder).is_dir():
+        return
+    shown, path = launcher().printable(display(name, data)), launcher().printable(folder)
+    raise ValueError(f"{shown} was started in {path}, which is not there any more (moved or deleted?): put it back "
+                     f"(or make it again, empty: mkdir -p {shlex.quote(path)}), then: sandbox-ai resume {shown}; or "
+                     f"remove the start: sandbox-ai delete {shown} --yes")
+
+
+def check_servers(name, data, last_config=False):
+    """The MCP servers the session's saved options name (--mcp) are defined here, as its next start will look for
+    them (its project file included - as its last start read it with LAST_CONFIG): else a ValueError that names the
+    missing ones and how to resume without them - before anything starts, instead of a supervisor that fails with
+    "Unknown MCP server" in its log."""
+    a, document = effective(data, name) if last_config else effective(data)
+    if a is None or not a.mcp:
+        return  # the launcher reports what cannot be read
+    l = launcher()
+    servers = l.load_mcp_module().definitions(document)
+    missing = [server for server in dict.fromkeys(a.mcp) if server not in servers]
+    if not missing:
+        return
+    a.project_document = document
+    shown = l.printable(display(name, data))
+    drops = " ".join(f"--drop-option mcp={l.printable(server)}" for server in missing)
+    raise ValueError(f"{shown} cannot start: its saved options name MCP servers that are not defined on this machine. "
+                     f"{l.unknown_mcp_message(a, missing, servers)}. Resume it without them: sandbox-ai resume "
+                     f"{shown} {drops}")
+
+
+def start_locked(a, argv, key=None):
+    name = key or a.session
+    directory = session_dir(name)
+    if (directory / "session.json").exists() and a.session is None:
+        # Taken between the check of the name and now (another start of the same name).
+        raise ValueError(f"The name {launcher().printable(a.start_name)} was taken meanwhile; choose another")
+    if (directory / "session.json").exists():
+        data = load(name)
+        state = status(name, data)
+        LOG.info("session", f"{display(name, data)}: start asked while it is {state}")
+        if state == "orphaned":
+            stop_orphaned(name, data)  # asked to start it again: its pod first (said), then as any stopped one
+            data, state = load(name), status(name, load(name))
+        shown = launcher().printable(display(name, data))
+        terminal = terminal_state(name, data) if state == "running" else (None, "")
+        if state == "running" and terminal[0] == "ended" and data.get("agent") == a.agent and not foreground(data):
+            # Listed as running without an agent: its tmux session has ended (the agent and its shell window) while
+            # its supervisor still runs. There is nothing to attach to and it does not end by itself - a start of
+            # that name used to "attach" to it and end in "has no agent any more". Stopped (its state is kept), then
+            # started again as any stopped session.
+            print(f"agent-sandbox: session {shown} runs without an agent ({ended_why(tmux_ended(name) or {})}; "
+                  f"{seen_text(name, data, state, terminal)}): it is stopped and started again", file=sys.stderr)
+            stop_locked(name, 30, f"a new start of {display(name, data)} (it ran without an agent)")
+            data = load(name)
+            state = status(name, data)
+            terminal = terminal_state(name, data) if state == "running" else (None, "")
+        if state == "running" and data.get("agent") == a.agent and not foreground(data) and \
+                terminal[0] != "missing" and sys.stdin.isatty() and sys.stdout.isatty():
+            # Started again while it runs (the app's Start with the name of a running session, a second terminal):
+            # its terminal is opened instead of an error and an exit status of 1 - start() attaches once the lock
+            # is released. A script (no terminal) still gets the error.
+            print(f"agent-sandbox: session {shown} runs already: attaching to it (it keeps the options it was "
+                  "started with)", file=sys.stderr)
+            return 0
+        if state != "stopped":
+            raise ValueError(busy_text(name, data, state, a.agent, terminal))
+        if data["agent"] != a.agent:
+            raise ValueError(f"Session {shown} belongs to {data['agent']}, not {a.agent}")
+        options, agent_args = split_argv(argv)
+        if (options and options != data["options"]) or agent_args:
+            # A restart reuses the saved options and continues the last conversation.
+            ignored = (options if options != data["options"] else []) + (["--", *agent_args] if agent_args else [])
+            given = launcher().printable(shlex.join(ignored))
+            print(f"agent-sandbox: warning: session {shown} keeps the options it was created with "
+                  f"({launcher().printable(shlex.join(data['options'])) or 'none'}); ignored now: {given or 'none'}. "
+                  f"Use a new session name for other options, or change its own: sandbox-ai resume {shown} "
+                  "OPTIONS (it continues its conversation with them).", file=sys.stderr)
+        print(f"agent-sandbox: resuming stopped session {shown} with its saved options", file=sys.stderr)
+        check_start_folder(name, data)
+        check_servers(name, data)
+        review_home(name, data)
+        document = getattr(a, "project_document", None) or {}
+        return launch(name, data, restart_args(data, document.get("agent_args", []), bool(a.binary)), a)
+    options, agent_args = split_argv(argv)
+    # A HOME folder of yours (--state-dir, the command line's or the project file's): it is the session's HOME, kept
+    # in its options as an absolute path (its resumes use it, whatever the project file says by then), and the
+    # session keeps none of its own beside it (a HOME of its own would be given last, and win).
+    home = getattr(a, "state_dir", None)
+    if home:
+        home = str(Path(os.path.normpath(Path(home).expanduser().absolute())))
+        options = [*drop_option(options, "--state-dir"), "--state-dir", home]
+    keep = not home and (a.session is not None or bool(getattr(a, "keep_home", False)))
+    for path in (directory, *([directory / "home"] if keep else []), directory / "tmux"):
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.chmod(0o700)
+    data = {"agent": a.agent, "options": options, "agent_args": agent_args, "backend": a.backend,
+            "podman_url": a.podman_url, "cwd": os.getcwd(), "created": now(),
+            # A remote /work (sshfs://): its source, not the mount point of a run
+            "workspace": (getattr(a, "remote_given", None) or {}).get(a.workspace, a.workspace),
+            "cwd_project": getattr(a, "cwd_project", None),
+            "ready": False, "name": a.session if a.session is not None else a.start_name,
+            "project": launcher().project_label(a), "keep": keep or bool(home), "mode": "tmux",
+            # Your own HOME folder (review 2026-12-02 r3-1): the session is kept all the same, its resumes use it
+            **({"own_home": home} if home else {})}
+    claim_name(name, data["name"], data)  # refused if a start of the same name saved its own meanwhile
+    LOG.info("session", f"{data['name']}: a new session of {a.agent} in {directory}")
+    return launch(name, data, agent_args, a, event="start")
+
+
+def terminal_words(terminal):
+    """TERMINAL (terminal_state's pair, (None, "") for a session that does not run) in words."""
+    word, detail = terminal
+    return {"ready": "its terminal is there",
+            "starting": "it is still starting, its terminal is not there yet" + (f" (at: {detail})" if detail else ""),
+            "missing": "it has no terminal to attach to (its start made none)",
+            "ended": "its tmux session has ended, its agent with it"}.get(word, "")
+
+
+def seen_text(name, data, state, terminal=None):
+    """What sandbox-ai saw of the session NAME (DATA: its session.json) that is STATE, in one line: whose it is, how
+    it runs (in tmux or in the foreground), its supervisor's PID and that it runs, and how far its terminal is
+    (TERMINAL: terminal_state's pair; read here when None). What a refused start and `session status` say - never
+    only "is running"."""
+    if terminal is None:
+        terminal = terminal_state(name, data) if state == "running" else (None, "")
+    fore = foreground(data)
+    who = "launcher" if fore else "supervisor"
+    pid = data.get("pid") if isinstance(data.get("pid"), int) else None
+    parts = [f"a session of {launcher().printable(str(data.get('agent')))}",
+             "in the foreground of its own terminal or script (no tmux)" if fore else "in tmux"]
+    if state in ("running", "paused"):
+        parts.append(f"its {who} (PID {pid}) runs" + (", paused" if state == "paused" else ""))
+    elif state == "orphaned":
+        parts.append(f"its {who} is gone, its pod still runs")
+    else:
+        parts.append(f"its {who} does not run")
+    if state == "running" and not fore and terminal_words(terminal):
+        parts.append(terminal_words(terminal))
+    return ", ".join(parts)
+
+
+def busy_text(name, data, state, agent, terminal=None):
+    """Why a start of AGENT under the name of the session NAME, which is STATE (not stopped), is refused: what
+    sandbox-ai saw there (seen_text) and what helps - attach, continue, stop it, or another name. Before, every case
+    said "is running; attach with: sandbox-ai attach NAME": also for a session of another agent, and for one in
+    the foreground or without a terminal, where that attach is refused too."""
+    if terminal is None:
+        terminal = terminal_state(name, data) if state == "running" else (None, "")
+    shown = launcher().printable(display(name, data))
+    saw = f" (seen: {seen_text(name, data, state, terminal)})"
+    other = "start under another name (--session NAME)"
+    theirs = launcher().printable(str(data.get("agent")))
+    if state == "paused":
+        return (f"Session {shown} is paused; continue it with: sandbox-ai resume {shown}"
+                + (f" - it is a session of {theirs}, not {agent}: for {agent}, {other}" if theirs != agent else "")
+                + saw)
+    if state == "orphaned":
+        return (f"Session {shown} is orphaned: its supervisor is gone while its pod still runs; stop it: sandbox-ai "
+                f"stop {shown}, then start it again" + saw)
+    if foreground(data):
+        return (f"Session {shown} is {state} in the foreground of another terminal or script (a task, no terminal, "
+                f"or --no-tmux): there is no terminal to attach to; it ends with its task, or stop it: sandbox-ai "
+                f"stop {shown}, or {other}" + saw)
+    if theirs != agent:
+        return (f"Session {shown} is {state} with {theirs}, not {agent}; attach with: sandbox-ai attach {shown}, stop "
+                f"it first: sandbox-ai stop {shown}, or {other}" + saw)
+    if terminal[0] == "missing":
+        return (f"Session {shown} is {state} without a terminal to attach to; stop it: sandbox-ai stop {shown}, then "
+                f"start it again" + saw + (f". The end of its log:\n{terminal[1]}" if terminal[1] else ""))
+    return (f"Session {shown} is {state}; attach with: sandbox-ai attach {shown} (this start has no terminal to "
+            "attach it to)" + saw)
+
+
+def details(name, data=None, probe=True):
+    """What a start of the session NAME would meet, for `session status NAME --json` and the app's check before a
+    start: {"name", "id", "agent", "state", "foreground", "supervisor": {"pid", "alive"}, "terminal" (terminal_state:
+    ready, starting, missing, ended; None when it does not run), "terminal_log" or "terminal_step", "relay" (PROBE:
+    whether its terminal relay answers a connection; None when not asked or not running in tmux), "pod", "pod_live"
+    (PROBE: Podman's word, None when it gave none), "run", "started", "created", "workspace", "home" (kept, own - a folder
+    of yours - or discarded), "login" (its HOME holds its agent's login file: a start of it needs no other), "attachable",
+    "attach_why" (starts.attach_why's word), "ended" (why its tmux session ended, in words), "seen" (seen_text)}."""
+    data = load(name) if data is None else data
+    state = status(name, data)
+    fore = foreground(data)
+    terminal = terminal_state(name, data) if state == "running" else (None, "")
+    ended = tmux_ended(name) if state == "running" and not fore else None
+    pod = data.get("pod") if isinstance(data.get("pod"), str) else None
+    relay = pod_live = None
+    if probe and state == "running" and not fore:
+        relay = terminal_listening(name, data) if terminal[0] in ("ready", "ended") else False
+    if probe and pod and data.get("backend") == "podman" and state in ("running", "paused", "orphaned"):
+        url = data.get("podman_url") if isinstance(data.get("podman_url"), str) else None
+        with contextlib.suppress(Exception):  # (Podman's own trouble is no answer: None)
+            pod_live = liveness().pod_live(pod, url)
+    login = False
+    target = launcher().AUTH_TARGETS.get(data.get("agent"))
+    if target and keeps_home(data):
+        with contextlib.suppress(OSError):
+            path = home_dir(name, data) / target
+            login = path.is_file() and not path.is_symlink() and path.stat().st_size > 0
+    entry = {"kind": "run" if fore else "session", "state": state,
+             "attachable": state in ("running", "orphaned") and not fore and terminal[0] not in ("missing", "ended"),
+             **({"terminal": terminal[0]} if state == "running" else {})}
+    started = data.get("started")
+    return {"name": display(name, data), "id": name, "agent": data.get("agent"), "state": state, "foreground": fore,
+            "supervisor": {"pid": data.get("pid") if isinstance(data.get("pid"), int) else None,
+                           "alive": state in ("running", "paused")},
+            "terminal": terminal[0],
+            **({"terminal_log": terminal[1]} if terminal[0] in ("missing", "ended") else {}),
+            **({"terminal_step": terminal[1]} if terminal[0] == "starting" and terminal[1] else {}),
+            "relay": relay, "pod": pod, "pod_live": pod_live,
+            "run": data.get("run") if isinstance(data.get("run"), str) else None,
+            "started": started if isinstance(started, str) else None, "created": data.get("created"),
+            "workspace": data.get("workspace"), "home": "own" if own_home(data) else "kept" if keeps_home(data) else "discarded", "login": login,
+            "attachable": entry["attachable"], "attach_why": starts().attach_why(entry),
+            "ended": ended_why(ended) if ended else None, "seen": seen_text(name, data, state, terminal)}
+
+
+def show_status(name, as_json=False, out=print):
+    """`sandbox-ai session status NAME [--json]`: what is there under that name right now (details)."""
+    found = details(name)
+    if as_json:
+        out(json.dumps(found, indent=2))
+        return 0
+    l = launcher()
+    out(f"{l.printable(found['name'])}: {found['state']} - {l.printable(found['seen'])}")
+    if found["relay"] is False and found["terminal"] == "ready":
+        out("  its terminal relay does not answer a connection")
+    if found["pod_live"] is False and found["state"] in ("running", "paused"):
+        out(f"  Podman lists no running container of its pod {l.printable(str(found['pod']))}")
+    if found["ended"]:
+        out(f"  {found['ended']}")
+    out("  attach: " + ("sandbox-ai attach " + l.printable(found["name"]) if found["attachable"] else
+                        f"no ({found['attach_why']})"))
+    for key in ("terminal_log", "terminal_step"):
+        if found.get(key):
+            out(f"  {'the end of its log' if key == 'terminal_log' else 'at'}:\n    "
+                + found[key].replace("\n", "\n    "))
+    return 0
+
+
+def session_options(name, drop=(), dry_run=False, as_json=False, out=print):
+    """`sandbox-ai session options NAME [--drop-option OPTION[=VALUE]]...`: the saved options of the session NAME
+    (long forms, as resume reads them), and with DROP the options taken out of them - kept for its later starts, as
+    `resume --drop-option` keeps them, but without starting it (DRY_RUN: only said). A running session runs on with
+    what it has. What its project file sets is not among them. 0, or ValueError (nothing changed)."""
+    key = resolve(name)
+    with session_lock(key):
+        data = load(key)
+        state = status(key, data)
+        shown = display(key, data)
+        l = launcher()
+        options = l.canonical_options(list(data["options"]))
+        changes, written = [], False
+        if drop:
+            options, changes = changed_options({**data, "name": shown}, (), drop)
+            if not dry_run:
+                save(key, {**data, "options": options})
+                written = True
+        found = {"session": shown, "state": state, "options": options, "changes": changes, "saved": written}
+    if as_json:
+        out(json.dumps(found, indent=2))
+        return 0
+    out(f"{l.printable(shown)} ({state}): saved options: "
+        + (l.printable(" ".join(options)) if options else "none"))
+    for line in changes:
+        out(f"  {l.printable(line)}" + ("" if dry_run else ", kept for its later starts"))
+    if drop and dry_run:
+        out("  nothing was saved (--dry-run)")
+    elif written and state in ("running", "paused"):
+        out(f"  {l.printable(shown)} is {state}: it runs on with what it has; its next start has the changed options")
+    return 0
+
+
+def attach(name):
+    data = load(name)
+    state = status(name, data)
+    shown = launcher().printable(display(name, data))
+    if foreground(data) and state != "stopped":
+        raise ValueError(f"{shown} runs without tmux (a task, no terminal, or --no-tmux): there is no terminal to "
+                         f"attach to; it ends with its task, or with: sandbox-ai stop {shown}")
+    if state == "orphaned":
+        print(f"agent-sandbox: {shown} runs without its supervisor: its terminal is reached, but approvals, net allow "
+              f"and workspace add are not; {liveness().orphan_text(shown, orphan_end(name, data))}", file=sys.stderr)
+    elif state != "running":
+        ended = tmux_ended(name) if state == "stopped" else None  # why its last run ended, when its guard said so
+        raise ValueError(f"Session {shown} is {state}" + (f" ({ended_why(ended)})" if ended else "")
+                         + f"; run: sandbox-ai resume {shown}")
+    ended = tmux_ended(name)
+    if ended is not None and state == "running":  # its tmux session is gone: nothing to attach to
+        raise ValueError(no_agent(name, data, ended))
+    # Only terminal bytes cross: the tmux client runs inside the sandbox, so
+    # nothing the agent's tmux server requests can execute on the host.
+    activity_event(name, "attach")
+    said = bytearray()  # the end of what came (tmux's last words: "no sessions" when its session is gone)
+    try:
+        if launcher().machine_record(data):
+            attach_machine(data)
+        else:
+            socket_path = relay_socket(session_dir(name), data)
+            wait_for_terminal(name, data, socket_path, shown)
+            launcher().attach_client(str(socket_path), said=said)
+    finally:
+        activity_event(name, "detach")
+    return after_attach(name, bytes(said))
+
+
+def wait_for_terminal(name, data, socket_path, shown, timeout=READY_TIMEOUT, clock=time.monotonic,
+                      sleep=time.sleep):
+    """Until SOCKET_PATH, the terminal relay of the running session NAME, is there: a session still starting (its
+    image built, its MCP servers or VPN coming up) is running before its terminal is - attaching then said "relay
+    not reachable: No such file or directory" although the session list said running. Waits while its supervisor
+    runs, saying so once - as long as its start goes on (start_watch: a start through Tor takes minutes), TIMEOUT
+    seconds at least; a supervisor that ended meanwhile is said with the end of its log."""
+    if socket_path.exists():
+        return
+    print(f"agent-sandbox: {shown} is still starting; waiting for its terminal (as long as its start goes on)…",
+          file=sys.stderr, flush=True)
+    deadline = clock() + timeout
+    try:
+        cap = start_cap(effective(data)[0], timeout)
+    except Exception:  # noqa: BLE001 - (a session whose options no longer parse: its start says why)
+        cap = None
+    watch = start_watch(session_dir(name), clock, cap)
+    while not socket_path.exists():
+        watch.look()
+        if not alive(name, data):
+            log = ""
+            with contextlib.suppress(OSError):
+                log = "\n".join((session_dir(name) / "supervisor.log").read_text(errors="replace")
+                                 .strip().splitlines()[-8:])
+            raise RuntimeError(f"Session {shown} ended while it started" + (f":\n{log}" if log else ""))
+        over = watch.over(clock() > deadline)
+        if over:
+            raise RuntimeError(f"Session {shown} has no terminal after {int(watch.waited())} s: {watch.why(over)}; "
+                               f"see {session_dir(name) / 'supervisor.log'}")
+        sleep(READY_PROBE_POLL)
+
+
+TERMINAL_PATIENCE = START_IDLE  # seconds a start without its terminal may say nothing before it counts as having none
+
+
+def terminal_state(name, data, clock=time.time):
+    """Whether the running session NAME (DATA: its session.json) has its terminal: ("ready", "") once its terminal
+    relay is there; ("starting", "") while its start goes on - it began less than READY_TIMEOUT ago, or its supervisor
+    wrote to supervisor.log within TERMINAL_PATIENCE seconds (an image built, MCP servers, a VPN coming up); else
+    ("missing", TAIL): it runs without a terminal to attach to, TAIL the last lines of its supervisor.log (starting:
+    the step it is at, start_step); ("ended", TAIL): its tmux session has ended - the agent and its shell window -
+    while its sandbox still runs (tmux_ended). Files only
+    (never Podman, never a process); on a Mac (the relay in podman machine's VM) and for a start in the foreground:
+    ("ready", "")."""
+    if foreground(data) or (sys.platform == "darwin" and data.get("backend") == "podman"
+                            and not data.get("podman_url")):
+        return "ready", ""
+    directory = session_dir(name)
+    if tmux_ended(name) is not None:  # its tmux session is gone, its sandbox not (yet): no agent, nothing to attach
+        return "ended", log_tail(directory)
+    if relay_socket(directory, data).exists():
+        return "ready", ""
+    now_ = clock()
+    try:
+        began = utc_seconds(str(data.get("started") or ""))
+    except (TypeError, ValueError, OverflowError):
+        began = 0
+    try:
+        said = (directory / "supervisor.log").stat().st_mtime
+    except OSError:
+        said = 0
+    if now_ - began < READY_TIMEOUT or now_ - said < TERMINAL_PATIENCE:
+        step = start_step(directory)
+        LOG.changed(("terminal", name), ("starting", step), "session",
+                    f"{display(name, data)}: still starting, no terminal yet (began {now_ - began:.0f} s ago, its "
+                    f"supervisor last wrote {now_ - said:.0f} s ago)" + (f"; at: {step}" if step else ""), "DEBUG")
+        return "starting", step
+    tail = log_tail(directory)
+    LOG.changed(("terminal", name), "missing", "session",
+                f"{display(name, data)}: runs without a terminal to attach to (began {now_ - began:.0f} s ago, its "
+                f"supervisor silent for {now_ - said:.0f} s); the end of its supervisor.log: {LOG.tail(tail)}",
+                "WARNING")
+    return "missing", tail
+
+
+def start_step(directory):
+    """The step a session's start is at: the last of its supervisor's progress lines (progress.PHASES) in its
+    supervisor.log, without the prefix; "" when none was said yet."""
+    found = ""
+    for line in log_tail(directory, lines=40).splitlines():
+        text = line[len("agent-sandbox: "):] if line.startswith("agent-sandbox: ") else ""
+        if text and progress_module().phase_of(text):
+            found = text
+    return found[:200]
+
+
+def utc_seconds(text):
+    """Seconds since the epoch of TEXT (YYYY-MM-DDTHH:MM:SSZ, as now() writes it), else ValueError - without the
+    calendar module (sandbox-ai list, which the app polls, loads nothing heavy: test_performance_cli)."""
+    found = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z", text)  # (time.strptime loads it)
+    if not found:
+        raise ValueError(f"not a time: {text!r}")
+    year, month, day, hour, minute, second = map(int, found.groups())
+    if not (1 <= month <= 12 and 1 <= day <= 31 and hour < 24 and minute < 60 and second < 62):
+        raise ValueError(f"not a time: {text!r}")
+    year -= month <= 2
+    era = year // 400
+    of_era = year - era * 400
+    of_year = (153 * (month + (-3 if month > 2 else 9)) + 2) // 5 + day - 1
+    days = era * 146097 + of_era * 365 + of_era // 4 - of_era // 100 + of_year - 719468
+    return days * 86400 + hour * 3600 + minute * 60 + second
+
+
+def log_tail(directory, lines=8, limit=2000):
+    """The last LINES lines of DIRECTORY's supervisor.log (printable, at most LIMIT characters), "" when there is none."""
+    try:
+        with open(directory / "supervisor.log", "rb") as log:
+            log.seek(0, os.SEEK_END)
+            log.seek(max(0, log.tell() - 16384))
+            text = log.read().decode(errors="replace")
+    except OSError:
+        return ""
+    kept = [launcher().printable(line.rstrip()) for line in text.splitlines() if line.strip()][-lines:]
+    return "\n".join(kept)[-limit:]
+
+
+def attach_machine(data, runner=None):
+    """macOS: attach this terminal to the session's relay in podman machine's VM: the same dumb byte pipe as on
+    Linux (runtime.attach_client), run in the container by podman exec, which carries the keys, the screen and the
+    window size. Nothing of the sandbox runs on the Mac."""
+    tty = sys.stdin.isatty() and sys.stdout.isatty()
+    command = launcher().machine_exec(data, ["--internal-attach-client", relay_inside(data)], tty=tty)
+    try:
+        done = (runner or subprocess.run)(command, check=False)
+    except OSError as exc:
+        raise RuntimeError(f"Session terminal relay not reachable: podman exec did not run ({exc.strerror or exc})") \
+            from None
+    if done.returncode != 0:
+        raise RuntimeError(f"Session terminal relay not reachable through podman machine (podman exec: status "
+                           f"{done.returncode})")
+    return 0
+
+
+def shell(name, command=(), tty=None):
+    """`sandbox-ai shell NAME [-- COMMAND ...]`: a shell (or COMMAND) of the human in the running session NAME, under
+    exactly the rules of the agent: the sandbox's shell relay starts it inside the agent's confinement (runtime.py
+    relay_shell: its user, /work, environment, firewall, proxy and CA, no capability, its mounts only). Nothing of the
+    sandbox runs on the host: only bytes and the exit status cross, which is returned. TTY: a terminal there (None:
+    when this one has one, stdin and stdout)."""
+    data = load(name)
+    state = status(name, data)
+    l = launcher()
+    shown = l.printable(display(name, data))
+    if foreground(data) and state != "stopped":
+        raise ValueError(f"{shown} runs without tmux (a task, no terminal, or --no-tmux): it has no shell relay to "
+                         f"open a shell through; it ends with its task, or with: sandbox-ai stop {shown}")
+    if state == "orphaned":
+        print(f"agent-sandbox: {shown} runs without its supervisor: a shell is opened, but approvals, net allow and "
+              f"workspace add are not reached; {liveness().orphan_text(shown, orphan_end(name, data))}",
+              file=sys.stderr)
+    elif state != "running":
+        raise ValueError(f"Session {shown} is {state}; run: sandbox-ai resume {shown}")
+    tty = (sys.stdin.isatty() and sys.stdout.isatty()) if tty is None else bool(tty)
+    command = [str(word) for word in command]
+    machine = l.machine_record(data)
+    directory = session_dir(name) / "tmux"
+    # (a Mac: the sockets are in podman machine's VM, so the session's record says whether its start made the relay;
+    # a start with sealed relays always has it)
+    if (not data.get("shell_relay") if machine or sealed_relays(data) else
+            not os.path.lexists(directory / "shell.sock") and os.path.lexists(directory / "attach.sock")):
+        raise ValueError(f"{shown} was started by a sandbox-ai before 0.1.97, whose sandbox has no shell relay: "
+                         f"use its tmux window \"shell\" (sandbox-ai attach {shown}, then Ctrl-b 1), or restart it "
+                         f"to get one: sandbox-ai resume {shown} --restart")
+    activity_event(name, "shell", command=command)
+    result = None
+    try:
+        if machine:
+            result = shell_machine(data, command, tty)
+        else:
+            paused = session_dir(name) / "paused"
+            result = l.shell_client(
+                str(relay_socket(session_dir(name), data, "shell")), command, tty=tty,
+                watch=lambda: f"agent-sandbox: {shown} is paused: this shell waits until it is resumed (sandbox-ai "
+                              f"resume {shown}, in another terminal)" if paused.exists() else None)
+    finally:
+        activity_event(name, "shell-end", status=result)
+    if result == l.RUNTIME.SHELL_NO_STATUS and not machine:
+        print(f"agent-sandbox: the shell in {shown} ended without its exit status (the sandbox ended, or its shell "
+              "relay went)", file=sys.stderr)
+    return result
+
+
+def shell_machine(data, command, tty, runner=None):
+    """macOS: the shell's client (runtime.shell_client) in the container through podman exec, which carries the keys,
+    the screen and the exit status: the relay's socket is in podman machine's VM. Only runtime.py's client runs
+    there; what the shell runs is started by the relay, inside the sandbox's confinement. The exit status."""
+    l = launcher()
+    exec_command = l.machine_exec(data, ["--internal-shell-client", relay_inside(data, "shell"),
+                                         "tty" if tty else "pipe",
+                                         *command], tty=tty)
+    try:
+        done = (runner or subprocess.run)(exec_command, check=False)
+    except OSError as exc:
+        raise RuntimeError(f"Sandbox shell relay not reachable: podman exec did not run ({exc.strerror or exc})") \
+            from None
+    return done.returncode
+
+
+def pod_freeze(engine, pod, freeze):
+    """`podman pod pause|unpause POD` (ENGINE: its podman_url), its error output passed on; a refusal said in words -
+    Podman's reason, what helps (launcher.PODMAN_HINTS: rootless Podman pauses with cgroups v2 and a user session
+    only) and that nothing changed - not "Command '['podman', 'pod', 'pause', ...]' returned non-zero exit status"."""
+    verb = "pause" if freeze else "unpause"
+    done = subprocess.run(launcher().podman_command(engine, "pod", verb, pod), stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE, text=True, check=False)
+    if done.returncode == 0:
+        return
+    said = (done.stderr or "").strip()
+    if said:
+        print(said, file=sys.stderr)
+    lines = [line.strip() for line in said.splitlines()
+             if line.strip() and not launcher().PODMAN_WARNING.match(line.strip())]
+    reason = launcher().printable(lines[-1]) if lines else ""
+    hint = next((text for pattern, text in launcher().PODMAN_HINTS if re.search(pattern, reason.lower())), None)
+    raise ValueError(f"Podman did not {verb} the pod {pod} (exit status {done.returncode})"
+                     + (f": {reason}" if reason else "") + (f"\n  -> {hint}" if hint else "")
+                     + f"\n  ({'it runs on, not paused' if freeze else 'it stays paused'})")
+
+
+def pause(name):
+    with session_lock(name):
+        return pause_locked(name)
+
+
+def pause_locked(name):
+    data = load(name)
+    state = status(name, data)
+    if state != "running":
+        raise ValueError(f"Session {launcher().printable(display(name, data))} is {state}, not running")
+    if parsed(data).backend == "podman":
+        pod_freeze(parsed(data), data["pod"], True)
+    else:
+        # A task's launcher holds a terminal: only what runs below it stops.
+        signal_tree(data["pid"], signal.SIGSTOP, include_root=not foreground(data))
+    (session_dir(name) / "paused").touch()
+    activity_event(name, "pause")
+    starts().record(display(name, data), "pause", name, current_run(name, data))
+    print(f"agent-sandbox: session {launcher().printable(display(name, data))} paused", file=sys.stderr)
+    return 0
+
+
+def current_run(name, data):
+    """The run id of the session's supervisor (versions before 0.1.30 did not record it)."""
+    return data.get("run") if isinstance(data.get("run"), str) else f"session-{name}"
+
+
+def thaw(name, data):
+    if parsed(data).backend == "podman":
+        pod_freeze(parsed(data), data["pod"], False)
+    else:
+        signal_tree(data["pid"], signal.SIGCONT, include_root=not foreground(data))
+    (session_dir(name) / "paused").unlink(missing_ok=True)
+    # The kill switch asked for while it was paused (sandbox-ai net cut): set now, before the resume returns.
+    net = starts().module("net")
+    record = net.running().get(current_run(name, data))
+    if record is not None:
+        net.apply_pending_cut(record["directory"])
+
+
+def added_options(data, workspaces=(), mounts=(), mcp=()):
+    """The session's saved options with WORKSPACES (directories), MOUNTS (SOURCE:DESTINATION[:ro|rw], read-only without
+    a mode) and MCP servers
+    (--mcp NAME; one it names already is not added again) added, their host paths made absolute from here (the
+    session starts in its own directory). A session that named no workspace had its start directory as /work: it
+    stays first, the new ones follow at /workspaces/<name>. Checked as the launcher parses them; what a start
+    checks besides (policy, mode, private locations) it checks when it starts."""
+    l = launcher()
+    options = list(data["options"])
+    if mcp:
+        with in_directory(data["cwd"]):
+            try:
+                given = l.parse_args([data["agent"], *options])
+            except SystemExit:
+                raise ValueError("the session's saved options no longer parse; start anew") from None
+        for name in dict.fromkeys(mcp):
+            if not re.fullmatch(l.MCP_NAME, name):
+                raise ValueError(f"--mcp NAME: 1-32 letters, digits, '_' or '-': {l.printable(name)!r}")
+            if name not in given.mcp:
+                options += ["--mcp", name]
+    if workspaces:
+        with in_directory(data["cwd"]):
+            try:
+                given = l.parse_args([data["agent"], *options])
+            except SystemExit:
+                raise ValueError("the session's saved options no longer parse; start anew") from None
+        named = any(option in ("-w", "--workspace") or option.startswith("--workspace=")
+                    or (option.startswith("-w") and not option.startswith("--")) for option in options)
+        if not named:
+            options += ["--workspace", ",".join(given.workspaces)]
+    remote = l.load_remotefs_module()
+    for value in workspaces:
+        if remote.is_remote(value):
+            # A remote folder (sshfs://): kept as its source; the next start mounts it on this host.
+            options += ["--workspace", remote.parse(value)["source"]]
+            continue
+        path = Path(os.path.expanduser(value)).absolute()
+        if "," in str(path):
+            raise ValueError(f"{l.printable(str(path))}: a workspace path cannot hold a comma (it separates entries)")
+        if not path.is_dir():
+            raise ValueError(f"{l.printable(str(path))}: no such directory")
+        options += ["--workspace", str(path)]
+    for value in mounts:
+        if remote.is_remote(value):
+            source, destination, mode = remote.split_mount(value)
+            options += ["--mount", f"{remote.parse(source)['source']}:{destination}:{mode}"]
+            continue
+        head, _, mode = value.rpartition(":")
+        source_destination = head if mode in ("ro", "rw") else value
+        source, separator, destination = source_destination.rpartition(":")
+        if not separator or not source or not destination:
+            raise ValueError(f"--mount {l.printable(value)}: SOURCE:DESTINATION[:ro|rw]")
+        source = str(Path(os.path.expanduser(source)).absolute())
+        # Without a mode read-only, as the app's Board makes one (a start's --mount takes SRC:DEST:ro|rw only: saved
+        # without one, the session could not start any more - "Mount syntax: SRC:DEST:ro|rw" in its supervisor).
+        options += ["--mount", f"{source}:{destination}:{mode if mode in ('ro', 'rw') else 'ro'}"]
+    with in_directory(data["cwd"]):
+        try:
+            l.parse_args([data["agent"], *options])
+        except SystemExit:
+            raise ValueError("these options do not go with the session's own; see sandbox-ai claude --help") from None
+    return options
+
+
+# Options a rebirth does not change (resume NAME OPTION): the start's own (its name, HOME, tmux, pod), what only a
+# new start decides (its backend and Podman service, its project file), what starts nothing, and the workspaces,
+# mounts and MCP servers resume adds with options of its own (--workspace, --mount, --mcp).
+REBIRTH_FIXED = ("--session", "--name", "--project-name", "--name-style", "--keep", "--no-keep", "--state-dir",
+                 "--start-id", "--tmux-socket-dir", "--pod-name", "--mcp-socket-dir", "--helper-of",
+                 "--mcp-approvals-dir", "--workspace-name", "--workspaces-as-given", "--tmux", "--no-tmux",
+                 "--dry-run", "--probe", "--version", "--help", "--backend", "--podman-url", "--config", "--no-config",
+                 "--last-config",
+                 "--workspace", "--mount", "--mcp")
+# ... of which --drop-option may take back these (a mount or an MCP server added earlier).
+DROPPABLE = ("--mount", "--mcp")
+
+
+def option_groups(options, actions):
+    """OPTIONS (long forms, as canonical_options writes them) as [(action or None, option, value or None, tokens)]:
+    one entry per option with its value."""
+    groups, index = [], 0
+    while index < len(options):
+        token = options[index]
+        name, equals, value = token.partition("=")
+        action = actions.get(name) if token.startswith("--") else None
+        if action is None or action.nargs == 0:
+            groups.append((action, name if action else token, None, [token]))
+            index += 1
+        elif equals:
+            groups.append((action, name, value, [token]))
+            index += 1
+        else:
+            groups.append((action, name, options[index + 1] if index + 1 < len(options) else None,
+                           options[index:index + 2]))
+            index += 2
+    return groups
+
+
+def is_list(action):
+    """ACTION adds to a list (repeatable: --allow-host, --env, --allow-pypi ...) rather than setting one value."""
+    # (the launcher's ListOption is one too: --allow-host a,b adds a and b)
+    return isinstance(action, (argparse._AppendAction, argparse._AppendConstAction))
+
+
+def same_value(action, a, b):
+    if a is None or b is None:
+        return a == b
+    if action.type is str.lower:
+        return a.lower() == b.lower()
+    if action.type is Path or action.option_strings[-1] in launcher().PATH_OPTIONS:
+        return os.path.normpath(os.path.expanduser(a)) == os.path.normpath(os.path.expanduser(b))
+    return a == b
+
+
+def absolute_value(option, value):
+    """VALUE of OPTION with its host path made absolute from here (the session starts in its own directory)."""
+    part = launcher().PATH_OPTIONS.get(option)
+    path = part(value) if part and value else None
+    if not path or os.path.isabs(os.path.expanduser(path)):
+        return value
+    absolute = str(Path(path).absolute())
+    return absolute + value[len(path):] if value.startswith(path) else value[:len(value) - len(path)] + absolute
+
+
+def changed_options(data, given=(), dropped=()):
+    """(options, changes) of a rebirth with other options: the session's saved options with DROPPED (OPTION or
+    OPTION=VALUE: every value of OPTION, or that one) taken out, then GIVEN (launcher options) applied - a
+    single-valued option (--cpus N, --gui, --memory SIZE, --mode MODE, --canaries/--no-canaries ...) replaces the one
+    saved, a list option (--allow-host, --env, --allow-pypi ...) adds its value unless saved already. CHANGES: lines
+    that say what changed. What the project file sets is not among the saved options (change the file). Checked as
+    the launcher parses them; the checks of a start (policy, mode, private locations, trust) are check_start's."""
+    l = launcher()
+    printable = l.printable
+    actions = l.option_actions()
+    shown = printable(data.get("name") or "the start")
+    groups = option_groups(l.canonical_options(list(data["options"])), actions)
+    changes = []
+    for spec in dict.fromkeys(dropped):
+        option, equals, value = str(spec).partition("=")
+        option = l.canonical_options([option if option.startswith("-") else "--" + option])[0]
+        action = actions.get(option)
+        if action is None:
+            raise ValueError(f"--drop-option {printable(spec)}: no such option (see sandbox-ai claude --help)")
+        if option in REBIRTH_FIXED and option not in DROPPABLE:
+            raise ValueError(f"--drop-option {printable(spec)}: {printable(option)} is not changed by a rebirth; "
+                             "start anew")
+        value = value if equals else None
+        if value is not None and action.nargs == 0:
+            raise ValueError(f"--drop-option {printable(spec)}: {printable(option)} takes no value")
+        value = absolute_value(option, value) if value is not None else None
+
+        def matches(group):
+            found, name, saved, _ = group
+            if found is None or found.dest != action.dest:
+                return False
+            if type(action).__name__ == "_AppendConstAction":
+                return name == option  # --allow-pypi among the presets: that one only
+            return value is None or same_value(action, saved, value)
+        kept = [group for group in groups if not matches(group)]
+        if len(kept) == len(groups):
+            raise ValueError(f"--drop-option {printable(spec)}: not among the saved options of {shown} (what its "
+                             "project file sets stays: change the file)")
+        changes += [f"dropped: {printable(' '.join(tokens))}" for group in groups if matches(group)
+                    for tokens in [group[3]]]
+        groups = kept
+    for action, option, value, tokens in option_groups(l.canonical_options(list(given)), actions):
+        if action is None:
+            raise ValueError(f"{printable(option)}: not an option of the launcher (see sandbox-ai claude --help)")
+        if option in REBIRTH_FIXED:
+            hint = {"--keep": "a kept start keeps its HOME", "--no-keep": "delete it instead: sandbox-ai delete NAME",
+                    "--workspace": "--workspace DIR of resume", "--mount": "--mount SPEC of resume",
+                    "--mcp": "--mcp NAME of resume"}.get(option, "start anew for that")
+            raise ValueError(f"{printable(option)} is not changed by a rebirth ({hint})")
+        if action.nargs != 0 and value is None:
+            raise ValueError(f"{printable(option)} needs a value")
+        if value is not None:
+            value = absolute_value(option, value)
+            tokens = [option, value]
+        if is_list(action):
+            if any(found is not None and found.dest == action.dest and name == option
+                   and same_value(action, saved, value) for found, name, saved, _ in groups):
+                changes.append(f"kept: {printable(' '.join(tokens))} (saved already)")
+                continue
+            groups.append((action, option, value, tokens))
+            changes.append(f"added: {printable(' '.join(tokens))}")
+            continue
+        before = [group for group in groups if group[0] is not None and group[0].dest == action.dest]
+        groups = [group for group in groups if group not in before]
+        groups.append((action, option, value, tokens))
+        was = " ".join(token for group in before for token in group[3])
+        changes.append(f"set: {printable(' '.join(tokens))}" + (f" (was: {printable(was)})" if was else ""))
+    options = [token for group in groups for token in group[3]]
+    with in_directory(data["cwd"]):
+        try:
+            l.parse_args([data["agent"], *options])
+        except SystemExit:
+            raise ValueError("these options do not go together; see sandbox-ai claude --help") from None
+    return options, changes
+
+
+def plan_of(name, data):
+    """What a start of the session NAME with its options as they are now lacks, as the launcher says it (`AGENT
+    OPTIONS --fix-plan`: fixes.plan_json - a dry run, nothing made), or None when it says none (a refusal without a
+    fix, an older answer: the start itself says what is wrong)."""
+    directory = session_dir(name)
+    cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data),
+           *state_dir_args(name, data), "--start-id", name, "--fix-plan"]
+    try:
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=data["cwd"],
+                                timeout=READY_TIMEOUT)
+        plan = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
+        LOG.info("session", f"{display(name, data)}: its fix plan was not read: {exc}")
+        return None
+    return plan if isinstance(plan, dict) and isinstance(plan.get("fixes"), list) else None
+
+
+def fix_first(name, data, terminal=None, read=None, run_command=None):
+    """Before the stopped session NAME starts again (resume): what its start lacks - its image removed, an MCP
+    server or a toolchain gone since - asked about on this terminal and made (fixes.py: your fix_questions), as a new
+    start does: its supervisor has no terminal and could only refuse it with the commands. Declined: ValueError with
+    those commands (nothing is started). Without a terminal nothing is asked: the supervisor says what is missing.
+    READ, RUN_COMMAND: the answers and how a fix's command runs (tests)."""
+    fixes = launcher().FIXES
+    if not (fixes.on_terminal() if terminal is None else terminal):
+        return []
+    plan = plan_of(name, data)
+    # (a change of the start's own options - a way to start - is the session's options' to make: not here)
+    items = [item for item in (plan or {}).get("fixes") or [] if isinstance(item, dict) and not item.get("options")]
+    if not any(item.get("needed") for item in items):
+        return []
+    shown = launcher().printable(display(name, data))
+    return fixes.resolve(f"{shown} lacks what its start needs; nothing was started", items,
+                         mode=plan.get("mode") or "medium", questions=plan.get("questions") or "all", terminal=True,
+                         read=read, printable=launcher().printable, about=f"the session {shown}",
+                         again=f"resume it again (sandbox-ai resume {shown})", flag=None,
+                         **({"run_command": run_command} if run_command else {}))
+
+
+def check_start(name, data, lookup=False, last_config=False, take_kept=None):
+    """The checks of a new start for the session's options as they are now: the launcher with --dry-run, as the
+    supervisor will start (its project file and whether it is trusted, the administrator's policy, the security
+    mode, private locations, devices, the network). LOOKUP (a restart, before the running session is stopped): the
+    names the start cannot work without are looked up too, as the start looks them up (agent_sandbox
+    check_required_lookup). Nothing is started or written; ValueError with what the launcher said when it would
+    refuse."""
+    directory = session_dir(name)
+    cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data),
+           *(["--last-config"] if last_config else []), *kept_words(take_kept),
+           *state_dir_args(name, data),
+           "--tmux-socket-dir", str(directory / "tmux"), "--start-id", name, "--dry-run"]
+    env = {**os.environ, launcher().DRY_RUN_LOOKUP: "1"} if lookup else None
+    try:
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=data["cwd"],
+                                timeout=READY_TIMEOUT, env=env)
+    except subprocess.TimeoutExpired:
+        raise ValueError("the checks of the start took too long; nothing was changed") from None
+    if result.returncode != 0:
+        said = [line for line in launcher().without_traceback(result.stderr.splitlines()) if line.strip()]
+        # The refusal is the launcher's last message (its first line "agent-sandbox: ...", its lines below indented):
+        # whole, never its last six lines only.
+        first = max((index for index, line in enumerate(said) if line.startswith("agent-sandbox: ")), default=0)
+        said = said[first:][-12:]
+        raise ValueError("a start with these options would be refused, so nothing was changed:\n  "
+                         + "\n  ".join(launcher().printable(line) for line in said or ["(no reason given)"]))
+
+
+RESTART_RESERVE = 256 << 20  # bytes a restart needs on each file system it writes (its pod, its logs, its records)
+RESTART_FILES = 2000         # and inodes
+
+
+def restart_paths(name, data):
+    """The folders a new start of the session NAME writes in: its own folder, the run directories and Podman's run
+    directory (XDG_RUNTIME_DIR, a tmpfs mostly), sandbox-ai's state (logs, MCP servers) and Podman's image store."""
+    paths = [str(session_dir(name))]
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        paths.append(runtime)
+    paths.append(str(Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai"))
+    if parsed(data).backend == "podman":
+        with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+            found = subprocess.run(launcher().podman_command(parsed(data), "info", "--format", "{{.Store.GraphRoot}}"),
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False)
+            root = (found.stdout or "").strip().splitlines()[-1:] if found.returncode == 0 else []
+            if root and os.path.isabs(root[0]):
+                paths.append(root[0])
+    return paths
+
+
+def space_problem_for_restart(name, data):
+    """A ValueError when a file system a new start of the session NAME writes in (restart_paths) has less than
+    RESTART_RESERVE bytes or RESTART_FILES inodes left: the start would fail there (Podman: "no space left on
+    device") after the running one was stopped. Each such file system with its path, type, free bytes and inodes."""
+    short = starts().module("statedirs").space_short(restart_paths(name, data), RESTART_RESERVE, RESTART_FILES)
+    if short:
+        raise ValueError("a new start would not find room: " + "; ".join(text for _, text in short) + " (a start "
+                         f"needs {RESTART_RESERVE >> 20} MiB and {RESTART_FILES} inodes on each). Free space - "
+                         "sandbox-ai gc --check shows what can go - then restart it")
+
+
+def concurrently(*calls):
+    """CALLS (functions without arguments) each begun in a thread of its own at once; the function returned waits for
+    them all and gives [None or the exception each raised] in the order of CALLS (an exception that is not an
+    Exception, such as KeyboardInterrupt, is raised there). Nothing is left running when it has returned."""
+    outcome = [None] * len(calls)
+
+    def run(index, call):
+        try:
+            call()
+        except BaseException as exc:  # noqa: BLE001 - given back where the answers are taken
+            outcome[index] = exc
+    threads = [threading.Thread(target=run, args=(index, call), daemon=True) for index, call in enumerate(calls)]
+    for thread in threads:
+        thread.start()
+
+    def answers():
+        for thread in threads:
+            thread.join()
+        for exc in outcome:
+            if exc is not None and not isinstance(exc, Exception):
+                raise exc
+        return list(outcome)
+    return answers
+
+
+def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), last_config=False, take_kept=None):
+    """Before the running session NAME is stopped to start it again (resume --restart, mcp attach --restart), the
+    checks of that new start: its MCP servers defined (check_servers), the launcher's own checks of its options
+    (check_start: an image that is not there, a server's folder, the policy), room on the file systems it writes
+    (space_problem_for_restart). A ValueError says why it is not restarted; the session runs on as it was. Before,
+    the session was stopped first and the start then failed - it had ended for a server that could not be added."""
+    data = load(name)
+    shown = launcher().printable(display(name, data))
+    if not keeps_home(data):
+        # Review 2026-12-02 r3-1: the restart would stop it, and resume then refuses a session whose HOME was
+        # discarded (it is pruned at once): said now, while it still runs.
+        raise ValueError(f"{shown} was not restarted (it runs on as it was): it keeps no HOME (--no-keep), so it "
+                         "could not be started again once stopped")
+    changed = dict(data)
+    try:
+        if workspaces or mounts or mcp:
+            changed["options"] = added_options(changed, workspaces, mounts, mcp)
+        if options or dropped:
+            changed["options"] = changed_options({**changed, "name": display(name, data)}, list(options),
+                                                 list(dropped))[0]
+        once = {"last_config": True} if last_config else {}  # (--last-config: this start only)
+        starting = {**once, "take_kept": take_kept} if take_kept is not None else once  # (the start's checks only)
+        # The three checks are independent (the launcher's dry run is a process of its own and takes seconds, the
+        # room check asks Podman): begun together, their answers taken in the order they were made in - the first
+        # refusal (servers, start, room) is the one said.
+        later = concurrently(lambda: check_start(name, changed, lookup=True, **starting),  # (and the names it cannot
+                             lambda: space_problem_for_restart(name, data))            # work without, looked up now)
+        try:
+            check_servers(name, changed, **once)
+        finally:
+            finished = later()  # (joined also when the servers are refused: nothing is left running)
+        for problem in finished:
+            if problem is not None:
+                raise problem
+    except ValueError as exc:
+        LOG.info("session", f"{display(name, data)}: not restarted, its new start would fail", exc)
+        raise ValueError(f"{shown} was not restarted (it runs on as it was): {exc}") from None
+
+
+def restart_failed(name, why, exc):
+    """The ValueError said when the session NAME was stopped to start it again (WHY: "to start it again with the MCP
+    server radare2") and that start failed (EXC): what happened, Podman's own words, how to continue."""
+    data = load(name)
+    shown = launcher().printable(display(name, data))
+    text = launcher().printable(str(exc)).strip()
+    full = "no space left on device" in text.lower()
+    # Kept with the session (its list entry, its next attach): it was stopped on purpose, and why it did not come back.
+    parts = split_failure(text)
+    reason = parts["error"].removeprefix(f"{FAILURE_HEAD}: ") if parts else text.splitlines()[-1] if text else "?"
+    record_stop(name, data, f"a restart {why}, whose new start failed: {reason[:300]}")
+    # The first line says what the human must know first: it is stopped, kept, and how to continue (with the options
+    # it had: a failed start keeps them, resume_locked); then why.
+    return ValueError(f"{shown} is stopped, its HOME and conversation kept: it was stopped {why}, and that start "
+                      f"failed. Start it again as it was with: sandbox-ai resume {shown} (once the cause below is "
+                      "fixed)\n" + (f"Why: {text}" if text else "Why: its start said nothing")
+                      + (" (a file system it writes is full: sandbox-ai gc --check shows what can go)" if full else ""))
+
+
+def kept_words(take_kept):
+    """The launcher words for the answer TAKE_KEPT to what you kept 'always' in the project file (--take-kept,
+    --no-take-kept, or none: asked of nobody)."""
+    return ["--take-kept"] if take_kept is True else ["--no-take-kept"] if take_kept is False else []
+
+
+def kept_start(name, data, last_config=False):
+    """(a, document, options) of the next start of the session NAME as far as what you kept 'always' is concerned:
+    its launcher arguments, the project file it reads (None where it reads none or refuses it), its options."""
+    l = launcher()
+    argv = [data["agent"], *run_options(data), *(["--start-id", name, "--last-config"] if last_config else [])]
+    with in_directory(data["cwd"]):
+        a = l.parse_args(argv)
+        try:
+            _, document = l.load_project_config(a)
+        except ValueError:
+            document = None  # (a file it refuses: its start says so, with what was kept - project_way_out)
+        return a, document, argv[1:]
+
+
+def kept_lacking(name, data, last_config=False):
+    """What the next start of the session NAME lacks of what you kept 'always' in the project file (agent_sandbox
+    kept_unapplied: {"why", "path", "items", "state"}), or None: it reads that file as it is, nothing is lacking, or
+    --take-kept / --no-take-kept answer it already (saved options)."""
+    try:
+        a, document, options = kept_start(name, data, last_config)
+        if a.take_kept or a.no_take_kept:
+            return None
+        return launcher().kept_unapplied(a, options, document)
+    except (OSError, ValueError, SystemExit, KeyError, TypeError, AttributeError) as exc:
+        LOG.info("session", f"{data.get('name')}: what it lacks of what you kept is not read here", exc
+                 if not isinstance(exc, SystemExit) else None)
+        return None
+
+
+def kept_listing(name, data, last_config=False):
+    """What was kept 'always' for the project of the session NAME and whether its next start has it (kept_always.listing):
+    {"start", "project", "file", "items": [{"id", "kind", "value", "source", "option", "applied", "offered", "why"}]}."""
+    l = launcher()
+    a, document, options = kept_start(name, data, last_config)
+    return {"start": data.get("name") or name,
+            **l.load_kept_module().listing(l.launcher_namespace(), a, l.kept_unapplied(a, options, document))}
+
+
+def kept_answer(name, data, choice=None, last_config=False, out=print, read=None, tty=None):
+    """True (take in), False (start without) or None (not asked: nothing is lacking, or no terminal to ask on - its
+    start then says what is lacking and how to take it in) for the next start of the session NAME: CHOICE (--take-kept,
+    --no-take-kept) first, else one question on a terminal (TTY/READ for tests)."""
+    if choice is not None:
+        return choice
+    found = kept_lacking(name, data, last_config)
+    if found is None:
+        return None
+    asking = keep_module().terminal() if tty is None else tty
+    if not asking and read is None:
+        return None
+    kept = launcher().load_kept_module()
+    for line in kept.note(launcher().launcher_namespace(), found):
+        out(f"agent-sandbox: {line}")
+    try:
+        answer = str((read or input)("Take them in for this start? [Y/n] ")).strip().lower()
+    except EOFError:
+        answer = "n"
+    return answer in ("", "y", "yes")
+
+
+def resume(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False,
+           checked=False, take_kept=None):
+    """Thaw or restart the session NAME; with WORKSPACES, MOUNTS or MCP servers a stopped session starts with them
+    added, with OPTIONS (launcher options) and DROPPED (--drop-option) its saved options changed (changed_options);
+    kept for its later starts. AGAIN: what its last run released for the run, released again for this run (True,
+    False, a list of ids, None: your again_at_resume - keep.again_at_resume). LAST_CONFIG: this start with the project
+    file as its last start read it (a file changed since - by its agent? - is not read; launch). CHECKED: the checks
+    of this very start (check_restart) were made a moment ago, before the running one was stopped: its dry run is not
+    made again (the supervisor makes every check of its start itself)."""
+    with session_lock(name):
+        result, restarted = resume_locked(name, workspaces, mounts, mcp, options, dropped, again,
+                                          **({"last_config": True} if last_config else {}),
+                                          **({"checked": True} if checked else {}),
+                                          **({"take_kept": take_kept} if take_kept is not None else {}))
+    return attach_if_terminal(name) if restarted and not result else result
+
+
+def add_mcp(name, servers):
+    """Add the MCP SERVERS to the saved options of session NAME (--mcp, kept for its later starts) without starting
+    it: the options it starts with from now on."""
+    with session_lock(name):
+        data = load(name)
+        data["options"] = added_options(data, mcp=servers)
+        save(name, data)
+        return list(data["options"])
+
+
+def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False,
+                  checked=False, take_kept=None):
+    data = load(name)
+    state = status(name, data)
+    shown = launcher().printable(display(name, data))
+    if (workspaces or mounts or mcp or options or dropped) and state in ("paused", "running"):
+        raise ValueError(f"{shown} is {state}: a workspace, mount, MCP server or other option is added at a start; "
+                         "add --restart (the agent continues its conversation)")
+    once = {"last_config": True} if last_config else {}  # (--last-config: this start only, never saved)
+    if last_config and state in ("paused", "running"):
+        raise ValueError(f"{shown} is {state}: it runs with the project file its start read; --last-config is for its "
+                         "next start - add --restart to start it again with it now")
+    if state == "paused":
+        thaw(name, data)
+        activity_event(name, "resume")
+        starts().record(display(name, data), "resume", name, current_run(name, data))
+        print(f"agent-sandbox: session {shown} resumed", file=sys.stderr)
+        return 0, False
+    if state == "running":
+        print(f"agent-sandbox: session {shown} is already running", file=sys.stderr)
+        return 0, False
+    if state == "orphaned":
+        print(f"agent-sandbox: {shown} still runs without its supervisor; ending its pod first, then it starts again",
+              file=sys.stderr)
+        stop_orphaned(name, data)
+        data = load(name)
+    if not keeps_home(data):
+        prune(name, locked=True)  # resume holds the session's lock
+        raise ValueError(f"{shown} has ended and its HOME was discarded (it was started with --no-keep); "
+                         "start anew")
+    check_keep_policy(shown)
+    check_start_folder(name, data)
+    before = list(data["options"])
+    if workspaces or mounts or mcp:
+        data["options"] = added_options(data, workspaces, mounts, mcp)
+    changes = []
+    if options or dropped:
+        data["options"], changes = changed_options({**data, "name": display(name, data)}, options, dropped)
+        try:
+            if not checked:  # (a restart made them before it stopped the session: check_restart)
+                check_start(name, data, **once)  # the checks of a new start, before anything is saved or started
+        except ValueError:
+            data["options"] = before
+            raise
+    try:
+        check_servers(name, data, **once)
+    except ValueError:
+        data["options"] = before
+        raise
+    review_home(name, data)
+    fix_first(name, data)
+    if data.get("ready") is False and isinstance(data.get("agent"), str):  # (its agent never ran here: agents swap)
+        print(f"agent-sandbox: starting stopped session {shown} with {data['agent']} for the first time",
+              file=sys.stderr)
+    else:
+        print(f"agent-sandbox: restarting stopped session {shown}; the agent continues its last conversation",
+              file=sys.stderr)
+    for path in workspaces:
+        print(f"agent-sandbox: added: {launcher().printable(str(Path(os.path.expanduser(path)).absolute()))} at "
+              f"/workspaces/{launcher().printable(Path(os.path.expanduser(path)).absolute().name)} (a repeated name "
+              "gets -2, -3 ...)", file=sys.stderr)
+    for server in dict.fromkeys(mcp):
+        print(f"agent-sandbox: added: the MCP server {launcher().printable(server)} (--mcp), kept for its later "
+              "starts", file=sys.stderr)
+    for line in changes:
+        print(f"agent-sandbox: {line}" + ("" if line.startswith("kept:") else ", kept for its later starts"),
+              file=sys.stderr)
+    a, document = effective(data, name) if last_config else effective(data)
+    args = restart_args(data, (document or {}).get("agent_args", []), bool(a and a.binary))
+    # What its last run released for the run (not saved at the stop): offered again for this run alone, never
+    # silently (keep.again_at_resume) - start options of this run, never saved into its options.
+    extra = keep_module().again_at_resume(
+        name, data, launcher().printable(display(name, data)), choice=again,
+        mode=getattr(a, "mode", None) if a is not None else None,
+        out=lambda line: print(f"agent-sandbox: {line}", file=sys.stderr))
+    kept = kept_words(kept_answer(name, data, take_kept, last_config,
+                                  out=lambda line: print(line, file=sys.stderr)))  # (what you kept 'always': asked)
+    try:
+        return launch(name, data, args, a, extra=extra, **({"kept": kept} if kept else {}), **once), True
+    except BaseException:
+        if data["options"] != before:  # refused or failed: the session keeps the options it had
+            data["options"] = before
+            save(name, data)
+        raise
+
+
+# --- the session's agent swapped (sandbox-ai agents swap NAME AGENT) ---------------------------------------------------
+#
+# The user 2026-11-29: "(haupt-) agenten austauschen, macht dann sicher neustart des projektes notwendig, aber wenn man
+# mal claude durch codex ersetzen will". Everything of the session but its agent stays - its name, workspaces, mounts,
+# network rules, MCP servers, services, approvals, its other saved options - and it starts again with AGENT. The HOME is
+# the agent's own: the one it had is parked in the session's folder (SWAPPED_HOMES/OLD: the HOME, its manifest and
+# review, what of the saved options and agent arguments was that agent's), the new agent gets the HOME it had when it
+# was this session's agent before, or a fresh one (its login copied in by the start, as at any start). Swapping back
+# brings the old agent's HOME and conversation back.
+SWAPPED_HOMES = "homes"
+SWAPPED_STATE = "swapped.json"  # in SWAPPED_HOMES/AGENT: {"agent_args", "ready", "options"} of that agent
+HOME_FILES = ("home-manifest.json", "home-review.json")  # home_review.MANIFEST, REVIEW: the HOME's own records
+# The saved options that are an agent's own, not the session's (they mean nothing to another agent or are refused
+# for it): parked with its HOME and given back when it is the session's agent again.
+# Review 2026-12-02 r3-5: also its login and config files (--auth-file: prepare_home copied Claude's credential JSON to
+# Codex's auth path; --auth-from-session: the login of a session of the old agent; --local-config: OpenCode only).
+OWN_OPTION_DESTS = ("model", "effort", "show_thinking", "binary", "image_variant", "import_codex_auth", "auth_file",
+                    "auth_from_session", "local_config")
+
+
+def swap_split(data, agent):
+    """(options, own): the saved options of DATA for a start with AGENT instead of its agent - the old agent's own
+    (OWN_OPTION_DESTS, its --AGENT-enable, an --image that does not hold AGENT) taken out into OWN, AGENT itself out
+    of --with."""
+    l = launcher()
+    old = data["agent"]
+    actions = l.option_actions()
+    kept, own = [], []
+    held = {f"{old}_enable"}
+    for action, option, value, tokens in option_groups(l.canonical_options(list(data["options"])), actions):
+        dest = getattr(action, "dest", None)
+        if dest in OWN_OPTION_DESTS or dest in held:
+            own += tokens
+            continue
+        if dest == "image" and value is not None and agent not in (l.team_image_agents(value) or []):
+            own += tokens  # (its own image, or one without AGENT: the start picks AGENT's)
+            continue
+        if dest == "companions" and value is not None:
+            names = [n.strip() for n in value.split(",") if n.strip() and n.strip() != agent]
+            if names:
+                kept += [option, ",".join(names)]
+            continue
+        if dest == "llm_for" and value is not None and value.partition("=")[0] == agent:
+            continue  # (where AGENT's model runs beside the lead: as the lead it uses the run's own --llm)
+        kept += tokens
+    return kept, own
+
+
+def swap_plan(name, agent):
+    """What `agents swap NAME AGENT` would do: {"name", "from", "to", "state", "options", "own" (the old agent's own
+    options, parked), "back" (AGENT's HOME is parked here: it comes back), "agent_args", "ready"}; ValueError for one
+    that cannot be swapped."""
+    data = load(name)
+    shown = launcher().printable(display(name, data))
+    title = launcher().AGENT_TITLES.get(agent, agent)
+    if agent not in launcher().AUTH_TARGETS:
+        raise ValueError(f"no agent {launcher().printable(agent)}; one of {', '.join(sorted(launcher().AUTH_TARGETS))}")
+    if agent == data["agent"]:
+        raise ValueError(f"{title} is the agent of {shown} already")
+    if own_home(data):
+        raise ValueError(f"{shown} runs on your own HOME folder ({launcher().printable(own_home(data))}): a swap parks "
+                         f"the session's HOME and gives {title} another, and your folder is never moved; start a new "
+                         f"session with {title} (and the same --state-dir if it should use that folder)")
+    if not keeps_home(data):
+        raise ValueError(f"{shown} keeps no HOME (--no-keep): nothing of it is kept to start {title} with; start "
+                         "anew with it")
+    state = status(name, data)
+    if foreground(data):
+        raise ValueError(f"{shown} runs in its own terminal (not as a session): end it there, then swap its agent")
+    options, own = swap_split(data, agent)
+    parked = session_dir(name) / SWAPPED_HOMES / agent
+    saved = {}
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        saved = json.loads((parked / SWAPPED_STATE).read_text())
+    saved = saved if isinstance(saved, dict) else {}
+    back = (parked / "home").is_dir() and not (parked / "home").is_symlink()
+    given = [str(word) for word in saved.get("options") or [] if isinstance(word, str)] if back else []
+    args = [str(word) for word in saved.get("agent_args") or [] if isinstance(word, str)] if back else []
+    return {"name": display(name, data), "id": name, "from": data["agent"], "to": agent, "state": state,
+            "options": [*options, *given], "own": own, "back": back, "agent_args": args,
+            "ready": bool(saved.get("ready")) if back else False}
+
+
+def swap_text(plan):
+    """What a swap does, said before it is done (the question, the dry run)."""
+    l = launcher()
+    old, new = (l.AGENT_TITLES.get(plan[key], plan[key]) for key in ("from", "to"))
+    restart = "it is stopped and started again" if plan["state"] in ("running", "paused", "orphaned") else \
+        "it starts"
+    home = (f"{new} gets back the HOME and conversation it had in this session" if plan["back"] else
+            f"{new} gets a HOME of its own (its login copied in, as at any start)")
+    own = f"; {old}'s own options ({l.printable(' '.join(plan['own']))}) are kept for it" if plan["own"] else ""
+    return (f"{l.printable(plan['name'])}: {new} takes {old}'s place - {restart} with {new}, everything else of it "
+            f"kept (workspaces, mounts, network rules, MCP servers, services, approvals, its name); {home}; {old}'s "
+            f"HOME is kept beside it (swapping back brings it back: sandbox-ai agents swap "
+            f"{l.printable(plan['name'])} {plan['from']}); the companions' conversations go with the parked "
+            f"HOME{own}")
+
+
+def park_home(name, data, agent):
+    """The session's HOME (and its manifest and review) moved to SWAPPED_HOMES/AGENT, with AGENT's own state (its
+    agent arguments, whether its conversation began, OWN options: set by the caller)."""
+    directory = session_dir(name)
+    parked = directory / SWAPPED_HOMES / agent
+    (directory / SWAPPED_HOMES).mkdir(mode=0o700, exist_ok=True)
+    if parked.exists() or parked.is_symlink():
+        shutil.rmtree(parked) if parked.is_dir() and not parked.is_symlink() else parked.unlink()
+    parked.mkdir(mode=0o700)
+    if (directory / "home").is_dir() and not (directory / "home").is_symlink():
+        os.replace(directory / "home", parked / "home")
+    for file in HOME_FILES:
+        if (directory / file).is_file():
+            os.replace(directory / file, parked / file)
+    return parked
+
+
+def unpark_home(name, agent):
+    """AGENT's parked HOME (park_home) back as the session's; a fresh one where none is parked."""
+    directory = session_dir(name)
+    parked = directory / SWAPPED_HOMES / agent
+    if (parked / "home").is_dir() and not (parked / "home").is_symlink():
+        os.replace(parked / "home", directory / "home")
+        for file in HOME_FILES:
+            if (parked / file).is_file():
+                os.replace(parked / file, directory / file)
+        shutil.rmtree(parked, ignore_errors=True)
+    (directory / "home").mkdir(mode=0o700, exist_ok=True)
+
+
+def swap_hint(why, agent):
+    """What helps when the project file blocks a swap (check_start: "... is for OLD (the project file's "agent"), and
+    this start runs AGENT"): the file is made for the old agent, so the new one is refused with it. '' for any other
+    refusal."""
+    if "the project file's \"agent\"" not in why:
+        return ""
+    return (f". What helps for a swap: set \"agent\" to \"{agent}\" in the project file (its settings then hold for "
+            f"{agent}, no longer for the agent it names now), or start the session anew with --no-config (resume "
+            "does not change it; none of the file's settings then)")
+
+
+def swap_checks(name, agent, plan=None):
+    """The checks of a swap to AGENT, as swap makes them before anything is stopped or moved: the MCP servers its
+    saved options name (check_servers), the launcher's own checks of the start with AGENT as its agent (check_start:
+    its project file and whether it is trusted, the policy, the security mode ...), room for the new start
+    (space_problem_for_restart). ValueError with why the session keeps its agent; nothing is stopped, moved or written
+    - the dry run (`agents swap --dry-run`, the app's question) makes them too: review 2026-12-02 r3-2 (it promised a
+    swap that --yes then refused). The plan (swap_plan), which it makes when none is given."""
+    plan = plan or swap_plan(name, agent)
+    data = load(name)
+    shown = launcher().printable(display(name, data))
+    changed = {**data, "agent": agent, "options": plan["options"], "agent_args": plan["agent_args"]}
+    try:
+        check_servers(name, changed)
+        check_start(name, changed, lookup=True)
+        space_problem_for_restart(name, data)
+    except ValueError as exc:
+        LOG.info("session", f"{display(name, data)}: its agent not swapped to {agent}: its new start would fail", exc)
+        raise ValueError(f"{shown} keeps {data['agent']} (nothing was changed): {exc}"
+                         + swap_hint(str(exc), agent)) from None
+    return plan
+
+
+def restore_parked_home(name, agent, old, back):
+    """A swap to AGENT failed after park_home moved the HOME of OLD (the session's agent) away: what the session got
+    for AGENT is taken away again - its own HOME parked again where it came from (BACK: it had one), a fresh one
+    removed - and OLD's HOME, manifest and review are put back as they were. Never raises (a failure of its own is
+    logged: what was moved is findable under homes/OLD)."""
+    directory = session_dir(name)
+    parked_old = directory / SWAPPED_HOMES / old
+    home = directory / "home"
+    try:
+        if (parked_old / "home").is_dir() and not (parked_old / "home").is_symlink():
+            if home.is_dir() and not home.is_symlink():
+                if back:
+                    place = directory / SWAPPED_HOMES / agent
+                    place.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    if not (place / "home").exists():
+                        os.replace(home, place / "home")
+                        for file in HOME_FILES:
+                            if (directory / file).is_file():
+                                os.replace(directory / file, place / file)
+                else:
+                    shutil.rmtree(home, ignore_errors=True)  # (a fresh one: the new agent never ran in it)
+            os.replace(parked_old / "home", home)
+        for file in HOME_FILES:
+            if (parked_old / file).is_file():
+                os.replace(parked_old / file, directory / file)
+        (parked_old / SWAPPED_STATE).unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            parked_old.rmdir()
+    except OSError as exc:
+        LOG.info("session", f"the HOME of {old} could not be put back after a failed swap of {name}: it is in "
+                            f"{parked_old}", exc)
+
+
+def swap(name, agent, out=None):
+    """`sandbox-ai agents swap NAME AGENT` (asked first by the caller): the session's agent replaced by AGENT (the
+    comment above). Its new start is checked before anything is stopped or moved (a refusal leaves it as it was);
+    a running one is stopped, the HOMEs swapped, and it starts with AGENT. The result of its start (resume)."""
+    say = out or (lambda line: print(f"agent-sandbox: {line}", file=sys.stderr))
+    plan = swap_checks(name, agent)
+    data = load(name)
+    shown = launcher().printable(display(name, data))
+    if plan["state"] in ("running", "paused", "orphaned"):
+        say(f"{shown}: stopping it to start it again with {agent}")
+        starts().keep_module().remember_running(display(name, data))
+        stop(name, by=f"sandbox-ai agents swap {display(name, data)} {agent} (its agent replaced)")
+    with session_lock(name):
+        data = load(name)
+        old = data["agent"]
+        unpack_home(name, data)  # (packed by gc --pack: whole again before it is parked)
+        parked = park_home(name, data, old)
+        try:
+            state = {"agent_args": list(data.get("agent_args") or []), "ready": data.get("ready") is not False,
+                     "options": plan["own"]}
+            (parked / SWAPPED_STATE).write_text(json.dumps(state, indent=2) + "\n")
+            unpark_home(name, agent)
+            data.update(agent=agent, options=plan["options"], agent_args=plan["agent_args"], ready=plan["ready"])
+            save(name, data)
+        except BaseException:
+            # Review 2026-12-02 r3-8: a failure after the old HOME was moved away (no space left for swapped.json or
+            # the saved record) left it stranded in homes/ and the session on an empty one: put back, as it was.
+            restore_parked_home(name, agent, old, plan["back"])
+            raise
+    activity_event(name, "agent-swap", note=f"{old} -> {agent}")
+    LOG.info("session", f"{display(name, data)}: its agent swapped: {old} -> {agent} (its HOME parked in "
+                        f"{parked}, {agent}'s {'back' if plan['back'] else 'new'})")
+    say(f"{shown}: {old} is parked with its HOME; {agent} starts" + (" with the HOME and conversation it had" if
+                                                                       plan["back"] else " with a HOME of its own"))
+    try:
+        return resume(name)
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"{shown} now has {agent} as its agent, but its start failed: {launcher().printable(str(exc))}"
+                         f"\nStart it again: sandbox-ai resume {shown}; or swap back: sandbox-ai agents swap {shown} "
+                         f"{old}") from None

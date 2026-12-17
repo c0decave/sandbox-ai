@@ -133,6 +133,27 @@ def real_logins(agents_logged_in, monkeypatch):
     monkeypatch.setattr(backend.SandboxAI, "logged_in_here", _REAL_HOST_LOGGED_IN[1])
 
 
+try:  # Qt's own showEvent/hideEvent of the dialogs, as this file is imported: before any test module patches them
+    from PySide6.QtWidgets import QDialog as _QDialog, QMessageBox as _QMessageBox
+    QT_DIALOG_METHODS = tuple((cls, name, getattr(cls, name)) for cls, name in
+                              ((_QDialog, "showEvent"), (_QMessageBox, "showEvent"), (_QDialog, "hideEvent")))
+except ImportError:
+    QT_DIALOG_METHODS = ()
+
+
+@pytest.fixture(autouse=True)
+def dialog_rule_taken_back(monkeypatch):
+    """widgets.fitting_dialogs() patches QDialog's and QMessageBox's showEvent and QDialog's hideEvent for the whole
+    process (the app installs it once, main.py). A test that installs it (the layout tests of the dialogs, the
+    window manager ones) left it for every test after it: test_details_window's size check failed when it ran after
+    test_dialog_sizes (the rule sized its box as the screen's share, 426 px for a viewport that needs 664). Every test
+    starts without it and ends without it, whoever installed it - and with Qt's own methods (QT_DIALOG_METHODS), not
+    what a module patched as it was imported (the [x] of window_close_controls: its margin without the rule cut the
+    Add agent dialog's reason)."""
+    for cls, name, own in QT_DIALOG_METHODS:
+        monkeypatch.setattr(cls, name, own)
+
+
 @pytest.fixture(scope="session")
 def qapp():
     QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")

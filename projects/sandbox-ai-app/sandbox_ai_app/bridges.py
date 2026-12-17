@@ -144,7 +144,7 @@ def peer_groups(local, hosts, board_host=None):
         if HOST.fullmatch(str(host)) and host != "local":
             found[host] = [(value(host, entry["name"]), entry) for entry in entries or ()]
     order = [board_host, None, *sorted(host for host in found if host not in (None, board_host))]
-    return [(host, sorted(found[host], key=lambda item: item[0])) for host in dict.fromkeys(order) if found.get(host)]
+    return [(host, sorted(found[host], key=lambda item: (item[0].casefold(), item[0]))) for host in dict.fromkeys(order) if found.get(host)]
 
 
 def placement(a, b):

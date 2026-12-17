@@ -139,11 +139,33 @@ def self_method(node):
         return node.attr
 
 
+def classes_of(source):
+    return [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ClassDef)]
+
+
+def app_classes():
+    """Every class of the app's modules. MainWindow and SandboxesPage are in several modules (ui_window*.py,
+    ui_sessions*.py: the class and its *Mixin bases): each is one class again here, as its callbacks and its timers
+    are one class at run time."""
+    classes = [cls for path in sorted(APP.glob("*.py")) for cls in classes_of(path.read_text())]
+    mixins = {cls.name: cls for cls in classes if cls.name.endswith("Mixin")}
+    whole = []
+    for cls in classes:
+        if cls.name in mixins:
+            continue
+        bases = [ast.unparse(base) for base in cls.bases if ast.unparse(base) in mixins]
+        if bases:
+            cls = ast.ClassDef(name=cls.name, bases=cls.bases, keywords=[], decorator_list=[],
+                               body=[*cls.body, *(item for base in bases for item in mixins[base].body)])
+        whole.append(cls)
+    return whole
+
+
 def timer_callbacks_that_change_windows(source):
     """"Class.method" of every timer callback (connected to a timeout, or the target of QTimer.singleShot) that calls
-    one of WINDOW_CALLS itself or through one method of its class."""
+    one of WINDOW_CALLS itself or through one method of its class. SOURCE: a module's text, or the classes."""
     found = []
-    for cls in (n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ClassDef)):
+    for cls in (classes_of(source) if isinstance(source, str) else source):
         methods = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
         callbacks = set()
         for method in methods.values():
@@ -198,7 +220,7 @@ def test_no_style_sheet_is_set_again_and_again():
 
 
 def test_a_timer_callback_that_changes_a_window_is_one_that_was_looked_at():
-    found = {name for path in sorted(APP.glob("*.py")) for name in timer_callbacks_that_change_windows(path.read_text())}
+    found = set(timer_callbacks_that_change_windows(app_classes()))
     new = sorted(found - set(REVIEWED_TIMER_CALLS))
     assert not new, ("a timer callback that moves, sizes, restyles, reparents or raises something: is it a no-op when "
                      "nothing changed, and can it feed back into its own layout? Review it, then name it in "
@@ -224,7 +246,7 @@ HINT_SETTERS = {"setMinimumSize", "setMinimumWidth", "setMinimumHeight", "setMax
 
 def window_hints_set_later(source):
     found = []
-    for cls in (n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ClassDef)):
+    for cls in (classes_of(source) if isinstance(source, str) else source):
         bases = [ast.unparse(base) for base in cls.bases]
         if not (any(kind in base for base in bases for kind in ("QDialog", "QMainWindow", "QWizard", "QMessageBox"))
                 or cls.name.endswith(("Window", "Dialog"))):
@@ -241,7 +263,7 @@ def test_a_window_sets_its_least_size_where_it_is_made():
     assert window_hints_set_later("class A(QDialog):\n    def go(self):\n        self.setMinimumSize(1, 2)\n") == ["A.go"]
     assert not window_hints_set_later("class A(QDialog):\n    def __init__(self):\n        self.setMinimumSize(1, 2)\n")
     assert not window_hints_set_later("class A(QWidget):\n    def go(self):\n        self.setMinimumSize(1, 2)\n")
-    found = {name for path in sorted(APP.glob("*.py")) for name in window_hints_set_later(path.read_text())}
+    found = set(window_hints_set_later(app_classes()))
     new = sorted(found - set(REVIEWED_WINDOW_MINIMUMS))
     assert not new, f"a window changes its least or fixed size after it is made (the window manager is told): {new}"
     gone = sorted(set(REVIEWED_WINDOW_MINIMUMS) - found)

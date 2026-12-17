@@ -46,6 +46,7 @@ def test_the_connections_rows_colour_it_amber_and_say_a_later_allowance(qapp):
                 "reason": "not allowed by the network options"}]
     page = ui.ConnectionsPage.__new__(ui.ConnectionsPage)  # (only its rows)
     page.filter, page.refused, page.row_cache = QtWidgets.QLineEdit(), QtWidgets.QCheckBox(), {}
+    page.limits, page.row_show = type("Feed", (), {"data": None})(), "left"  # (no setting read: left)
     shown = page.rows(records, 0)
     assert [bad for _, _, bad, _ in shown] == ["warn", True, False, True]
     assert shown[1][0][4].endswith("- before it was allowed at 2026-11-25T10:02:00Z")

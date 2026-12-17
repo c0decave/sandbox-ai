@@ -1,0 +1,1487 @@
+{
+ "$comment": "Provenance of the files vendored into this built-in kit (sandbox-ai). Each file is the upstream file at the pinned commit, unchanged: its git blob id matches `git ls-tree -r COMMIT` upstream. The review: docs/skills-review.md.",
+ "name": "cloudflare",
+ "agents": [
+  "claude",
+  "codex",
+  "opencode",
+  "opencode2",
+  "hermes",
+  "dsh",
+  "qwen",
+  "goose",
+  "openhands",
+  "nanobot",
+  "letta",
+  "pi",
+  "omp",
+  "vibe",
+  "zcode"
+ ],
+ "default": "off",
+ "upstream": {
+  "repository": "https://github.com/cloudflare/skills",
+  "commit": "ff191de7d903788eceaf516a514ae7d3b56b924a",
+  "committed": "2026-11-24T09:10:12-08:00",
+  "version": "1.0.4",
+  "license": "Apache-2.0"
+ },
+ "skills": {
+  "agents-sdk": "skills/agents-sdk",
+  "artifacts": "skills/artifacts",
+  "basin": "skills/basin",
+  "cf-cli": "skills/cf-cli",
+  "cloudflare": "skills/cloudflare",
+  "cloudflare-app-bootstrap": "skills/cloudflare-app-bootstrap",
+  "cloudflare-email-service": "skills/cloudflare-email-service",
+  "cloudflare-one": "skills/cloudflare-one",
+  "cloudflare-one-migrations": "skills/cloudflare-one-migrations",
+  "durable-objects": "skills/durable-objects",
+  "flagship": "skills/flagship",
+  "frameworks-on-cloudflare": "skills/frameworks-on-cloudflare",
+  "gateway-workers": "skills/gateway-workers",
+  "k2": "skills/k2",
+  "nextjs-on-cloudflare": "skills/nextjs-on-cloudflare",
+  "sandbox-migrate-to-next": "skills/sandbox-migrate-to-next",
+  "sandbox-next": "skills/sandbox-next",
+  "sandbox-stable": "skills/sandbox-stable",
+  "turnstile-spin": "skills/turnstile-spin",
+  "web-perf": "skills/web-perf",
+  "workers-best-practices": "skills/workers-best-practices",
+  "workers-development": "skills/workers-development",
+  "workers-profiling": "skills/workers-profiling",
+  "wrangler": "skills/wrangler"
+ },
+ "left_out": [
+  ".agents/",
+  ".antigravity-plugin/",
+  ".claude-plugin/",
+  ".codex-plugin/",
+  ".cursor-plugin/",
+  ".github/",
+  ".gitignore",
+  ".mcp.json",
+  "mcp.json",
+  "mcp_config.json",
+  "plugin.json",
+  "CODEOWNERS",
+  "CONTRIBUTING.md",
+  "README.md",
+  "icon.png",
+  "logo.svg",
+  "rules/",
+  "skills/turnstile-spin/scripts/persist-skill.sh",
+  "skills/turnstile-spin/README.md",
+  "skills/turnstile-spin/tests/"
+ ],
+ "left_out_reasons": {
+  ".claude-plugin/ .codex-plugin/ .cursor-plugin/ .antigravity-plugin/ plugin.json .agents/": "plugin manifests and marketplace entries of five tools: sandbox-ai ships the skills as plain files",
+  ".mcp.json mcp.json mcp_config.json": "the Cloudflare MCP server (https://mcp.cloudflare.com/mcp): a kit adds no MCP server; sandbox-ai's MCP commands are the way",
+  "rules/": "a Cursor rule (workers.mdc): no agent of sandbox-ai reads it; it points at two skills the kit has",
+  ".github/": "CI workflows",
+  "skills/turnstile-spin/scripts/persist-skill.sh": "clones the upstream repository's HEAD into the project at run time (unpinned, unreviewed instructions); the kit is read-only and pinned",
+  "skills/turnstile-spin/README.md": "install instructions (git clone, curl into a skills folder) and notes for the repository's maintainers",
+  "skills/turnstile-spin/tests/": "upstream tests of persist-skill.sh and validation notes",
+  ".gitignore CODEOWNERS CONTRIBUTING.md README.md icon.png logo.svg": "repository documentation, ownership and pictures"
+ },
+ "files": {
+  "LICENSE": {
+   "upstream": "LICENSE",
+   "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+   "blob": "7a4a3ea2424c09fbe48d455aed1eaa94d9124835",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/SKILL.md": {
+   "upstream": "skills/agents-sdk/SKILL.md",
+   "sha256": "9bda4bd3adc5ab09e30c19ea6b9a0bf673f0a4b190bf7624fc1b0dc5f1fcf9c1",
+   "blob": "46dc611f3f7666461dbd14f5f809e82629b3bfa4",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/browse-the-web.md": {
+   "upstream": "skills/agents-sdk/references/browse-the-web.md",
+   "sha256": "c78beb4ce000b40284f7fc90988471d06ac4db3c553878f29cc3276bbbfecfeb",
+   "blob": "fec58907507536ac04882d507724cf023171db90",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/callable.md": {
+   "upstream": "skills/agents-sdk/references/callable.md",
+   "sha256": "42e1c0496022b0cacd3647510d2ca3afc87159d825f7072089ccbaf2307c641a",
+   "blob": "af21d1787f511d5cabb30f8a34700f96531a4610",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/client-sdk.md": {
+   "upstream": "skills/agents-sdk/references/client-sdk.md",
+   "sha256": "efda15f0562b05832cc7017da1d3398764c1d4f125ea03f68df149e074c107e6",
+   "blob": "366dc2c3978b0fa7a7e0447cd54605f36bdb059a",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/codemode.md": {
+   "upstream": "skills/agents-sdk/references/codemode.md",
+   "sha256": "bcc04b7787a7dc3ac6d2f35eb2889ac5ef88e7bece273a575e0cfe027b443f48",
+   "blob": "980b6b5f0ad72346781fc9aa97cb360de580afcb",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/configuration.md": {
+   "upstream": "skills/agents-sdk/references/configuration.md",
+   "sha256": "4da1deb6c0f6e143b9bea5e048fa5de3b418f6b723912ad5c2b3434195f9991c",
+   "blob": "1f767971048f9dcac6e7b1ecf13c230ab3814d67",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/durable-execution.md": {
+   "upstream": "skills/agents-sdk/references/durable-execution.md",
+   "sha256": "782a3e886707b363e53bf9e93b2c62b24d95500aade0fd65f13029bd46dee604",
+   "blob": "1cc817e56ad03941f4e70a694eb112daab715a5d",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/email.md": {
+   "upstream": "skills/agents-sdk/references/email.md",
+   "sha256": "71eadd3631a7763dec0ce0b3d06316d1a70663e4cd1e16f8f8f5527d785d149d",
+   "blob": "bd800cae86299569100d19f1c818ba5222407966",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/human-in-the-loop.md": {
+   "upstream": "skills/agents-sdk/references/human-in-the-loop.md",
+   "sha256": "275aec5f411c94134c7841bb9f31f1c5a07a759ec9dda14df8d3ed4b96acee1a",
+   "blob": "d92aa53ddca7836189db5c4cfbe60700281122f0",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/mcp.md": {
+   "upstream": "skills/agents-sdk/references/mcp.md",
+   "sha256": "fdc0cb2e434da4750e892bfee9fd325a25d6bf113578892b0b4a3eaa4aded394",
+   "blob": "dd2a4ad459ba9fd8b676c8b14768bb60579613fd",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/observability.md": {
+   "upstream": "skills/agents-sdk/references/observability.md",
+   "sha256": "34e33ba3343320254b80c729e3c87f9eb3efa0be554875b18571cbb7d3530695",
+   "blob": "fc4814dbfe0ca4ad35bf4b3151580be3455cd7e8",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/queue-retries.md": {
+   "upstream": "skills/agents-sdk/references/queue-retries.md",
+   "sha256": "966e7cbe309f46c7ed39f8a6e8fcd9beea0eeedc248a9005073a1266c188cf4d",
+   "blob": "8d9ddfc37df5807657de0c5c08547cc35441106c",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/routing.md": {
+   "upstream": "skills/agents-sdk/references/routing.md",
+   "sha256": "a6d82c736eac8815c87b1d2203eec23e2d252f3de10d5c574c9d6e2a69c729d3",
+   "blob": "b1cf4ad2a050ddc0a9022b5e285db07c50fabadb",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/server-driven-messages.md": {
+   "upstream": "skills/agents-sdk/references/server-driven-messages.md",
+   "sha256": "fb12b6e818ee46a9a9ef8a78492d5d01d93ac6da01fa1da5e551bd44d91ce671",
+   "blob": "b86315d5866acb43377230b782a57a82f20fb63d",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/skill-feedback.md": {
+   "upstream": "skills/agents-sdk/references/skill-feedback.md",
+   "sha256": "4398b5597999dba7d0887bb62c30b8f917e78ab11600e2c8038dfe7a4d617392",
+   "blob": "91744baaf5b840f0918ca8c412e5b42a7abc0623",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/state-scheduling.md": {
+   "upstream": "skills/agents-sdk/references/state-scheduling.md",
+   "sha256": "76fca096c36f01b8c5420391de71bd22838bf0914adda303d384fecb99c79684",
+   "blob": "d40e0da915420d6dd2ff7d3c0dabec18b1696488",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/streaming-chat.md": {
+   "upstream": "skills/agents-sdk/references/streaming-chat.md",
+   "sha256": "210ae4fafe0b4b553b98717c0df020a35d1ad2b9742e2083e406564200902174",
+   "blob": "5248b47c2dac0b49ca5950f97082c46c083b923d",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/think.md": {
+   "upstream": "skills/agents-sdk/references/think.md",
+   "sha256": "9ad3c294f7feef292cdbe6ece0ac916054e4604af00e91fd02a4216fc4ad9df5",
+   "blob": "ce5d4307fa61a1d33d7ed7dab0c5dc7266d466bc",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/voice.md": {
+   "upstream": "skills/agents-sdk/references/voice.md",
+   "sha256": "ef23a2e20cdce96f606008f29d2d77145e04b0c73491505e5d971ec130bbe05f",
+   "blob": "388079df56c08731c7ba1fa9a24ed05030f1726d",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/webhooks-push.md": {
+   "upstream": "skills/agents-sdk/references/webhooks-push.md",
+   "sha256": "0ec967c03a5701d04505b1d1e47d056dcaf30c8326299a014b3e3e84ed4ed22f",
+   "blob": "843052355fefbff9f2d935da3a6791ae820d30ae",
+   "mode": "100644"
+  },
+  "skills/agents-sdk/references/workflows.md": {
+   "upstream": "skills/agents-sdk/references/workflows.md",
+   "sha256": "0cdf5b5fd935f0986c8c1b61306e8294bfe9b710ca856428cfb45296ab181aec",
+   "blob": "a434a8bdcbf369c6eccb73cbed25461cc6769003",
+   "mode": "100644"
+  },
+  "skills/artifacts/SKILL.md": {
+   "upstream": "skills/artifacts/SKILL.md",
+   "sha256": "a3e54df0140ca6e1e5abdb12d53b8bf86fe97a4d050950c0448f222b60e7ca53",
+   "blob": "3f9e59062f9740f08a31c33cb39eb541ac664255",
+   "mode": "100644"
+  },
+  "skills/artifacts/references/skill-feedback.md": {
+   "upstream": "skills/artifacts/references/skill-feedback.md",
+   "sha256": "251fafb2da74311e08120801ba7ec95024848c3e68469f80fd2cbb19ccbb7fb9",
+   "blob": "fff0d4a9697453402de276f0e2f281ce7be9dec0",
+   "mode": "100644"
+  },
+  "skills/basin/SKILL.md": {
+   "upstream": "skills/basin/SKILL.md",
+   "sha256": "5f62ae9b86544c352db2829e1f28009b1e97e9549e10bb3081a09a08d060ef1e",
+   "blob": "3f884f957e8b9e281553c77b6877e3e30e913eae",
+   "mode": "100644"
+  },
+  "skills/basin/references/catalog/README.md": {
+   "upstream": "skills/basin/references/catalog/README.md",
+   "sha256": "5eff5d0082048d5d3831bf848cb6a11370f986f80d89fcfab650c3b337dad9e9",
+   "blob": "d74bdff7b4771efd42ca1311e79b1c8ffbbcbdf6",
+   "mode": "100644"
+  },
+  "skills/basin/references/catalog/api.md": {
+   "upstream": "skills/basin/references/catalog/api.md",
+   "sha256": "c9dfe9f97b19fd7b40c2c268f021ea027ae4f68613da7efaf937588b4959cf4e",
+   "blob": "32cb5eed9431fffcb1ea18947f9628ef3788c5ed",
+   "mode": "100644"
+  },
+  "skills/basin/references/catalog/configuration.md": {
+   "upstream": "skills/basin/references/catalog/configuration.md",
+   "sha256": "2a87a17f0cdfb3a7cc4fe3ea9486d83fe15c5ca458c0c9aa19a6d8cf7d79d4e3",
+   "blob": "d8a8e274b8548a89ff1f6f5b38a1cea8389b7a8d",
+   "mode": "100644"
+  },
+  "skills/basin/references/catalog/gotchas.md": {
+   "upstream": "skills/basin/references/catalog/gotchas.md",
+   "sha256": "fc455dd7024931a5833c9b437ba1c5801d7f2d3fbf0e106d24b44eb10f652dd0",
+   "blob": "3650f9dec1c68553bdb049e527664b0ca163a14f",
+   "mode": "100644"
+  },
+  "skills/basin/references/catalog/patterns.md": {
+   "upstream": "skills/basin/references/catalog/patterns.md",
+   "sha256": "96a24418a349015917ae4433513573ec4cb748e6f5d6c16251519958482cd37b",
+   "blob": "aa7ba1e52adc37a2044155b3d528f89108b70ff0",
+   "mode": "100644"
+  },
+  "skills/basin/references/pipelines/README.md": {
+   "upstream": "skills/basin/references/pipelines/README.md",
+   "sha256": "7ec1b773955bb15e0e499603bf5d770a1c4224a3dea73b5df1bd20e646dc3092",
+   "blob": "5c50822cfdb62625738c81aaad87942996b6fe19",
+   "mode": "100644"
+  },
+  "skills/basin/references/pipelines/api.md": {
+   "upstream": "skills/basin/references/pipelines/api.md",
+   "sha256": "1c62c78a3560ecc8b5a225292c081bb028a727a2709ba5e8ba304d5e2a6afde6",
+   "blob": "51a886aa7de888547522029641d8f471f6cf98ce",
+   "mode": "100644"
+  },
+  "skills/basin/references/pipelines/configuration.md": {
+   "upstream": "skills/basin/references/pipelines/configuration.md",
+   "sha256": "78e763218d21a79d9b580fe1b8e4b8671619175943771ba386b1e0aeace4a44c",
+   "blob": "bc574db42f9c69d690647206046e3d433bfc3369",
+   "mode": "100644"
+  },
+  "skills/basin/references/pipelines/gotchas.md": {
+   "upstream": "skills/basin/references/pipelines/gotchas.md",
+   "sha256": "48e62c4b7a3650edb057c55b3fae6acd60a174bb513e2e97434966baee02eb5f",
+   "blob": "f1102d173ccd40d54cea507a02086d90bac82fdb",
+   "mode": "100644"
+  },
+  "skills/basin/references/pipelines/patterns.md": {
+   "upstream": "skills/basin/references/pipelines/patterns.md",
+   "sha256": "19a664575424374c1f280b9a3d7226381596fca65b0a0776e1947e97cddbc0ff",
+   "blob": "54dedc27ccd93c89517d8e75ff55ad2814661691",
+   "mode": "100644"
+  },
+  "skills/basin/references/skill-feedback.md": {
+   "upstream": "skills/basin/references/skill-feedback.md",
+   "sha256": "7cb56e8118e1edbe8a27d9e2aeaa80da5a3928b6b6b6cabe624733f9d619ffcc",
+   "blob": "dc1fc03b0bb0d5571a11d6a12f7b2fda27e5fd59",
+   "mode": "100644"
+  },
+  "skills/basin/references/sql/README.md": {
+   "upstream": "skills/basin/references/sql/README.md",
+   "sha256": "0354cf712258777e477a653d743071e33dcde5ae083332819c0740de2ef43772",
+   "blob": "97f243a9f3d7d3dbb4d4f06d110e4c76c9071398",
+   "mode": "100644"
+  },
+  "skills/basin/references/sql/api.md": {
+   "upstream": "skills/basin/references/sql/api.md",
+   "sha256": "e65401806d08a686c318ff41053f96a218a87a1d09760cc6af111290696feac4",
+   "blob": "3fab555995b1df6900b8ddfc9954f6c7f2848b41",
+   "mode": "100644"
+  },
+  "skills/basin/references/sql/configuration.md": {
+   "upstream": "skills/basin/references/sql/configuration.md",
+   "sha256": "ca737cee6436e3dc74bcbd56e07a3c42a65e40e2e056848eb311046041e60405",
+   "blob": "b443ea12a9b7a17b5c161a1efbbde98c5481eebd",
+   "mode": "100644"
+  },
+  "skills/basin/references/sql/gotchas.md": {
+   "upstream": "skills/basin/references/sql/gotchas.md",
+   "sha256": "95f5732f84c1a3c76c5463bb52a793cd27350793050dd1946fff11dab63a64a9",
+   "blob": "0f30f799047cde4d0cdcf533240ef06952b3a903",
+   "mode": "100644"
+  },
+  "skills/basin/references/sql/patterns.md": {
+   "upstream": "skills/basin/references/sql/patterns.md",
+   "sha256": "50fd06e4f915b0b8900a385e818cd2e8d1b109fbb8f906b725095cf64aaba820",
+   "blob": "6c1deb06848c1a5291ac516667695abc83f951c1",
+   "mode": "100644"
+  },
+  "skills/cf-cli/SKILL.md": {
+   "upstream": "skills/cf-cli/SKILL.md",
+   "sha256": "868b100095aefbaa83d8f08892044e2a6f2428760bdc12490517aab98c289bce",
+   "blob": "80eb0c47454f5bfde7b27ce158d9ff18b58124bd",
+   "mode": "100644"
+  },
+  "skills/cf-cli/references/skill-feedback.md": {
+   "upstream": "skills/cf-cli/references/skill-feedback.md",
+   "sha256": "3039115019cdac4608ab3a3cd136e549e76a32f8967d55e2742989e585d00857",
+   "blob": "1449ba1a6e48cc78de2b86c2e7c73cc4a066686e",
+   "mode": "100644"
+  },
+  "skills/cloudflare-app-bootstrap/SKILL.md": {
+   "upstream": "skills/cloudflare-app-bootstrap/SKILL.md",
+   "sha256": "0e844a5d3fc39f922a51b906b4e48892610132a207c5e994521a8b0eb7535d91",
+   "blob": "6700314e6d5855ccc9bab4735022bd492b82916a",
+   "mode": "100644"
+  },
+  "skills/cloudflare-app-bootstrap/references/skill-feedback.md": {
+   "upstream": "skills/cloudflare-app-bootstrap/references/skill-feedback.md",
+   "sha256": "cb38d9741cade60e8c50c44499de08537415432e1b984781ca067083620c853e",
+   "blob": "a4c708acc4fe7236ea9db4ba1e602b1384dbc4ba",
+   "mode": "100644"
+  },
+  "skills/cloudflare-email-service/SKILL.md": {
+   "upstream": "skills/cloudflare-email-service/SKILL.md",
+   "sha256": "3f0448eb0f9f98e1762cb5e9bedb60531587ba003d8809b3e082f6dd82cb5912",
+   "blob": "c57d6f87311f5fe64186eadef75951d67264a159",
+   "mode": "100644"
+  },
+  "skills/cloudflare-email-service/references/cli-and-mcp.md": {
+   "upstream": "skills/cloudflare-email-service/references/cli-and-mcp.md",
+   "sha256": "a7b4115514ca685fd664afaa54fe27240e87ce268b854beaf9aa26a16d41e65f",
+   "blob": "d7d0ec9eacce283b4aa80d90e076e24594502eae",
+   "mode": "100644"
+  },
+  "skills/cloudflare-email-service/references/deliverability.md": {
+   "upstream": "skills/cloudflare-email-service/references/deliverability.md",
+   "sha256": "16fac60424f90fdeeb2081eb844e79b0f3f535202778b0a5b0b1c06691eb233a",
+   "blob": "95cd80c39e799f139559e1ca953121dbe0c3b040",
+   "mode": "100644"
+  },
+  "skills/cloudflare-email-service/references/rest-api.md": {
+   "upstream": "skills/cloudflare-email-service/references/rest-api.md",
+   "sha256": "b3c512d0e76a30dd51c6f131488c438cd3975aa0f14f42bad00ef2d442721083",
+   "blob": "ea40053675f287119e1fc40d56609dc3e3b9ec72",
+   "mode": "100644"
+  },
+  "skills/cloudflare-email-service/references/routing.md": {
+   "upstream": "skills/cloudflare-email-service/references/routing.md",
+   "sha256": "22e42f3b60a4c256e79c865c2c8fb0512e656e95b2b9ee206d5e7f18d9de92ec",
+   "blob": "274e51de49e092a452ff250ceae1ad0cbea0d20f",
+   "mode": "100644"
+  },
+  "skills/cloudflare-email-service/references/sending.md": {
+   "upstream": "skills/cloudflare-email-service/references/sending.md",
+   "sha256": "313e75e8ec59eb428b443d284ee6e74631e8c2e0b585ee64f2e4a1c7612e4207",
+   "blob": "c21ad7edfd642f18de70bf9465e8e2d3211d6b70",
+   "mode": "100644"
+  },
+  "skills/cloudflare-email-service/references/skill-feedback.md": {
+   "upstream": "skills/cloudflare-email-service/references/skill-feedback.md",
+   "sha256": "52c094d21cf15b8749c46fcaf57385fb3e7055ea51a75f6ffc6ba7ab3f3e3bf3",
+   "blob": "cb7523f5d014fb30655773e784619d4d8a381314",
+   "mode": "100644"
+  },
+  "skills/cloudflare-one-migrations/SKILL.md": {
+   "upstream": "skills/cloudflare-one-migrations/SKILL.md",
+   "sha256": "3ecfe6dba6056996af6ba0b7b7f7d180640bea1fd7a5b3187623494ce1297868",
+   "blob": "05629c50be37106fa6dcac8e59927fd5119462a4",
+   "mode": "100644"
+  },
+  "skills/cloudflare-one-migrations/references/skill-feedback.md": {
+   "upstream": "skills/cloudflare-one-migrations/references/skill-feedback.md",
+   "sha256": "cb427d9fefe47c5f6b676980939901b0ff2f7c080168568242e4edcdd19334c9",
+   "blob": "d202f5d73c11fcd4a8d9ef915fce8b140f729473",
+   "mode": "100644"
+  },
+  "skills/cloudflare-one/SKILL.md": {
+   "upstream": "skills/cloudflare-one/SKILL.md",
+   "sha256": "5e9b81bfe4ebd1737346123679eaca0004b9d3ab9a0239729103b442e0f89614",
+   "blob": "61493c0980fdbc39306f68d4cd4b5cc16682ad7e",
+   "mode": "100644"
+  },
+  "skills/cloudflare-one/references/skill-feedback.md": {
+   "upstream": "skills/cloudflare-one/references/skill-feedback.md",
+   "sha256": "fdac0814387314f64d3ba835f0923aef86935d2818325d40aaaa0c1e07768774",
+   "blob": "bc7426c4c6e10a7b7832d94f3731aba5b83a67c4",
+   "mode": "100644"
+  },
+  "skills/cloudflare/SKILL.md": {
+   "upstream": "skills/cloudflare/SKILL.md",
+   "sha256": "42635e09c9bfae76366ba72d7876b441fee48c67f4915ec7356c721ecb759322",
+   "blob": "1ac5d6b7ca11036d5d3960f8f7f54789987d51cd",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/ai-gateway/README.md": {
+   "upstream": "skills/cloudflare/references/ai-gateway/README.md",
+   "sha256": "87498b44d8f22ef991b426b8d779ab58ab40f781bbcf917c8224ecb348caee80",
+   "blob": "a4bb1a15d154c63b7f41896aec5d212e426c7a09",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/ai-gateway/configuration.md": {
+   "upstream": "skills/cloudflare/references/ai-gateway/configuration.md",
+   "sha256": "57179b9afe4d7910c0b8c9fb4fd456d212468d2d845532bfc51ea6976a72e437",
+   "blob": "648336625c74555ef6d9414326ac937403f01320",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/ai-gateway/dynamic-routing.md": {
+   "upstream": "skills/cloudflare/references/ai-gateway/dynamic-routing.md",
+   "sha256": "36d77e7fead198ee26519390662f70d8fbb4a7c9f00d2fb91a85a241b7e29fbe",
+   "blob": "d12212fd2c70749e66156c33c9faed36e2635a6b",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/ai-gateway/features.md": {
+   "upstream": "skills/cloudflare/references/ai-gateway/features.md",
+   "sha256": "3f3882f0b55c998ecb1a6a6f8af6c52f71d9f0189d338c19dc8c13db7c1b4249",
+   "blob": "9dcbaf75e071cee9ff650626e6240dc31748b5c2",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/ai-gateway/sdk-integration.md": {
+   "upstream": "skills/cloudflare/references/ai-gateway/sdk-integration.md",
+   "sha256": "aa119c35f1b095ac43c0be0343638a1dd196339d37d9ab7e0f9f91ebc45ba89f",
+   "blob": "a504ed13b2de5aff2c50622ba3d2544747cee708",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/ai-gateway/troubleshooting.md": {
+   "upstream": "skills/cloudflare/references/ai-gateway/troubleshooting.md",
+   "sha256": "f8ce0d939bbe94336b04f944f50b7ab19a7d1f37c258aa116e8409a6cf4702d1",
+   "blob": "b1c9ef3de0ecb52af251758473b015ffaa74c98b",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/ai-search/README.md": {
+   "upstream": "skills/cloudflare/references/ai-search/README.md",
+   "sha256": "e556d9df7242231cc91ab55722e4570e71281363ffdf0fe33c584ab51f28d22a",
+   "blob": "c776b403469cd0d71c60bf415316332b1643dace",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/ai-search/api.md": {
+   "upstream": "skills/cloudflare/references/ai-search/api.md",
+   "sha256": "d7d636f23d518a057950e623e15706a417bdfe867e4b2c2a7cac2a574c047c3d",
+   "blob": "a42a8a292450b10c94e748d28f4fcde63a2a89a2",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/ai-search/configuration.md": {
+   "upstream": "skills/cloudflare/references/ai-search/configuration.md",
+   "sha256": "ad630849a5db7d3fa370d7106891c88fafffbede2af9d5fec66e0a6de3581ab7",
+   "blob": "307097a50db14a211520f362ffa409819626f5a3",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/ai-search/gotchas.md": {
+   "upstream": "skills/cloudflare/references/ai-search/gotchas.md",
+   "sha256": "6b5e87ff5af301f0dee487c637448090d0bfb8a865b369683686100077150569",
+   "blob": "8273611e0e7a62890d1147ca3956f3feec2bd3d6",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/ai-search/patterns.md": {
+   "upstream": "skills/cloudflare/references/ai-search/patterns.md",
+   "sha256": "4a180463c1618c638bc488826c416d19ae70bb883805c41664efa9ae204d8e85",
+   "blob": "a81ee54f87f1a4ea9e82104ced7a89d824ca2a54",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/bindings/README.md": {
+   "upstream": "skills/cloudflare/references/bindings/README.md",
+   "sha256": "49e6574c3dec6061c3d716f94e598e42381a4e57fb17edc995e9a1e564961903",
+   "blob": "cf7a92c3fe840386fd4d191c323e67d3afd03fe4",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/bindings/api.md": {
+   "upstream": "skills/cloudflare/references/bindings/api.md",
+   "sha256": "6d82acf4c32c1fa989fe055ced384595aa1ff39c49eeea941fdb6a2cbf3497b9",
+   "blob": "4032849d09e4cbdee254b3b541d3048278c4a929",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/bindings/configuration.md": {
+   "upstream": "skills/cloudflare/references/bindings/configuration.md",
+   "sha256": "f29c9a7b6c3f0be999d2a68f19e9db989910b025b4aad36e78ceb1ee6c270f2b",
+   "blob": "e60a29f56ba5f3e49b1437359392f1a3ce757910",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/bindings/gotchas.md": {
+   "upstream": "skills/cloudflare/references/bindings/gotchas.md",
+   "sha256": "6d074cb6f7c11d1fd3551305711d1c7eddd409252ac1c7ea982c0fc4761426a6",
+   "blob": "bca53dc4780eeb3c535c76d21fccad823d8942f8",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/bindings/patterns.md": {
+   "upstream": "skills/cloudflare/references/bindings/patterns.md",
+   "sha256": "3febffffb2480603368f23923867b7e9c7af110689d661decf1a4ba8194b762f",
+   "blob": "b6a0ebda2bf4fb575f852439bbd83aa9458b338a",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/browser-rendering/README.md": {
+   "upstream": "skills/cloudflare/references/browser-rendering/README.md",
+   "sha256": "9f02f2fedbbda127bba359e43cd07cdc52583164ef813b2ea93a1d476acec09b",
+   "blob": "bb17a1ab030dedebf92fd00447feb4bd8197dd1d",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/browser-rendering/api.md": {
+   "upstream": "skills/cloudflare/references/browser-rendering/api.md",
+   "sha256": "8b54c5124e32019131b1d427305c9df0eccf0d0aebefc43a2ee14b4b6068304f",
+   "blob": "7c78d3344e36d23b35f02ce7f9d48875617fd546",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/browser-rendering/configuration.md": {
+   "upstream": "skills/cloudflare/references/browser-rendering/configuration.md",
+   "sha256": "9a39bfde2b7d473ecc005f1e087135b5184f7e06b2b629a21d12f857e106d135",
+   "blob": "71559a474620a247ada670ee67503dc70a26ff44",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/browser-rendering/gotchas.md": {
+   "upstream": "skills/cloudflare/references/browser-rendering/gotchas.md",
+   "sha256": "09f50f8dea338c8b619928f033724c7e88ee8ee46b1105fed0eb9238de96d1c0",
+   "blob": "d1d37d7920be16fe393bc39f9a25bcee3289e341",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/browser-rendering/patterns.md": {
+   "upstream": "skills/cloudflare/references/browser-rendering/patterns.md",
+   "sha256": "62b3f6dd3feeaa1d405ca43daa4aa7e35fbbe07b7a5c333e6713f07342bb009c",
+   "blob": "561e5468a14c2f2a93de5caf27092a0c2be1650a",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/containers/README.md": {
+   "upstream": "skills/cloudflare/references/containers/README.md",
+   "sha256": "fa69d8c24140d92bb2b5c909b16c369da1edb201b145b68f10185fcd9123c1ad",
+   "blob": "f6982edaa0d81829c945126ae2e51ff6461457b3",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/containers/api.md": {
+   "upstream": "skills/cloudflare/references/containers/api.md",
+   "sha256": "75831ca0f21a7a6648d1c66bdf11e85db2f93e9c0e8cbe0eb4b681bf94ca0c8c",
+   "blob": "af316e9e90534242d6de98d52806d48a88407d35",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/containers/configuration.md": {
+   "upstream": "skills/cloudflare/references/containers/configuration.md",
+   "sha256": "ed5c7ec3f5428001c6954fff3abb423b6dfcd50951f1919bb2f47721aab10cf9",
+   "blob": "eafdd9501cff937f84ba401c6cb511fe4d3e5107",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/containers/gotchas.md": {
+   "upstream": "skills/cloudflare/references/containers/gotchas.md",
+   "sha256": "272f593b1047ef2280775b1ebc37a683a1ef39cd80e4728617a6ece3541b5949",
+   "blob": "54f37149e0bf55bfb3ce88c9a4036ecb5fc07400",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/containers/patterns.md": {
+   "upstream": "skills/cloudflare/references/containers/patterns.md",
+   "sha256": "f3daeee64d20ff904f4a8e21c85ba8fc4b5c241161febfcb468514084734c662",
+   "blob": "2d7ffc93c9425dd4449bea79b45bbae8d3a0001e",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/cron-triggers/README.md": {
+   "upstream": "skills/cloudflare/references/cron-triggers/README.md",
+   "sha256": "d724efb8824b6fcd3ac65089b8a2f35ec4961bd5b54f63cb31974b1655229565",
+   "blob": "b7104e43c76913216188693387e697e235113637",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/cron-triggers/api.md": {
+   "upstream": "skills/cloudflare/references/cron-triggers/api.md",
+   "sha256": "ccefaace648f6da1b846d3ea7b4f03e4b19d2d84b65c147ac32e871dd17d2b0d",
+   "blob": "c363c674328ecb3c9809f25a6411afb29d36d089",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/cron-triggers/configuration.md": {
+   "upstream": "skills/cloudflare/references/cron-triggers/configuration.md",
+   "sha256": "4f7c1e7ef5ec5a28451f015cfb7e6f0b5c810147da24e6429a8fe0bb2d7600d2",
+   "blob": "a6901832148747fda3380848b2e76fc99566613f",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/cron-triggers/gotchas.md": {
+   "upstream": "skills/cloudflare/references/cron-triggers/gotchas.md",
+   "sha256": "e4537fe0a884e1ac467446dced294128075598f2d7162021a43a6adcb5ea610e",
+   "blob": "fc2a054ae8fc5b037b5ff49dbc79ac130537d52a",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/cron-triggers/patterns.md": {
+   "upstream": "skills/cloudflare/references/cron-triggers/patterns.md",
+   "sha256": "5dca8dae0b8c35c142e1eb6e39816968d41f52bcdb81bcc3c114d3b94bef4c00",
+   "blob": "8312ebcdac1646f8e64954a182bff8995da8ef21",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/d1/README.md": {
+   "upstream": "skills/cloudflare/references/d1/README.md",
+   "sha256": "347ea7c6b9d6ac23b2d5ffeb9b1999d846171e8cd7d3d3ce90f4e9971b536fcf",
+   "blob": "734d93fd65ffa5047ada908fb94998fa9a476bc0",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/d1/api.md": {
+   "upstream": "skills/cloudflare/references/d1/api.md",
+   "sha256": "493f0ba467577578d4baf00df83d4ae561a6c2557fb767dd13ca6c6dbe04fa8d",
+   "blob": "c16c50e87645dbd2e9618d828c5478ed14cc5dd3",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/d1/configuration.md": {
+   "upstream": "skills/cloudflare/references/d1/configuration.md",
+   "sha256": "14d5d69ebe2aa0276c4c52b079fb1784c24dfc02db01114a83102f211b7f809c",
+   "blob": "c53f40943db537389ae9d6b32d2dc6aaa759b10d",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/d1/gotchas.md": {
+   "upstream": "skills/cloudflare/references/d1/gotchas.md",
+   "sha256": "49d0dddf3549f88419911d4e15db404ac7c7cc4452bc9fe2d6a87c76adbbfb66",
+   "blob": "dc21e22e590a3f6b44ed81bee5fc1b9abec93f5a",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/d1/patterns.md": {
+   "upstream": "skills/cloudflare/references/d1/patterns.md",
+   "sha256": "dd4bad7c7dc0c61fd081e6cb2edb9c1898c3bd3b3a17d301cd22c997d4088e79",
+   "blob": "faa5d493f0140ca180dafde347b0dbb90b816d20",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/hyperdrive/README.md": {
+   "upstream": "skills/cloudflare/references/hyperdrive/README.md",
+   "sha256": "d02307c2b912e2e39f0ca45e5d9ba30878efa6d9974d7afa2ffe4817ff7352ed",
+   "blob": "8a07a1b35cd9786c29b73abab3a849210824aa11",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/hyperdrive/api.md": {
+   "upstream": "skills/cloudflare/references/hyperdrive/api.md",
+   "sha256": "076723505ca605827042f2094456e4421af3258e06f0592a3519227f17630c57",
+   "blob": "6464e0934e96644b5055f80329d531c229f27128",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/hyperdrive/configuration.md": {
+   "upstream": "skills/cloudflare/references/hyperdrive/configuration.md",
+   "sha256": "d58c2a0b7f96580f2417ba78a2476848da6feafc70b6ff59dbd3efaf86fff281",
+   "blob": "7f100773daa5551464615aeedb04bcd40cd6693b",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/hyperdrive/gotchas.md": {
+   "upstream": "skills/cloudflare/references/hyperdrive/gotchas.md",
+   "sha256": "e733f059104c0647550ad2c59c23eb8fb666bf0dfba84208da3f62ad8bd219bf",
+   "blob": "a4dd0ec12cfa0fb9eaf838664111bc7af9c6114f",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/hyperdrive/patterns.md": {
+   "upstream": "skills/cloudflare/references/hyperdrive/patterns.md",
+   "sha256": "47ead78cd1b86acc52194de4cf94b7e6297cd74fdc33797275353fc8b2d9677c",
+   "blob": "9bc347bc76f4f6f98bcf98fd595342e310f54351",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/images/README.md": {
+   "upstream": "skills/cloudflare/references/images/README.md",
+   "sha256": "d53622e2cb9dcc2c2ffadf57a030ea17a6f4d89e910f987d82b05c364be137cf",
+   "blob": "9ae9192e8e583d5b63e81570a3a6007c65644aa9",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/images/api.md": {
+   "upstream": "skills/cloudflare/references/images/api.md",
+   "sha256": "4a5c5e459c39e930469bf9e4b76f2929a090e0a023fa24c58c42057cd743333a",
+   "blob": "3ae1c3f06064832962b456391e145d9fd740846b",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/images/configuration.md": {
+   "upstream": "skills/cloudflare/references/images/configuration.md",
+   "sha256": "34a88630a08cfcf1c0fd88e381fc254dab42338b6a9b9888e12512b61bb7a09f",
+   "blob": "8892f11af05f45a62899be7ecc6ae888e7792763",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/images/gotchas.md": {
+   "upstream": "skills/cloudflare/references/images/gotchas.md",
+   "sha256": "0ea3c3102fa8cdf913299711491cdbfc590f52e4655931dedc0661523f7cc13b",
+   "blob": "7701607840067e1e37c6f7094870f2628996e9a7",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/images/patterns.md": {
+   "upstream": "skills/cloudflare/references/images/patterns.md",
+   "sha256": "f9b90bfb22521249919e1398726b248219bf6fa080a749af2b8cc403eeafd32e",
+   "blob": "8192b6f8e643f3a3bbd11064d6b83e459e68a86e",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/kv/README.md": {
+   "upstream": "skills/cloudflare/references/kv/README.md",
+   "sha256": "5646cca1a630d61d69da22161ade1aa588ae7c8e330e5358b7f369d710ef69bb",
+   "blob": "5cbe81896938f29046c955f2ec7fba83e107a16b",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/kv/api.md": {
+   "upstream": "skills/cloudflare/references/kv/api.md",
+   "sha256": "cf0443db52986571d27cb4de78fa2455d85736b953f472cde22b447741000b12",
+   "blob": "bc62d6498204f518052cbd03831cad13002d660d",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/kv/configuration.md": {
+   "upstream": "skills/cloudflare/references/kv/configuration.md",
+   "sha256": "2e37441f4f51ca04eeba85233f8c7878a0336bc11c4b928be5dc4b5736880a18",
+   "blob": "a2da705a039ae54c42599c98c568540e92c3be94",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/kv/gotchas.md": {
+   "upstream": "skills/cloudflare/references/kv/gotchas.md",
+   "sha256": "d89b1a9d16abe805f168b64d89173de7e6f2c0583d572290c2cde19ebd1ba091",
+   "blob": "e202dcfc8ff51bf1b517d1e1a59d587d7c8fdab1",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/kv/patterns.md": {
+   "upstream": "skills/cloudflare/references/kv/patterns.md",
+   "sha256": "d967bb515b3f8596f3efcd567e5a0a87f6c8bd7cce751bb0fc713d2ae843632a",
+   "blob": "9a11ade6a7c9d1580a0a6e05468f446b53fdc561",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/miniflare/README.md": {
+   "upstream": "skills/cloudflare/references/miniflare/README.md",
+   "sha256": "c5fe599a6a10c2d73e8475489125ce0a0e2632c9f8c2d76b8713d3453386aee9",
+   "blob": "dd074eda89f1fd4c0a32a243efd49b1a30f72781",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/miniflare/api.md": {
+   "upstream": "skills/cloudflare/references/miniflare/api.md",
+   "sha256": "96410f7e05d6413930c53b1b70aa0d9de68b0081786f6fca76e321d0c4bc7f3d",
+   "blob": "81ad724184b8457f5b45a23525a9d209473b0e3d",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/miniflare/configuration.md": {
+   "upstream": "skills/cloudflare/references/miniflare/configuration.md",
+   "sha256": "a74010b43f388c4240ff554a2cbebe23ce8a4b3f1459fffa8334862e775f13ad",
+   "blob": "f989a4cda12104cdc6eed1b9611840051db98618",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/miniflare/gotchas.md": {
+   "upstream": "skills/cloudflare/references/miniflare/gotchas.md",
+   "sha256": "d360d41dc8819babdcfb136cd036fabaa3fdfd5929c2d1d4e428d1529cbde53b",
+   "blob": "8503397a181e066f5561b22d2216bbf1e982499d",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/miniflare/patterns.md": {
+   "upstream": "skills/cloudflare/references/miniflare/patterns.md",
+   "sha256": "9074209c3f01a38897fd99470c8b0e82ff7e295f024b6806d360738a5a1e5699",
+   "blob": "9e9396d6db6076555c7ab6fbc0e81c84b63d23bb",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/observability/README.md": {
+   "upstream": "skills/cloudflare/references/observability/README.md",
+   "sha256": "7a89cc5ce7aa8faa1f1e36ed8d4d4f42313f7bb3a45b6203f3c1f9bd37180792",
+   "blob": "0b749d389777193ec6221d9a9b8e0c35d69c65cd",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/observability/api.md": {
+   "upstream": "skills/cloudflare/references/observability/api.md",
+   "sha256": "168510bf1bc1d0cb8a4e16d7bfdec76f8ca02c3379ebe9cd1167e2043268874b",
+   "blob": "6597a6e78f35b5f9baebc9c14b6f990d9d18adfd",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/observability/configuration.md": {
+   "upstream": "skills/cloudflare/references/observability/configuration.md",
+   "sha256": "5c0187482a0dc128321c5ac846011084bedf131e75090f6a84899b7e43bec2ed",
+   "blob": "536bf57cc4f3fa683708aed8dfd68f5cf66eee49",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/observability/gotchas.md": {
+   "upstream": "skills/cloudflare/references/observability/gotchas.md",
+   "sha256": "47cc66515778aff2481cbdad04428392e44f13d63563dd3bc3e6b636a612ce0c",
+   "blob": "bc8d87907b613141cede102674ce6719dc8a8222",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/observability/patterns.md": {
+   "upstream": "skills/cloudflare/references/observability/patterns.md",
+   "sha256": "9d16a23e7e7e32441e9f45ca2c67c09b473f54cecdfecd5450117f1ae5060c4d",
+   "blob": "354978c44a56436c857f280b6b1406d25b376166",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/pages-functions/README.md": {
+   "upstream": "skills/cloudflare/references/pages-functions/README.md",
+   "sha256": "45898747692e8269e846bb31c701084a29e8a785a423e7d5926d120e2a24b6e9",
+   "blob": "50bc92853d17306bf6521a3522025ce2798d0db8",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/pages-functions/api.md": {
+   "upstream": "skills/cloudflare/references/pages-functions/api.md",
+   "sha256": "626867517dbee5912606b8e6a8090ce905daf7a9bcd7c4248f233d753ed09d06",
+   "blob": "2e05e994c799c6d5955093f20629de36abe52caf",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/pages-functions/configuration.md": {
+   "upstream": "skills/cloudflare/references/pages-functions/configuration.md",
+   "sha256": "91ec1a833f5e2a1149713917cd3f65810ba6a88b6c132c59c6885e9a66fb9aa9",
+   "blob": "ec23c4994088566f0e6a58c6204f1b0798e47e14",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/pages-functions/gotchas.md": {
+   "upstream": "skills/cloudflare/references/pages-functions/gotchas.md",
+   "sha256": "6d66736624b97f5ca055a4f361b208f69cef4614ce80dd4eb54428cd069c6549",
+   "blob": "e0ba806e8b2ea5c01c54ef99527b4e887452a976",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/pages-functions/patterns.md": {
+   "upstream": "skills/cloudflare/references/pages-functions/patterns.md",
+   "sha256": "413851b9fd542bd242d6b4f663da35012cdcf13175b0536930ce55c174b85a0b",
+   "blob": "8dc4d8f6c0a5e8c10036648d891bc9138a280e07",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/pages/README.md": {
+   "upstream": "skills/cloudflare/references/pages/README.md",
+   "sha256": "8fcd42d68bd027106efefe31e0f2f5e97afc2e4e868a2247a2731f27e817f279",
+   "blob": "4bea4c71e187e226f5bc4892edd757d5d7f8b5db",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/pages/api.md": {
+   "upstream": "skills/cloudflare/references/pages/api.md",
+   "sha256": "fc957494ef33c34bc2607ab8199d6d953a5494ede1bf7f3817310819a8ca2eb3",
+   "blob": "3081deda921b3a3fbf5ad9c4192da3092b8a396b",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/pages/configuration.md": {
+   "upstream": "skills/cloudflare/references/pages/configuration.md",
+   "sha256": "1f0ae1a4197795185cfb8a6df9e49c9166b91b30bcf47bcfea56fab30c468e41",
+   "blob": "4092c2989f93de8861314c90fc5589d35752229e",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/pages/gotchas.md": {
+   "upstream": "skills/cloudflare/references/pages/gotchas.md",
+   "sha256": "94cdae626b0f5f62d7ff65b9e2688568479848a653dd065271d92892e2175314",
+   "blob": "bbac0964f9ff75fdbd73c38b90b9943e53d8bb17",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/pages/patterns.md": {
+   "upstream": "skills/cloudflare/references/pages/patterns.md",
+   "sha256": "3e071b0c5774c2ffecb6269ff3b41d0fdf978142408215334f4853f2c3eb4896",
+   "blob": "810fe88a1da89d1f17fc98d97127cf2d987fd919",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/queues/README.md": {
+   "upstream": "skills/cloudflare/references/queues/README.md",
+   "sha256": "e252ce1995374902d1d3b76f9e297f6ff8ca740120fd9f047a27d87bb63d4c22",
+   "blob": "fefa7bccb2b06a29c7405c056059456bd3d89415",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/queues/api.md": {
+   "upstream": "skills/cloudflare/references/queues/api.md",
+   "sha256": "2449c0108dd6dbaae908d917670235202dd41ae90d21532241aeb025634d93bf",
+   "blob": "9e6faa4eaa56bb4e737f094a164b7837c5c89cbc",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/queues/configuration.md": {
+   "upstream": "skills/cloudflare/references/queues/configuration.md",
+   "sha256": "666eaa459487f5429cce0ffe1b7d570259ec4003df68faffdab2c1dbac75385e",
+   "blob": "c08779b692aad10e93489ce751d5af6897f7fcf1",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/queues/gotchas.md": {
+   "upstream": "skills/cloudflare/references/queues/gotchas.md",
+   "sha256": "5c0460026c0b31252e0182afac257c80237fdd1ee421beacba1cb274320e26a6",
+   "blob": "16187d0280de3f0ad0d8c3eefa0a20a183df16c6",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/queues/patterns.md": {
+   "upstream": "skills/cloudflare/references/queues/patterns.md",
+   "sha256": "4c5dbae635292fdf293fa59c367ffd6da0cea7d76669f4d2f06415b44712b2e7",
+   "blob": "d199582b89591f568a7b8f88929e0ffbc9857349",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/r2/README.md": {
+   "upstream": "skills/cloudflare/references/r2/README.md",
+   "sha256": "66ae4811c899fd61b5e12238c70f981624da003146c698c2c81919933c20f2d3",
+   "blob": "8556511e9b6ecb63d32e67a0241d6352992d63a8",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/r2/api.md": {
+   "upstream": "skills/cloudflare/references/r2/api.md",
+   "sha256": "ca3f6167c4b077a32790cdfdc5cba441f34abd73f786275f4f16ef010d7eb298",
+   "blob": "63e4a5d1577cd6dc1282d58fe32723166a6afb0e",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/r2/configuration.md": {
+   "upstream": "skills/cloudflare/references/r2/configuration.md",
+   "sha256": "baad95428dceb82e43a54549e2771f159601965ef7b2af40357809fc97eb3323",
+   "blob": "d64079fda9bb2cd48c1f0e8cf5e17e71fc2c596e",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/r2/gotchas.md": {
+   "upstream": "skills/cloudflare/references/r2/gotchas.md",
+   "sha256": "366335b981812c8061e442f8fdf8153096bd7a7b49102a1cc417c89aebdeb0ac",
+   "blob": "4a9a5814deb46fd5ab7e789555349a9e07945252",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/r2/patterns.md": {
+   "upstream": "skills/cloudflare/references/r2/patterns.md",
+   "sha256": "ecc1b176ea100388d8a273b277efa26bfdbe8996afed43715ab1788dd9a0d667",
+   "blob": "ebbded6b94a5b75269993b4ac6fed333ff6bf5ad",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/secrets-store/README.md": {
+   "upstream": "skills/cloudflare/references/secrets-store/README.md",
+   "sha256": "d4acb33b2a998867d020f68612404c8f3cf3db7e36cbd6e50f23c29b1b61817c",
+   "blob": "9d463c1c2c0c526da34315187ffe0f39034df703",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/secrets-store/api.md": {
+   "upstream": "skills/cloudflare/references/secrets-store/api.md",
+   "sha256": "cabc5f6f1e0ca9ee063af3e60415e240ba06ef031597573a343197a9d4209d62",
+   "blob": "3905bfa8332fe72e5e780ab774451812448ef04f",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/secrets-store/configuration.md": {
+   "upstream": "skills/cloudflare/references/secrets-store/configuration.md",
+   "sha256": "d62d66496d3459af92192f5880344d31f2c637e753a6c98da474f3fc800469d9",
+   "blob": "dd4405e264d09693d518ea64cb7c71ceea20e15d",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/secrets-store/gotchas.md": {
+   "upstream": "skills/cloudflare/references/secrets-store/gotchas.md",
+   "sha256": "d31bdbb33f57c785d98c4e6524acde4560890dc6af0080d5046b5664775d1c09",
+   "blob": "e6fbdeb38f6422d779ff8247648d102a81980ff8",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/secrets-store/patterns.md": {
+   "upstream": "skills/cloudflare/references/secrets-store/patterns.md",
+   "sha256": "c5bb3578306be1f5d49261faf7805d838d04d02389d5c77c5810043d7273418d",
+   "blob": "538f4e96408a7ba939fc064fdf8d35facdf1130c",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/skill-feedback.md": {
+   "upstream": "skills/cloudflare/references/skill-feedback.md",
+   "sha256": "599b623d74db11fa30118ba1d5cd147eb155118202a3c788fd2c39d7ee1a85fe",
+   "blob": "502b003ab4f0f7ca766ec4642bcaa5124b2b6e20",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/static-assets/README.md": {
+   "upstream": "skills/cloudflare/references/static-assets/README.md",
+   "sha256": "a89c2c6d79651aac203f75dd08cc2e97bbc5d1688c481ca15fc67808f5a5e324",
+   "blob": "caa22370fdc71f8b64f270e7f9c5975178e317be",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/static-assets/api.md": {
+   "upstream": "skills/cloudflare/references/static-assets/api.md",
+   "sha256": "93513c4a113c983b452bd851c9bb30dbdeec52ffcfe1dcb6e76f7237ff67be3b",
+   "blob": "f542630509350db5574aea0855074119867acc3d",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/static-assets/configuration.md": {
+   "upstream": "skills/cloudflare/references/static-assets/configuration.md",
+   "sha256": "818727ec7feb0b6882033ca436ef9035f3287346cff6191792460a2002be8dc8",
+   "blob": "e540448e903395461085ba80724678f23b08760d",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/static-assets/gotchas.md": {
+   "upstream": "skills/cloudflare/references/static-assets/gotchas.md",
+   "sha256": "80bcccc104703ea3308324488e79c24e1acf4c79adead5bc2511b3b51840b004",
+   "blob": "841f68d08260770e0332860c4cf0c6c2d05de65f",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/static-assets/patterns.md": {
+   "upstream": "skills/cloudflare/references/static-assets/patterns.md",
+   "sha256": "d225146151494401e78433c753910cdef0e8afac7fdc5b2a4350ef0a6d7cc883",
+   "blob": "b83ffd6483e854c41881d14dd88733dd3850ddf4",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/stream/README.md": {
+   "upstream": "skills/cloudflare/references/stream/README.md",
+   "sha256": "f651e6b9277980113d3ba26e0b43e46ef557c7bfd205b841be5ac84cf0f92cfd",
+   "blob": "e3e9d4bff40205897e87342b5b894c88b607536f",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/stream/api-live.md": {
+   "upstream": "skills/cloudflare/references/stream/api-live.md",
+   "sha256": "a4e4447963d925822ffd91141df9d8cf0a65e08c0ae3deb3d5c01acbdc3b50fa",
+   "blob": "7af2e96a0d51c004114030611be9a33da775754f",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/stream/api.md": {
+   "upstream": "skills/cloudflare/references/stream/api.md",
+   "sha256": "92e5c17d066653e6c6bf8b62df5d2b507a6547b9dbb4826053375c0c9bb3d988",
+   "blob": "9a87fd4dce6b2d7abbdd6bb6368c30eadda28b9d",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/stream/configuration.md": {
+   "upstream": "skills/cloudflare/references/stream/configuration.md",
+   "sha256": "64ce3745c29e8ba1b81de5c1a55f730aa49a91c70d032b722551561138295d2c",
+   "blob": "363d5acff636dabb903a076f53367c8f73534e37",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/stream/gotchas.md": {
+   "upstream": "skills/cloudflare/references/stream/gotchas.md",
+   "sha256": "ee50e8e05f6aeefb568df9ffc7dcb105f17126929701b2c8624660443fb13951",
+   "blob": "0c02ec8e32f19dbea22bd82f7eebe6974416aeae",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/stream/patterns.md": {
+   "upstream": "skills/cloudflare/references/stream/patterns.md",
+   "sha256": "8112ea776016d8351298fd7e6757c19844ab02b81e23e06e5d4675e74b74e5df",
+   "blob": "91de4ecc0616bcb51bf32192b5248eea4bd1b8ca",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/tail-workers/README.md": {
+   "upstream": "skills/cloudflare/references/tail-workers/README.md",
+   "sha256": "9dbfe7b84d5fca81c444a7d69670e31f52163d778abf109c1b0e9ea6de7015f1",
+   "blob": "56aaa702b7daeab5109db0daab5417e9623cbc6c",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/tail-workers/api.md": {
+   "upstream": "skills/cloudflare/references/tail-workers/api.md",
+   "sha256": "d444ec811a043e6b85c8d71d711347aa65bb348afd30a71e51037af0b9a6616c",
+   "blob": "44df5e90bd9acad001e50bf4ad3a66f24d1e9778",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/tail-workers/configuration.md": {
+   "upstream": "skills/cloudflare/references/tail-workers/configuration.md",
+   "sha256": "f4acf480417d97e82a0ec42cf4c14fe910695e516b963f1d2f5aca8fbf843690",
+   "blob": "de151b16e7d499e1aa774a004a7cbfec2ee8f983",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/tail-workers/gotchas.md": {
+   "upstream": "skills/cloudflare/references/tail-workers/gotchas.md",
+   "sha256": "f46f67a06f6f63beb58ede8510d8c7a1c5cefcfc266e014ca6501ba85d621a23",
+   "blob": "bcdbcd3a6ecb5ec6b8f5a15a0f1f67ebaeb7e08b",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/tail-workers/patterns.md": {
+   "upstream": "skills/cloudflare/references/tail-workers/patterns.md",
+   "sha256": "b1590c904e881ded5f9e3cc73591890ac0ae1ab9c06d5b8318174b4c02597937",
+   "blob": "acd853d266a023983902701656a638c1df45385e",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/tunnel/README.md": {
+   "upstream": "skills/cloudflare/references/tunnel/README.md",
+   "sha256": "587de0ca649e3ceb123c4076ee17f71b1e87a82384306cc5cd2fda95b1bd26b2",
+   "blob": "20427d300b58c893f7152d874694b875e261cc32",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/tunnel/api.md": {
+   "upstream": "skills/cloudflare/references/tunnel/api.md",
+   "sha256": "5116dc1e5f061b48192cbb00f6374c30f17a47f9aa680dd3d10719f01311aef5",
+   "blob": "6a1e48a7cf40981ccb0614b854de2ef161e66dac",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/tunnel/configuration.md": {
+   "upstream": "skills/cloudflare/references/tunnel/configuration.md",
+   "sha256": "9e1af9503876caffe91a773b4c4ad7d0767e130db46b020334b1aeb6e9eb3371",
+   "blob": "5caf7eeec8d3db0a9c3aa8f33b230b693c82a7cf",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/tunnel/gotchas.md": {
+   "upstream": "skills/cloudflare/references/tunnel/gotchas.md",
+   "sha256": "3e87041cfe5ba891260bc90ced81db6701cb4c28e349efc308c7db618b8750a4",
+   "blob": "d3319329eb40d327a3d21b52ad515300511badc5",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/tunnel/networking.md": {
+   "upstream": "skills/cloudflare/references/tunnel/networking.md",
+   "sha256": "21ef941081debc3a4ab46dc4227557f303302a9cb80e5e74b51fce8c49c56c9a",
+   "blob": "8dcaa465485a1ffc9970a37fdbe8dd62c7697ecb",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/tunnel/patterns.md": {
+   "upstream": "skills/cloudflare/references/tunnel/patterns.md",
+   "sha256": "bb18ec9c06422599cea57cd4c992c4e991c35fd42ef2d1cdce35c5523b5cda61",
+   "blob": "7344c75aea2cbc5906efb0e62ea6a50a743ddea8",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/vectorize/README.md": {
+   "upstream": "skills/cloudflare/references/vectorize/README.md",
+   "sha256": "5552d78b49b9fd8b309e443d5a1d632d9f229693e3d71115a4482df792f27cd9",
+   "blob": "9ad241b59cd20ad566614b9040a35453fb797270",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/vectorize/api.md": {
+   "upstream": "skills/cloudflare/references/vectorize/api.md",
+   "sha256": "b965c61a025d48c5ac3c056ddede548707d2f1c9672106b2406038cb4e6d336d",
+   "blob": "358a45dcb684a01ace6873646f4553cd0a9f3dea",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/vectorize/configuration.md": {
+   "upstream": "skills/cloudflare/references/vectorize/configuration.md",
+   "sha256": "add15c7dd611fd7cd683068de5fef6d59586bbf2f3fa7a2f3bee22821194e87b",
+   "blob": "6e083ace9b82cfe498719024de6b1bb4ed08fdca",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/vectorize/gotchas.md": {
+   "upstream": "skills/cloudflare/references/vectorize/gotchas.md",
+   "sha256": "69fde81568edc8004574497ab3e31f3537bac1025990a71081364eeaea2ee9cb",
+   "blob": "ff48b1750ce05061ccf841c3f0e101ba4f793ba3",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/vectorize/patterns.md": {
+   "upstream": "skills/cloudflare/references/vectorize/patterns.md",
+   "sha256": "d4efda851fce5e77889a18d5d04654ee40012256accfc9f9c0dc46212b694dd6",
+   "blob": "531268ec42adca4efcc4eea4cddad66f7524fd0f",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/waf/README.md": {
+   "upstream": "skills/cloudflare/references/waf/README.md",
+   "sha256": "9cad587f05a333bd82f4b95f446778e34c3ae886d75498470ebc9bfdf9598ddd",
+   "blob": "5cfb2e81733bcf4c3daac9d7da17bd32c5f9a69a",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/waf/api.md": {
+   "upstream": "skills/cloudflare/references/waf/api.md",
+   "sha256": "deeeac5253838dccd91476dd1535b7e9f5734b2bb7ff6cc98c5fdc93df9c0b09",
+   "blob": "397c42cd25d3d4868d7b5009b494cfdde62717cd",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/waf/configuration.md": {
+   "upstream": "skills/cloudflare/references/waf/configuration.md",
+   "sha256": "4da82c579d41340d39e973c9a5d3cf696f7033aa9123ef98da00ccd8d7fb28a5",
+   "blob": "3b4b46df1567ef8b03569c4da0b752f4347765f7",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/waf/gotchas.md": {
+   "upstream": "skills/cloudflare/references/waf/gotchas.md",
+   "sha256": "d9f68c3f9492ba4e09d7d9014dfaca011b27f9a3ca92b88bbd119a951fb84eaa",
+   "blob": "aaa0d664a20afa85c08c1055d233ef165a162bc2",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/waf/patterns.md": {
+   "upstream": "skills/cloudflare/references/waf/patterns.md",
+   "sha256": "c3c99dcbffdd6842952c23a8014da74465783af451fb4916f012f64532254329",
+   "blob": "a035832a22256807fa97eb86a9900d11aea973c5",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/workers-ai/README.md": {
+   "upstream": "skills/cloudflare/references/workers-ai/README.md",
+   "sha256": "5ac3782a02b880a811567aabc03e39ac5191ff7284eb84966e3457481bd0ee78",
+   "blob": "9e069e61cbe187183166ed4df524a103fc88e12f",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/workers-ai/api.md": {
+   "upstream": "skills/cloudflare/references/workers-ai/api.md",
+   "sha256": "fc0b5f7f0d0ddca28277a57abbbba09a13bd7b41da4bf6d62f7b4e0aefce07f7",
+   "blob": "64c8f2443f16326d82a90c0f05ca30dfe3ab3fd3",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/workers-ai/configuration.md": {
+   "upstream": "skills/cloudflare/references/workers-ai/configuration.md",
+   "sha256": "14ed0fae276fcd69809a01086a36476f5a8d69ad83a03d8479a5b8c119f6e3f3",
+   "blob": "c561de482952cc5c25cb5d4c8e29f36b5811fe28",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/workers-ai/gotchas.md": {
+   "upstream": "skills/cloudflare/references/workers-ai/gotchas.md",
+   "sha256": "e26ae077e6eff63f18f5a4244300a4f03e4721b8108dfa040347d221b386f411",
+   "blob": "1b6b919f95e5703f28cc5e0955a57736190f13a8",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/workers-ai/patterns.md": {
+   "upstream": "skills/cloudflare/references/workers-ai/patterns.md",
+   "sha256": "2e2c94762ff0687393c6b6397e473f0ca6678d3e6862af166071db34d5c3f8bb",
+   "blob": "bd946ea38125cde19d18f5f1b57c1472b793441e",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/workflows/README.md": {
+   "upstream": "skills/cloudflare/references/workflows/README.md",
+   "sha256": "7cca0a3ab3b69d07b0e88fb5210dee620d728a930632c4bc9679d30178da9d74",
+   "blob": "adf61c2414da098a225b510fd57a09b853e68aa7",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/workflows/api.md": {
+   "upstream": "skills/cloudflare/references/workflows/api.md",
+   "sha256": "322efb2052b95557a4735bb3418d584e003ce989ffabc6385dc294d2709603f7",
+   "blob": "fb583aa6e4c074471a9f42428b8e86c667095c9e",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/workflows/configuration.md": {
+   "upstream": "skills/cloudflare/references/workflows/configuration.md",
+   "sha256": "297b59fc474f885a6c313212bc22b3485642495dced1ab4919da57c6223a2563",
+   "blob": "95786d24f6203b2e4cc1c66dce559ee392d6b822",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/workflows/gotchas.md": {
+   "upstream": "skills/cloudflare/references/workflows/gotchas.md",
+   "sha256": "178152af4c810ec7104e4459bc883b0730c06de213b25ae86b8bcd06c7259f1a",
+   "blob": "f71124b0692523055a20a83b93ca3050e02e739a",
+   "mode": "100644"
+  },
+  "skills/cloudflare/references/workflows/patterns.md": {
+   "upstream": "skills/cloudflare/references/workflows/patterns.md",
+   "sha256": "91ea4976873dc1737173f23762b433e6fdbd3ed8ab989189490325eaeb66815f",
+   "blob": "6b6851ffdefe50b65d342eb3b4020698b954b593",
+   "mode": "100644"
+  },
+  "skills/durable-objects/SKILL.md": {
+   "upstream": "skills/durable-objects/SKILL.md",
+   "sha256": "ef690603d7d998a25ba9748c79f399bb75d943fe1955ba258167116c101ef98c",
+   "blob": "80fb75785e42c023cd3cdcbf5b9a9ac6909ecc25",
+   "mode": "100644"
+  },
+  "skills/durable-objects/references/rules.md": {
+   "upstream": "skills/durable-objects/references/rules.md",
+   "sha256": "8ec51f1270d6014763139236c3fb9f3a21a3bed4054c99b101f392eb5cb363bf",
+   "blob": "cf1f035d7fee8eb0fa7828d8479e38b3c71a282b",
+   "mode": "100644"
+  },
+  "skills/durable-objects/references/skill-feedback.md": {
+   "upstream": "skills/durable-objects/references/skill-feedback.md",
+   "sha256": "f46d58cf1c577d576e544a674cd61f5665f4fa9d1e4bffa40e0dcdecf223ba9f",
+   "blob": "72be4d4f59ff836593f60f7a417be835a39cd90f",
+   "mode": "100644"
+  },
+  "skills/durable-objects/references/testing.md": {
+   "upstream": "skills/durable-objects/references/testing.md",
+   "sha256": "1a99e6a2e1bd7f2fa34573b07ad036e3c2ddcf97df6a42926d737eb2d87b3168",
+   "blob": "4e9038c44925c8d4bb1caaf66cc6c2fb189f988b",
+   "mode": "100644"
+  },
+  "skills/durable-objects/references/workers.md": {
+   "upstream": "skills/durable-objects/references/workers.md",
+   "sha256": "96577e193083aac62a5450a0d75eb6bbfd26477c156114fde2d6718236c75202",
+   "blob": "a3c16b803f6526e628d3f291d3383780bb850193",
+   "mode": "100644"
+  },
+  "skills/flagship/SKILL.md": {
+   "upstream": "skills/flagship/SKILL.md",
+   "sha256": "5ed54edad5aa5be529b9307351d4b4fc89201801dfbea1eb402997c9210c61b2",
+   "blob": "c95b718e30c103f8a5f1f05c29eb14d1bf7c614f",
+   "mode": "100644"
+  },
+  "skills/flagship/references/skill-feedback.md": {
+   "upstream": "skills/flagship/references/skill-feedback.md",
+   "sha256": "ba22f62ffa7890a2dd380c70844e337908ba594a6a79753076cc3fdb11277051",
+   "blob": "4c04b6e5daf9544cade04c60cafe5112418bd1b0",
+   "mode": "100644"
+  },
+  "skills/frameworks-on-cloudflare/SKILL.md": {
+   "upstream": "skills/frameworks-on-cloudflare/SKILL.md",
+   "sha256": "0edfc9c8090988c32b76a0be007264073a67be1c8623b72c172976d510eccda4",
+   "blob": "483733cd1bc49bf3f4b6058871bbb21872daee8b",
+   "mode": "100644"
+  },
+  "skills/frameworks-on-cloudflare/references/skill-feedback.md": {
+   "upstream": "skills/frameworks-on-cloudflare/references/skill-feedback.md",
+   "sha256": "cef5673f1445b52c6da179d2e87471bc46a035f81844cb5e5fddcaaefcd03bf9",
+   "blob": "32531348e5a9e25c66bd0f5be389222a3c9d4ad4",
+   "mode": "100644"
+  },
+  "skills/gateway-workers/SKILL.md": {
+   "upstream": "skills/gateway-workers/SKILL.md",
+   "sha256": "63f3d183f531ceba625b33761b993264c29c3fc00dbd982e2180767d1e9fb768",
+   "blob": "186698948bf711f3ca12c516e4fec6715ad14c77",
+   "mode": "100644"
+  },
+  "skills/gateway-workers/references/skill-feedback.md": {
+   "upstream": "skills/gateway-workers/references/skill-feedback.md",
+   "sha256": "00dc8edd072df6ad6bab6c0f78bc91e72a8a5d5136bdbeeebb669255b20e23d7",
+   "blob": "399f52e09b861d63593188f48b19982cb101ac0c",
+   "mode": "100644"
+  },
+  "skills/k2/SKILL.md": {
+   "upstream": "skills/k2/SKILL.md",
+   "sha256": "94c199923bd4d3eb836dbdd360a37d254b2249ed9f1cb3e20421ed2d34996587",
+   "blob": "b76e14b45ba918fc38ec1c70259b6453dea767fd",
+   "mode": "100644"
+  },
+  "skills/k2/references/skill-feedback.md": {
+   "upstream": "skills/k2/references/skill-feedback.md",
+   "sha256": "a15f88d0d9bdc1f1e748102f78e4e7bbe35fc77a5bae91a7d20d5130a6ff4051",
+   "blob": "e599002515de878a0236c08f598dc286627052da",
+   "mode": "100644"
+  },
+  "skills/nextjs-on-cloudflare/SKILL.md": {
+   "upstream": "skills/nextjs-on-cloudflare/SKILL.md",
+   "sha256": "2e7d42b5a42a871a9ac3f1f638ac4d44e612650544058480164bd4994251a7dd",
+   "blob": "765fd91d545f537ae99fdfac3326ecc566ec3c5f",
+   "mode": "100644"
+  },
+  "skills/nextjs-on-cloudflare/references/skill-feedback.md": {
+   "upstream": "skills/nextjs-on-cloudflare/references/skill-feedback.md",
+   "sha256": "010bdfccb40c6a8c18708a617bc657976a69c2ab66bbe68b23abf65cd249065c",
+   "blob": "610bf06c466230d8f84a75746a60f63adbfddf2d",
+   "mode": "100644"
+  },
+  "skills/sandbox-migrate-to-next/SKILL.md": {
+   "upstream": "skills/sandbox-migrate-to-next/SKILL.md",
+   "sha256": "a3afd0eccaf4100ff48613f985c201469365fa58b1747006c49486aecdc5564c",
+   "blob": "4774e043207c2f6343ea229e7c9e9ad3f56f0186",
+   "mode": "100644"
+  },
+  "skills/sandbox-migrate-to-next/references/skill-feedback.md": {
+   "upstream": "skills/sandbox-migrate-to-next/references/skill-feedback.md",
+   "sha256": "65f81b0a00f9414010eb1d57c2da17e34e8f485f8ae12b25facc37ca5f065042",
+   "blob": "398a1160cbb43ae909b25e66fc46a144622eaa3a",
+   "mode": "100644"
+  },
+  "skills/sandbox-next/SKILL.md": {
+   "upstream": "skills/sandbox-next/SKILL.md",
+   "sha256": "86e00416e89acf7f77b4d3926301345725abbc6e3dedec81493fd62ee69f1104",
+   "blob": "07784baa807f6ceeacced7b14ae614817a591ddd",
+   "mode": "100644"
+  },
+  "skills/sandbox-next/references/api-quick-ref.md": {
+   "upstream": "skills/sandbox-next/references/api-quick-ref.md",
+   "sha256": "b1f2c78d26b0e01a816ea20d47faa64062b8c4055a0236b0e739fa6fb9c63676",
+   "blob": "31cc3a8402a76db1fb7927caf2b9d74cefc47aff",
+   "mode": "100644"
+  },
+  "skills/sandbox-next/references/examples.md": {
+   "upstream": "skills/sandbox-next/references/examples.md",
+   "sha256": "08d1e6776e16931dec2bb637b82a425679ff217081ac1d50182ab94de40f4fc6",
+   "blob": "49c75aa3d209635c46043061a3696d6bd995e159",
+   "mode": "100644"
+  },
+  "skills/sandbox-next/references/skill-feedback.md": {
+   "upstream": "skills/sandbox-next/references/skill-feedback.md",
+   "sha256": "9c69010915f718e00ab9cb65d7ee61af69aaf507ad886446928f582276363ac9",
+   "blob": "009e1e5015c9ed3d46787b407e0b8afa2cfcfb1a",
+   "mode": "100644"
+  },
+  "skills/sandbox-stable/SKILL.md": {
+   "upstream": "skills/sandbox-stable/SKILL.md",
+   "sha256": "be65d5c94fc2baf862b5025a9782188af226778e1a2126dfe8681e2501d8ae0a",
+   "blob": "7433dbc6cd1737926964485b26f55a57cd5ec472",
+   "mode": "100644"
+  },
+  "skills/sandbox-stable/references/skill-feedback.md": {
+   "upstream": "skills/sandbox-stable/references/skill-feedback.md",
+   "sha256": "4714fe1e2695aff4182fa6eac6b2f0c1e1a7f3b248a08e32a68b64d7cc33f296",
+   "blob": "6833fc6ddc82934c1288f507e0e33d0ca76a4464",
+   "mode": "100644"
+  },
+  "skills/turnstile-spin/SKILL.md": {
+   "upstream": "skills/turnstile-spin/SKILL.md",
+   "sha256": "077590991a3eb90c362aa380b91e6da334cc6da0001d7a9bc39fed86da13858b",
+   "blob": "7f826babb92baf1ba00731c8ecf6c1d9b116a29b",
+   "mode": "100644"
+  },
+  "skills/turnstile-spin/references/astro.md": {
+   "upstream": "skills/turnstile-spin/references/astro.md",
+   "sha256": "6e2faeba9bf9ad24c062c6a723dc37c74644e5843dd7a06164999240e83d7a96",
+   "blob": "435c02644876ef46519bab725c321fb042b0dd54",
+   "mode": "100644"
+  },
+  "skills/turnstile-spin/references/hugo.md": {
+   "upstream": "skills/turnstile-spin/references/hugo.md",
+   "sha256": "5bc91dca7264de9bcb163d4c8e21a20d64afcad7becdd69926f9c7a09d1bb05c",
+   "blob": "c73419410734267379d274f749660a90ff0a1470",
+   "mode": "100644"
+  },
+  "skills/turnstile-spin/references/nextjs-app.md": {
+   "upstream": "skills/turnstile-spin/references/nextjs-app.md",
+   "sha256": "a8e10a569937efd076c3f32f37b48a8083c8c52918c9aa309b770d35d5a03273",
+   "blob": "ac3104621b26f82b6d6edd236c0c44bfeca8a5b3",
+   "mode": "100644"
+  },
+  "skills/turnstile-spin/references/nextjs-pages.md": {
+   "upstream": "skills/turnstile-spin/references/nextjs-pages.md",
+   "sha256": "f6fa729155fa682f6c77b157cbb75492caf172f7451bcc889bc417441a3f02a5",
+   "blob": "2e7019ef60891bb59465e8b8cfacff69d8a2ed66",
+   "mode": "100644"
+  },
+  "skills/turnstile-spin/references/skill-feedback.md": {
+   "upstream": "skills/turnstile-spin/references/skill-feedback.md",
+   "sha256": "2b5c1b3d1fdc6ec489c2eb9e54951ffaabf6a5db05efaa2bd69f342a44b0afb1",
+   "blob": "108da78a570e0672fa65395724b478443581abe5",
+   "mode": "100644"
+  },
+  "skills/turnstile-spin/references/sveltekit.md": {
+   "upstream": "skills/turnstile-spin/references/sveltekit.md",
+   "sha256": "da8dbe10014a0a94d25c51e80010ffd4fb5f0719caa7226c42b9dacb3ae8933a",
+   "blob": "b04e7aac4d514d180962903348367ea9a10aedbf",
+   "mode": "100644"
+  },
+  "skills/turnstile-spin/references/vanilla-html.md": {
+   "upstream": "skills/turnstile-spin/references/vanilla-html.md",
+   "sha256": "bb01ca94b0e942c0e329c2fcaf50d0c5ff846f1ae166aa6d654d4c962d48fa9d",
+   "blob": "d6657514efc15c46179e663769c3d4258b1526f5",
+   "mode": "100644"
+  },
+  "skills/turnstile-spin/scripts/auth-probe.sh": {
+   "upstream": "skills/turnstile-spin/scripts/auth-probe.sh",
+   "sha256": "a54d7ab1f6e6ac98a6aeb45498d7bb3568d173669d2d3a7c6a08b56ed2c20182",
+   "blob": "44265cfaa6aaaf509fb91d876acd0baac00181ef",
+   "mode": "100755"
+  },
+  "skills/turnstile-spin/scripts/validate.sh": {
+   "upstream": "skills/turnstile-spin/scripts/validate.sh",
+   "sha256": "45af59068104650ac8b247cf2059d985fa17960d9c2f3d867287fc296771de81",
+   "blob": "5443faf71eed68bbcdc8fcec04f110d402139e6c",
+   "mode": "100755"
+  },
+  "skills/turnstile-spin/scripts/widget-create.sh": {
+   "upstream": "skills/turnstile-spin/scripts/widget-create.sh",
+   "sha256": "ebc3ef13ef99f4f6f93400ce66ffc3848c1913aac0cb0876470c6378cf1d9fed",
+   "blob": "bde8ad6b48128fa488f3143c24e326757ddeb747",
+   "mode": "100755"
+  },
+  "skills/web-perf/SKILL.md": {
+   "upstream": "skills/web-perf/SKILL.md",
+   "sha256": "0160c9e7f1b73eb80347efd899a6082219d43bb9de30424667c8017628a48469",
+   "blob": "9c70b7079aef1fbac9af3669bd38d5dfb712f4b7",
+   "mode": "100644"
+  },
+  "skills/web-perf/references/skill-feedback.md": {
+   "upstream": "skills/web-perf/references/skill-feedback.md",
+   "sha256": "d9a25e839f2af5f0b92c4af0fb0d5e075befffc711653124440a4586d3695c7f",
+   "blob": "21f1fcedfa2e7049f7b6b3f5f5c8e6b1c6998bdb",
+   "mode": "100644"
+  },
+  "skills/workers-best-practices/SKILL.md": {
+   "upstream": "skills/workers-best-practices/SKILL.md",
+   "sha256": "01c452fd0b6b3caeb4c3b06f87893e52d8e95e32f691911c1644060e00dafa0e",
+   "blob": "d150906f403b130b68e7e47b958c4e46fbd053f3",
+   "mode": "100644"
+  },
+  "skills/workers-best-practices/references/configuration.md": {
+   "upstream": "skills/workers-best-practices/references/configuration.md",
+   "sha256": "d6153120cb3b5301652ca3dcafe5f729be1723a7d8b099c866e66be314c78de0",
+   "blob": "7891958ac2bec0c78ac48f3e433388f65719fe32",
+   "mode": "100644"
+  },
+  "skills/workers-best-practices/references/platform-apis.md": {
+   "upstream": "skills/workers-best-practices/references/platform-apis.md",
+   "sha256": "9ca9f5a7a82f92de45d310f5e2ee05aa464ddb7a63a737529caa17fff3660f28",
+   "blob": "68af36add31e223ea9ac41d8895de7370e80201e",
+   "mode": "100644"
+  },
+  "skills/workers-best-practices/references/runtime-patterns.md": {
+   "upstream": "skills/workers-best-practices/references/runtime-patterns.md",
+   "sha256": "455e270a6a2cb6aaf8db7c7690e6963688ea73602993edd9eb97293de0e36c14",
+   "blob": "a5564620a27360b26f632611016b61181fff6efa",
+   "mode": "100644"
+  },
+  "skills/workers-best-practices/references/skill-feedback.md": {
+   "upstream": "skills/workers-best-practices/references/skill-feedback.md",
+   "sha256": "7bc7ac3c0ba025e3d89d4672c734d5359f748cdfc70628028e27e626422a0655",
+   "blob": "7b641f966140622fcdef02a3f0ea247eddca0e74",
+   "mode": "100644"
+  },
+  "skills/workers-development/SKILL.md": {
+   "upstream": "skills/workers-development/SKILL.md",
+   "sha256": "322df9f4013457c2a3ff2790ab7b553e301c418d8de7e5b6e2d560e5ac800b1e",
+   "blob": "0c748f7dc1947caf6fde5e1b6db833854594136e",
+   "mode": "100644"
+  },
+  "skills/workers-development/references/skill-feedback.md": {
+   "upstream": "skills/workers-development/references/skill-feedback.md",
+   "sha256": "2e195be5de7ec0ac741d8a8d843b476e19e8dc89ebca16e0ca4e6c8c387d98d1",
+   "blob": "e339b879e1e6d31f94017a653ac5e76f4bd109dc",
+   "mode": "100644"
+  },
+  "skills/workers-profiling/SKILL.md": {
+   "upstream": "skills/workers-profiling/SKILL.md",
+   "sha256": "fec05a080c90f019e1e93e5e1ca3416bb89362655dfc158458301f461cb29839",
+   "blob": "792be905e836a3a892200f2c9f5a3ecbdc710314",
+   "mode": "100644"
+  },
+  "skills/workers-profiling/references/skill-feedback.md": {
+   "upstream": "skills/workers-profiling/references/skill-feedback.md",
+   "sha256": "d0f67417b1e4cb11a4fb9d51d75c442e33d1d838022ad5fd56940a3b7172c8c2",
+   "blob": "15301770c620d75b9f917c28dd257c7b1b0c7a7d",
+   "mode": "100644"
+  },
+  "skills/wrangler/SKILL.md": {
+   "upstream": "skills/wrangler/SKILL.md",
+   "sha256": "a39de5c69f50e88759736a6ec7ad07f402c15f7a58a3224bcf979dce42013b13",
+   "blob": "d5cef1c15fd2434202c33f071cf502b5d69b141d",
+   "mode": "100644"
+  },
+  "skills/wrangler/references/skill-feedback.md": {
+   "upstream": "skills/wrangler/references/skill-feedback.md",
+   "sha256": "f24d02c8beebbc7484c7c9d42e957e7b58c92bcf80798e8b86111b850913a57a",
+   "blob": "51386f30038cf8525c99cb72539c575dc7d42faf",
+   "mode": "100644"
+  }
+ }
+}

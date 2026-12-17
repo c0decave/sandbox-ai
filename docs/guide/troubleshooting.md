@@ -93,6 +93,16 @@ and with Bubblewrap; failures are written as annotations of the job.
 Start with `sandbox-ai doctor`: it checks every requirement and prints the
 command that fixes each problem.
 
+A start or resume that failed says why in its first line (red and bold on a terminal; in the app the message
+box's first line in the theme's error colour): `Session failed to start: CAUSE`, for the firewall e.g. `the firewall
+could not be set up: nft refused its rules (netlink: Error: Could not process rule: Message too long)`. Only the
+warnings that matter for this start follow, each once (at most five, then `+N more warnings in the log`), and the log's
+path; the notes and progress of the start are in that log. The hint to load the NAT modules (`sudo modprobe -a
+nft_chain_nat nft_redir`, or start with `--no-proxy`) comes only when nft itself says NAT support is missing. The
+app's *Why…* window (`sandbox-ai why NAME --json`, on the start's host too) is built the same way: the cause first in
+the theme's error colour (bold), its warnings below in the warning colour, the rest plain; a host with an older
+sandbox-ai shows its text as it is.
+
 A sandbox that ended when you did not expect it: `sandbox-ai why NAME` says when
 it ended, by what (its agent's own exit, a signal, the kernel's OOM killer,
 sandbox-ai's memory guard, a stop - or "unknown" with what was seen), the last

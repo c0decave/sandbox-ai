@@ -4,7 +4,7 @@
 Rules come from three places:
 
   built-in   credential shapes: private keys, cloud, Git and API tokens (allowed: the whole lines of the built-in
-             kit bughunter's secret scanner rules, below its folder only - BUILTIN_ALLOWS)
+             kit bughunter's secret scanner rules, below its folder only - BUILTIN_ALLOWS; kit trailofbits' placeholder keys, one file; kit osint's AWS test vector, one file)
   derived    what sandbox-ai knows is yours: the host HOME, your git e-mail address, the host name,
              private addresses from --allow-tcp, your own Git servers with their account names, and
              the tokens of --git-token-* and --git-credentials
@@ -220,12 +220,46 @@ BUILTIN_ALLOWS = [
 ]
 
 
+# The built-in kit trailofbits: its firebase-apk-scanner reference writes the Google API key shape with placeholders
+# (AIza and X's) and one invented example key; the scanner would block them. Whole lines of that one file only;
+# tests/test_trailofbits_privacy.py pins them. (Written in pieces so that no scanner takes this file for a key.)
+TRAILOFBITS_FILE = "sandbox/builtin/kits/trailofbits/skills/firebase-apk-scanner/references/vulnerabilities.md"
+TRAILOFBITS_ALLOWS = [
+    ("trailofbits-placeholder-key-url",
+     r'^\s*"https://identitytoolkit\.googleapis\.com/v1/accounts:signUp\?key=AIza' r'X{35}"\s*$',
+     "a placeholder Google API key (AIza and X's) in the kit trailofbits' Firebase reference, no key"),
+    ("trailofbits-placeholder-key-header", r'^curl -H "x-goog-api-key: AIza' r'X{35}" \\\s*$',
+     "a placeholder Google API key in the kit trailofbits' Firebase reference, no key"),
+    ("trailofbits-example-key", r"^Example: AIza" r"SyA1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q\s*$",
+     "the invented example key beside the Google API key shape in the kit trailofbits' Firebase reference, no key"),
+]
+
+
+# The built-in kit osint: cloud-saas-exposure writes the example key id of a published AWS account-id decoding (a test
+# vector, not a credential) in three lines. Whole lines of that one file only; tests/test_osint_privacy.py pins them.
+# (Written in pieces so that no scanner takes this file for a key.)
+OSINT_FILE = "sandbox/builtin/kits/osint/skills/cloud-saas-exposure/SKILL.md"
+OSINT_ALLOWS = [
+    ("osint-aws-test-vector-usage", r'^\s*echo "ASIA' r'Y34FZKBOKMUTVV7A" \| python3 aws_account_decode\.py\s*$',
+     "the AWS account-id decoding's published test-vector key id, in the kit osint's cloud-saas-exposure usage line"),
+    ("osint-aws-test-vector-result", r"^ASIA" r"Y34FZKBOKMUTVV7A -> 609629065308\s*$",
+     "the AWS account-id decoding's published test vector and its result, in the kit osint's cloud-saas-exposure"),
+    ("osint-aws-test-vector-prompt",
+     r'^6\. \*"Decode the AWS account ID from `ASIA' r'Y34FZKBOKMUTVV7A`\."\* .{1,6} §7\.3.§7\.5, test vector `609629065308`\.\s*$',
+     "the AWS account-id decoding's published test-vector key id, in the kit osint's cloud-saas-exposure self-test list"),
+]
+
+
 def builtin_rules():
     rules = Rules(sources=["built-in"])
     for id_, regex, severity, reason in BUILTIN:
         rules.patterns.append(Pattern(id_, re.compile(regex), severity, reason, secret=True))
     for id_, regex, reason in BUILTIN_ALLOWS:
         rules.allows.append(Allow(id_, re.compile(regex), reason, BUGHUNTER))
+    for id_, regex, reason in TRAILOFBITS_ALLOWS:
+        rules.allows.append(Allow(id_, re.compile(regex), reason, TRAILOFBITS_FILE))
+    for id_, regex, reason in OSINT_ALLOWS:
+        rules.allows.append(Allow(id_, re.compile(regex), reason, OSINT_FILE))
     rules.patterns.append(Pattern(HIDDEN_ID, _HIDDEN, WARN, HIDDEN_REASON))
     return rules
 
