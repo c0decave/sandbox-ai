@@ -299,9 +299,13 @@ def test_a_dropped_leg_is_re_established_while_both_sessions_run(three, world): 
     for name in HOSTS:
         there = state(three, name, ident)
         assert there["state"] == "active" and there["rejoins"] == 1 and there["grants"] == data["grants"]
-    log = [json.loads(line) for line in (b.bridge_dir(ident) / "bridge.jsonl").read_text().splitlines()]
-    events = [entry.get("event") for entry in log]
-    assert "reconnecting" in events and "reconnected" in events
+    # The relay writes the record (reconnects 1) first and its log line "reconnected" right after: a relay thread that
+    # waits for the processor between the two (CI of 0.2.83, Python 3.9) left the line unwritten when the log was read.
+    def bridge_log():
+        return [json.loads(line) for line in (b.bridge_dir(ident) / "bridge.jsonl").read_text().splitlines()]
+    assert wait_for(lambda: "reconnected" in [entry.get("event") for entry in bridge_log()], 15), bridge_log()
+    log = bridge_log()
+    assert "reconnecting" in [entry.get("event") for entry in log]
     reconnecting = next(entry for entry in log if entry.get("event") == "reconnecting")
     assert f"connection to {host} was lost" in reconnecting["reason"]
     assert wait_for(lambda: alpha.relays.names() == ["bridge-host2-beta"] and

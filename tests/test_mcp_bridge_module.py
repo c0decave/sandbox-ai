@@ -79,17 +79,15 @@ def test_a_missing_socket_is_an_error_not_a_hang(tmp_path):
 
 
 def test_the_bridge_starts_far_sooner_than_runtime_py(tmp_path):
-    """What the file is for: Python compiles the script it starts, and runtime.py with its parts is ~1 MB (0.4 s)
-    against ~0.04 s. In the sandbox /sandbox is read-only with no bytecode of its own: every start is cold, so each
-    start here gets a fresh, empty pycache_prefix (the checkout's __pycache__ would make runtime.py's parts warm)."""
-    def start(name, number):
-        begun = time.monotonic()
-        subprocess.run([sys.executable, "-X", f"pycache_prefix={tmp_path / f'{name}-{number}'}", "-I",
-                        str(ROOT / "sandbox" / name), "--internal-mcp-bridge", "/nonexistent/s"],
-                       capture_output=True, timeout=30)
-        return time.monotonic() - begun
-    small = min(start("mcp_bridge.py", number) for number in range(3))
-    big = min(start("runtime.py", number) for number in range(3))
+    """What the file is for: Python compiles the script it starts, and runtime.py with its parts is ~1 MB (0.3 s)
+    against ~0.04 s. Both measured as the sandbox starts them (tests/cold_start.py): runtime.py's parts compiled from
+    their source, the standard library from its bytecode - an empty pycache_prefix compiled the standard library too and
+    slowed the bridge as much (CI of 0.2.83 on Python 3.9: 0.143 s against 0.398 s)."""
+    import cold_start
+    folder = cold_start.as_in_the_sandbox(tmp_path / "sandbox")
+    small = cold_start.best_start(folder / "mcp_bridge.py", "--internal-mcp-bridge", "/nonexistent/s")
+    big = cold_start.best_start(folder / "runtime.py", "--internal-mcp-bridge", "/nonexistent/s")
+    assert cold_start.no_bytecode(folder)
     assert small * 3 < big, (small, big)
 
 
