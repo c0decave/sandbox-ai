@@ -437,17 +437,28 @@ def relay(connection, argv, popen=subprocess.Popen):
 
 
 def started(control_dir, l):
-    """The services' answer (SERVICES_STARTED in the run's directory): True when ARTEX started, False when the start
-    failed, None while there is none."""
+    """Whether ARTEX is up: True once the supervisor found its console accepting connections (SERVICES_READY in the
+    run's directory names it), False when the launcher's answer (SERVICES_STARTED) says the start failed, None while
+    neither is known. Started is not enough: PostgreSQL's cluster and ARTEX take seconds more, and a console named
+    then closed a browser's first connections without an answer (agents-live of 0.2.84)."""
+    directory = Path(control_dir)
     try:
-        answer = json.loads((Path(control_dir) / l.RUNTIME.SERVICES_STARTED).read_text())
+        answer = json.loads((directory / l.RUNTIME.SERVICES_STARTED).read_text())
     except (OSError, ValueError, RecursionError):  # (a deeply nested damaged file: as a damaged one)
         return None
-    return bool(answer.get("ok")) and NAME in (answer.get("services") or [])
+    if not isinstance(answer, dict):
+        return None
+    if not answer.get("ok") or NAME not in (answer.get("services") or []):
+        return False
+    try:
+        ready = json.loads((directory / l.RUNTIME.SERVICES_READY).read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+    return True if isinstance(ready, dict) and NAME in (ready.get("ready") or []) else None
 
 
 def forward(a, pod, alive, l=None, popen=subprocess.Popen, sleep=time.sleep, out=None, make=socket.socket):
-    """The console's forward, for as long as the run lives (ALIVE()): once ARTEX started, this computer's
+    """The console's forward, for as long as the run lives (ALIVE()): once ARTEX accepts connections, this computer's
     127.0.0.1:PORT, each connection to ARTEX's console through its own podman exec. Writes console.json; says where.
     Returns the port, or None (the run ended first, ARTEX did not start, or no port was free)."""
     l = l or launcher()

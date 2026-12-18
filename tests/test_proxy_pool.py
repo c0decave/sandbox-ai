@@ -93,15 +93,21 @@ def settled(proxy, count, wait=3.0):
 
 
 def run_ten(tmp_path, pki, delay=0.0, per_connection=2):
+    """Ten connections of the agent; the milliseconds a request of the last nine took. The first connection is not
+    timed: it opens the upstream connection with or without the pool, and pays alone what happens once - the proxy's
+    certificate for the name (an openssl process, kept in the run directory both runs of the benchmark share), its
+    contexts and the process's first use of the code (CI of 0.2.84, 3.13: the run with the pool, which went first,
+    paid as much as the nine handshakes it saved: 99.5 ms a request against 98.5)."""
     upstream = counting(pki, delay)
     proxy = Proxy(tmp_path, pki, upstream.server_address[1])
-    started = time.monotonic()
+    started = None
     for index in range(10):
         paths = [f"/r{index}-{n}" for n in range(per_connection)]
         answers = conversation(proxy.port, pki["ca"], paths)
         assert all(b'"path": "%s"' % path.encode() in answer for path, answer in zip(paths, answers))
         settled(proxy, (index + 1) * per_connection)
-    ms = (time.monotonic() - started) * 1000 / (10 * per_connection)
+        started = started or time.monotonic()
+    ms = (time.monotonic() - started) * 1000 / (9 * per_connection)
     return upstream, proxy, ms
 
 

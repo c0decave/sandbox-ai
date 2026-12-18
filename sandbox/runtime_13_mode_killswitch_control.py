@@ -1038,9 +1038,11 @@ def cut_class(cut, address, port, protocol="tcp"):
 # network namespace, so they start only once the firewall, the connection proxy and the DNS stub are up: the
 # supervisor writes SERVICES_GO into the run's directory, the launcher starts them and answers in SERVICES_STARTED
 # ({"ok": true} or {"ok": false, "error": ...}), and the supervisor waits for each one's ready port before the agent
-# runs. A service that does not start or answer in time stops the start.
+# runs, naming those that are in SERVICES_READY ({"ready": [names]}, as each one gets ready: the launcher names a
+# service's console - ARTEX's - only then). A service that does not start or answer in time stops the start.
 SERVICES_GO = "services.go"
 SERVICES_STARTED = "services.json"
+SERVICES_READY = "services-ready.json"
 SERVICES_START_SECONDS = 300  # for the launcher's podman run of all of them, at most
 
 
@@ -1123,19 +1125,28 @@ def await_services(services, directory=None, opened=None, clock=time.monotonic, 
     if not isinstance(answer, dict) or answer.get("ok") is not True:
         error = answer.get("error") if isinstance(answer, dict) else None
         return str(error)[:600] if isinstance(error, str) and error else "the services did not start"
+    ready = []
     for service in services:
         port, name = service.get("ready"), str(service.get("name"))[:40]
-        if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
-            continue
-        timeout = service.get("timeout") if isinstance(service.get("timeout"), int) else 60
-        until = clock() + max(1, min(timeout, 600))
-        delays = poll_delays(0.02, 0.25)
-        while not opened(port):
-            if clock() > until:
-                return (f"the service {name} did not accept connections on port {port} within {timeout} s (see its "
-                        "output: podman logs CONTAINER, named at the start)")
-            sleep(next(delays))
-        print(f"agent-sandbox: service {name} is ready at localhost:{port}", file=sys.stderr)
+        if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536:
+            timeout = service.get("timeout") if isinstance(service.get("timeout"), int) else 60
+            until = clock() + max(1, min(timeout, 600))
+            delays = poll_delays(0.02, 0.25)
+            while not opened(port):
+                if clock() > until:
+                    return (f"the service {name} did not accept connections on port {port} within {timeout} s (see "
+                            "its output: podman logs CONTAINER, named at the start)")
+                sleep(next(delays))
+            print(f"agent-sandbox: service {name} is ready at localhost:{port}", file=sys.stderr)
+        # Named ready for the launcher (a console it forwards is named only now: before, a browser met a container
+        # that did not listen yet - a connection closed without an answer).
+        ready.append(name)
+        temporary = directory / f".{SERVICES_READY}.{os.getpid()}.tmp"
+        try:
+            temporary.write_text(json.dumps({"ready": ready}))
+            os.replace(temporary, directory / SERVICES_READY)
+        except OSError as exc:
+            return f"the services' readiness cannot be written ({exc.strerror or exc})"
     return None
 
 

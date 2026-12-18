@@ -828,13 +828,18 @@ def test_the_growth_measure_sees_a_leak_and_not_the_work_a_call_left_in_flight()
     def done():
         releases[-1].set()  # (the work ends once it is waited for)
         return not [t for t in threading.enumerate() if t.name == "held-in-flight"]
+    # What else the process allocates and frees meanwhile, on its other threads too (tracemalloc traces them all: a
+    # suite's part leaves daemon threads of earlier tests running) - both measures allow it, never more.
+    noise = 100_000
     calls, releases = [0], [threading.Event()]
-    assert traced_growth(in_flight, 20, settled=done) < 100_000
+    assert traced_growth(in_flight, 20, settled=done) < noise
     calls[0] = 0
     releases.append(threading.Event())
     try:
-        # (without the wait for the work it started, the same measure catches the megabyte in flight)
-        assert traced_growth(in_flight, 20) >= 1 << 20
+        # (without the wait for the work it started, the same measure catches the megabyte in flight. Not ">= 1 MiB":
+        # the thread's own few kilobytes were all its margin, and frees elsewhere in the process took more - 3.9's CI
+        # of 0.2.84 measured 536 bytes less than the megabyte)
+        assert traced_growth(in_flight, 20) >= (1 << 20) - noise
     finally:
         releases[-1].set()
 

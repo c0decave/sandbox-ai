@@ -1432,6 +1432,8 @@ def test_await_services(scenario, tmp_path):
         opened = iter([False, False, True])
         assert rt_.await_services(services, tmp_path, opened=lambda port: next(opened), sleep=lambda _: None) is None
         assert (tmp_path / rt_.SERVICES_GO).exists()
+        # (the launcher names a console only once its service accepts: SERVICES_READY, each one as it got ready)
+        assert json.loads((tmp_path / rt_.SERVICES_READY).read_text()) == {"ready": ["db", "x"]}
     elif scenario == "sad":  # one did not start, one never got ready, or nobody answered: the start stops
         (tmp_path / rt_.SERVICES_STARTED).write_text(json.dumps({"ok": False, "error": "the service db did not "
                                                                                          "start: x"}))

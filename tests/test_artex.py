@@ -399,6 +399,29 @@ def test_9_4_the_console_is_forwarded_only_once_artex_started(config):
     assert made == []
 
 
+def test_the_console_is_forwarded_and_named_only_once_artex_accepts_connections(config):
+    """agents-live (artex) of 0.2.84: the console was named (console.json, "the console is at") once the launcher had
+    started ARTEX's container - before PostgreSQL's cluster and ARTEX were up, which the supervisor waits for only
+    after that answer. A browser (the live check's first request) in that window met a connection closed without an
+    answer. Now only once the supervisor found ARTEX's port accepting (SERVICES_READY)."""
+    a = checked("--artex")
+    a.control_dir = config / "runs" / "claude-1234abcd"
+    a.control_dir.mkdir(parents=True)
+    (a.control_dir / s.RUNTIME.SERVICES_STARTED).write_text(json.dumps({"ok": True, "services": ["artex"]}))
+    made, looks = [], iter(range(50))
+    assert artex.forward(a, "pod", lambda: next(looks) < 49, s.launcher_namespace(), sleep=lambda _: None,
+                         make=lambda *x: made.append(x)) is None  # started, never ready: the run ended meanwhile
+    assert made == [] and not (artex.console_dir(a, s.launcher_namespace()) / artex.CONSOLE_FILE).exists()
+    (a.control_dir / s.RUNTIME.SERVICES_READY).write_text(json.dumps({"ready": ["db"]}))
+    looks = iter(range(50))
+    assert artex.forward(a, "pod", lambda: next(looks) < 49, s.launcher_namespace(), sleep=lambda _: None,
+                         make=lambda *x: made.append(x)) is None  # another service ready, not ARTEX
+    assert made == []
+    assert artex.started(a.control_dir, s.launcher_namespace()) is None
+    (a.control_dir / s.RUNTIME.SERVICES_READY).write_text(json.dumps({"ready": ["db", "artex"]}))
+    assert artex.started(a.control_dir, s.launcher_namespace()) is True
+
+
 # -- 9.5: nothing installed at run time --
 
 def test_9_5_ripgrep_is_in_the_image_and_norma_never_installs_it():
@@ -920,6 +943,7 @@ def test_the_forward_relays_a_connection_through_podman_exec(config, tmp_path):
     a.control_dir.mkdir(parents=True)
     artex.prepare_folders(a, s.launcher_namespace(), token=lambda n: "q" * n)
     (a.control_dir / s.RUNTIME.SERVICES_STARTED).write_text(json.dumps({"ok": True, "services": ["artex"]}))
+    (a.control_dir / s.RUNTIME.SERVICES_READY).write_text(json.dumps({"ready": ["artex"]}))
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     a.artex_port = probe.getsockname()[1]

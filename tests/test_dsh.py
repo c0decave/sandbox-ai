@@ -556,11 +556,13 @@ def test_live_regression_dsh_start_says_there_is_no_chat_and_opens_its_web_ui_in
         assert wait_for((a.browser_dir / "open.sock").exists), "the launcher never served the browser socket"
         seen["status"] = agent.main(["--notice", command[command.index("--notice") + 1], "--open", "--socket",
                                      str(short), "--", *fake_dsh(tmp_path, [f"dsh web: {URL}"])], stream=out)
-        shutil.rmtree(short.parent)
         request = a.browser_vnc_dir / b.OPEN_REQUEST
         seen["url"] = request.read_text().strip() if wait_for(request.exists) else None
         wait_for(lambda: "open in the session browser" in out.text())
         seen["out"] = out.text()
+        # (only now: the hand-over is a thread of its own, which may still connect after main returned - the fake DSH
+        # ends at once, the real one runs on; removed before, the socket's path was gone: 3.9's CI of 0.2.84)
+        shutil.rmtree(short.parent)
         return 0
     monkeypatch.setattr(s, "run_pod", run)
     work = tmp_path / "work"
