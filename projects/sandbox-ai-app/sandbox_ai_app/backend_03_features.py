@@ -612,6 +612,23 @@ class SandboxAIFeatures:
             return 2, "", "choose the lists"
         return self.dns_lists_run(host, "mute" if muted else "unmute", "--", *ids, timeout=60)
 
+    def artex_console(self, host, start):
+        """`sandbox-ai artex console START --json` on HOST: {"url", "user", "password", "container", "run", "name"} of
+        the console of the start's ARTEX (--artex), forwarded to that host's 127.0.0.1. ValueError: none there (no
+        ARTEX, or its console is not up yet: sandbox-ai's own words), or not such an answer."""
+        if not valid_run(start):
+            raise ValueError("invalid start")
+        status, out, err = self.host_run(host or "local", "artex", "console", start, "--json", timeout=60)
+        try:
+            document = json.loads(out) if status == 0 else None
+        except (ValueError, RecursionError):
+            document = None
+        if not isinstance(document, dict) or not all(isinstance(document.get(key), str) and document.get(key)
+                                                      for key in ("url", "user", "password")) \
+                or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", document["url"]):
+            raise ValueError(printable_text((err or out).strip())[-500:] or f"exit status {status}")
+        return document
+
     def dns_hits(self, host, run):
         """`sandbox-ai dns-lists hits RUN --json` on HOST: {"hits": [{host, list, name, category, asker, via, count,
         first, last, run}], "summary": {total, names, lists: [{list, name, category, count, names}], top: [{host,

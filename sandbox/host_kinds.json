@@ -1,6 +1,6 @@
 {
  "format": 1,
- "note": "Names of services by what they are, shown beside a connection that is asked about, refused or listed (telemetry, analytics, crash reporting, ads, trackers, model providers, registries, code hosts, CDNs, OS updates, sign-in, web search APIs). A LABEL ONLY: it never allows or refuses anything - the allow-list, the security mode, the kill switch and the exfiltration guard decide as without it. A \"domain\" is that name and every name below it; a more specific entry wins. Each entry has its source; a name that is not sure is left out.",
+ "note": "Names of services by what they are, shown beside a connection that is asked about, refused or listed (telemetry, analytics, crash reporting, ads, trackers, model providers, registries, code hosts, CDNs, OS updates, sign-in, web search APIs). A LABEL ONLY: it never allows or refuses anything - the allow-list, the security mode, the kill switch and the exfiltration guard decide as without it. A \"domain\" is that name and every name below it; a more specific entry wins. No \"domain\" where the service's customers have names of their own (a tenant, a distribution, a bucket, user content): such a name would carry the service's label. Each entry has its source; a name that is not sure is left out.",
  "categories": [
   "telemetry",
   "analytics",
@@ -486,13 +486,6 @@
    "reason": "SambaNova: an AI model API: prompts and answers go through it"
   },
   {
-   "domain": "openai.azure.com",
-   "category": "model-provider",
-   "service": "Azure OpenAI",
-   "source": "https://learn.microsoft.com/azure/ai-services/openai/",
-   "reason": "Azure OpenAI: an AI model API: prompts and answers go through it"
-  },
-  {
    "domain": "huggingface.co",
    "category": "code-host",
    "service": "Hugging Face",
@@ -605,13 +598,6 @@
    "reason": "GitHub: hosts source code and repositories"
   },
   {
-   "domain": "githubusercontent.com",
-   "category": "code-host",
-   "service": "GitHub",
-   "source": "https://docs.github.com/",
-   "reason": "GitHub: hosts source code and repositories"
-  },
-  {
    "domain": "gitlab.com",
    "category": "code-host",
    "service": "GitLab",
@@ -640,7 +626,14 @@
    "reason": "SourceHut: hosts source code and repositories"
   },
   {
-   "domain": "sourceforge.net",
+   "host": "sourceforge.net",
+   "category": "code-host",
+   "service": "SourceForge",
+   "source": "https://sourceforge.net/",
+   "reason": "SourceForge: hosts source code and repositories"
+  },
+  {
+   "host": "downloads.sourceforge.net",
    "category": "code-host",
    "service": "SourceForge",
    "source": "https://sourceforge.net/",
@@ -694,13 +687,6 @@
    "service": "jQuery CDN",
    "source": "https://releases.jquery.com/",
    "reason": "jQuery CDN: a content delivery network for libraries, fonts and files"
-  },
-  {
-   "domain": "cloudfront.net",
-   "category": "cdn",
-   "service": "Amazon CloudFront",
-   "source": "https://aws.amazon.com/cloudfront/",
-   "reason": "Amazon CloudFront: a content delivery network for libraries, fonts and files"
   },
   {
    "domain": "archive.ubuntu.com",
@@ -799,13 +785,6 @@
    "service": "Docker Hub",
    "source": "https://docs.docker.com/reference/api/registry/auth/",
    "reason": "Docker Hub: a sign-in or token service"
-  },
-  {
-   "domain": "auth0.com",
-   "category": "auth",
-   "service": "Auth0",
-   "source": "https://auth0.com/docs",
-   "reason": "Auth0: a sign-in or token service"
   },
   {
    "domain": "api.firecrawl.dev",

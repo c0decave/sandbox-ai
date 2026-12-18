@@ -156,27 +156,34 @@ def test_an_undoing_that_fails_too_says_what_the_firewall_holds_and_the_next_cha
     assert said
 
 
-def test_the_first_change_has_no_rules_to_go_back_to_and_says_so(monkeypatch):
-    """The start's own rules are not kept: where the rules call was applied and a later one fails, the error says the
-    new rules are in place (and what else is), instead of "nothing was changed"."""
+@pytest.mark.parametrize("first", ["cut", "allow"])
+def test_the_first_change_of_a_run_goes_back_to_the_empty_chains_the_launcher_made(first, monkeypatch):
+    """review 72: the rules before the first change of a run were not kept (rules_applied None), so a first change that
+    failed after its rules call could not be undone - the new rules stayed in place. The launcher makes the chains the
+    run changes empty (firewall_rules): that is what a first change goes back to, so it is undone like any other."""
     monkeypatch.setattr(rt, "ELEMENTS_PER_CALL", 4)
+    change = (lambda run: run.set_cut("api")) if first == "cut" else \
+        (lambda run: run.change({"op": "allow", "https": ADDRESSES[10:], "nets": ["10.0.0.0/8"]}))
     kernel = Flaky(ADDRESSES[:10])
     run = T.network(kernel, ADDRESSES[:10])
     kernel.arm()
-    run.set_cut("api")
-    total = kernel.number
+    change(run)
+    total, after = kernel.number, kernel.snapshot()[:2]
     assert total >= 2
-    kernel = Flaky(ADDRESSES[:10])
-    run = T.network(kernel, ADDRESSES[:10])
-    kernel.arm(fail=[total - 1])  # the last call: the rules are in, a set's elements are not all
-    with pytest.raises(OSError) as raised:
-        run.set_cut("api")
-    message = str(raised.value)
-    assert "nothing was changed" not in message and "rules" in message, message
-    assert run.active["cut"] is True  # (the mirror knows the chain does something now)
-    kernel.armed = False
-    run.set_cut("api")  # the same change finishes it
-    assert kernel.table.members["cut_api_https4"]
+    for k in range(total):
+        kernel = Flaky(ADDRESSES[:10])
+        run = T.network(kernel, ADDRESSES[:10])
+        old, old_verdicts, old_active = kernel.snapshot(), verdicts(kernel.table), dict(run.active)
+        kernel.arm(fail=[k])
+        with pytest.raises(OSError, match="nft said no"):
+            change(run)
+        assert verdicts(kernel.table) == old_verdicts, (first, k)
+        assert kernel.snapshot()[0] == old[0] and run.active == old_active and not held(run), (first, k)
+        assert {name: rules for name, rules in kernel.snapshot()[1].items() if rules} == \
+            {name: rules for name, rules in old[1].items() if rules}, (first, k)  # (an empty cut_MODE chain may stay)
+        kernel.armed = False
+        change(run)  # the same change finishes it
+        assert kernel.snapshot()[:2] == after, (first, k)
 
 
 def test_a_retry_after_a_commit_that_stayed_half_done_is_never_stuck_on_conflicting_intervals(monkeypatch):
@@ -214,3 +221,35 @@ def test_the_plan_for_a_chain_that_does_nothing_yet_takes_back_before_it_adds():
     plan = rt.commit_plan([(chain, {"mode_https4": []}, True, False)], {"mode_https4": frozenset(["10.1.0.0/16"])})
     text = "".join(script for script, _ in plan)
     assert text.index("flush chain") < text.index("delete element")
+
+
+TOR_SETTINGS = {**T.SETTINGS, "tor": True, "bypass": [[f"192.168.1.{i}", 22] for i in range(1, 11)]}
+
+
+@pytest.mark.parametrize("before, after", [("api", "local"), ("local", "api"), ("local", "off"), ("remote", "local")])
+def test_a_cut_split_over_calls_never_lets_a_bypass_target_through_that_both_cuts_refuse(before, after, monkeypatch):
+    """review 72: the kill switch's "local" cut behind Tor refuses its bypass targets by the set cut_bypass_tcp4, but
+    commit_ops took that set for one that lets through (DENY_SETS held only "refused"): from the "api" cut (everything
+    refused) to "local" the rules came first and the targets after them, call by call - a LAN target was let through
+    for a moment that the old cut and the new one both refuse. Where a cut refuses by a set, its elements come before
+    the rules and go after them, whatever the set is called."""
+    monkeypatch.setattr(rt, "ELEMENTS_PER_CALL", 1)
+    kernel = Flaky(ADDRESSES[:10])
+    run = T.network(kernel, ADDRESSES[:10])
+    run.cut_settings = rt.cut_settings(TOR_SETTINGS)
+    run.change({"op": "allow", "https": ["203.0.113.9"]})
+    run.set_cut(before)
+    targets = [nft_sim.Packet(address, "tcp", port) for address, port in TOR_SETTINGS["bypass"]]
+
+    def cut(packet):
+        return kernel.table.run("cut", packet) in ("drop", "reject")
+    old = [cut(packet) for packet in targets]
+    seen = []
+    kernel.watch = lambda _: seen.append([cut(packet) for packet in targets])
+    kernel.arm()
+    run.set_cut(after)
+    new = [cut(packet) for packet in targets]
+    assert len(seen) > 2 or {before, after} == {"remote", "local"}  # (split over calls; both cuts keep the same targets)
+    for step in seen:
+        for at, refused in enumerate(step):
+            assert refused or not old[at] or not new[at], (before, after, TOR_SETTINGS["bypass"][at], seen)

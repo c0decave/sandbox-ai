@@ -172,6 +172,40 @@ def test_nft_words(scenario):
         assert "\x1b" not in said and "%1B" in said and len(said) < 220
 
 
+def test_empty_chains(scenario):
+    if scenario == "happy":  # the chains a change replaces, emptied: the rules that fill them are not there
+        rules = ["flush chain inet agent_sandbox runtime", "add rule inet agent_sandbox runtime ip daddr @run_nets4 accept",
+                 "flush chain inet agent_sandbox cut", "add chain inet agent_sandbox cut_api",
+                 "flush chain inet agent_sandbox cut_api", "add rule inet agent_sandbox cut jump cut_api"]
+        assert rt.empty_chains(rules) == ("flush chain inet agent_sandbox runtime\nflush chain inet agent_sandbox cut\n"
+                                          "add chain inet agent_sandbox cut_api\nflush chain inet agent_sandbox cut_api\n")
+    elif scenario == "sad":  # no rules: an empty script (nft takes it), never None
+        assert rt.empty_chains([]) == "\n"
+    else:  # a real first change (the run's chains, the gate's, the cut's and the mode's): no rule is left in it
+        parts = [rt.runtime_parts({"nets": [], "https": ["192.0.2.1"], "tcp": [], "dns": []}),
+                 rt.cut_parts(None), rt.gate_parts({"https": ["192.0.2.1"]})]
+        text = rt.empty_chains([line for rules, _ in parts for line in rules])
+        assert text and not any(line.startswith("add rule") for line in text.splitlines())
+        assert "flush chain inet agent_sandbox refused" in text and "flush chain inet agent_sandbox gate" in text
+
+
+def test_refusing_sets(scenario):
+    if scenario == "happy":  # a rule that rejects or drops what a set holds: that set refuses
+        assert rt.refusing_sets(["add rule inet agent_sandbox refused ip daddr @refused_tcp4 reject with tcp reset",
+                                 "add rule inet agent_sandbox cut_local ip daddr @cut_bypass_tcp4 drop",
+                                 "add rule inet agent_sandbox runtime ip daddr @run_nets4 accept"]) == \
+            {"refused_tcp4", "cut_bypass_tcp4"}
+    elif scenario == "sad":  # no rule, a flush, a set that lets through, a verdict only in a quoted text
+        assert rt.refusing_sets(None) == set() and rt.refusing_sets("") == set()
+        assert rt.refusing_sets(["flush chain inet agent_sandbox cut",
+                                 "add rule inet agent_sandbox cut_remote ip daddr @cut_bypass_tcp4 return",
+                                 'add rule inet agent_sandbox gate ip daddr @gate_nets4 log prefix "drop reject" accept']) \
+            == set()
+    else:  # one text of rules (rules_applied) as well as a list; a set whose name says drop is not a verdict
+        text = "add rule inet agent_sandbox cut_local ip daddr @cut_bypass_tcp4 reject\nadd rule x y ip daddr @drop_4 accept\n"
+        assert rt.refusing_sets(text) == {"cut_bypass_tcp4"}
+
+
 def test_commit_ops(scenario):
     rules = ["flush chain inet agent_sandbox runtime"]
     rules_op = ("flush chain inet agent_sandbox runtime\n", 0, ("rules", None, "flush chain inet agent_sandbox runtime\n"))
@@ -182,9 +216,16 @@ def test_commit_ops(scenario):
         assert [op[2][1:] for op in ops if op[2][0] != "rules"] == [("run_nets4", ("192.0.2.1",)),
                                                                      ("run_nets4", ("192.0.2.2",))]
     elif scenario == "sad":  # a set that refuses: what it refuses is added first, taken back last
-        ops = rt.commit_ops([(rules, {"refused_nets4": ["192.0.2.9"]}, True, True)],
+        refusing = [*rules, "add rule inet agent_sandbox runtime ip daddr @refused_nets4 reject"]
+        ops = rt.commit_ops([(refusing, {"refused_nets4": ["192.0.2.9"]}, True, True)],
                             {"refused_nets4": frozenset(["192.0.2.8"])})
         assert [op[2][0] for op in ops] == ["add", "rules", "delete"]
+        # a set the rules before refused with (and the new ones no longer look at) loses its elements after the rules
+        ops = rt.commit_ops([(rules, {"cut_bypass_tcp4": []}, True, True)],
+                            {"cut_bypass_tcp4": frozenset(["192.168.1.1 . 6 . 22"])},
+                            "add rule inet agent_sandbox cut_local meta nfproto ipv4 meta l4proto tcp ct original ip "
+                            "daddr . meta l4proto . ct original proto-dst @cut_bypass_tcp4 reject\n")
+        assert [op[2][0] for op in ops] == ["rules", "delete"]
     else:  # nothing differs: only the rules; a chain that did nothing before: the set is filled before them
         loaded = {"run_nets4": frozenset(["192.0.2.1"])}
         assert rt.commit_ops([(rules, {"run_nets4": ["192.0.2.1"]}, True, True)], loaded) == [rules_op]

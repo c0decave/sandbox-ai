@@ -341,8 +341,7 @@ def test_a_hint_differing_from_the_real_server_name_leads_to_the_second_question
             {"decision": "deny", "scope": "once", "reason": "no"}
     shared = Shared(tmp_path, {"tcp": [[SHARED, 443]], "https": [SHARED]}, asker=asker)
     try:
-        with pytest.raises(Exception):
-            shared.get("other.test")  # the real name: asked, denied
+        assert shared.get("other.test").startswith(b"HTTP/1.1 403")  # the real name: asked, denied (and said)
         assert asked == [("name", "other.test", SHARED)]
         assert shared.get("later.test").endswith(b"site of later.test")  # a host the run released: no question
     finally:

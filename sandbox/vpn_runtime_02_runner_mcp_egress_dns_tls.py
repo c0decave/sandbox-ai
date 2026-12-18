@@ -187,6 +187,9 @@ EGRESS_RELEASED_CHAIN = "released"
 # at most EGRESS_ELEMENTS_PER_CALL (the same numbers as runtime.ELEMENTS_PER_CALL; this file runs alone).
 EGRESS_TARGET_SETS = ("egress_targets4", "egress_targets6")
 EGRESS_ELEMENTS_PER_CALL = 256
+# Rules of a release (egress_release_rules) in one call at most: a rule is about ten times its text in netlink (~1 KiB
+# for an IPv6 pin), so a call stays far below the ~208 KiB a rootless namespace's netlink socket sends.
+EGRESS_RULES_PER_CALL = 64
 EGRESS_CALL_MARK = "# --- the next nft call ---"
 EGRESS_PRIORITY = -150  # before every NAT redirect of this namespace (-100 and later)
 EGRESS_REFUSED = tuple(ipaddress.ip_network(n) for n in (
@@ -490,8 +493,8 @@ def egress_refused_elements(documents):
 
 def egress_release_rules(release):
     """The nft commands that open RELEASE ({"allow_tcp": [ADDRESS:PORT], "allow_private": [CIDR], "pins": [[ADDRESS,
-    PORT]]}) in the chain EGRESS_RELEASED_CHAIN; ValueError for a metadata service or every address. Only TCP to an
-    address and port, or a network: as at the start."""
+    PORT]]}) in the chain EGRESS_RELEASED_CHAIN, as one text of calls to nft (egress_calls); ValueError for a metadata
+    service or every address. Only TCP to an address and port, or a network: as at the start."""
     lines = []
     chain = f"inet {EGRESS_TABLE} {EGRESS_RELEASED_CHAIN}"
     if not isinstance(release, dict):
@@ -509,7 +512,12 @@ def egress_release_rules(release):
         if any(net.version == meta.version and net.overlaps(meta) for meta in EGRESS_METADATA):
             raise ValueError(f"{net} holds a cloud's metadata service: never released")
         lines.append(f"add rule {chain} {egress_family(net)} daddr {egress_set([net])} accept")
-    return "\n".join(lines) + ("\n" if lines else "")
+    # In calls of at most EGRESS_RULES_PER_CALL rules (egress_calls), between comment lines: a release of hundreds of pins
+    # (a session server's repin, every address of a released name) in ONE batch was above what the namespace's netlink
+    # socket sends ("Message too long"). A release only opens: a call refused after others leaves less open, never more.
+    calls = ["".join(f"{line}\n" for line in lines[at:at + EGRESS_RULES_PER_CALL])
+             for at in range(0, len(lines), EGRESS_RULES_PER_CALL)]
+    return f"{EGRESS_CALL_MARK}\n".join(calls)
 
 
 EGRESS_BLOCKS = ("all", "public", "local")
@@ -1109,11 +1117,13 @@ def watch_loop(listed, receive, every, seen, say, run, waiting, speaking):
                     seen.clear()  # (the sets are empty: the next refusal of a destination is said, and judged, anew)
                     say(flushed=request["flush"], **ident)
                     continue
-                rules = egress_release_rules(request.get("release") if isinstance(request, dict) else None)
-                if rules:
-                    done = run(["nft", "-f", "-"], rules)
+                calls = egress_calls(egress_release_rules(request.get("release") if isinstance(request, dict) else None))
+                for number, call in enumerate(calls):  # (one after the other: each of bounded size)
+                    done = run(["nft", "-f", "-"], call)
                     if done.returncode != 0:
-                        raise ValueError(f"nft refused the release: {(done.stderr or '').strip()[-300:]}")
+                        where = f" (call {number + 1} of {len(calls)}, {len(call.encode())} bytes; the calls before it " \
+                            "are open)" if len(calls) > 1 else ""
+                        raise ValueError(f"nft refused the release{where}: {(done.stderr or '').strip()[-300:]}")
                 say(released=request["release"], **ident)
             except (ValueError, TypeError, KeyError, RecursionError) as exc:
                 say(problem=str(exc)[:500], **ident)

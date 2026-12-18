@@ -2228,12 +2228,6 @@ TEXTS = {
     'A shell in this tab still runs. End it?': {
         'en': 'A shell in this tab still runs. End it?',
         'de': 'Eine Shell in diesem Tab läuft noch. Beenden?'},
-    "Open a shell in the sandbox of {name} here: inside the sandbox, under the agent's rules ({keys}: the agent and its shells, one after the other)": {
-        'en': "Open a shell in the sandbox of {name} here: inside the sandbox, under the agent's rules ({keys}: the agent and its shells, one after the other)",
-        'de': 'Eine Shell in der Sandbox von {name} hier öffnen: innerhalb der Sandbox, unter den Regeln des Agenten ({keys}: der Agent und seine Shells, nacheinander)'},
-    'Open a shell on the host of {name} here: outside the sandbox, with all your rights ({keys}: the agent and its shells, one after the other)': {
-        'en': 'Open a shell on the host of {name} here: outside the sandbox, with all your rights ({keys}: the agent and its shells, one after the other)',
-        'de': 'Eine Shell auf dem Host von {name} hier öffnen: außerhalb der Sandbox, mit allen Ihren Rechten ({keys}: der Agent und seine Shells, nacheinander)'},
     'Shell on the host': {
         'en': 'Shell on the host',
         'de': 'Shell auf dem Host'},
@@ -2787,4 +2781,76 @@ TEXTS = {
     'kind|web search API': {
         'en': 'kind|web search API',
         'de': 'Websuche-API'},
+    "Shells, file managers and panes of {name}: a shell in the sandbox (under the agent's rules) or on the host (outside it, with all your rights), the file manager at /work or HOME ({keys}: this menu; {switch}: the agent and its shells, one after the other)": {
+        'en': "Shells, file managers and panes of {name}: a shell in the sandbox (under the agent's rules) or on the host (outside it, with all your rights), the file manager at /work or HOME ({keys}: this menu; {switch}: the agent and its shells, one after the other)",
+        'de': 'Shells, Dateimanager und Bereiche von {name}: eine Shell in der Sandbox (unter den Regeln des Agenten) oder auf dem Host (außerhalb, mit allen Ihren Rechten), der Dateimanager in /work oder im HOME ({keys}: dieses Menü; {switch}: der Agent und seine Shells nacheinander)'},
+    'Shells, file managers and panes': {
+        'en': 'Shells, file managers and panes',
+        'de': 'Shells, Dateimanager und Bereiche'},
+    "Opens `sandbox-ai shell` for this session inside this tab: in the sandbox, under the agent's rules": {
+        'en': "Opens `sandbox-ai shell` for this session inside this tab: in the sandbox, under the agent's rules",
+        'de': 'Öffnet `sandbox-ai shell` für diese Sitzung in diesem Tab: in der Sandbox, unter den Regeln des Agenten'},
+    'Opens a shell on the host inside this tab: outside the sandbox, with all your rights': {
+        'en': 'Opens a shell on the host inside this tab: outside the sandbox, with all your rights',
+        'de': 'Öffnet eine Shell auf dem Host in diesem Tab: außerhalb der Sandbox, mit allen Ihren Rechten'},
+    'File manager: /work': {
+        'en': 'File manager: /work',
+        'de': 'Dateimanager: /work'},
+    'File manager: ~/': {
+        'en': 'File manager: ~/',
+        'de': 'Dateimanager: ~/'},
+    "The file manager at the session's /work (its first workspace)": {
+        'en': "The file manager at the session's /work (its first workspace)",
+        'de': 'Der Dateimanager in /work der Sitzung (ihr erster Arbeitsbereich)'},
+    "The file manager at the session's HOME": {
+        'en': "The file manager at the session's HOME",
+        'de': 'Der Dateimanager im HOME der Sitzung'},
+    'No file manager: {why}': {
+        'en': 'No file manager: {why}',
+        'de': 'Kein Dateimanager: {why}'},
+    "Only a session's terminal and its shells can be split": {
+        'en': "Only a session's terminal and its shells can be split",
+        'de': 'Nur das Terminal einer Sitzung und ihre Shells lassen sich teilen'},
+    '{count} panes are open here: close one first.': {
+        'en': '{count} panes are open here: close one first.',
+        'de': 'Hier sind {count} Bereiche offen: Schließen Sie zuerst einen.'},
+    'No pane: {why}': {
+        'en': 'No pane: {why}',
+        'de': 'Kein Bereich: {why}'},
+    'Split right': {
+        'en': 'Split right',
+        'de': 'Rechts teilen'},
+    'Split down': {
+        'en': 'Split down',
+        'de': 'Unten teilen'},
+    'Split right with a shell on the host': {
+        'en': 'Split right with a shell on the host',
+        'de': 'Rechts teilen mit einer Shell auf dem Host'},
+    'Split down with a shell on the host': {
+        'en': 'Split down with a shell on the host',
+        'de': 'Unten teilen mit einer Shell auf dem Host'},
+    'A shell in the sandbox of this session beside this pane ({keys})': {
+        'en': 'A shell in the sandbox of this session beside this pane ({keys})',
+        'de': 'Eine Shell in der Sandbox dieser Sitzung neben diesem Bereich ({keys})'},
+    'A shell in the sandbox of this session below this pane ({keys})': {
+        'en': 'A shell in the sandbox of this session below this pane ({keys})',
+        'de': 'Eine Shell in der Sandbox dieser Sitzung unter diesem Bereich ({keys})'},
+    'A shell on the host, outside the sandbox, with all your rights, in a new pane': {
+        'en': 'A shell on the host, outside the sandbox, with all your rights, in a new pane',
+        'de': 'Eine Shell auf dem Host, außerhalb der Sandbox, mit allen Ihren Rechten, in einem neuen Bereich'},
+    'Close pane': {
+        'en': 'Close pane',
+        'de': 'Bereich schließen'},
+    'Ends the command of this pane and closes it ({keys})': {
+        'en': 'Ends the command of this pane and closes it ({keys})',
+        'de': 'Beendet den Befehl dieses Bereichs und schließt ihn ({keys})'},
+    'The command in this pane still runs. End it?': {
+        'en': 'The command in this pane still runs. End it?',
+        'de': 'Der Befehl in diesem Bereich läuft noch. Beenden?'},
+    'This terminal has no other panes: close the tab': {
+        'en': 'This terminal has no other panes: close the tab',
+        'de': 'Dieses Terminal hat keine weiteren Bereiche: Schließen Sie den Tab'},
+    "The session's own terminal: close the tab, or the panes beside it": {
+        'en': "The session's own terminal: close the tab, or the panes beside it",
+        'de': 'Das eigene Terminal der Sitzung: Schließen Sie den Tab oder die Bereiche daneben'},
 }

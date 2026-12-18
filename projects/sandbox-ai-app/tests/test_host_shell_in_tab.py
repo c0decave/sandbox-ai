@@ -41,11 +41,25 @@ def strip_of(view):
     return view.inside_strip
 
 
+def wand_entry(page, view, text):
+    """The entry TEXT of the wand's menu of VIEW's tab: (text, enabled, why, callback, tip, icon)."""
+    found = [entry for entry in page.host_shells.wand_entries(view) if entry and entry[0] == text]
+    assert len(found) == 1, f"{text!r} is not in the wand's menu"
+    return found[0]
+
+
+def choose(page, view, text):
+    """The wand's entry TEXT chosen (it must be enabled)."""
+    entry = wand_entry(page, view, text)
+    assert entry[1], entry[2]
+    entry[3]()
+
+
 def open_inside(page, qapp, wait, view, count=1):
-    """The small button clicked (the first shell) or the right click's entry (the others): COUNT shells are in VIEW."""
+    """The wand's host shell (the first shell) or the right click's entry (the others): COUNT shells are in VIEW."""
     before = len(view.inside)
     if not before:
-        strip_of(view).opener.click()
+        choose(page, view, "Shell on the host")
     else:
         _text, enabled, _why, act = page.host_shells.entry(page.instance_of(view), view)
         assert enabled
@@ -70,9 +84,9 @@ def test_a_session_tab_carries_the_small_shell_logo_and_nothing_else_does(page, 
     holder = bar.tabButton(page.tabs.indexOf(view), QTabBar.ButtonPosition.RightSide)
     strip = view.inside_strip
     assert strip.parentWidget() is holder, "right of the name (user 2026-12-15), in the holder of its [x]"
-    assert strip.opener.isVisibleTo(strip) and strip.opener.isEnabled()
-    assert not strip.opener.text() and not strip.opener.icon().isNull(), "no text on it, only the small logo"
-    assert "outside the sandbox" in strip.opener.toolTip() and "Ctrl+Shift+S" in strip.opener.toolTip()
+    assert strip.wand.isVisibleTo(strip) and strip.wand.isEnabled()
+    assert not strip.wand.text() and not strip.wand.icon().isNull(), "no text on it, only the small logo"
+    assert "outside it" in strip.wand.toolTip() and "Ctrl+Shift+S" in strip.wand.toolTip()
     assert bar.tabButton(page.tabs.indexOf(view), QTabBar.ButtonPosition.LeftSide) is None
     assert build.inside_strip is None and bar.tabButton(page.tabs.indexOf(build), QTabBar.ButtonPosition.LeftSide) is None
     assert getattr(bar.tabButton(page.tabs.indexOf(build), QTabBar.ButtonPosition.RightSide), "close_button", None), \
@@ -80,12 +94,13 @@ def test_a_session_tab_carries_the_small_shell_logo_and_nothing_else_does(page, 
     assert holder.close_button is not None, "its [x] stays"
 
 
-def test_the_logo_is_greyed_out_with_its_reason_while_the_session_does_not_run(page, sai):
+def test_the_host_shell_entry_is_greyed_out_with_its_reason_while_the_session_does_not_run(page, sai):
     view = agent_tab(page, sai, state="paused")
-    assert not view.inside_strip.opener.isEnabled() and "Only while the session runs" in view.inside_strip.opener.toolTip()
+    _text, enabled, why, _act, _tip, _icon = wand_entry(page, view, "Shell on the host")
+    assert not enabled and "Only while the session runs" in why
     page.known["session:work"] = _instance("work", "running")
     page.host_shells.refresh_tabs()
-    assert view.inside_strip.opener.isEnabled()
+    assert wand_entry(page, view, "Shell on the host")[1]
 
 
 def test_a_click_opens_the_shell_inside_the_same_tab_and_the_agent_stays_the_default_view(page, qapp, wait, sai):
@@ -102,7 +117,7 @@ def test_a_click_opens_the_shell_inside_the_same_tab_and_the_agent_stays_the_def
     assert H.of(shell) is not None and shell.host_header.title.property("role") == "notice-error", \
         "the not-sandboxed warning stays on the shell's view, in the theme's error colour"
     strip = view.inside_strip
-    assert strip.opener.isVisibleTo(strip) and len(buttons_of(view)) == 1, "the opener stays for the next shell"
+    assert strip.wand.isVisibleTo(strip) and len(buttons_of(view)) == 1, "the wand stays for the next shell"
     only = buttons_of(view)[0]
     assert only.isChecked() and not only.text() and "Host shell 1 of work - not sandboxed" in only.toolTip()
     assert page.tabs.currentWidget() is view and other.inside_strip is None
@@ -158,7 +173,7 @@ def test_closing_a_shell_takes_its_icon_and_shows_the_agent(page, qapp, wait, sa
     assert view.inside_shown is None and view.view.isVisibleTo(view), "the agent's window is shown again"
     assert wait(lambda: not bridge.running, 20), "the shell ended"
     page.host_shells.close(first, ask=False)
-    assert view.inside == [] and view.inside_strip.opener.isVisibleTo(view.inside_strip), "the logo is back"
+    assert view.inside == [] and view.inside_strip.wand.isVisibleTo(view.inside_strip), "the wand is back"
     assert view.inside_serial == 0
 
 
@@ -172,17 +187,17 @@ def test_a_right_click_on_an_icon_offers_close_shell_and_the_others(page, qapp, 
     assert seen and seen[0][:2] == ["Show this shell", "Session HOST Shell"]
     for text in ("Open in its own window", "Open as a tab of its own", "Show the agent", "Close the shell"):
         assert text in seen[0]
-    # the logo's right click has its click and the old way
+    # the wand's right click is its menu
     seen.clear()
     page.host_shells.close(shell, ask=False)
-    opener = view.inside_strip.opener
-    opener.customContextMenuRequested.emit(opener.rect().center())
-    assert seen[0] == ["Session HOST Shell", "Session HOST Shell in a tab of its own"]
+    wand = view.inside_strip.wand
+    wand.customContextMenuRequested.emit(wand.rect().center())
+    assert seen[0][:2] == ["Shell in the sandbox", "Shell on the host"]
 
 
 def test_the_menus_open_it_inside_and_as_a_tab_of_its_own(page, qapp, wait, sai):
     view = agent_tab(page, sai)
-    names = [entry[0] for entry in page.tab_actions(page.tabs.indexOf(view)) if entry]
+    names = [entry[0] for entry in page.tab_actions(page.tabs.indexOf(view)) if isinstance(entry, tuple)]
     assert names.index("Open shell") + 1 == names.index("Session HOST Shell")
     assert "Session HOST Shell in a tab of its own" not in names, "the tab's menu stays as it was"
     menu = {text: enabled for text, enabled, callback in view.menu_actions({}) if callback is not None}
@@ -235,7 +250,7 @@ def test_open_as_a_tab_of_its_own_moves_it_out_of_the_agents_tab(page, qapp, wai
     shell = open_inside(page, qapp, wait, view)
     page.host_shells.own_tab(shell)
     assert view.inside == [] and page.tabs.indexOf(shell) >= 0 and shell.running
-    assert view.view.isVisibleTo(view) and view.inside_strip.opener.isVisibleTo(view.inside_strip)
+    assert view.view.isVisibleTo(view) and view.inside_strip.wand.isVisibleTo(view.inside_strip)
     assert "outside the sandbox" in page.tabs.tabToolTip(page.tabs.indexOf(shell))
 
 
@@ -349,9 +364,8 @@ def test_the_icons_are_drawn_in_every_theme_in_a_colour_that_shows_on_the_tab(pa
             bad = QColor(theme.color("bad"))
             for ground in ("window", "base", "button", "nav"):
                 assert contrast(bad, QColor(colors[ground])) >= 2.0, f"the shell colour hardly shows on {ground} in {name}"
-            closed = view.inside_strip.opener
             assert contrast(QColor(colors["text"]), QColor(colors["window"])) >= 4.0, name
-            assert closed is not None
+            assert view.inside_strip.wand is not None
     finally:
         theme.apply(before)
 
@@ -396,7 +410,7 @@ def test_a_shell_that_ended_well_closes_its_icon_and_one_that_failed_stays(page,
     assert wait(lambda: False, 0.3) is False and view.inside == [shell]
     page.host_shells.ended(shell, 0)
     assert wait(lambda: not view.inside, 10) and view.view.isVisibleTo(view)
-    assert view.inside_strip.opener.isVisibleTo(view.inside_strip)
+    assert view.inside_strip.wand.isVisibleTo(view.inside_strip)
 
 
 def test_at_most_nine_shells_in_one_tab(page, qapp, wait, sai):
@@ -413,10 +427,10 @@ def test_the_agents_of_the_tab_stay_as_they_were_for_the_session_commands(page, 
     """The tab's menu keeps its session commands; a host shell's own tab menu has only the shell's (as before)."""
     view = agent_tab(page, sai)
     shell = open_inside(page, qapp, wait, view)
-    names = [entry[0] for entry in page.tab_actions(page.tabs.indexOf(view)) if entry]
+    names = [entry[0] for entry in page.tab_actions(page.tabs.indexOf(view)) if isinstance(entry, tuple)]
     assert "Restart" in names and "Stop session" in names and "Close tab" in names
-    assert [e[0] for e in page.host_shells.actions(shell) if e] == ["Open in its own window", "Open as a tab of its own",
-                                                                    "Show the agent", "Close the shell"]
+    assert [e[0] for e in page.host_shells.actions(shell) if e and not e[0].startswith("Split")] == [
+        "Open in its own window", "Open as a tab of its own", "Show the agent", "Close the shell"]
     inside = [text for text, _e, callback in shell.menu_actions({}) if callback is not None]
     assert "Close the shell" in inside and "Open as a tab of its own" in inside
 

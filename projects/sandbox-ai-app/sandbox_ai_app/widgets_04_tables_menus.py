@@ -117,8 +117,8 @@ def context_menu(parent, entries, owner=None, into=None):
     """The QMenu of ENTRIES, in their order: a button (a QPushButton or QToolButton: an entry with its text, enabled
     state and tooltip - the reason it is disabled -, chosen: clicked; a button with a menu: that menu's entries; a
     hidden button is left out), a QAction or a QMenu (as they are), a MenuGroup (a submenu of its entries, left out
-    when it has none), (text, enabled, why, callback[, tip]) (a TEXT entry, WHY its tooltip while disabled, TIP while
-    enabled), None (a
+    when it has none), (text, enabled, why, callback[, tip[, icon]]) (a TEXT entry, WHY its tooltip while disabled, TIP while
+    enabled, ICON a QIcon left of the text), None (a
     separator; never two, never first or last). OWNER: the menu's parent (a submenu's: the menu it is in, so it goes
     with it); PARENT decides which buttons are shown.
     Its own actions and submenus are made here (QAction(text, menu), QMenu(title, menu)) and then added: no method
@@ -208,10 +208,10 @@ def context_menu(parent, entries, owner=None, into=None):
         elif isinstance(entry, QAction):
             menu.addAction(entry)
         elif isinstance(entry, tuple):
-            text, enabled, why, callback, tip = (tuple(entry) + (None, None, None, None))[:5]
+            text, enabled, why, callback, tip, icon = (tuple(entry) + (None, None, None, None, None))[:6]
             own_action(str(text), bool(enabled), safe_tooltip(why) if why and not enabled else
                        safe_tooltip(tip) if tip and enabled else "",
-                       None if callback is None else (lambda _=False, f=callback: f()))
+                       None if callback is None else (lambda _=False, f=callback: f()), icon=icon)
         elif isinstance(entry, QAbstractButton) and entry.menu() is not None and not entry.menu().isEmpty():
             submenu(button_text(entry), entry.isEnabled(), entry.menu().actions())
         elif isinstance(entry, QAbstractButton):

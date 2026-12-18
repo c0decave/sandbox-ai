@@ -429,12 +429,47 @@ def test_extract_and_run_uses_a_private_tmpdir():
     assert 'TMPDIR="$work" APPIMAGE_EXTRACT_AND_RUN=1' in (ROOT / "scripts" / "build_appimage.sh").read_text()
 
 
+# The lock files a CI step may install from: each requirement in them name==version with its sha256 hashes.
+CI_LOCKS = ("packaging/requirements-ci.txt", "packaging/requirements-app-test.txt", "sandbox/Containerfile.ssh.lock")
+
+
+def hash_pinned_install(line):
+    """A pip install of the CI: --require-hashes, nothing but -r of the CI's locks (no package named on the line),
+    and only the options that narrow what is installed. Returns the locks it names (none: not such an install)."""
+    words = line.split("pip install", 1)[1].strip().strip('"').split()
+    locks, rest = [], iter(words)
+    for word in rest:
+        if word == "-r":
+            locks.append(next(rest, ""))
+        elif word == "--only-binary":
+            if next(rest, "") != ":all:":
+                return []
+        elif word not in ("--require-hashes", "--no-deps", "--only-binary=:all:"):
+            return []
+    return locks if "--require-hashes" in words and locks and all(lock in CI_LOCKS for lock in locks) else []
+
+
 def test_ci_installs_only_hash_pinned_packages():
-    """Review finding: `pip install pytest build` and the isolated build's own setuptools were unpinned."""
+    """Review finding: `pip install pytest build` and the isolated build's own setuptools were unpinned. Each pip
+    install of the CI is --require-hashes from the CI's locks (the CI's tools, the app's test libraries, the SSH proxy's
+    asyncssh from its image's own lock), and every requirement in those locks is pinned by version and hash."""
     for workflow in WORKFLOWS:
         for line in workflow.read_text().splitlines():
             if "pip install" in line and "e2e" not in workflow.name and "dist/*.whl" not in line:  # our own wheel
-                assert "--require-hashes" in line and "-r packaging/requirements-ci.txt" in line, line
+                assert hash_pinned_install(line), line
+    assert hash_pinned_install('"python -m pip install --require-hashes --only-binary :all: -r packaging/requirements-ci.txt"')
+    for bad in ("python -m pip install --require-hashes -r packaging/requirements-ci.txt asyncssh",
+                "python -m pip install -r sandbox/Containerfile.ssh.lock",
+                "python -m pip install --require-hashes -r requirements.txt",
+                "python -m pip install --require-hashes --only-binary :none: -r packaging/requirements-ci.txt"):
+        assert not hash_pinned_install(bad), bad
+    for lock in CI_LOCKS:
+        text = (ROOT / lock).read_text()
+        requirements = [r for r in re.split(r"(?<!\\)\n", text) if r.strip() and not r.lstrip().startswith("#")]
+        assert requirements, lock
+        for requirement in requirements:
+            assert re.match(r"[\w.-]+==[\w.]+ ", requirement), (lock, requirement)
+            assert re.search(r"--hash=sha256:[0-9a-f]{64}", requirement), (lock, requirement)
     release = (ROOT / ".github/workflows/release.yml").read_text()
     assert "python scripts/make_dist.py --no-isolation" in release
     assert '"--no-isolation"' in (ROOT / "scripts/make_dist.py").read_text()

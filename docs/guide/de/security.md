@@ -388,6 +388,14 @@ gewinnt, die Richtlinie des Administrators eingeschlossen):
 | `on_read` (ein `read` eines meldenden Canary, und `context`) | `report` (Benachrichtigung), `ask` (Sandbox pausieren und fragen: weiter oder stoppen), `pause`, `stop` | `report` |
 | `on_send` (ein Token verlässt die Sandbox) | `report` (durchlassen, melden), `block` (Anfrage abweisen, melden), `pause` (abweisen und pausieren), `stop` (abweisen und die Sandbox stoppen) | `stop` |
 
+**Die Pentest-Vorlagen melden, statt abzulehnen** (`pentest-lab`, `artex-pentest`, `cairn-pentest-board`, `pentest-burp` und
+die Pentest-Profile *everything*): `--decide canaries[@HOST]=report` lässt ein Token, das durch den Proxy hinausgeht - in
+einer Anfrage, einem Git-Push oder einer DNS-Abfrage (weitergeleitet, wo DNS erlaubt ist) -, und einen Body, den der Proxy
+nicht danach durchsuchen kann (`br`, `zstd`), durch - gemeldet, nicht gestoppt: der eigene Verkehr eines Exploits ist der
+Test. `canaries=block` lehnt wieder ab; beides schaltet man im Lauf um (`sandbox-ai approvals kinds RUN canaries=block`),
+auch in einem Lauf ohne Vorlage. Wo ein Regelwerk, der Sicherheitsmodus oder die Richtlinie der Administration `on_send`
+selbst gewählt hat, bleibt deren Wahl (der Eintrag sagt `held_by`).
+
 Änderungen (`modify`, `move`, `delete`, `replace`) werden immer gemeldet, nie beantwortet (`git clean -x` löscht ein `.env` des Workspace). Lesezugriffe auf `~/.netrc` und `~/.config/gh/hosts.yml` werden nur protokolliert (curl, pip, requests, git und gh öffnen sie von selbst); dass ihre Tokens austreten, zählt weiterhin.
 
 - Jedes Ereignis wird in `canaries.jsonl` im Log-Verzeichnis geschrieben und von `sandbox-ai canaries list RUN` gezeigt; eine Meldung ist eine Desktop-Benachrichtigung (einmal pro Minute je Canary und Art), ein Eintrag in `sandbox-ai approvals history`, in der App und in der [Aktivitäts](observe.md#aktivität-der-agenten)-Zeitleiste (Art `canary`); eine abgelehnte Anfrage ist ein `denied`-Eintrag mit `canary` im Verbindungslog.

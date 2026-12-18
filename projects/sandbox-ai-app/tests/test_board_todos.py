@@ -408,6 +408,39 @@ def test_a_drag_back_to_the_width_a_fit_left_is_the_users_choice(qapp, window, m
     assert fold.sizes["width"] == dock.width() and abs(fold.sizes["width"] - 262) <= 1, (fold.sizes, dock.width())
 
 
+def test_a_drag_away_and_back_to_a_width_a_fit_set_is_the_users_choice(qapp, window, monkeypatch):
+    """Review of 2026-12-17 (L3): a width within 2 px of any of the last widths fit_docked set counted as the app's.
+    A fit gave the panel back the user's own width (260); the user dragged it away (400) and back to 262 - and that
+    drag was taken for the app's and not saved. Once the user resized the panel, the widths fits set before are no
+    longer the app's."""
+    board = window.board
+    window.show_page("board")
+    board.add_node("toolchains", **{"--toolchain": ["go", "rust"]})
+    dock, fold = window.docks["inspector"], window.inspector_fold
+    ws = window.workspace
+    fold.sizes["width"] = 260
+    inspect(qapp, board, "toolchains")
+    wait_for(qapp, lambda: False, 0.3)
+    monkeypatch.setattr(dock_fold, "least_width", lambda widget: 200)
+    ws.resizeDocks([dock], [260], Qt.Orientation.Horizontal)
+    wait_for(qapp, lambda: abs(dock.width() - 260) <= 2, 5)
+    monkeypatch.setattr(dock_fold, "least_width", lambda widget: 500)
+    assert dock_fold.fit_docked(dock, ws, fold)  # wider for a part's rows
+    wait_for(qapp, lambda: abs(dock.width() - 500) <= 4, 5)
+    wait_for(qapp, lambda: False, 0.2)
+    monkeypatch.setattr(dock_fold, "least_width", lambda widget: 200)
+    assert dock_fold.fit_docked(dock, ws, fold)  # back to the user's own width: set by a fit
+    wait_for(qapp, lambda: abs(dock.width() - 260) <= 2, 5)
+    wait_for(qapp, lambda: False, 0.2)
+    assert fold.sizes["width"] == 260
+    ws.resizeDocks([dock], [400], Qt.Orientation.Horizontal)  # the user drags it away ...
+    wait_for(qapp, lambda: abs(dock.width() - 400) <= 2, 5)
+    ws.resizeDocks([dock], [262], Qt.Orientation.Horizontal)  # ... and back, near the width the fit set
+    wait_for(qapp, lambda: abs(dock.width() - 262) <= 2, 5)
+    dock_fold.fit_docked(dock, ws, fold)
+    assert abs(fold.sizes["width"] - 262) <= 1 and fold.sizes["width"] == dock.width(), (fold.sizes, dock.width())
+
+
 def test_the_floating_properties_open_centred_and_big_enough(qapp, window):
     board = window.board
     window.setGeometry(40, 30, 700, 560)  # (inside the offscreen screen: there is room to centre a panel over it)

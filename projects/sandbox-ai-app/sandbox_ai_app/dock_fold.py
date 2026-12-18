@@ -15,7 +15,7 @@ from __future__ import annotations
 import time
 import weakref
 
-from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import (
     QAbstractButton, QApplication, QBoxLayout, QDockWidget, QLabel, QScrollArea, QSizePolicy, QStyle, QToolButton,
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from .i18n import tr
-from .widgets import safe_tooltip
+from .widgets import safe_tooltip, single_shot
 
 UNLIMITED = (1 << 24) - 1  # QWIDGETSIZE_MAX
 SIDES = (Qt.DockWidgetArea.LeftDockWidgetArea, Qt.DockWidgetArea.RightDockWidgetArea)
@@ -201,7 +201,7 @@ class DockFold(QObject):
         return side
 
     def apply_soon(self):
-        QTimer.singleShot(0, self, self.apply)  # (once the window placed them; never after it is gone)
+        single_shot(0, self, self.apply)  # (once the window placed them; never after it is gone)
 
     def is_folded(self):
         """Folded as it is now (a floating panel never is)."""
@@ -349,9 +349,28 @@ GIVEN = "fittedWidths"  # the last widths fit_docked gave it (the wanted one and
 GIVEN_KEPT = 4          # before the window laid out the last sees that width - the app's, not the user's: 0.2.83)
 
 
+class GivenWatch(QObject):
+    """Forgets the widths fit_docked gave DOCK (GIVEN, FITTED) once the panel is resized to a width that is none of
+    them - the user's drag (or the window's): a drag back to one of them later is the user's own choice, saved, and
+    not the app's (review of 2026-12-17: a fit gave back the user's 260, a drag away and back to 262 was not saved)."""
+
+    def __init__(self, dock):
+        super().__init__(dock)  # (no reference of its own to DOCK: its child, gone with it)
+        dock.installEventFilter(self)
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if event.type() == QEvent.Type.Resize and not app_given(watched):
+            watched.setProperty(GIVEN, [])
+            watched.setProperty(FITTED, None)
+        return False
+
+
 def mark_fitted(dock, width):
     """WIDTH is one fit_docked gave DOCK (the wanted one, the one the window laid out - never the width it leaves,
-    which may be the user's own): FITTED, and among the widths that are not the user's."""
+    which may be the user's own): FITTED, and among the widths that are not the user's (until a resize to another
+    width: GivenWatch)."""
+    if getattr(dock, "given_watch", None) is None:
+        dock.given_watch = GivenWatch(dock)
     given = [width] + [w for w in (dock.property(GIVEN) or []) if abs(int(w) - width) > 2]
     dock.setProperty(GIVEN, [int(w) for w in given[:GIVEN_KEPT]])
     dock.setProperty(FITTED, width)
@@ -410,7 +429,7 @@ def fit_docked(dock, window, fold=None, share=DOCK_SHARE):
         return False
     window.resizeDocks([dock], [wanted], Qt.Orientation.Horizontal)
     mark_fitted(dock, wanted)
-    QTimer.singleShot(0, dock, lambda: mark_fitted(dock, dock.width()))  # (as the window laid it out)
+    single_shot(0, dock, lambda: mark_fitted(dock, dock.width()))  # (as the window laid it out)
     return True
 
 
@@ -458,7 +477,7 @@ class FloatPlacement(QObject):
     def ask_centre(self):
         """The next undocking (now) is the user's "undock": centred and fitted."""
         self.centre = True
-        QTimer.singleShot(0, self, self.forget_centre)  # (undocked meanwhile, or not at all)
+        single_shot(0, self, self.forget_centre)  # (undocked meanwhile, or not at all)
 
     def forget_centre(self):
         self.centre = False
@@ -483,7 +502,7 @@ class FloatPlacement(QObject):
         centre, self.centre = self.centre, False
         self.dragged = not centre and QApplication.mouseButtons() != Qt.MouseButton.NoButton
         if centre:
-            QTimer.singleShot(0, self, self.place)  # (once it is a window and unfolded: dock_fold's floated)
+            single_shot(0, self, self.place)  # (once it is a window and unfolded: dock_fold's floated)
 
     def place(self, force=False, keep_size=False, centre=True):
         """Centred over the window and sized to its content - unless the user placed it before. FORCE: also then (it

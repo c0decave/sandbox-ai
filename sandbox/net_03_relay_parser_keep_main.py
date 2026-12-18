@@ -1317,6 +1317,9 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                     restore.append(give_back_keys)
                     write_api_keys(record, kept_keys + (key_entries if args.command == "allow" else []))
             result = change_network(record, args, request, network, ports)
+            if isinstance(result, dict) and result.get("open_kept"):  # (a run without the proxy: runtime.end_direct)
+                notes.append("a connection open now to what was taken back stays open until it ends ("
+                             f"{launcher().printable(str(result['open_kept']))[:300]})")
         except BaseException:
             if args.command == "allow":  # (a revoke keeps what it took back: the safe half)
                 for undo in reversed(restore):

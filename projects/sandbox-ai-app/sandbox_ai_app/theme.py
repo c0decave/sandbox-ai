@@ -928,10 +928,12 @@ QTabBar#projectTabs::tab:selected {{ border-color: {c['border']}; background: {c
                                      font-weight: 600; border-top-left-radius: {small}px;
                                      border-top-right-radius: {small}px; }}
 QTabBar#projectTabs::tab:hover {{ color: {c['text']}; }}
+QFrame#terminalPane {{ border: 2px solid transparent; }}
+QFrame#terminalPane[focused="true"] {{ border-color: {c['accent']}; }}
 QToolButton#tabClose {{ padding: 0; border: none; }}
 QToolButton#tabClose:hover {{ background: {c['alternate']}; border-radius: {small}px; }}
-QToolButton#hostShellOpen, QToolButton#sandboxShellOpen, QToolButton#hostShellButton {{ padding: 0; border: none; }}
-QToolButton#hostShellOpen:hover, QToolButton#sandboxShellOpen:hover, QToolButton#hostShellButton:hover {{
+QToolButton#shellWand, QToolButton#hostShellButton {{ padding: 0; border: none; }}
+QToolButton#shellWand:hover, QToolButton#hostShellButton:hover {{
                                                                        background: {c['alternate']};
                                                                        border-radius: {small}px; }}
 QWidget#tabArrows {{ background: {c['window']}; border: none; }}

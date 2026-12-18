@@ -355,9 +355,10 @@ class McpConnection:
         the contents and notifications for taint, a request of the server's against the rules) it vets message by message
         - a client that still reads batches would have taken the answers and the text past all of it. A request of the
         agent's that an answer in the batch belonged to is answered with an error at once (a question of the relay's own
-        ends as an error answer), so it does not wait for ever."""
+        ends as an error answer), so it does not wait for ever. The drop is recorded before anyone is answered (as
+        refuse and dropped_unread do): whoever has the answer finds its record."""
         self.observe_pending()
-        ids = []
+        answered = []
         out = b""
         for item in items[:1000]:
             if not isinstance(item, dict) or "method" in item or "id" not in item:
@@ -367,9 +368,11 @@ class McpConnection:
                 request = self.pending.pop(key, None) or self.cancelled.pop(key, None)
                 self.listens.pop(key, None)
                 self.unread.discard(key)
-            if request is None:
-                continue
-            ids.append(item["id"])
+            if request is not None:
+                answered.append((item, request))
+        ids = [item["id"] for item, _ in answered]
+        self.dropped(line, "a JSON-RPC batch (MCP has none since 2025-06-18)", **({"answered": ids[:100]} if ids else {}))
+        for item, request in answered:
             if request["method"] == self.ASKED:
                 out += self.listed(request, {"jsonrpc": "2.0", "id": item["id"], "error": {"code": -32600,
                                                                                           "message": "a batch"}})
@@ -380,7 +383,6 @@ class McpConnection:
                         "is_error": True, "unread": True, "ms": int((time.monotonic() - request["started"]) * 1000)})
                 self.reply(item["id"], error=(-32600, "sandbox-ai: the server answered in a JSON-RPC batch (MCP has "
                                                       "none since 2025-06-18); it was not passed on"))
-        self.dropped(line, "a JSON-RPC batch (MCP has none since 2025-06-18)", **({"answered": ids[:100]} if ids else {}))
         return out
 
     def dropped_unread(self, line):

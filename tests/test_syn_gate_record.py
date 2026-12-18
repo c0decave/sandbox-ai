@@ -331,3 +331,28 @@ def test_a_change_of_the_run_whose_script_has_the_recording_rules_is_applied_wit
     with pytest.raises(subprocess.CalledProcessError):
         network.apply_rules(script)
     assert len(fake.calls) == 2
+
+
+def test_a_firewall_whose_table_loaded_and_a_later_call_failed_keeps_the_recording_rules(tmp_path, monkeypatch, capsys):
+    """review 72: any failure of load_firewall dropped the recording rules on the retry - also one of a later call (the
+    elements of a long allow-list), after nft had taken the table with the recording rules (call 0). Only where the
+    table's own call fails are they left out; a later failure stops the start as any firewall that does not load."""
+    monkeypatch.setattr(rt, "ELEMENTS_PER_CALL", 1)
+    file = tmp_path / "firewall.nft"
+    file.write_text(s.firewall_rules([], ["192.0.2.10", "192.0.2.12", "192.0.2.14"], log=True, proxy=PROXY,
+                                     gate={"ask": False}))
+    assert len(rt.firewall_calls(file.read_text())) > 2 and rt.gate_record_less(file.read_text()) is not None
+    calls = []
+
+    def nft(command, **kwargs):
+        calls.append(command)
+        if command[:2] == ["nft", "list"]:
+            raise StopIteration("loaded")
+        if command[:2] == ["nft", "-f"] and len(calls) == 2:  # the second call (the first elements) fails, once
+            raise subprocess.CalledProcessError(1, command, stderr="Error: Could not process rule: Message too long")
+        return subprocess.CompletedProcess(command, 0, "", "")
+    bootstrap(monkeypatch, tmp_path, type("Fake", (), {"file": file, "__call__": staticmethod(nft)})())
+    with pytest.raises(RuntimeError, match="the firewall could not be set up"):
+        rt.inner_bootstrap()
+    assert calls == [["nft", "-f", "-"], ["nft", "-f", "-"], ["nft", "delete", "table", "inet", "agent_sandbox"]]
+    assert rt.GATE_RECORD_WARNING not in capsys.readouterr().err

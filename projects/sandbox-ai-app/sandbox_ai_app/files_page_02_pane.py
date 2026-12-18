@@ -787,8 +787,8 @@ class Pane(QWidget):
                 waiter["answered"] = True
                 self.listed(token, root, None, TimeoutError(tr("No answer within {seconds} s.",
                                                                seconds=int(LIST_TIMEOUT))), then)
-        QTimer.singleShot(LIST_WAIT, self, still_listing)
-        QTimer.singleShot(int(LIST_TIMEOUT * 1000), self, expired)
+        widgets.single_shot(LIST_WAIT, self, still_listing)
+        widgets.single_shot(int(LIST_TIMEOUT * 1000), self, expired)
         return True
 
     def start_listing(self, key, root, begin):
@@ -897,7 +897,7 @@ class Pane(QWidget):
         if then is not None:
             then(listed)
         if listed and self.pending_drop is not None and self.pending_shown():
-            QTimer.singleShot(0, self, lambda: self.page.run_pending(self))  # (out of the listing's own call)
+            widgets.single_shot(0, self, lambda: self.page.run_pending(self))  # (out of the listing's own call)
         return listed
 
     def quick_matches(self, name):

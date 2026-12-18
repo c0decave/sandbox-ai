@@ -52,10 +52,13 @@ GUARD_VALUES = {"proxy-requests": ("deny", "ask", "allow-inner", "allow"),
                 "embedded-urls": ("report", "ask", "block", "allow"),
                 "relays": ("deny", "ask", "allow"), "exfil": ("deny", "ask", "allow", "allow-oob"),
                 "untrusted-certs": ("deny", "ask", "allow"), "revocation": ("soft", "hard", "off"),
+                "address-names": ("ask", "allow"), "parse-safety": ("on", "off"), "canaries": ("block", "report"),
                 **{kind: ATTACK_BASES for kind in ATTACK_CATEGORIES}}
 GUARD_LAX = {"proxy-requests": ("ask", "allow-inner", "allow"), "embedded-urls": ("allow", "report"),
              "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"), "untrusted-certs": ("ask", "allow"),
-             "revocation": ("off",), **{kind: ("allow", "report", "ask") for kind in ATTACK_CATEGORIES}}
+             "revocation": ("off",), "address-names": ("allow",), "parse-safety": ("off",),
+             "canaries": ("report",),
+             **{kind: ("allow", "report", "ask") for kind in ATTACK_CATEGORIES}}
 TEST_ACTIONS = ("ssrf", "proxy-requests", "relays", "oob-callback", "exfil", "xss", "sqli", "path-traversal",
                 "command-injection", "destructive-http", "destructive-sql")
 HOST_LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")  # (a compose service has an underscore)

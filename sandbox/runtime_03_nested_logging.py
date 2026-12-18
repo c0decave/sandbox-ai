@@ -320,6 +320,22 @@ FIREWALL_FILE = Path("/sandbox/session/firewall.nft")
 
 # What ended the start in the sandbox, for the launcher outside (it reads it from the control directory): one sentence.
 START_ERROR_FILE = "start-error.txt"
+# What a socket's send buffer may be raised to without CAP_NET_ADMIN in the initial user namespace: the bound of an nft
+# batch in a rootless container ("Message too long" above it), said with such a refusal.
+WMEM_MAX_FILE = Path("/proc/sys/net/core/wmem_max")
+
+
+def firewall_call_part(call):
+    """What the firewall's call CALL (its text, firewall_calls) holds, in a few words: "the table" (and the elements
+    that came with it), or the addresses of which sets."""
+    lines = call.splitlines()
+    elements = sum(line.count(",") + 1 for line in lines if line.startswith(("add element ", "delete element ")))
+    if any(line.startswith("table ") for line in lines):
+        return "the table" + (f" and {elements} elements" if elements else "")
+    names = list(dict.fromkeys(line.split()[4] for line in lines if line.startswith("add element ")
+                               and len(line.split()) > 4))
+    return f"the addresses of {', '.join(names[:4])}{' ...' if len(names) > 4 else ''} ({elements} elements)" if names \
+        else f"{len([line for line in lines if line.strip()])} lines"
 
 
 def firewall_refused(exc):
@@ -343,19 +359,33 @@ def firewall_refused(exc):
     elif missing and re.search(r"@\w|\bset\b|\belement\b|\bct\b|\bproto-dst\b", quoted):
         reason += ("; the kernel's nftables lacks what the allow-lists use (sets, conntrack): its modules (nf_tables, "
                    "nft_ct, nft_set_rbtree, nft_set_hash) must be loaded on the host, or its kernel is too old")
+    # Which call of the firewall (load_firewall) and its size: where a firewall grew, said by the message itself.
+    call = getattr(exc, "firewall_text", None)
+    if isinstance(call, str):
+        reason += (f"; call {getattr(exc, 'firewall_call', 0) + 1} of {getattr(exc, 'firewall_calls', 1)}: "
+                   f"{firewall_call_part(call)}, {len(call.encode())} bytes")
+    if "Message too long" in said:
+        limit = ""
+        with contextlib.suppress(OSError, ValueError):
+            limit = f" (net.core.wmem_max {int(WMEM_MAX_FILE.read_text().split()[0])})"
+        reason += (f"; nft's batch was larger than this container's netlink socket sends{limit} - a bug of "
+                   "sandbox-ai: please report this message")
     return reason
 
 
 def load_firewall(text):
     """Load the firewall file TEXT (firewall_text): each of its calls to nft in turn - the table first, the addresses of
     a long allow-list in calls after it, none above ELEMENTS_PER_CALL elements (an nft batch the container's netlink
-    socket cannot send fails with "Message too long"). CalledProcessError when nft refuses one; the table of the
-    calls before it is deleted then, so that nothing is loaded - as when the file was one call - and a caller may try
-    another text."""
-    for number, call in enumerate(firewall_calls(text)):
+    socket cannot send fails with "Message too long"). CalledProcessError when nft refuses one, its firewall_call the
+    number of that call (0: the table's own); the table of the calls before it is deleted then, so that nothing is
+    loaded - as when the file was one call - and a caller may try another text."""
+    calls = firewall_calls(text)
+    for number, call in enumerate(calls):
         try:
             subprocess.run(["nft", "-f", "-"], input=call, text=True, check=True, stderr=subprocess.PIPE)
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as refused:
+            # (which call, of how many, and its text: firewall_refused says what it held and its size)
+            refused.firewall_call, refused.firewall_calls, refused.firewall_text = number, len(calls), call
             if number:
                 subprocess.run(["nft", "delete", "table", "inet", "agent_sandbox"], capture_output=True)
             raise
@@ -383,13 +413,15 @@ def inner_bootstrap():
     try:
         try:
             load_firewall(FIREWALL_FILE.read_text())
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as refused:
             # The rules that only record what the SYN gate refuses without questions (gate_record_rules) add to a set and
             # give no verdict: an nft that refuses them must not stop the sandbox - once more without them (nft -f
-            # applies all or nothing), said; only a ruleset that still fails ends here.
+            # applies all or nothing), said; only a ruleset that still fails ends here. They are in the table's own
+            # call (0): where nft took it and a later call failed (the elements), nft did not refuse them - kept.
             less = None
-            with contextlib.suppress(OSError):
-                less = gate_record_less(FIREWALL_FILE.read_text())
+            if getattr(refused, "firewall_call", 0) == 0:
+                with contextlib.suppress(OSError):
+                    less = gate_record_less(FIREWALL_FILE.read_text())
             if less is None:
                 raise
             load_firewall(less)
@@ -454,6 +486,8 @@ def inner_bootstrap():
     # the relayed ports go through it (the relay chain of the firewall).
     network.relay_dir = CONTROL_DIR if CONTROL_DIR.is_dir() else None
     network.proxied = bool(cfg.get("proxy"))
+    # Without the proxy a revoke ends the open TCP flows to what it took back itself (runtime.end_tcp_flows).
+    network.end_flows = None if network.proxied else end_tcp_flows
     machine = cfg.get("machine") if isinstance(cfg.get("machine"), dict) else None
     host_relays = []
     if machine:  # macOS (see VM_CONTROL_DIR): the control socket in the VM's own /run, the Mac's ports by its address
@@ -529,6 +563,8 @@ def inner_bootstrap():
                                      profile=proxy_config.get("profile")) if cfg.get("proxy") else None
             if run_mode is not None:
                 run_mode.decisions = decisions  # (a stricter mode takes back the run's own allows: forget_allows)
+            if canaries is not None and decisions is not None:  # (a lookup with a token under canaries=report goes on)
+                canaries.reported = lambda name: decisions.canaries_reported(name, rules.canary_held())
             threading.Thread(target=control_server, daemon=True,
                              args=((VM_CONTROL_DIR if machine else CONTROL_DIR) / "control.sock", network, control,
                                    policy.get("forbid", []), mode, taint, relays, True, rules),
@@ -2418,8 +2454,9 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
     # Unpinned names never get an address unless DNS was allowed during the run (FORWARD: the nameservers
     # `sandbox-ai net allow --dns` gave): then the stub asks them, and every name it forwards is logged
     # (dns.jsonl). Otherwise it records the attempt and, with approvals, files a question (the lookup is
-    # answered at once: a retry after the approval reaches the name). A name with a canary token is never
-    # forwarded. WHO (an Attribution) names the process that asked: its UDP socket is still open.
+    # answered at once: a retry after the approval reaches the name). A name with a canary token is reported and never
+    # forwarded - but where the run's canaries=report lets it pass (the pentest presets): then it goes on as any name.
+    # WHO (an Attribution) names the process that asked: its UDP socket is still open.
     # PINS (HostsPins): what /etc/hosts pins now. A name pinned there - at the start (PINNED) or during the run - is
     # the sandbox's own: answered with its pinned addresses (A, AAAA; a program with a resolver of its own reaches it
     # as getaddrinfo does), never forwarded, never logged as refused and never asked about.
@@ -2455,6 +2492,9 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
         """A name below an allowed wildcard: its question is answered on the host by the launcher (a second or
         so); the addresses go back to the client, which still waits, instead of a refusal it would not retry."""
         try:
+            if canaries is not None and canaries.lookup(name, found):  # (only canaries=report lets one come here)
+                sock.sendto(reply, peer)
+                return
             # "wildcard": the suffix it lies below; such questions have a budget of their own (ApprovalBroker.ask).
             # A released name that did not resolve at the start: its own name, marked "pending".
             released = name in (pending() if pending is not None else ())
@@ -2512,7 +2552,7 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
                     re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}",
                                  name) and \
                     (under_wildcard(name, wildcards()) or (pending is not None and name in pending())) \
-                    and not (canaries is not None and canaries.names.name(name)) \
+                    and not (canaries is not None and canaries.holds(name)) \
                     and not reserved_name(name):  # (refused below: the host would look it up by itself)
                 if workers.acquire(blocking=False):
                     found = who.lookup("udp", peer[0], peer[1]) if who is not None else {}

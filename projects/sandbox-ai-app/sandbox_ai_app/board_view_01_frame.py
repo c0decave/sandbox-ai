@@ -492,7 +492,7 @@ class BoardFrameMixin:
     def centre_soon(self):
         """The whole board in view once the view has its size (now, if it is shown; else when it is)."""
         if self.isVisible():
-            QTimer.singleShot(0, self, self.fit)  # (with the page as its context: not run once it went)
+            widgets.single_shot(0, self, self.fit)  # (with the page as its context: not run once it went)
         else:
             self.fitted = False
 
@@ -549,7 +549,7 @@ class BoardFrameMixin:
             # The app was left with the board of no folder shown (another host's, a new one) beside a project's tab:
             # the tab's project is read, then that board is shown again as it was.
             self.unnamed_again = False
-            QTimer.singleShot(0, self, self.show_unnamed)
+            widgets.single_shot(0, self, self.show_unnamed)
         if session is None:
             self.open_project(directory, quiet=True)  # load() keeps the board shown until now
             return
@@ -1161,7 +1161,7 @@ class BoardFrameMixin:
             self.look_up_live_agents()  # (what runs the project now: its agents marked on their parts)
         elif not getattr(self, "fitted", False):
             self.fitted = True
-            QTimer.singleShot(0, self, self.fit)  # (with the page as its context: not run once it went)
+            widgets.single_shot(0, self, self.fit)  # (with the page as its context: not run once it went)
 
     def canvas_menu(self, point):
         """The context menu at the scene point POINT: a node's (Properties, Wizard…, What is this?, Cut,
@@ -1347,7 +1347,7 @@ class BoardFrameMixin:
         def focus(left=40):
             if not alive(self) or self.inspect_timer.isActive():
                 if alive(self) and left > 0:
-                    QTimer.singleShot(50, self, lambda: focus(left - 1))
+                    widgets.single_shot(50, self, lambda: focus(left - 1))
                 return
             fields = [w for w in self.inspector_holder.findChildren(QWidget)
                       if w.isEnabled() and w.focusPolicy() & Qt.FocusPolicy.TabFocus and not w.focusProxy()
@@ -1358,8 +1358,8 @@ class BoardFrameMixin:
                     shown[0].window().activateWindow()
                 shown[0].setFocus(Qt.FocusReason.TabFocusReason)
             elif fields and left > 0:  # (its panel unfolds, its rows are shown with the next round of events)
-                QTimer.singleShot(50, self, lambda: focus(left - 1))
-        QTimer.singleShot(0, self, focus)
+                widgets.single_shot(50, self, lambda: focus(left - 1))
+        widgets.single_shot(0, self, focus)
         return True
 
     def disconnect_nodes(self, source, target):

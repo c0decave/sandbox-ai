@@ -5,18 +5,38 @@ the source stage failed on a check that no test ran (the other ARTEX tests fake 
 image is built in CI (the job "agents-live", artex) and checked here.
 
 Needs Podman and the image localhost/sandbox-ai-artex (sandbox-ai build artex). Run: python -m pytest -v --agent-live
-tests/test_artex_live.py."""
+tests/test_artex_live.py.
+
+What a user does first is checked too (the check of ARTEX out of the box, 2026-12-17): a start with --artex beside an
+agent (the codex image, its agent a shell that waits), the console forwarded to this computer's 127.0.0.1 and named,
+with its password, by `sandbox-ai artex console`; that password logs in, the console is English, the first-caller setup
+and the self-update are gone, another origin is refused; the agent reaches ARTEX's API at $SANDBOX_AI_ARTEX; ARTEX
+reaches no host by name; the run's end takes the console along. Needs localhost/codex-sandbox too (sandbox-ai build
+codex)."""
+import json
+import os
+from pathlib import Path
+import re
+import signal
 import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
 
 import pytest
 
 import live_agents as L
 
 IMAGE = "localhost/sandbox-ai-artex:latest"
+AGENT_IMAGE = "localhost/codex-sandbox:latest"
 SKIP = L.skip_reason([IMAGE], mcp=False)
+START_SKIP = SKIP or L.skip_reason([IMAGE, AGENT_IMAGE], mcp=False)
 COMMIT = "253a8eeac3b278cd4ff383674a31a0edcc34e143"
+LOOPBACK_V4 = "0100007F"  # 127.0.0.1 as /proc/net/tcp writes it
 
-pytestmark = [pytest.mark.agent_live, pytest.mark.skipif(SKIP is not None, reason=SKIP or "")]
+pytestmark = [pytest.mark.agent_live]
+image_built = pytest.mark.skipif(SKIP is not None, reason=SKIP or "")
 
 
 def inside(*command):
@@ -25,6 +45,7 @@ def inside(*command):
                           capture_output=True, text=True, timeout=300)
 
 
+@image_built
 def test_the_image_is_artex_s_of_the_reviewed_commit():
     done = subprocess.run(["podman", "image", "inspect", "--format",
                            '{{index .Labels "sandbox-ai.role"}} {{index .Labels "sandbox-ai.artex-commit"}}', IMAGE],
@@ -35,6 +56,7 @@ def test_the_image_is_artex_s_of_the_reviewed_commit():
     assert source.returncode == 0 and f"commit {COMMIT}" in source.stdout, source.stderr
 
 
+@image_built
 def test_the_binary_has_sandbox_ai_s_changes_and_no_self_update_or_exit_ip_service():
     flags = inside("/opt/artex/bin/artex", "-h")
     assert "-admin-password-file" in flags.stdout + flags.stderr
@@ -43,7 +65,133 @@ def test_the_binary_has_sandbox_ai_s_changes_and_no_self_update_or_exit_ip_servi
         assert found.returncode == 1, (absent, found.returncode, found.stderr)
 
 
+@image_built
 def test_no_package_manager_is_left_to_install_at_run_time():
     for tool in ("npm", "npx"):
         assert inside("sh", "-c", f"command -v {tool}").returncode != 0, tool
     assert inside("playwright-mcp", "--version").returncode == 0  # (the pinned browser MCP, not npx)
+
+
+# -- what a user does first: a start with --artex, its console on this computer, its password --
+
+DONE = ".artex-live-done"  # in the workspace: the host's sign to the agent's shell that the checks are over
+SCRIPT = r"""
+set -u
+python3 -I - <<'PROBE'
+import os, time, urllib.request
+base = os.environ.get("SANDBOX_AI_ARTEX", "")
+print("RESULT env", base or "none", flush=True)
+status = "none"
+for _ in range(600):
+    try:
+        with urllib.request.urlopen(base + "/api/health", timeout=5) as answer:
+            status = str(answer.status)
+            break
+    except Exception:
+        time.sleep(1)
+print("RESULT health", status, flush=True)
+for _ in range(1200):
+    if os.path.exists("/work/__DONE__"):
+        break
+    time.sleep(1)
+print("RESULT done", flush=True)
+PROBE
+exit 0
+""".replace("__DONE__", DONE)
+
+
+def results(stdout):
+    found = {}
+    for line in stdout.splitlines():
+        if line.startswith("RESULT "):
+            _, name, value = (line.split(" ", 2) + [""])[:3]
+            found[name] = value
+    return found
+
+
+def ask(url, path, method="GET", body=None, headers=None):
+    """(status, body) of one request to the forwarded console."""
+    request = urllib.request.Request(url + path, method=method, data=json.dumps(body).encode() if body else None,
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as answer:
+            return answer.status, answer.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", "replace")
+
+
+def listening_on(port):
+    """The local addresses (as /proc/net/tcp writes them) this computer listens on PORT at."""
+    return [line.split()[1].rsplit(":", 1)[0] for name in ("/proc/net/tcp", "/proc/net/tcp6") if Path(name).exists()
+            for line in Path(name).read_text().splitlines()[1:]
+            if line.split()[3] == "0A" and int(line.split()[1].rsplit(":", 1)[1], 16) == port]
+
+
+@pytest.mark.skipif(START_SKIP is not None, reason=START_SKIP or "")
+def test_a_start_with_artex_forwards_its_console_and_its_password_logs_in(tmp_path):
+    live = L.Live(tmp_path)
+    name = "live-artex"
+    process, logs = live.spawn("codex", ["--artex", "--llm", L.LLM, "--no-provider-defaults", "--binary", "/bin/bash"],
+                               ["-c", SCRIPT], name)
+    ended = {}
+    reader = threading.Thread(target=lambda: ended.update(zip(("stdout", "stderr"), process.communicate())),
+                              daemon=True)
+    reader.start()
+    run, url = L.start_name(name), None
+    try:
+        said = None
+        for _ in range(450):  # the pod, PostgreSQL's first cluster, ARTEX's start (its own wait: 240 s)
+            said = live.sandbox_ai("artex", "console", run, "--json", timeout=60)
+            if said.returncode == 0 or process.poll() is not None:
+                break
+            time.sleep(2)
+        assert said.returncode == 0, f"sandbox-ai artex console: {said.stderr}\n{ended.get('stderr', '')[-4000:]}"
+        console = json.loads(said.stdout)
+        url, password = console["url"], console["password"]
+        assert re.fullmatch(r"http://127\.0\.0\.1:\d+", url) and console["user"] == "ARTEX", console
+        plain = live.sandbox_ai("artex", "console", run, timeout=60)
+        assert plain.returncode == 0 and url in plain.stdout and password in plain.stdout, plain.stderr
+        status, body = ask(url, "/api/health")
+        assert status == 200, body
+        status, page = ask(url, "/")
+        assert status == 200 and 'lang="en"' in page, page[:500]  # the console in English (patch 6)
+        assert ask(url, "/api/auth/init", "POST", {"password": "someone-else-1"})[0] in (403, 404, 405), \
+            "the first caller never becomes the admin"
+        assert ask(url, "/api/auth/login", "POST", {"username": "ARTEX", "password": "wrong-password-1"})[0] == 401
+        status, body = ask(url, "/api/auth/login", "POST", {"username": "ARTEX", "password": password})
+        assert status == 200 and json.loads(body).get("token"), body
+        bearer = {"Authorization": "Bearer " + json.loads(body)["token"]}
+        assert ask(url, "/api/update/check", headers=bearer)[0] == 404, "no self-update"
+        assert ask(url, "/api/stats", headers=bearer)[0] == 200
+        assert ask(url, "/api/stats", headers={**bearer, "Origin": "http://evil.example"})[0] == 403, \
+            "another origin is refused"
+        port = int(url.rsplit(":", 1)[1])
+        addresses = listening_on(port)
+        assert addresses and all(address == LOOPBACK_V4 for address in addresses), addresses
+    finally:
+        (tmp_path / f"work-{name}" / DONE).write_text("")
+        for _ in range(300):
+            if process.poll() is not None:
+                break
+            time.sleep(1)
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=120)
+        reader.join(timeout=60)
+        live.close()
+    stdout, stderr = ended.get("stdout", ""), ended.get("stderr", "")
+    text = L.run_report(process.returncode, stdout, stderr)
+    found = results(stdout)
+    reached, refused = L.reached_and_refused(logs)
+    L.report("artex", {"exit": process.returncode, "env": found.get("env"), "health": found.get("health"),
+                       "console": url, "reached": sorted(reached), "refused": sorted(refused)})
+    assert process.returncode == 0, text
+    assert re.search(r"artex: the console is at http://127\.0\.0\.1:\d+ \(user ARTEX; the password: sandbox-ai "
+                     r"artex console\)", stderr), f"the start says where its console is\n{text}"
+    assert found.get("env") == "http://127.0.0.1:8787" and found.get("health") == "200", \
+        f"the agent did not reach ARTEX's API at $SANDBOX_AI_ARTEX\n{text}"
+    outside = sorted(host for host in reached if host not in L.LOOPBACK and any(c.isalpha() for c in host)
+                     and ":" not in host)
+    assert not outside, f"the run reached hosts by name: {outside}\n{text}"
+    gone = live.sandbox_ai("artex", "console", run, timeout=60)
+    assert gone.returncode == 1, "the console is gone with the run"

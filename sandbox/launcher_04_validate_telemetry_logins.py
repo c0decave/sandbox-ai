@@ -1385,7 +1385,8 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
              *[f"  {rule}" for rule in vpn_rules],
              '  oifname "lo" accept', "  jump mode",
              # What an open flow keeps: a TCP connection (the proxy's own, which it ends itself when a destination is
-             # taken back, and one allowed "once") and the ICMP errors the kernel answers with. Never a UDP, ICMP
+             # taken back; without the proxy the agent's own, whose conntrack entry a revoke deletes - runtime.
+             # end_tcp_flows -, and one allowed "once") and the ICMP errors the kernel answers with. Never a UDP, ICMP
              # echo, SCTP ... flow: each of its packets meets the allowances again, so a revoke ends it at once
              # (it rode on `ct state established,related accept`, for every protocol: review 2026-12-10).
              "  ct state established meta l4proto tcp accept",
@@ -1401,6 +1402,10 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
     elif log:
         lines += ["  meta nfproto ipv4 meta l4proto { tcp, udp } add @denied4 { ip daddr . meta l4proto . th dport }",
                   "  meta nfproto ipv6 meta l4proto { tcp, udp } add @denied6 { ip6 daddr . meta l4proto . th dport }"]
+    if not proxy and not allow_all:
+        # The agent's TCP goes out directly: a flow whose conntrack entry a revoke deleted (runtime.end_tcp_flows) is
+        # no SYN that nothing accepts - a reset ends it at once, as the proxy ends the connections it carries.
+        lines.append(f"  {RUNTIME.FLOW_RESET}")
     lines.append(" }")
     if proxy:
         ports = sorted({int(port) for port in proxy.get("loopback", [])})

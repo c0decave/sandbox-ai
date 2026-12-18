@@ -1426,7 +1426,8 @@ ATTACK_EXCEPTIONS = {"sqli": {"destructive-sql": ("destructive-sql", None)},
 # each still recorded, with the setting named. A known malicious package version is in no category: its own question
 # (or refusal) as always. The rulesets' and the mode's own decisions stay: a "deny" of theirs is never allowed here.
 DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes", "proxy-requests", "embedded-urls", "relays", "exfil",
-                     "untrusted-certs", "revocation", *ATTACK_CATEGORIES, "test-actions")
+                     "untrusted-certs", "revocation", "address-names", "parse-safety", "canaries",
+                     *ATTACK_CATEGORIES, "test-actions")
 DECIDE_VALUES = ("ask", "allow", "deny")  # of the first three kinds; the URL guard's kinds take GUARD_VALUES
 # The URL guard's kinds (proxy requests, URLs inside a request, relay services, exfiltration and tunnel services): each
 # has its own values, a default, and the values that LOOSEN it (what an administrator's forbid_decide holds back). All
@@ -1443,13 +1444,31 @@ GUARD_VALUES = {"proxy-requests": ("deny", "ask", "allow-inner", "allow"),
                 # nobody answers (recorded), hard refuses it (the failure is mirrored like an untrusted certificate's),
                 # off asks nobody. A revoked certificate is mirrored under soft and hard. The host is the server's name.
                 "revocation": ("soft", "hard", "off"),
+                # a new name (a TLS server name, a Host header) on an address the human opened itself (--allow-tcp, an
+                # approved connection; name_gate): ask puts the question "name", allow passes any name, recorded
+                # (the pentest profiles "everything": a Host header injection is the test). The host is the address.
+                "address-names": ("ask", "allow"),
+                # what the proxy cannot read the one way the server will (ambiguous framing, a second Host, a fragment,
+                # a bare CR, a hop-by-hop Connection header, a target or head over the limits, an h2c upgrade): on
+                # refuses it and says why, off passes it on as it came, byte for byte, and relays the rest of the
+                # connection unread - the secret guard, the canaries and the push check can no longer be sure to see
+                # it (the pentest profiles "everything": the malformed request is the test). The host is the server's.
+                "parse-safety": ("on", "off"),
+                # a canary token (or a body the proxy cannot search for one: br, zstd) on its way out: block refuses it,
+                # report lets it pass and reports it (the pentest presets: an exploit's own traffic is the test); without
+                # a setting ("default") the run's canary decision holds (rulesets, the mode: on_send). A decision of a
+                # ruleset, the mode or the policy's rules stays stricter than report. The host is the server's.
+                "canaries": ("block", "report"),
                 **{category: ATTACK_BASES for category in ATTACK_CATEGORIES}}
 GUARD_DEFAULTS = {"proxy-requests": "deny", "embedded-urls": "default", "relays": "deny", "exfil": "deny",
-                  "untrusted-certs": "deny", "revocation": "soft",
+                  "untrusted-certs": "deny", "revocation": "soft", "address-names": "ask",
+                  "parse-safety": "on", "canaries": "default",
                   **{category: ATTACK_OFF for category in ATTACK_CATEGORIES}}
 GUARD_LAX = {"proxy-requests": ("ask", "allow-inner", "allow"), "embedded-urls": ("allow", "report"),
              "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"), "untrusted-certs": ("ask", "allow"),
-             "revocation": ("off",), **{category: ATTACK_LAX for category in ATTACK_CATEGORIES}}
+             "revocation": ("off",), "address-names": ("allow",), "parse-safety": ("off",),
+             "canaries": ("report",),
+             **{category: ATTACK_LAX for category in ATTACK_CATEGORIES}}
 # The test actions (docs/design/test-actions.md): what a security test does that the URL guard would stop. ID -> the
 # decision it loosens. The ones without detection are known to the CLI, the app and the docs, and loosen nothing.
 TEST_ACTION_KIND = {"ssrf": "embedded-urls", "proxy-requests": "proxy-requests", "relays": "relays",
@@ -1985,7 +2004,8 @@ class ProfileRate:
 
 def question_host(details):
     """The host a question about a push or a publishing write is about (its DETAILS: the write's host, else the
-    push's repository), lower case; "" where it names none."""
+    push's repository; the URL guard's host; for a new name on an opened address its address), lower case; "" where it
+    names none."""
     privacy = details.get("privacy") if isinstance(details.get("privacy"), dict) else {}
     push = details.get("push") if isinstance(details.get("push"), dict) else {}
     guard = details.get("guard") if isinstance(details.get("guard"), dict) else {}  # the URL guard's: the host decided
@@ -1993,7 +2013,8 @@ def question_host(details):
         named = urllib.parse.urlsplit(str(push.get("repository") or details.get("url") or "")).hostname
     except ValueError:
         named = None
-    for found in (guard.get("host"), privacy.get("host"), named):
+    address = details.get("address") if details.get("category") == "address-names" else None
+    for found in (guard.get("host"), privacy.get("host"), named, address):
         if isinstance(found, str) and found:
             return found.lower().rstrip(".")
     return ""

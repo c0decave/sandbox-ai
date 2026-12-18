@@ -786,9 +786,9 @@ def take_name_back(record, question, answer):
     host = target["host"]
     if host not in net().remembered(record):
         return None
-    said = []
+    said, lines = [], []
     try:
-        status = net().main(["revoke", str(record.get("run")), "--allow-host", host], out=lambda line: None,
+        status = net().main(["revoke", str(record.get("run")), "--allow-host", host], out=lines.append,
                             err=said.append)
         why = f" ({shown(' '.join(said), 300)})" if status != 0 and said else ""
     except (ValueError, OSError) as exc:
@@ -796,8 +796,10 @@ def take_name_back(record, question, answer):
     if status == 0:
         LOG.info("approvals", f"{shown(record.get('run'))}: {shown(host)} unpinned and closed again (its allowed "
                               f"lookup, question {shown(question.get('id'), 80)}, was taken back)")
-        return (f"{host} is no longer pinned and its addresses are closed again (a connection open now to them ends "
-                "too)")
+        kept = [line for line in lines if "stays open until it ends" in str(line)]  # (no proxy: the kernel refused)
+        return (f"{host} is no longer pinned and its addresses are closed again (" + (
+            "a connection open now to them stays open until it ends)" if kept else
+            "a connection open now to them ends too)"))
     return (f"{host} stays pinned and its addresses open{why}: sandbox-ai net revoke {record.get('run')} --allow-host "
             f"{host} takes them back")
 
@@ -1126,6 +1128,8 @@ def answer_kind(ident, decision, runs=None, out=print, host=False, keep=False, *
         raise ValueError(NO_KIND if not malicious_package(question) else
                          "a known malicious package is never covered by a decision for its kind: answer its own "
                          "question (an allow covers that one download only)")
+    if decision == "deny" and category in GUARD_NO_DENY:
+        raise ValueError(ADDRESS_NAMES_NO_DENY)
     if decision == "allow" and policy_scope() == "once":
         raise ValueError(KIND_ONCE)
     if record.get("orphaned"):
@@ -1250,7 +1254,10 @@ def kinds(record, settings=(), out=print, as_json=False, keep=False):
                              "report, ask, block, allow; relays: deny, ask, allow; exfil: deny, ask, allow, allow-oob; "
                              "untrusted-certs: deny (the failure is mirrored), ask, allow (a certificate of the session "
                              "CA); revocation: soft (a revoked certificate fails, an unknown status passes), hard (an unknown status fails too), "
-                             "off (the CA is not asked); xss, sqli, path-traversal, command-injection, destructive-http, destructive-sql: allow, "
+                             "off (the CA is not asked); address-names: ask, allow (any new name on an opened "
+                             "address passes, recorded); parse-safety: on, off (a request the proxy cannot read one "
+                             "way only goes on as it came: unread by the secret guard, canaries, push check); "
+                             "canaries: block, report (a canary token leaving passes, reported); xss, sqli, path-traversal, command-injection, destructive-http, destructive-sql: allow, "
                              "report, ask, block, then optionally +except=SUBRULE[:ask] or +allow=LABEL,...; "
                              "test-actions: all, none or ids; default: the URL guard's kind as without a setting")
         forbidden, unreadable = policy_forbid_decide_safe()

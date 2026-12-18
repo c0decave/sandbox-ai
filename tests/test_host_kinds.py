@@ -32,10 +32,11 @@ def test_the_file_has_the_shape_of_the_other_guard_lists(document):
 def test_every_entry_is_checked_by_the_loader_and_has_a_real_source(document):
     entries = rt.guard_entries(document["entries"], rt.KIND_CATEGORIES)
     assert 60 <= len(entries) <= 130
-    domains = [entry["domain"] for entry in entries]
-    assert len(domains) == len(set(domains)), "a domain listed twice"
+    names = [entry.get("domain") or entry["host"] for entry in entries]
+    assert len(names) == len(set(names)), "a name listed twice"
     for entry in entries:
-        assert set(entry) == {"domain", "category", "service", "source", "reason"}, entry
+        assert set(entry) in ({"domain", "category", "service", "source", "reason"},
+                              {"host", "category", "service", "source", "reason"}), entry
         assert re.fullmatch(r"https://[a-z0-9.-]+\.[a-z]{2,}(/[\x21-\x7e]*)?", entry["source"]), entry
         assert entry["service"] and len(entry["service"]) <= 40 and entry["reason"]
         assert entry["category"] in document["categories"]
@@ -73,7 +74,7 @@ def test_a_name_is_found_by_its_domain_and_the_more_specific_entry_wins(document
     assert found.find("sentry.io")["category"] == "crash-reporting"
     assert found.find("statsig.anthropic.com")["category"] == "telemetry"
     assert found.find("api.anthropic.com")["category"] == "model-provider"
-    assert found.find("raw.githubusercontent.com")["category"] == "code-host"
+    assert found.find("github.com")["category"] == "code-host" and found.find("raw.githubusercontent.com") is None
     assert found.find("example.org") is None and found.find("notsentry.io") is None and found.find("sentry.io.example.org") is None
     assert found.find("") is None and found.find(None) is None
 
@@ -123,10 +124,45 @@ def test_a_damaged_label_file_does_not_stop_a_start_it_is_said_once_and_the_list
 def test_a_service_the_agent_calls_is_no_crawler_and_a_place_anyone_publishes_to_is_no_model_provider(document):
     """Review 0.2.83: "AI crawler" was the label of search and scrape APIs the agent itself calls; huggingface.co as "model
     provider" read as benign for a POST to a place where anyone publishes files, datasets and apps."""
-    by = {entry["domain"]: entry for entry in document["entries"]}
+    by = {entry.get("domain") or entry["host"]: entry for entry in document["entries"]}
     assert "ai-crawler" not in rt.KIND_CATEGORIES
     for domain in ("api.firecrawl.dev", "api.tavily.com", "api.exa.ai"):
         assert by[domain]["category"] == "web-search" and "crawler" not in by[domain]["reason"].lower()
     hub = by["huggingface.co"]
     assert hub["category"] == "code-host" and "anyone" in hub["reason"] and "publish" in hub["reason"]
     assert rt.KIND_NAMES["web-search"] == "web search API"
+
+
+# --- no label for a name a tenant chose (review 72: anyone's CloudFront distribution was "CDN (Amazon CloudFront)") -----
+
+# Suffixes below which a service's customers (tenants, users) have names of their own. A "domain" entry at or above one
+# would give each of those names the service's label in a question - "model provider (Azure OpenAI)" for the
+# attacker's own resource, "sign-in (Auth0)" for anyone's tenant. A service that collects (telemetry, analytics, crash
+# reporting, ads, trackers) keeps its label for its tenants' names: it says what the data is for and is no reason to let
+# it through.
+TENANT_SUFFIXES = frozenset("""
+openai.azure.com cognitiveservices.azure.com services.ai.azure.com azure.com auth0.com us.auth0.com eu.auth0.com
+au.auth0.com jp.auth0.com okta.com oktapreview.com onelogin.com cloudfront.net githubusercontent.com github.io
+gitlab.io hf.space sourceforge.net dl.sourceforge.net sourceforge.io blob.core.windows.net amazonaws.com
+storage.googleapis.com googleusercontent.com sentry.io ingest.sentry.io datadoghq.com omtrdc.net demdex.net
+gateway.scarf.sh
+""".split())
+COLLECTING = {"telemetry", "analytics", "crash-reporting", "ads", "tracker"}
+
+
+def covers(domain, suffix):
+    return suffix == domain or suffix.endswith("." + domain)
+
+
+def test_no_domain_entry_reaches_names_anyone_can_have(document):
+    psl = rt.PublicSuffixList.load()
+    assert psl is not None
+    shared = rt.SHARED_SUFFIXES | rt.FALLBACK_PUBLIC_SUFFIXES
+    for entry in document["entries"]:
+        domain = entry.get("domain")
+        if domain is None:
+            continue
+        assert not psl.refuses(domain), f"{domain}: a public suffix lies at or below it"
+        assert not [s for s in shared if covers(domain, s)], f"{domain}: a shared service's names lie below it"
+        if entry["category"] not in COLLECTING:
+            assert not [s for s in TENANT_SUFFIXES if covers(domain, s)], f"{domain}: its tenants' names get its label"

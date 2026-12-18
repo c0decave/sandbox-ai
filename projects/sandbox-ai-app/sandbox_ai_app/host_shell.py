@@ -36,7 +36,7 @@ from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QTabBar, QToolButton, QVBoxLayout, QWidget
 from shiboken6 import isValid
 
-from . import applog, browser_tabs, button_icons, theme
+from . import applog, browser_tabs, button_icons, shell_menu, terminal_panes, theme
 from .files import printable, printable_text
 from .i18n import tr
 from .widgets import (TAB_CLOSE_SIZE, ask_first, background, context_menu, exec_dropped, plain_label, safe_tooltip,
@@ -411,20 +411,11 @@ class ShellStrip(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 2, 0)
         row.setSpacing(1)
-        self.sandbox_opener = self.small(QToolButton())
-        self.sandbox_opener.setObjectName("sandboxShellOpen")
-        self.sandbox_opener.clicked.connect(lambda _checked=False: owner.open_sandbox_here(view))
-        self.sandbox_opener.customContextMenuRequested.connect(
-            lambda position: exec_dropped(context_menu(self, owner.sandbox_actions(view)),
-                                          self.sandbox_opener.mapToGlobal(position)))
-        row.addWidget(self.sandbox_opener)
-        self.opener = self.small(QToolButton())  # (the host's: it was the only one before)
-        self.opener.setObjectName("hostShellOpen")
-        self.opener.clicked.connect(lambda _checked=False: owner.open_here(view))
-        self.opener.customContextMenuRequested.connect(
-            lambda position: exec_dropped(context_menu(self, owner.opener_actions(view)),
-                                          self.opener.mapToGlobal(position)))
-        row.addWidget(self.opener)
+        self.wand = self.small(QToolButton())  # (one for both shells, the file managers and the splits: shell_menu.py)
+        self.wand.setObjectName("shellWand")
+        self.wand.clicked.connect(lambda _checked=False: owner.wand_menu(view))
+        self.wand.customContextMenuRequested.connect(lambda _position: owner.wand_menu(view))
+        row.addWidget(self.wand)
         self.setFixedHeight(TAB_CLOSE_SIZE)
         self.sync()
 
@@ -452,18 +443,14 @@ class ShellStrip(QWidget):
         if state == self.last and not force:
             return
         self.last = state
-        self.sandbox_opener.setIcon(button_icons.icon("shell", theme.colors()["text"], BUTTON_ICON))
-        self.sandbox_opener.setEnabled(sandbox_enabled)
-        tip = tr("Open a shell in the sandbox of {name} here: inside the sandbox, under the agent's rules ({keys}: "
-                 "the agent and its shells, one after the other)", name=name, keys=SWITCH_KEY)
-        self.sandbox_opener.setToolTip(safe_tooltip(tip if sandbox_why is None else f"{tip}\n{sandbox_why}"))
-        self.sandbox_opener.setAccessibleName(tr("Shell in the sandbox"))
-        self.opener.setIcon(button_icons.icon("shell", theme.color("bad"), BUTTON_ICON))
-        self.opener.setEnabled(enabled)
-        tip = tr("Open a shell on the host of {name} here: outside the sandbox, with all your rights ({keys}: the "
-                 "agent and its shells, one after the other)", name=name, keys=SWITCH_KEY)
-        self.opener.setToolTip(safe_tooltip(tip if why is None else f"{tip}\n{why}"))
-        self.opener.setAccessibleName(tr("Shell on the host"))
+        self.wand.setIcon(button_icons.icon("wand", theme.colors()["text"], BUTTON_ICON))
+        tip = tr("Shells, file managers and panes of {name}: a shell in the sandbox (under the agent's rules) or on the "
+                 "host (outside it, with all your rights), the file manager at /work or HOME ({keys}: this menu; "
+                 "{switch}: the agent and its shells, one after the other)", name=name, keys=shell_menu.WAND_KEY,
+                 switch=SWITCH_KEY)
+        reason = sandbox_why if why is not None else None  # (no shell can open: the menu's other entries still work)
+        self.wand.setToolTip(safe_tooltip(tip if reason is None else f"{tip}\n{reason}"))
+        self.wand.setAccessibleName(tr("Shells, file managers and panes"))
         for gone in [shell for shell in self.buttons if shell not in shells]:
             button = self.buttons.pop(gone)
             self.layout().removeWidget(button)
@@ -594,9 +581,12 @@ class HostShells:
 
     def actions(self, view):
         """The commands of a host shell's menu (its tab's, its header's, its terminal's): dock or undock, close."""
+        if terminal_panes.is_pane(view):  # (a pane: split it again, close it)
+            return [*terminal_panes.entries(self.page, view)]
         docked = self.frame_of(view) is None
         home = self.home_of(view)
-        return [(tr("Open in its own window") if docked else tr("Back into the tabs"), True, None,
+        return [*terminal_panes.entries(self.page, view), None,
+                (tr("Open in its own window") if docked else tr("Back into the tabs"), True, None,
                  lambda: self.toggle(view)),
                 *([(tr("Open as a tab of its own"), True, None, lambda: self.own_tab(view)),
                    (tr("Show the agent"), home.inside_shown is view, None,
@@ -613,6 +603,8 @@ class HostShells:
             self.page.status_line(tr("Nine shells are open in this tab: close one first."))
             return
         key = (getattr(instance, "host", LOCAL), instance.name, agent, id(into))
+        if isinstance(into, terminal_panes.Split):  # (a pane: one request per pane being made)
+            key += (into.where, id(into.terminal))
         if key in self.finding:
             return
         self.finding.add(key)
@@ -653,7 +645,7 @@ class HostShells:
 
         def opened(view):
             if view is None:  # Chromium's sandbox cannot start now: a terminal window of the desktop instead
-                if (into is None or self.page.index_of(into) >= 0) and self.page.in_terminal is not None:
+                if not self.gone(into) and self.page.in_terminal is not None:
                     self.page.in_terminal(argv, shell.title(), embedded=False)
                 return
             self.adopt(view, shell, into)
@@ -707,7 +699,7 @@ class HostShells:
 
         def opened(view):
             if view is None:  # Chromium's sandbox cannot start now: a terminal window of the desktop instead
-                if into is not None and self.page.index_of(into) < 0:
+                if self.gone(into):
                     return  # (the tab it was for is gone)
                 if self.page.in_terminal is not None:
                     words = argv if cwd is None else ["sh", "-c", 'cd "$1" 2>/dev/null; shift; exec "$@"', "sh", cwd,
@@ -718,13 +710,24 @@ class HostShells:
         self.page.open(argv, tab_title(where, host), cwd, done=opened, plain=True, **({} if into is None else
                                                                                        {"into": into}))
 
+    def gone(self, into):
+        """Whether the tab INTO (or the pane's tree) a shell was being made for is gone meanwhile (None: no tab asked)."""
+        if into is None:
+            return False
+        if isinstance(into, terminal_panes.Split):
+            return not into.valid()
+        return self.page.index_of(into) < 0
+
     def adopt(self, view, shell, into=None):
         """The terminal VIEW made for SHELL (a tab, or inside the tab INTO): marked as outside the sandbox, its header
         on top, its end watched."""
         view.host_shell = shell
         view.host_header = Header(view, self)
         view.layout().insertWidget(0, view.host_header)
-        if into is not None:
+        if isinstance(into, terminal_panes.Split):
+            view.host_header.button.hide()  # (a pane cannot be undocked: Close pane, or Split)
+            into.place(view)
+        elif into is not None:
             self.put_inside(into, view)
         else:
             index = self.page.tabs.indexOf(view)
@@ -741,7 +744,7 @@ class HostShells:
     def ended(self, view, status):
         """The shell ended: after a normal end its tab or window goes (a failed one stays with what it said)."""
         if status == 0:
-            QTimer.singleShot(CLOSE_MS, lambda: self.close(view, ask=False))
+            QTimer.singleShot(CLOSE_MS, lambda: self.close(view, ask=False, own=True))
 
     # -- docking --
 
@@ -749,6 +752,8 @@ class HostShells:
         return next((frame for frame in self.frames if frame.view is view), None)
 
     def toggle(self, view):
+        if terminal_panes.is_pane(view):
+            return
         if self.frame_of(view) is not None:
             self.to_tabs(view)
         else:
@@ -874,7 +879,7 @@ class HostShells:
             if shell is not None and shell not in agent.inside:
                 return
             agent.inside_shown = shell
-            agent.view.setVisible(shell is None)
+            terminal_panes.body(agent).setVisible(shell is None)
             for other in agent.inside:
                 other.setVisible(other is shell)
         except RuntimeError:  # (the tab went)
@@ -978,27 +983,16 @@ class HostShells:
         bar.setTabText(index, bar.tabText(index))  # (it asks every button for its size again)
         bar.updateGeometry()
 
-    def open_here(self, agent):
-        """The red shell logo on the tab AGENT clicked: a host shell inside that tab."""
-        _text, enabled, _why, act = self.entry_for(agent)
-        if enabled:
-            act()
+    def wand_entries(self, agent):
+        """The entries of the wand's menu for the tab AGENT (shell_menu.entries): also the tab's right click's."""
+        return shell_menu.entries(self.page, agent)
 
-    def open_sandbox_here(self, agent):
-        """The shell logo in the text colour on the tab AGENT clicked: a shell in the sandbox inside that tab."""
-        _text, enabled, _why, act = self.sandbox_entry_for(agent)
-        if enabled:
-            act()
-
-    def opener_actions(self, agent):
-        """The right click on the red shell logo: its click, and the host shell as a tab of its own."""
-        instance = self.page.instance_of(agent)
-        return [self.entry(instance, agent), self.entry(instance, agent, own=True)]
-
-    def sandbox_actions(self, agent):
-        """The right click on the other shell logo: its click, and the shell in the sandbox as a tab of its own."""
-        instance = self.page.instance_of(agent)
-        return [self.sandbox_entry(instance, agent), self.sandbox_entry(instance, agent, own=True)]
+    def wand_menu(self, agent, position=None):
+        """The wand's menu of the tab AGENT, under its button (POSITION: a global point instead)."""
+        strip = agent.inside_strip
+        if position is None and strip is not None:
+            position = strip.wand.mapToGlobal(strip.wand.rect().bottomLeft())
+        exec_dropped(context_menu(strip or self.page, self.wand_entries(agent)), position)
 
     def shell_menu(self, view, position):
         """The right click on the small icon of the shell VIEW: show it, another shell, then its own commands."""
@@ -1013,14 +1007,17 @@ class HostShells:
     def end_inside(self, agent):
         """The tab AGENT closes: the shells inside it end (no tab to update: it goes)."""
         for view in list(getattr(agent, "inside", [])):
-            view.close_terminal()
+            view.close_terminal()  # (its panes end with it)
 
     def running_inside(self, agent):
         """The titles of the shells inside the tab AGENT whose command still runs."""
-        return [of(view).title() for view in getattr(agent, "inside", []) if view.running]
+        return [of(view).title() for view in getattr(agent, "inside", []) if view.running] + \
+            terminal_panes.running_titles(agent) + [title for view in getattr(agent, "inside", [])
+                                                    for title in terminal_panes.running_titles(view)]
 
     def hand_over(self, old, new):
         """The shells inside the tab OLD go into the tab NEW (the same agent attached again), as they were."""
+        terminal_panes.hand_over(old, new)  # (the panes of the agent's own terminal stay)
         if not getattr(old, "inside", None):
             return
         shown, inside = old.inside_shown, list(old.inside)
@@ -1062,9 +1059,13 @@ class HostShells:
         frame.view.close_terminal()
         frame.view.deleteLater()
 
-    def close(self, view, ask=True):
-        """VIEW's tab or window closed: the shell ends (asked first while it runs, the way a tab of a command is)."""
+    def close(self, view, ask=True, own=False):
+        """VIEW's tab or window closed: the shell ends (asked first while it runs, the way a tab of a command is). A
+        pane: it closes on its own; OWN (its command ended well): so does the shell of a tab that has panes."""
         if not isValid(view):  # (closed by hand meanwhile: after a good end its tab is closed once more)
+            return
+        if terminal_panes.is_pane(view) or (own and terminal_panes.has_panes(view)):
+            terminal_panes.close_pane(self.page, view, ask=ask)
             return
         frame = self.frame_of(view)
         home = self.home_of(view)
@@ -1108,6 +1109,8 @@ class HostShells:
     def running_titles(self):
         """The titles of the shells in windows or inside tabs whose command still runs (they end with the app)."""
         titles = [of(frame.view).title() for frame in self.frames if frame.view.running]
+        for frame in self.frames:
+            titles += terminal_panes.running_titles(frame.view)
         for view in self.page.views():
             titles += self.running_inside(view)
         return titles

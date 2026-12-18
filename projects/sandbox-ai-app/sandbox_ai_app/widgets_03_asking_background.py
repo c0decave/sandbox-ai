@@ -511,7 +511,7 @@ class AsyncCommand(QObject):
             os.killpg(pid, signal.SIGTERM)
         except (ProcessLookupError, PermissionError):
             pass
-        QTimer.singleShot(self.KILL_AFTER, self, lambda p=process, n=pid: self._kill(p, n))
+        single_shot(self.KILL_AFTER, self, lambda p=process, n=pid: self._kill(p, n))
 
     @classmethod
     def end_stopped(cls, grace=1.5):

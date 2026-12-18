@@ -427,9 +427,9 @@ def event_text(ev, now=None):
 
 
 def windows_text(account, now=None, say=None, show="left"):
-    """The short line of an account's windows: "5h 46%, weekly 92% left; resets 14:20" (SHOW "used": "5h 54%, weekly
-    8% used") - the windows that reset (5h, weekly, monthly ...) first, the per-minute buckets after them with what is
-    left. SAY maps a fixed word (used, resets, left, reset) to the language shown (the app's)."""
+    """The short line of an account's windows: "5h 46% left, weekly 92% left; resets 14:20" (SHOW "used": "5h 54% used,
+    weekly 8% used"; a per-minute bucket "tokens/min 75% left (30,000 left)") - the windows that reset (5h, weekly,
+    monthly ...) first, the per-minute buckets after them with what is left. SAY maps a fixed word (used, resets, left, reset) to the language shown (the app's)."""
     now = time.time() if now is None else now
     say = spoken(say)
     windows = account.get("windows") or []
@@ -439,8 +439,8 @@ def windows_text(account, now=None, say=None, show="left"):
         if expired(window, now):
             parts.append(f"{label} {say('reset')}")
             continue
-        if finite(window.get("used_pct")) is not None:
-            text = f"{label} {shown_whole(window['used_pct'], show)}%"
+        if finite(window.get("used_pct")) is not None:  # (the word after each share: a count of a bucket follows it)
+            text = f"{label} {shown_whole(window['used_pct'], show)}% {say('used' if show == 'used' else 'left')}"
         elif window.get("remaining") is not None:
             text = f"{label} {number_text(window['remaining'])} {say('left')}"
         else:
@@ -451,8 +451,6 @@ def windows_text(account, now=None, say=None, show="left"):
         if window.get("bucket") == "window" and finite(window.get("resets_at")) is not None:
             soonest = window["resets_at"] if soonest is None else min(soonest, window["resets_at"])
     text = ", ".join(parts)
-    if text and any(finite(w.get("used_pct")) is not None and not expired(w, now) for w in windows):
-        text += f" {say('used' if show == 'used' else 'left')}"
     credits = account.get("credits")
     if isinstance(credits, dict) and credits.get("balance") is not None:
         currency = credits.get("currency") or ""

@@ -426,12 +426,12 @@ class BoardFindingsMixin:
                 if getattr(self, "more_focus_until", float("inf")) == float("inf"):
                     self.more_focus_until = time.monotonic() + MORE_FOCUS_KEPT
             elif left > 0 and alive(widget):
-                QTimer.singleShot(50, self, lambda: focus(left - 1))
+                widgets.single_shot(50, self, lambda: focus(left - 1))
             elif not alive(widget):
                 return  # the inspector was made anew: its focus_more takes the target
             else:
                 self.more_focus, self.more_focus_until = None, float("inf")
-        QTimer.singleShot(0, self, focus)
+        widgets.single_shot(0, self, focus)
 
     # -- the inspector --
 
@@ -597,7 +597,7 @@ class BoardFindingsMixin:
                 return  # (gone, or the keyboard went somewhere else meanwhile: left there)
             widget.setFocus(Qt.FocusReason.OtherFocusReason)  # (a widget not shown yet takes it once it is)
             if not widget.isVisible() and left > 0:
-                QTimer.singleShot(50, self, lambda: focus(left - 1))
+                widgets.single_shot(50, self, lambda: focus(left - 1))
         focus()
 
     def inspect(self, node):
@@ -640,7 +640,7 @@ class BoardFindingsMixin:
         self.focus_more(node)
         widgets.fit_labels(self.inspector_holder)  # (a form gives a wrapped note its one line: as high as its text)
         if self.fit_request is not None:  # the window: the properties big enough for these rows (centred when opened)
-            QTimer.singleShot(0, self, lambda: self.fit_request is not None and self.fit_request())
+            widgets.single_shot(0, self, lambda: self.fit_request is not None and self.fit_request())
 
     def edit_buttons(self, node):
         """OK (keep the changes made here), Cancel (back to the part as it was when its properties opened: those

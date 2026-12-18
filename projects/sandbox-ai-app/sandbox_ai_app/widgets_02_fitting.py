@@ -725,17 +725,73 @@ class LabelFollower(QObject):
         return False
 
 
+_SHOT = QEvent.Type(QEvent.registerEventType())  # the event of a 0 ms single_shot (_Shot)
+_LET_GO = QEvent.Type(QEvent.registerEventType())  # the event that lets go of the callables of single shots that ran
+_RAN = []  # the callables of single shots that ran, let go of in a later turn (_Shot.fire)
+_RELEASER = []  # the QObject that lets go of them (made with the first)
+
+
+class _Releaser(QObject):
+    def event(self, event):
+        if event.type() != _LET_GO:
+            return super().event(event)
+        ran = _RAN[:]
+        _RAN.clear()
+        del ran  # (what they held goes now: a page, a command - outside any shot of theirs)
+        return True
+
+
+class _Shot(QObject):
+    """One single_shot: a child of its context (gone with it, and its callable with it), with no connection that holds
+    the callable (a Qt connection lets go of it as the shot is deleted: when that was the last reference to the context,
+    the context was deleted from inside its own child's destructor - a crash, test_ui_background's stopped command). A
+    0 ms one is posted an event of its own (_SHOT), delivered where QTimer.singleShot(0, context, function)'s queued
+    call is, in the order of the posted events (sendPostedEvents runs it too); a later one takes a timer of its own.
+    The callable that ran is let go of in a later turn, by _Releaser, never inside the shot."""
+
+    def __init__(self, context, function, ms):
+        super().__init__(context)
+        self.function = function
+        if ms <= 0:
+            QApplication.postEvent(self, QEvent(_SHOT))
+        else:
+            self.startTimer(int(ms))
+
+    def event(self, event):
+        if event.type() != _SHOT:
+            return super().event(event)
+        self.fire()
+        return True
+
+    def timerEvent(self, event):  # noqa: N802 - Qt's name
+        self.killTimer(event.timerId())
+        self.fire()
+
+    def fire(self):
+        function, self.function = self.function, None
+        if function is None:
+            return
+        self.deleteLater()
+        try:
+            function()
+        finally:
+            _RAN.append(function)
+            if len(_RAN) == 1:
+                if not _RELEASER:
+                    _RELEASER.append(_Releaser())
+                QApplication.postEvent(_RELEASER[0], QEvent(_LET_GO))
+
+
 def single_shot(ms, context, function):
     """FUNCTION() once, MS milliseconds from now, unless CONTEXT (a QObject) went meanwhile: QTimer.singleShot(ms,
     context, function) as it is meant - PySide6 (6.12) keeps that single shot's callable for good when its context goes
-    before it fired, and with it all the callable holds (a page, its window: the app tests' theme changes kept every
-    test's window, ~30 MB each, and the tests after them ran 3 to 5 times slower; CI of 0.2.83). A timer of CONTEXT's
-    own goes with it, and with it the callable."""
-    timer = QTimer(context)
-    timer.setSingleShot(True)
-    timer.timeout.connect(function)
-    timer.timeout.connect(timer.deleteLater)
-    timer.start(ms)
+    before it ran, and with it all the callable holds (a page, its window: the app tests' theme changes kept every
+    test's window, ~30 MB each, and the tests after them ran 3 to 5 times slower; CI of 0.2.83). Measured with 6.12.0:
+    a 0 ms one leaks (Qt posts it to CONTEXT as a queued call: dropped with CONTEXT, its callable not released), longer
+    ones did not. Here an object of CONTEXT's own (_Shot) runs it - a 0 ms one where Qt's queued call would run, in the
+    order of the posted events - and goes with CONTEXT, the callable with it. The app uses this for every delay:
+    tests/test_single_shot_guard.py."""
+    _Shot(context, function, ms)
 
 
 class LayoutWatch(QObject):

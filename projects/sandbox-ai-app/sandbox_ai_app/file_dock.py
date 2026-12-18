@@ -9,7 +9,7 @@ Cancel does (asking only about changes not saved, as before). Undock - the same 
 tab, its right click - makes it a window again, at the size and place it had. The dock is not there while it is empty."""
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRect, QTimer, Qt
+from PySide6.QtCore import QEvent, QRect, Qt
 from PySide6.QtWidgets import QTabWidget
 from shiboken6 import isValid
 
@@ -87,7 +87,7 @@ class FileDock(QTabWidget):
             editor.setGeometry(rect)
         browser_tabs.raise_window(editor, self.page)
         if rect is not None:  # (the rule that places a window as it is shown may have placed it: it was moved by hand)
-            QTimer.singleShot(0, editor, lambda: editor.docked or editor.setGeometry(rect))
+            widgets.single_shot(0, editor, lambda: editor.docked or editor.setGeometry(rect))
         editor.setFocus(Qt.FocusReason.OtherFocusReason)
         return editor
 
@@ -150,7 +150,7 @@ class FileDock(QTabWidget):
                 and event.button() == Qt.MouseButton.LeftButton:
             editor = self.widget(self.tabBar().tabAt(event.position().toPoint()))
             if editor is not None:
-                QTimer.singleShot(0, self, lambda e=editor: isValid(e) and e.docked and self.undock(e))
+                widgets.single_shot(0, self, lambda e=editor: isValid(e) and e.docked and self.undock(e))
                 return True
         return super().eventFilter(watched, event)
 

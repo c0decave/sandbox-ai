@@ -17,14 +17,13 @@ for agents acting on that start (docs/AGENTS_LIVE_API.md; the Sessions page's Ag
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QComboBox, QPushButton
 
 from . import applog, board as B
 from .agents_live_view import Agents, refused_text, title
 from .files import printable, printable_text
 from .i18n import tr
-from .widgets import background, choose, flow, plain_label, safe_tooltip
+from .widgets import background, choose, flow, plain_label, safe_tooltip, single_shot
 
 LOCAL = "local"
 KINDS = ("agent", "companion", "helper", "team")  # the parts whose properties show the running start's agents
@@ -173,7 +172,7 @@ class BoardAgentsLive:
         read and each difference offered on it (later, on the GUI thread: the change is drawn first)."""
         if before == after:
             return
-        QTimer.singleShot(0, self, lambda: self.look_up_live_agents(lambda state: self.offer_live(before, after,
+        single_shot(0, self, lambda: self.look_up_live_agents(lambda state: self.offer_live(before, after,
                                                                                                     state)))
 
     def offer_live(self, before, after, state):

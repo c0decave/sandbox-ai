@@ -626,8 +626,9 @@ def guard(config, command, run=None, popen=None, own=None, lookup=None, read=Non
             nsenter, nft = tool_path("nsenter") or "nsenter", tool_path("nft") or "nft"
             enter = [*podman, "unshare", nsenter, f"--net={key}"]
             try:
-                for call in runtime().egress_calls(rules):  # (a long list of pins: in calls of bounded size)
-                    checked(run, [*enter, nft, "-f", "-"], "loading the egress rules", data=call)
+                calls = runtime().egress_calls(rules)  # (a long list of pins: in calls of bounded size)
+                for number, call in enumerate(calls):
+                    checked(run, [*enter, nft, "-f", "-"], loading_what(number, calls), data=call)
             except BaseException:
                 if len(runtime().egress_calls(rules)) > 1:  # (nothing half loaded)
                     with contextlib.suppress(Exception):
@@ -1296,6 +1297,12 @@ def enter_namespaces(pid, libc=None, net_admin=True):
             raise OSError(ctypes.get_errno(), "the ambient capability could not be raised")
 
 
+def loading_what(number, calls):
+    """What the call NUMBER of CALLS (egress_calls) loads, for its failure: which of how many, and its size."""
+    return "loading the egress rules" + (f" (call {number + 1} of {len(calls)}, {len(calls[number].encode())} bytes)"
+                                         if len(calls) > 1 else "")
+
+
 def load_into_sandbox(pid, rules, kind, run=None, nft=None):
     """The egress RULES loaded into the network namespace of the bwrap sandbox PID (still blocked: nothing of the
     server runs yet) and listed back; ValueError when they are not in place."""
@@ -1309,7 +1316,7 @@ def load_into_sandbox(pid, rules, kind, run=None, nft=None):
         run = lambda command, **options: subprocess.run(  # noqa: E731
             command, preexec_fn=lambda: enter_namespaces(pid, libc), **options)
     calls = runtime().egress_calls(rules)  # (a long list of pins: in calls of bounded size)
-    steps = [([nft, "-f", "-"], call, "loading the egress rules") for call in calls]
+    steps = [([nft, "-f", "-"], call, loading_what(number, calls)) for number, call in enumerate(calls)]
     steps.append(([nft, "list", "table", "inet", runtime().EGRESS_TABLE], None, "listing the egress rules"))
     for number, (command, data, what) in enumerate(steps):
         try:

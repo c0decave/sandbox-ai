@@ -18,8 +18,9 @@ CLI pinned. It is started like a service (created, initialised, proven to be in 
 --vpn, behind the VPN's kill switch; after the supervisor's firewall and proxy are up), shares the pod's network (the
 agent's firewall, allow-list, connection proxy, approvals, kill switch, VPN or Tor), runs as the image's user artex
 (1000) without capabilities on a read-only root, and holds no file of the project, no login and no key: the only
-folders of this computer in it are read-only files (its runtime, its configuration, the sandbox's resolver and hosts
-file, the run's CA certificate). Its data is a tmpfs, or a Podman volume with --artex-data session.
+folders of this computer in it are read-only files (its runtime, its init pid1.py, its configuration, the sandbox's
+resolver and hosts file, the run's CA certificate). Its PID 1 is sandbox-ai's own init (pid1.py), not Podman's --init:
+that would be the host's catatonit, which a host need not have. Its data is a tmpfs, or a Podman volume with --artex-data session.
 
 ARTEX listens on the pod's loopback only (127.0.0.1:8787, its recording proxy 127.0.0.1:8788; sandbox-ai's build
 refuses any other address). Its admin password is chosen by sandbox-ai at every start and set before ARTEX listens
@@ -262,6 +263,7 @@ def mounts(a, session, ca=None):
     session = Path(session)
     found = [(session / "resolv.conf", "/etc/resolv.conf", "ro"), (session / "hosts", "/etc/hosts", "ro"),
              (HERE / "artex_runtime.py", f"{MOUNT}/artex_runtime.py", "ro"),
+             (HERE / "pid1.py", f"{MOUNT}/pid1.py", "ro"),  # its PID 1: sandbox-ai's own init, nothing of the host
              (session / CONFIG_FILE, f"{MOUNT}/config.json", "ro")]
     if ca is not None:
         found.append((ca, f"{MOUNT}/ca", "ro"))
@@ -300,7 +302,9 @@ def create_command(a, pod, service, session, l=None, limits=None):
         (ca / "ca.pem").chmod(0o644)
     argv = l.podman_command(a, "create", "--pull=never", "--pod", pod, "--name", services.container_name(pod, service),
                             "--label", f"{l.RUN_LABEL}={a.run_id}", "--label", f"{services.SERVICE_LABEL}={NAME}",
-                            "--user", USER, "--cap-drop=ALL", "--security-opt=no-new-privileges", "--init",
+                            "--user", USER, "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                            # (no --init: that is the host's catatonit, which a host need not have - its PID 1 is
+                            # sandbox-ai's own init, pid1.py, run by the image's python3: the entrypoint below)
                             "--read-only", "--log-driver=k8s-file", "--log-opt", "max-size=10mb",
                             "--image-volume=tmpfs",
                             # PostgreSQL's socket, Chromium's and the tools' temporary files.
@@ -317,8 +321,8 @@ def create_command(a, pod, service, session, l=None, limits=None):
         argv += ["--pids-limit", str(service["pids"])]
     for source, target, mode in mounts(a, session, ca):
         argv += l.mount_option(source, target, mode)
-    return argv + ["--entrypoint", "/usr/bin/python3", image, "-I", f"{MOUNT}/artex_runtime.py", "serve"], \
-        {PASSWORD_ENV: password}
+    return argv + ["--entrypoint", "/usr/bin/python3", image, "-I", f"{MOUNT}/pid1.py", "/usr/bin/python3", "-I",
+                   f"{MOUNT}/artex_runtime.py", "serve"], {PASSWORD_ENV: password}
 
 
 def plan(a, l=None):

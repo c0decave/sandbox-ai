@@ -21,13 +21,13 @@ from runtime_source import runtime_source  # noqa: E402
 rt = tp.rt
 SANDBOX = Path(__file__).resolve().parents[1] / "sandbox"
 FULL = json.loads((SANDBOX / "host_kinds.json").read_text())["entries"]
-HOSTS = [entry["domain"] for entry in FULL] + ["a." + entry["domain"] for entry in FULL[::7]]
-ONE_PER_CATEGORY = [next(e["domain"] for e in FULL if e["category"] == c) for c in rt.KIND_CATEGORIES]
+HOSTS = [entry.get("domain") or entry["host"] for entry in FULL] + ["a." + entry.get("domain", entry.get("host")) for entry in FULL[::7]]
+ONE_PER_CATEGORY = [next(e.get("domain") or e["host"] for e in FULL if e["category"] == c) for c in rt.KIND_CATEGORIES]
 EXFIL = [{"domain": "ingest.sentry.io", "category": "paste", "source": "https://example.org/"},  # (a labelled host that is also an exfil service)
          {"domain": "criteo.com", "category": "tunnel", "source": "https://example.org/"}]
 
 
-ALLOWED = [entry["domain"] for entry in FULL[::2]]  # the allow-list holds every other host of the file (each category some)
+ALLOWED = [entry.get("domain") or entry["host"] for entry in FULL[::2]]  # the allow-list holds every other host of the file (each category some)
 
 
 def guard(kinds, **more):
@@ -203,6 +203,8 @@ ALLOWED = {  # the functions that may read what a host is: they build a label (a
     "net.host_kinds_of", "net.kind_tag_of", "net.show",
     "agent_sandbox",  # (module level: the map of the URL guard's data files)
     "agent_sandbox.kind_entries",
+    # (mount host_kinds.json read-only beside runtime.py, for runtime.host_kind in the sandbox: they read none of it)
+    "agent_sandbox.pod_commands", "agent_sandbox.bwrap_command",
     "endcause.labelled", "endcause.provider_side",
 }
 

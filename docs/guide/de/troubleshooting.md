@@ -101,8 +101,10 @@ zu jedem Problem den Befehl, der es behebt.
 Ein Start oder Resume, der fehlschlug, nennt den Grund in der ersten Zeile (rot und fett im Terminal; in der App die
 erste Zeile des Meldungsfensters in der Fehlerfarbe des Themes): `Session failed to start: URSACHE`, bei der Firewall
 z. B. `the firewall could not be set up: nft refused its rules (netlink: Error: Could not process rule: Message too
-long)`. Darunter nur die Warnungen, die für diesen Start zählen, je eine einmal (höchstens fünf, dann `+N more warnings
-in the log`), und der Pfad des Logs; die Hinweise und der Fortschritt des Starts stehen in diesem Log. Der Hinweis,
+long); call 4 of 50: the addresses of start_https6 (256 elements), 8265 bytes; nft's batch was larger than this
+container's netlink socket sends (net.core.wmem_max 212992) - a bug of sandbox-ai: please report this message` -
+welcher Aufruf der Firewall abgelehnt wurde, was er enthielt und wie groß er war. Darunter nur die Warnungen, die
+für diesen Start zählen, je eine einmal (höchstens fünf, dann `+N more warnings in the log`), und der Pfad des Logs; die Hinweise und der Fortschritt des Starts stehen in diesem Log. Der Hinweis,
 die NAT-Module zu laden (`sudo modprobe -a nft_chain_nat nft_redir` oder mit `--no-proxy` starten), kommt nur, wenn
 nft selbst sagt, dass NAT-Unterstützung fehlt. Das *Warum…*-Fenster der App (`sandbox-ai why NAME --json`, auch auf
 dem Host des Starts) ist genauso gebaut: die Ursache zuerst in der Fehlerfarbe des Themes (fett), die Warnungen darunter

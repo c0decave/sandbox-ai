@@ -180,6 +180,7 @@ BLOCKING_SAI = {"answer_all", "block_new",  # (2026-12-12: the Approvals page's 
                 # hits of a run, your exceptions (dns_lists_view, the Sessions page's row)
                 "dns_lists_run", "dns_lists_json", "dns_catalog", "dns_status", "dns_enable", "dns_disable", "dns_sync",
                 "dns_check", "dns_exceptions", "dns_allow", "dns_forget", "dns_mute", "dns_hits", "dns_hit_runs",
+                "artex_console",  # (0.2.84: `sandbox-ai artex console START --json` on a start's host: the Sessions row's Open its console…)
                 "canary_log", "preset_dirs", "preset_dir_command", "identities", "save_identity", "git_logins",
                 "publish_logins", "vpn_check", "vpn_remove", "vpn_add",
                 # `sandbox-ai llm list` and `vpn list` (the wizard's Model page, the preset form, the VPN page)
@@ -262,8 +263,9 @@ BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "de
                     "PR": {"host_documents"}, "presets": {"host_documents"},
                     # chromium.check: a child process tries Chromium's namespaces (up to its timeout)
                     "chromium": {"check", "probe"},
-                    # host_places.resolve: the system's resolver (a host's name: server or cloud behind a tab's icon)
-                    "host_places": {"resolve"}, "HP": {"resolve"},
+                    # host_places: the system's resolver and `ssh -G` (a host's name: server or cloud behind a tab's
+                    # icon; Places hands lookup to the terminal window's background())
+                    "host_places": {"resolve", "ssh_hostname", "lookup"}, "HP": {"resolve", "ssh_hostname", "lookup"},
                     # name_fields.read_names: a host's secrets or VPN profiles (`secrets list`, `vpn list` there)
                     "name_fields": {"read_names"}, "NF": {"read_names"},
                     # device_picker.scan: a host's devices (`devices scan --json` there, over SSH for a host)
@@ -322,7 +324,10 @@ HELPER_MODULES = {"backend.py", "widgets.py", "files.py", "project_store.py", "w
                   "unlock_offer.py",
                   # (`sandbox-ai llm limits --json` on a host and the poll: in the usage view's threads only,
                   # BLOCKING_HELPERS["usage_read"])
-                  "usage_read.py"}
+                  "usage_read.py",
+                  # (`ssh -G` and the resolver: Places.ask hands lookup to its RUN - the terminal window's
+                  # background() - only; BLOCKING_HELPERS["host_places"])
+                  "host_places.py"}
 
 
 def call_name(node):

@@ -1764,19 +1764,43 @@ def room_for_the_osv_build(tmp_path):
     """A folder with the room the build from OSV's dumps asks for (packages.MIN_FREE, 2 GiB, and a little more) next to
     the installation's data folder: tmp_path when it has it, else another temporary location of this machine (a small
     /tmp was the reason this test failed there); None when no place has. (Nothing near that is written: the test
-    serves tiny dumps, the installation only looks at the free space first.)"""
+    serves tiny dumps, the installation only looks at the free space first.) Of the places that have it, the one with
+    the most free (tmp_path on a tie): the free space is checked here, before the installation, and the build checks it
+    again seconds later - on a temporary folder shared with other work (a 4 GiB tmpfs /tmp, two suites and other
+    agents writing to it) it went below 2 GiB in between, and the build refused (suite of 0.2.84)."""
     import tempfile
     spec = importlib.util.spec_from_file_location("sandbox_packages_room", ROOT / "sandbox/packages.py")
     packages = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(packages)
-    needed = packages.MIN_FREE + (64 << 20)
+    needed, roomy = packages.MIN_FREE + (64 << 20), []
     for candidate in (tmp_path, tempfile.gettempdir(), "/var/tmp", os.path.expanduser("~/.cache")):
         folder = Path(candidate)
         if not folder.is_dir() or not os.access(folder, os.W_OK):
             continue
-        if shutil.disk_usage(folder).free >= needed:
-            return folder if folder == tmp_path else Path(tempfile.mkdtemp(prefix="sandbox-ai-osv-room-", dir=folder))
-    return None
+        free = shutil.disk_usage(folder).free
+        if free >= needed:
+            roomy.append((free, folder))
+    if not roomy:
+        return None
+    folder = max(roomy, key=lambda pair: pair[0])[1]  # (max keeps the first of equals: tmp_path)
+    return folder if folder == tmp_path else Path(tempfile.mkdtemp(prefix="sandbox-ai-osv-room-", dir=folder))
+
+
+NO_ROOM_FOR_THE_BUILD = "not enough free disk space for the build"
+
+
+def the_copy_was_built(tmp_path, said):
+    """Asserts the installation in TMP_PATH built the copy of the known malicious packages; SAID, what it said, is in
+    the message. The one exception is a skip: the build refused for the free space (NO_ROOM_FOR_THE_BUILD) - room that
+    room_for_the_osv_build() saw, taken by other work in the seconds between (the same reason that test skips for when
+    no place has the room); the refusal is then said to the user, which is checked."""
+    if (copy_of(tmp_path) / "osv-malicious.json").is_file():
+        return
+    refused = [line for line in said.splitlines() if NO_ROOM_FOR_THE_BUILD in line]
+    if refused:
+        pytest.skip("the build from OSV's dumps refused for the free space, taken by other work after the room was "
+                    f"checked: {refused[-1].strip()[:400]}")
+    raise AssertionError("no copy of the known malicious packages was built; the installation said:\n" + said[-2500:])
 
 
 def test_the_installation_builds_the_copy_of_the_malicious_packages_from_osv(tmp_path, osv_server):
@@ -1795,7 +1819,8 @@ def _the_installation_builds_the_copy_from_osv(tmp_path, osv_server):
     result = install(tmp_path, "--from", str(ROOT), SANDBOX_AI_OSV_DUMPS=osv_server,
                      SANDBOX_AI_SOURCE=f"{osv_server}/o/r")
     assert result.returncode == 0, result.stderr
-    assert (copy_of(tmp_path) / "osv-malicious.json").is_file() and (copy_of(tmp_path) / "npm.list").is_file()
+    the_copy_was_built(tmp_path, result.stderr)
+    assert (copy_of(tmp_path) / "npm.list").is_file(), result.stderr[-2500:]
     assert "evil-pkg" in (copy_of(tmp_path) / "npm.list").read_text()
     assert "fetching" in result.stderr and "npm:" in result.stderr, "the progress of the dumps is shown"
     assert len([path for path in FakeOsv.asked if path.endswith("/all.zip")]) == 4
@@ -1824,6 +1849,28 @@ def test_the_osv_build_looks_for_room_and_says_none_when_no_place_has_it(tmp_pat
     finally:
         if other is not None:
             shutil.rmtree(other, ignore_errors=True)
+    # both have it: the one with the most (the margin against other work that writes there meanwhile), tmp_path on a tie
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(
+        1 << 40, 0, (3 << 30) if str(path) == only_here else (16 << 30)))
+    other = room_for_the_osv_build(tmp_path)
+    try:
+        assert other is not None and other != tmp_path and other.is_dir()
+    finally:
+        if other is not None:
+            shutil.rmtree(other, ignore_errors=True)
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(1 << 40, 0, 16 << 30))
+    assert room_for_the_osv_build(tmp_path) == tmp_path
+
+
+def test_a_copy_not_built_says_what_the_installation_said_or_skips_for_the_room(tmp_path):
+    with pytest.raises(AssertionError, match="the installation said:\\n.*offline here"):
+        the_copy_was_built(tmp_path, "install.sh: offline here")
+    with pytest.raises(pytest.skip.Exception, match="taken by other work"):
+        the_copy_was_built(tmp_path, "sandbox-ai: the copy ... was not refreshed: not enough free disk space for the "
+                                     "build (1614 MiB free in /x; OSV's dumps need about 2048 MiB)")
+    (copy_of(tmp_path)).mkdir(parents=True)
+    (copy_of(tmp_path) / "osv-malicious.json").write_text("{}")
+    the_copy_was_built(tmp_path, "not enough free disk space for the build")  # (built: nothing else is looked at)
 
 
 def test_an_installation_that_is_offline_goes_on_and_says_so_in_one_line(tmp_path):

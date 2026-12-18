@@ -416,7 +416,7 @@ def test_the_browser_sizes_offered_are_the_apps_display_sizes():
 def test_the_decisions_per_kind_complete_in_a_start_and_in_approvals_kinds(home):
     """--decide offers CATEGORY=VALUE (the runtime's own lists), approvals kinds a run and then the same."""
     pairs = c.decide_pairs()
-    assert pairs[:3] == ["young-packages=ask", "young-packages=allow", "young-packages=deny"] and len(pairs) == 59
+    assert pairs[:3] == ["young-packages=ask", "young-packages=allow", "young-packages=deny"] and len(pairs) == 65  # (0.2.84: address-names, parse-safety, canaries)
     assert "pushes=deny" in c.complete(["claude", "--decide", "push"])
     assert "-dk" not in c.complete(["claude", "--decide", ""]) and "new-packages=allow" in c.complete(["claude", "-dk", ""])
     assert set(pairs) <= set(c.complete(["approvals", "kinds", "", ]))
@@ -433,7 +433,7 @@ def test_a_push_decision_for_one_host_completes_for_the_well_known_hosts():
     assert c.complete(["claude", "--decide", "pushes@github.com="]) == [
         "pushes@github.com=ask", "pushes@github.com=allow", "pushes@github.com=deny"]
     assert "pushes@github.com=allow" in c.complete(["approvals", "kinds", "some-run", "pushes@gith"])
-    assert len(c.decide_pairs()) == 59 and "proxy-requests=allow-inner" in c.decide_pairs()
+    assert len(c.decide_pairs()) == 65 and "proxy-requests=allow-inner" in c.decide_pairs()
 
 
 def test_a_cache_write_is_not_refused_by_a_temporary_a_run_of_the_same_pid_left(tmp_path, monkeypatch):

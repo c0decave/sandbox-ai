@@ -95,7 +95,10 @@ command that fixes each problem.
 
 A start or resume that failed says why in its first line (red and bold on a terminal; in the app the message
 box's first line in the theme's error colour): `Session failed to start: CAUSE`, for the firewall e.g. `the firewall
-could not be set up: nft refused its rules (netlink: Error: Could not process rule: Message too long)`. Only the
+could not be set up: nft refused its rules (netlink: Error: Could not process rule: Message too long); call 4 of
+50: the addresses of start_https6 (256 elements), 8265 bytes; nft's batch was larger than this container's netlink
+socket sends (net.core.wmem_max 212992) - a bug of sandbox-ai: please report this message` - which call of the
+firewall nft refused, what it held and its size. Only the
 warnings that matter for this start follow, each once (at most five, then `+N more warnings in the log`), and the log's
 path; the notes and progress of the start are in that log. The hint to load the NAT modules (`sudo modprobe -a
 nft_chain_nat nft_redir`, or start with `--no-proxy`) comes only when nft itself says NAT support is missing. The

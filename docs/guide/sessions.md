@@ -134,18 +134,39 @@ Another host's start: `sandbox-ai hosts run HOST -- shell NAME`. The desktop
 app's Sessions page and the web interface have a **Shell** button beside
 Attach, which opens it in a terminal tab.
 
-**Shells on the session's tab.** In the desktop app two small shell logos stand
-right of the name on a session's terminal tab, before its [x]. The one in the
-text colour opens `sandbox-ai shell` (a shell *in* the sandbox, under the
-agent's rules); the red one (or the right click › *Session HOST Shell*) is the
-**Session HOST Shell**: a shell *outside* the sandbox, with all your rights, on
-the host where it runs and in the folder the sandbox's process is in. Each
-opens inside that same tab: the agent's window stays the default view, each
-further shell adds one small numbered icon (a host shell's red), a click on an
-icon shows that shell, a click on the tab's title the agent again
-(Ctrl+Shift+S goes round them), and a right click on an icon closes it or opens
-it in a window or a tab of its own; so does a right click on a logo, for the
-shell it opens.
+**Shells on the session's tab.** In the desktop app one small magic wand stands
+right of the name on a session's terminal tab, before its [x]. Its menu (a
+click on it, or Ctrl+Shift+T; the same entries are in the right click of the tab
+and of a terminal, under *Shells, file managers and panes*) has:
+
+- *Shell in the sandbox*: `sandbox-ai shell` (a shell *in* the sandbox, under the
+  agent's rules);
+- *Shell on the host* (its `>_` in red; the older name is **Session HOST Shell**):
+  a shell *outside* the sandbox, with all your rights, on the host where it runs
+  and in the folder the sandbox's process is in;
+- *File manager: /work* and *File manager: ~/*: the app's file manager at the
+  session's /work (its first workspace) and at its HOME.
+
+An entry that cannot work is greyed out and says why (a session that does not
+run, a host whose sandbox-ai is too old). A shell opens inside that same tab:
+the agent's window stays the default view, each further shell adds one small
+numbered icon after the wand (a host shell's red), a click on an icon shows
+that shell, a click on the tab's title the agent again (Ctrl+Shift+S goes round
+them), and a right click on an icon closes it or opens it in a window or a tab
+of its own.
+
+**Panes.** A terminal of the desktop app - a session's tab, a shell in the sandbox,
+a host shell - can be split into panes, side by side and one below the other, again
+and again: *Split right* (Ctrl+Shift+E) and *Split down* (Ctrl+Shift+U) in the wand's
+menu and in the right click of the tab and of a terminal. The new pane is a shell
+in the sandbox of the same session; *Split right with a shell on the host* (and
+*down*) opens a shell on the host instead. Each pane has its own focus (its border
+is in the accent colour; click it, or Ctrl+Shift+P goes to the next pane), its own
+copy, paste and messages, and closes on its own (*Close pane*, Ctrl+Shift+W, or when
+its shell ends well); the session's own terminal stays until its tab closes, the
+last pane that closes closes the tab, and closing the tab ends every pane. Drag the
+handle between two panes to resize them. Up to 12 panes in a view. Panes are not
+restored after a restart of the app (the session's tab is).
 
 **What the sandbox may do on your terminal.** `sandbox-ai attach` and
 `sandbox-ai shell` write what the sandbox sends to *your* terminal, whose

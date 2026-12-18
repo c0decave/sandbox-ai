@@ -661,7 +661,7 @@ class UsageSection(QGroupBox):
         measured before it, the room is the old one's)."""
         if not self.room_pending:
             self.room_pending = True
-            QTimer.singleShot(0, self, self.room_now)
+            widgets.single_shot(0, self, self.room_now)
 
     def room_now(self):
         self.room_pending = False

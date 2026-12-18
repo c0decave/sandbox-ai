@@ -919,7 +919,7 @@ class FileTable(ModelTable):
         event.setDropAction(plan.action)
         event.accept()
         # After the drop has ended (a question asked inside a drop handler would hold up the program it came from).
-        QTimer.singleShot(0, self, lambda: self.pane.page.run_drop(plan))
+        widgets.single_shot(0, self, lambda: self.pane.page.run_drop(plan))
 
     def show_drop(self, plan):
         row = None if plan is None else plan.row

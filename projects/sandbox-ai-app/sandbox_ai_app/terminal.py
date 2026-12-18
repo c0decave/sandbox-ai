@@ -29,14 +29,18 @@ from PySide6.QtWidgets import (
 )
 
 from . import applog
-from . import browser_tabs, chromium, host_places, host_shell, l10n, tab_icons, terminal_text, theme, vnc_view
+from . import (
+    browser_tabs, chromium, host_places, host_shell, l10n, shell_menu, tab_icons, terminal_panes, terminal_text, theme,
+    vnc_view,
+)
 from .backend import setting as backend_setting
 from .files import printable, printable_text
 from .i18n import N_, tr
 from .pty_bridge import PtyBridge
+from .terminal_entries import TabEntries
 from .widgets import (
-    ElidedLabel, ask_first, background, choose, context_menu, disclosure, exec_dropped, fill, fit_columns, inform,
-    inset_close_tabs, on_screen, plain_label, row_key, safe_tooltip, shown_as_text, table, warn,
+    ElidedLabel, MenuGroup, ask_first, background, choose, context_menu, disclosure, exec_dropped, fill, fit_columns, inform,
+    inset_close_tabs, on_screen, plain_label, row_key, safe_tooltip, shown_as_text, single_shot, table, warn,
 )
 
 WEB = Path(__file__).resolve().with_name("web")
@@ -228,7 +232,9 @@ if not MISSING:
 
         def contextMenuEvent(self, event):  # noqa: N802 - Qt's name
             owner = self.parent()
-            if hasattr(owner, "menu"):
+            while owner is not None and not hasattr(owner, "menu"):  # (in a pane's frame: the terminal above it)
+                owner = owner.parent()
+            if owner is not None:
                 owner.menu(event.globalPos())
             event.accept()
 
@@ -328,6 +334,7 @@ class TerminalView(QWidget):
         # The host shells open INSIDE this tab (host_shell.py): the views, the one shown (None: this agent's own), the
         # small buttons on its tab, the number the next one gets; and, for such a shell, the tab it belongs to.
         self.inside, self.inside_shown, self.inside_strip, self.inside_serial, self.shell_home = [], None, None, 0, None
+        self.panes, self.pane_owner = None, None  # the split panes of this terminal (terminal_panes.py), its owner
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         page_url = QUrl.fromLocalFile(str(Path(web) / "terminal.html"))
@@ -872,6 +879,8 @@ class TerminalView(QWidget):
             for own in (False, True):
                 text, enabled, _why, act = page.host_shell_entry(page.instance_of(self), self, own)
                 actions.append((text, enabled, act))
+            if page.host_shells.eligible(self):  # the wand's entries, as the wand has them
+                actions.append((tr("Shells, file managers and panes"), True, page.host_shells.wand_entries(self)))
         return actions
 
     def show_menu(self, state, position):
@@ -886,6 +895,11 @@ class TerminalView(QWidget):
             if callback is None:
                 menu.addSeparator()
                 continue
+            if isinstance(callback, list):  # a submenu: the entries of widgets.context_menu
+                sub = context_menu(self, callback, owner=menu)
+                sub.setTitle(text)
+                menu.addMenu(sub)
+                continue
             action = menu.addAction(text)
             action.setEnabled(enabled)
             action.triggered.connect(lambda _=False, f=callback: f())
@@ -895,9 +909,15 @@ class TerminalView(QWidget):
     def run_js(self, script, callback):
         self.page.runJavaScript(script, 0, callback)
 
-    def close_terminal(self):
-        """End the command; the bridge outlives the tab until the command is gone (SIGKILL after a while)."""
+    def close_terminal(self, panes=True):
+        """End the command (and, PANES, that of every pane of it); the bridge outlives the tab until the command is
+        gone (SIGKILL after a while)."""
+        from shiboken6 import isValid
+        if panes:
+            terminal_panes.end_panes(self)
         bridge = self.bridge
+        if not isValid(bridge):  # (closed on its own before, a pane that ended: the command is gone)
+            return
         if bridge.running:
             _ending.add(bridge)
             self.channel.deregisterObject(bridge)  # (the page goes with the tab; the bridge, once deleted, from it)
@@ -1232,7 +1252,7 @@ class HostChooser(QComboBox):
         return self.room(super().minimumSizeHint(), HOST_LEAST)
 
 
-class TerminalsPage(QWidget):
+class TerminalsPage(TabEntries, QWidget):
     """Tabs with terminals, and below them, folded away at first, Sessions: every start that runs on this machine
     (or a host of `sandbox-ai hosts`), however it was started: the command line, the app, the web interface, another
     machine. One click attaches a start in tmux (a tab per start: clicked again, its tab is shown); the others say
@@ -1288,6 +1308,11 @@ class TerminalsPage(QWidget):
         self.shell_key = QShortcut(QKeySequence(host_shell.SWITCH_KEY), self)
         self.shell_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.shell_key.activated.connect(self.cycle_shell)
+        # Ctrl+Shift+T: the wand's menu of the current tab (shell_menu.py): its shells, file managers and panes.
+        self.wand_key = QShortcut(QKeySequence(shell_menu.WAND_KEY), self)
+        self.wand_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.wand_key.activated.connect(self.show_wand)
+        self.pane_keys = terminal_panes.install_keys(self)  # Ctrl+Shift+E/U/W/P: split right, down, close, next pane
         self.tabs.tabBar().tabMoved.connect(lambda *_: self.save_tabs())
         # Right click on a tab: its session's actions and the ways to close it (tab_actions).
         self.tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -1314,7 +1339,7 @@ class TerminalsPage(QWidget):
                 found = page()
                 if found is not None:
                     with contextlib.suppress(RuntimeError):  # (its C++ side deleted already)
-                        QTimer.singleShot(0, found, found.seen_current)
+                        single_shot(0, found, found.seen_current)
             app.applicationStateChanged.connect(state_changed)
             self.destroyed.connect(lambda *_: _disconnect(app.applicationStateChanged, state_changed))
         # The sandboxes' own browsers (--browser): tabs beside their start's terminal (browser_tabs.py).
@@ -1352,6 +1377,12 @@ class TerminalsPage(QWidget):
         agent again; a tab without a host shell stays as it is."""
         self.host_shells.cycle(self.tabs.currentWidget())
 
+    def show_wand(self):
+        """Ctrl+Shift+T: the wand's menu of the current tab, where it has one (a session's tab)."""
+        view = self.tabs.currentWidget()
+        if getattr(view, "inside_strip", None) is not None:
+            self.host_shells.wand_menu(view)
+
     def show_tab(self, index):
         """Alt+1 ... Alt+0: the tab at INDEX (0-9) of the terminals, with the focus in its terminal; none there: nothing."""
         if 0 <= index < self.tabs.count():
@@ -1367,11 +1398,11 @@ class TerminalsPage(QWidget):
             return
         widget = self.tabs.currentWidget()
         shown = getattr(widget, "inside_shown", None)  # (a host shell shown in the agent's tab: its terminal)
-        target = getattr(shown, "view", None) or getattr(widget, "view", None) or widget
+        target = terminal_panes.focus_widget(shown if shown is not None else widget) or widget
         if isinstance(target, QWidget):
             target.setFocus(Qt.FocusReason.OtherFocusReason)
             if later:
-                QTimer.singleShot(0, self, lambda: self.focus_current(later=False))
+                single_shot(0, self, lambda: self.focus_current(later=False))
 
     # -- the running starts (Sessions) --
 
@@ -1509,7 +1540,7 @@ class TerminalsPage(QWidget):
         """Read when the page is shown, not when the window is built (no command, no SSH, for a page nobody
         opened)."""
         super().showEvent(event)
-        QTimer.singleShot(0, self, self.seen_current)  # (the page shown again: its current tab is seen)
+        single_shot(0, self, self.seen_current)  # (the page shown again: its current tab is seen)
         if self.starts is not None and not self.timer.isActive():
             self.timer.start()  # (it only ticks while the page is shown: no wakeups for a page nobody sees)
         if self.starts is not None and not event.spontaneous():
@@ -1873,7 +1904,9 @@ class TerminalsPage(QWidget):
 
     def make_inner(self, argv, title, cwd, into):
         """A terminal inside the tab INTO (a host shell of its agent: host_shell.py), not a tab: hidden until the
-        caller shows it; None when the tab is gone meanwhile."""
+        caller shows it; None when the tab is gone meanwhile. INTO a pane request (terminal_panes.Split): its terminal."""
+        if isinstance(into, terminal_panes.Split):
+            return into.make(self, argv, title, cwd)
         if self.index_of(into) < 0:
             return None
         view = TerminalView(argv, self.web, cwd, into)
@@ -1994,7 +2027,7 @@ class TerminalsPage(QWidget):
         the human has it. WHY: for the log."""
         try:
             index = self.tabs.indexOf(view)
-            if index < 0 or view.running or view.inside:
+            if index < 0 or view.running or view.inside or terminal_panes.has_panes(view):
                 applog.log("DEBUG", "terminal", f"tab {printable(getattr(view, 'tab_title', '?'))}: not closed by "
                            "itself - " + ("closed already" if index < 0 else "it runs again" if view.running else
                                           "a host shell is open in it"))
@@ -2017,9 +2050,10 @@ class TerminalsPage(QWidget):
         """Another theme (its palette): the tabs' icons drawn again in its text colour (the host shell's stays red)."""
         super().changeEvent(event)
         if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange) and hasattr(self, "tabs"):
-            for index in range(self.tabs.count()):
-                self.mark_where(self.tabs.widget(index))
-                self.mark_asks_color(self.tabs.widget(index))
+            with self.tabs_once():
+                for index in range(self.tabs.count()):
+                    self.mark_where(self.tabs.widget(index))
+                    self.mark_asks_color(self.tabs.widget(index))
             if getattr(self, "host_shells", None) is not None:
                 self.host_shells.restyle()
 
@@ -2136,25 +2170,46 @@ class TerminalsPage(QWidget):
         return tab_icons.kind_of(words, prepare=title == tr("Preparing the start"))
 
     def host_entries(self):
-        """The hosts of sandbox-ai hosts (names and SSH targets) for host_places; none without sandbox-ai's hosts."""
-        return self.sai.host_entries() if self.sai is not None and self.sai.hosts_supported() else []
+        """The hosts of sandbox-ai hosts (names and SSH targets) for host_places; none without sandbox-ai's hosts.
+        Within one look at every tab (tabs_once) read once - not hosts.json parsed for each tab, on the GUI thread."""
+        once = getattr(self, "entries_once", None)
+        if once is not None and once[0] is not None:
+            return once[0]
+        found = self.sai.host_entries() if self.sai is not None and self.sai.hosts_supported() else []
+        if once is not None:
+            once[0] = found
+        return found
+
+    @contextlib.contextmanager
+    def tabs_once(self):
+        """One look at every tab (mark_where for each): the hosts read at most once for all of them."""
+        outer = getattr(self, "entries_once", None)
+        if outer is None:
+            self.entries_once = [None]
+        try:
+            yield
+        finally:
+            if outer is None:
+                self.entries_once = None
 
     def app_settings(self):
         return self.sai.settings() if self.sai is not None else {}
 
     def look_up(self, function, name, done):
-        """A name of a host resolved in a thread (never on the GUI thread); DONE(addresses, error) back on it."""
+        """A name of a host looked up in a thread (never on the GUI thread: ssh -G, the resolver); DONE(place, error)
+        back on it."""
         from shiboken6 import isValid
         background(function, name, done=lambda result, error: done(result, error) if isValid(self) else None,
                    owner=self, timeout=host_places.LOOKUP_TIMEOUT, what=f"resolving the name of a host: {name}")
 
     def places_changed(self, host=None):
         """HOST's place (server or cloud) is known now or was chosen: its tabs drawn again (every tab: HOST None)."""
-        for index in range(self.tabs.count()):
-            view = self.tabs.widget(index)
-            if host is None or getattr(view, "start_host", None) == host or (
-                    isinstance(view, TerminalView) and getattr(host_shell.of(view), "host", None) == host):
-                self.mark_where(view)
+        with self.tabs_once():
+            for index in range(self.tabs.count()):
+                view = self.tabs.widget(index)
+                if host is None or getattr(view, "start_host", None) == host or (
+                        isinstance(view, TerminalView) and getattr(host_shell.of(view), "host", None) == host):
+                    self.mark_where(view)
 
     def refresh_places(self):
         """A host's choice changed (Hosts page › Edit): the icons of every tab again."""
@@ -2790,121 +2845,24 @@ class TerminalsPage(QWidget):
         copy_text(str(name))
         self.status_line(tr("Copied: {name}", name=printable(name)))
 
-    def board_entry(self, instance):
-        """The tab menu's "Show on the Board" (user 2026-11-24): the Board with this tab's session - its project's tab
-        and board, its Agent part selected (the window: board_request; board_follow.show)."""
-        from . import board_follow
-        why = tr("Not a session the app knows (yet): see Sessions") \
-            if getattr(self, "board_request", None) is None or instance is None else board_follow.why_not(instance)
-        return (tr("Show on the Board"), why is None, why, lambda: self.board_request(instance))
-
-    def operator_entry(self, instance):
-        """The tab menu's "Operator mode" (user 2026-11-24): this tab's sandbox in a window of its own (the window:
-        operator_request; operator_window.py)."""
-        from . import operator_window
-        why = tr("Not a session the app knows (yet): see Sessions") \
-            if getattr(self, "operator_request", None) is None or instance is None else operator_window.why_not(instance)
-        return (tr("Operator mode"), why is None, why, lambda: self.operator_request(instance))
-
-    def browser_entry(self, instance):
-        """The tab menu's "Browser ▸" (user 2026-11-29: "you cannot choose the browser in Terminals yet"): this tab's
-        sandbox's browser - Open (or Start: which browser opens now is asked), Reconnect, Other browser…, Stop - the
-        Sessions page's own (SandboxesPage.browser_group); None when the app does not know the start."""
-        page = self.sessions_page() if self.sessions_page is not None else None
-        if instance is None or page is None or not hasattr(page, "browser_group"):
-            return None
-        return page.browser_group(instance)
-
-    def files_entry(self, instance):
-        """The tab menu's "File manager": the session's folders (its workspaces, HOME, run directory), each opening the
-        Files page there - the Sessions page's Look inside › Open in the file manager (folders_menu_request, user
-        2026-11-25); without it, the Files page on the session's folder (its workspace; on a host, over SSH)."""
-        request = getattr(self, "folders_menu_request", None)
-        if request is not None and instance is not None:
-            return request(instance)
-        record = instance.record if instance is not None and isinstance(instance.record, dict) else {}
-        folder = record.get("workspace") or (instance.project if instance is not None else "")
-        why = None if folder and getattr(self, "files_request", None) is not None else \
-            tr("Not a session the app knows (yet), or no folder of it: see Sessions")
-        return (tr("File manager"), why is None, why, lambda: self.files_request(instance))
-
-    def notes_entry(self, instance):
-        """The tab menu's "Notes…" (user 2026-11-29): the session's notes, Markdown, each sendable to its agents
-        (the window: notes_request; notes.py)."""
-        request = getattr(self, "notes_request", None)
-        why = None if request is not None and instance is not None else \
-            tr("Not a session the app knows (yet): see Sessions")
-        return (tr("Notes…"), why is None, why, lambda: request(instance))
-
-    def project_file_entry(self, instance):
-        """The tab menu's "Edit project file…" (user 2026-12-12): the session's .sandbox-ai.json in the editor with the
-        parser and the completion, restart offered after a save (the window: project_file_request; project_editor.py)."""
-        from . import project_editor
-        request = getattr(self, "project_file_request", None)
-        why = tr("Not a session the app knows (yet): see Sessions") if request is None or instance is None else \
-            project_editor.why_not(instance)
-        return (tr("Edit project file (.sandbox-ai.json)…"), why is None, why,
-                (lambda: request(instance)) if request is not None else None)
-
-    def new_from_entry(self, instance):
-        """The tab menu's "New from this sandbox" submenu: a new sandbox with this session's settings, a new project on
-        the Board from it, a preset of yours - the Sessions page's own (the window builds it: new_from_menu_request)."""
-        request = getattr(self, "new_from_menu_request", None)
-        if request is None or instance is None:
-            return (tr("New from this sandbox"), False, tr("Not a session the app knows (yet): see Sessions"), None)
-        return request(instance)
-
-    def logs_entry(self, instance):
-        """The tab menu's "Logs" submenu (user 2026-11-25): the session's own logs, each in a log viewer - the
-        Sessions page's Look inside › Logs for it (the window builds it: logs_menu_request)."""
-        request = getattr(self, "logs_menu_request", None)
-        if request is None or instance is None:
-            return (tr("Logs"), False, tr("Not a session the app knows (yet): see Sessions"), None)
-        return request(instance)
-
-    def shell_entry(self, instance):
-        """The tab menu's "Open shell" (user 2026-11-19): a shell in the session's sandbox under the agent's rules
-        (`sandbox-ai shell NAME`; on a host over SSH) in a tab of its own - the Sessions page's Shell; while it runs."""
-        running = instance is not None and instance.state == "running"
-        why = None if running and getattr(self, "shell_request", None) is not None else \
-            tr("Only while the session runs (a session the app knows: see Sessions)")
-        return (tr("Open shell"), why is None, why, lambda: self.shell_request(instance))
-
-    def host_shell_entry(self, instance, view=None, own=False):
-        """The menus' "Session HOST Shell" (user 2026-12-05): a shell OUTSIDE the sandbox, on the host where it runs,
-        in the folder its process is in (host_shell.py) - a tab that can be undocked into a window; while it runs."""
-        return self.host_shells.entry(instance, view, own)
-
-    def run_menu(self, instance):
-        """The tab menu's "While it runs" submenu (user 2026-11-19): the Sessions page's actions for a running start -
-        Allow…, Revoke…, What it may reach…, the connection log, devices, workspaces, MCP servers, skills and
-        plugins, limits, rules, the browser - for this tab's session (the window builds it: run_menu_request), or
-        None (no window, a start the app does not know)."""
-        request = getattr(self, "run_menu_request", None)
-        return request(self, instance) if request is not None and instance is not None else None
-
-    def mode_menu(self, instance):
-        """The tab menu's "Security mode" submenu (user 2026-11-24): the session's security mode set anew while it
-        runs, or with a restart - the five modes, the one that holds ticked, each once more "and restart" (the window
-        builds it: mode_menu_request, the Sessions page's own), or None (no window, a start the app does not know)."""
-        request = getattr(self, "mode_menu_request", None)
-        return request(self, instance) if request is not None and instance is not None else None
-
-    def workspace_entry(self, instance):
-        """The tab menu's "Add folder…" (user 2026-11-19): a folder of this machine, of the session's host or of another
-        machine (sshfs) mounted into the running session - the Sessions page's Add workspace… for it."""
-        running = instance is not None and instance.state == "running"
-        why = None if running and getattr(self, "workspace_request", None) is not None else \
-            tr("Only while the session runs (a session the app knows: see Sessions)")
-        return (tr("Add folder…"), why is None, why, lambda: self.workspace_request(instance))
-
     def tab_menu(self, position):
         bar = self.tabs.tabBar()
         index = bar.tabAt(position)
         if index < 0:
             return
-        menu = context_menu(self, self.tab_actions(index))
+        menu = context_menu(self, self.tab_menu_entries(index))
         exec_dropped(menu, bar.mapToGlobal(position))
+
+    def tab_menu_entries(self, index):
+        """tab_actions of tab INDEX and, after its "Session HOST Shell", the wand's entries as a submenu (a session's
+        tab only: shell_menu.py) - groups, so tab_actions stays the list of (text, enabled, why, callback)."""
+        entries, view = self.tab_actions(index), self.tabs.widget(index)
+        if view is None or not self.host_shells.eligible(view):
+            return entries
+        at = next((i for i, entry in enumerate(entries) if isinstance(entry, tuple) and entry[0] == "Session HOST Shell"),
+                  None)
+        group = MenuGroup(tr("Shells, file managers and panes"), self.host_shells.wand_entries(view))
+        return entries if at is None else [*entries[:at + 1], group, *entries[at + 1:]]
 
     def index_of(self, view):
         """The index of the tab VIEW, -1 when it is not (any more) a tab: one closed - and gone - by itself while a
@@ -2929,11 +2887,11 @@ class TerminalsPage(QWidget):
     def update_close_key(self):
         """Ctrl+W is the page's only while the current tab's session has ended (else the terminal's)."""
         view = self.tabs.currentWidget()
-        self.close_key.setEnabled(view is not None and self.ended(view))
+        self.close_key.setEnabled(view is not None and self.ended(view) and not terminal_panes.running_titles(view))
 
     def close_ended_tab(self):
         view = self.tabs.currentWidget()
-        if view is not None and self.ended(view):
+        if view is not None and self.ended(view) and not terminal_panes.running_titles(view):  # (a pane runs: Ctrl+W is its)
             self.close_tab(self.tabs.indexOf(view), ask=False)
 
     def close_all(self):

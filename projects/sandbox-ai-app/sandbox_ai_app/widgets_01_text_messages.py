@@ -889,7 +889,7 @@ def inform(parent, title_text, text, details=None, warning=False, modal=True, de
             error, warnings = parts["error"], [*parts["warnings"], *(
                 [tr("More warnings in the log: {count}", count=parts["skipped"])] if parts["skipped"] else [])]
             details = details or text
-            text = parts["body"]
+            text = "\n".join(part for part in (parts["lead"], parts["body"]) if part)  # (a caller's lead line on top)
     error = printable_text(str(error)) if error else None
     warnings = [printable_text(str(line)) for line in warnings or ()]
     log_message(parent, title_text, "\n".join([line for line in (error, text, *warnings) if line]), details, warning)

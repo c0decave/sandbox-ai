@@ -40,18 +40,21 @@ class Broker:
         return {"decision": "deny", "scope": "once", "reason": "test"}
 
 
-class Canaries:
-    """As runtime.Canaries for the DNS stub: names (a CanaryMatcher) and lookup, which reports a hit."""
+def canaries_of(directory, decided=None):
+    """The real runtime.Canaries with one name token, its events in DIRECTORY; DECIDED: the setting the run's
+    canaries=report gives a lookup (RunDecisions.canaries_reported), None where the token stays in the sandbox. (A stub
+    of its own went stale: 0.2.84's holds, the question whether the token stays, was not in it - suite 2 of 0.2.84.)"""
+    directory.mkdir(exist_ok=True)
+    canaries = rt.Canaries({"names": [[TOKEN, "c1", "plain"]]}, directory)
+    canaries.reported = lambda name: decided
+    return canaries
 
-    def __init__(self):
-        self.names = rt.CanaryMatcher([[TOKEN, "c1", "plain"]], lower=True)
-        self.reported = []
 
-    def lookup(self, name, found=None):
-        hit = self.names.name(name)
-        if hit:
-            self.reported.append(name)
-        return hit
+def reported(canaries):
+    """The lookups the canaries reported: (name, the setting that let it pass or None)."""
+    lines = canaries.events.read_text().splitlines() if canaries.events.exists() else []
+    return [(event["host"], event.get("decided")) for event in map(json.loads, lines)
+            if event["event"] == "send" and event["source"] == "dns"]
 
 
 def query(port, host, ident=7):
@@ -63,13 +66,18 @@ def query(port, host, ident=7):
 
 
 @pytest.fixture
-def stub(tmp_path, monkeypatch):
+def decided():
+    return None  # the token stays in the sandbox (canaries=block, every run but the pentest presets')
+
+
+@pytest.fixture
+def stub(tmp_path, monkeypatch, decided):
     """A real DNS stub (dns_logger) with the wildcard *.example.com, a recording broker and one canary token."""
     monkeypatch.setattr(rt, "LOG_DIR", tmp_path)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    broker, canaries, stop = Broker(), Canaries(), threading.Event()
+    broker, canaries, stop = Broker(), canaries_of(tmp_path / "control", decided), threading.Event()
     thread = threading.Thread(target=rt.dns_logger, args=(set(), port, stop, broker, (), None, canaries, None, 53,
                                                          lambda: {"example.com"}), daemon=True)
     thread.start()
@@ -87,7 +95,19 @@ def test_a_canary_name_below_a_wildcard_is_reported_and_never_asked_about(stub):
         assert query(stub["port"], name)[3] & 0xF == 3  # NXDOMAIN at once
     time.sleep(0.3)
     assert stub["broker"].asked == []
-    assert len(stub["canaries"].reported) == 3
+    assert reported(stub["canaries"]) == [(f"{TOKEN}.example.com", None), (f"x.{TOKEN[:6]}.{TOKEN[6:]}.example.com", None),
+                                          (f"{TOKEN}.elsewhere.org", None)]
+
+
+@pytest.mark.parametrize("decided", ["canaries"])
+def test_under_canaries_report_a_canary_name_below_a_wildcard_is_reported_and_looked_up_as_any_there(stub, decided):
+    """canaries=report (the pentest presets, user 2026-12-18: canaries are reported, never refused): the name goes on
+    as any name below the wildcard - the host looks it up by itself (no question for the human: the wildcard's own
+    lookup, wait=True) - and the lookup is reported with the setting that let it pass."""
+    name = f"{TOKEN}.example.com"
+    query(stub["port"], name)  # (the broker here refuses: NXDOMAIN, after the host's answer)
+    assert stub["broker"].asked == [("dns", {"name": name, "wildcard": "example.com"}, True)]
+    assert reported(stub["canaries"]) == [(name, "canaries")]
 
 
 def test_other_names_are_still_asked_about(stub):

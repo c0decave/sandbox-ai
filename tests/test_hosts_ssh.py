@@ -22,9 +22,6 @@ if not shutil.which("ssh") or not shutil.which("ssh-keygen"):
 
 import test_hosts as th  # noqa: E402
 
-# asyncssh's redirect to subprocess pipes leaves an unawaited Queue.join behind when a pipe closes; harmless here.
-pytestmark = pytest.mark.filterwarnings("ignore:coroutine 'Queue.join' was never awaited:RuntimeWarning")
-
 h = th.h
 ROOT = Path(__file__).resolve().parents[1]
 REMOTE_SANDBOX_AI = f"""#!{sys.executable}
@@ -120,9 +117,33 @@ class Server:
         child = await asyncio.create_subprocess_exec("sh", "-c", command, stdin=asyncio.subprocess.PIPE,
                                                      stdout=asyncio.subprocess.PIPE,
                                                      stderr=asyncio.subprocess.PIPE, env=env, cwd=self.home)
-        await process.redirect(stdin=child.stdin, stdout=child.stdout, stderr=child.stderr)
+
+        async def feed():  # the client's input into the command; its end ends the command's
+            with contextlib.suppress(Exception):
+                while True:
+                    data = await process.stdin.read(65536)
+                    if not data:
+                        break
+                    child.stdin.write(data)
+                    await child.stdin.drain()
+            with contextlib.suppress(Exception):
+                child.stdin.close()
+
+        async def copy(source, target):
+            while True:
+                data = await source.read(65536)
+                if not data:
+                    return
+                target.write(data)
+                await target.drain()
+        # The command's output is copied without passing its end on (redirect's send_eof did): the exit status goes
+        # first, then exit() ends the channel, as sshd does. With the end of both outputs and of its input, ssh (a
+        # connection shared through its ControlMaster) closed the channel itself, and an exit status sent after that
+        # was dropped by asyncssh: ssh said 255 with the whole output there (2 of 3 runs).
+        feeding = asyncio.ensure_future(feed())
+        await asyncio.gather(copy(child.stdout, process.stdout), copy(child.stderr, process.stderr))
         status = await child.wait()
-        await process.stdout.drain()
+        feeding.cancel()
         process.exit(status)
 
     def _copy_pty(self, master, process):
@@ -155,16 +176,20 @@ def keygen(path):
 
 @pytest.fixture
 def ssh(tmp_path, monkeypatch):
-    """A running SSH server, a host entry ct1 for it with its own key, the remote sandbox-ai in ~/.local/bin."""
+    """A running SSH server, a host entry ct1 for it with its own key, the remote sandbox-ai in ~/.local/bin. The key
+    lies in this side's own HOME (~/.ssh): a host's identity outside HOME is refused (hosts.check_identity, security
+    review round 3), as test_hosts.py's world has it."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("HOME", str(tmp_path / "local-home"))
+    (tmp_path / "local-home" / ".ssh").mkdir(parents=True, mode=0o700)
     home = tmp_path / "remote-home"
     (home / ".local/bin").mkdir(parents=True)
     (home / ".local/bin/sandbox-ai").write_text(REMOTE_SANDBOX_AI)
     (home / ".local/bin/sandbox-ai").chmod(0o755)
-    key = tmp_path / "id_ct1"
+    key = tmp_path / "local-home" / ".ssh" / "id_ct1"
     server = Server(home, [keygen(key)], asyncssh.generate_private_key("ssh-ed25519"))
     h.save({"ct1": h.check("ct1", {"ssh": "admin@127.0.0.1", "port": server.port, "identity": str(key)})})
-    state = {"server": server, "home": home, "key": key, "tmp": tmp_path}
+    state = {"server": server, "home": home, "key": key, "tmp": tmp_path, "keys": key.parent}
     yield state
     state["server"].close()  # a test may have replaced it
 
@@ -239,7 +264,7 @@ def test_the_host_key_is_learnt_once_then_held(ssh):
 
 def test_a_key_the_host_does_not_know_fails_at_once(ssh):
     """BatchMode: no password or passphrase prompt that would hang the app or the web interface."""
-    stranger = ssh["tmp"] / "id_stranger"
+    stranger = ssh["keys"] / "id_stranger"
     keygen(stranger)
     h.save({"ct1": h.check("ct1", {"ssh": "admin@127.0.0.1", "port": ssh["server"].port, "identity": str(stranger)})})
     started = time.monotonic()

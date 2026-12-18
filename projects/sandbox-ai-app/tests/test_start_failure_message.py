@@ -18,7 +18,7 @@ def test_the_message_of_a_failed_start_is_split_into_its_parts():
     assert failure.split(OUTPUT) == {
         "error": f"Session failed to start: {CAUSE}", "body": "",
         "warnings": ["no checkpoint of the workspaces at this start", "the secret FOO is kept in a plain file"],
-        "skipped": 3, "log": "/state/sessions/s1/supervisor.log"}
+        "skipped": 3, "log": "/state/sessions/s1/supervisor.log", "lead": ""}
     assert failure.split("Some other failure: x\n") is None and failure.split("") is None
 
 
@@ -55,6 +55,27 @@ def test_a_warning_with_a_failed_start_in_it_is_one_error_line_the_warnings_and_
     assert box.text.toPlainText() == ""  # nothing else said above the details
     assert "privacy:" in box.details.toPlainText() and "starting the sandbox" in box.details.toPlainText()  # all of it
     assert box.details_button.text() == i18n.tr("Show details…")  # (behind Details: not above)
+
+
+def test_the_lines_a_caller_put_before_a_failed_start_stay_at_the_top(shown):
+    """Review of 2026-12-17 (L4): the lines before the "Session failed to start" heading were dropped from the text -
+    and from the details too when the caller passed its own. A caller's lead line stays at the top of the message;
+    the command's own lines before the heading (agent-sandbox: ..., sandbox-ai ...: ...) stay behind Details."""
+    assert failure.split("Could not start s1:\n" + OUTPUT)["lead"] == "Could not start s1:"
+    assert failure.split(OUTPUT)["lead"] == ""
+    widgets.warn(None, "Start s1", "Could not start s1:\n" + OUTPUT, details="the caller's own details", modal=False)
+    box = shown[-1]
+    assert box.error_label.text() == f"Session failed to start: {CAUSE}"
+    assert box.text.toPlainText() == "Could not start s1:"
+    assert box.details.toPlainText() == "the caller's own details"
+    widgets.warn(None, "Start s1", "Could not start s1:\n\n" + OUTPUT, modal=False)
+    box = shown[-1]
+    assert box.text.toPlainText() == "Could not start s1:" and "privacy:" in box.details.toPlainText()
+    text = ("Could not resume q1:\nsandbox-ai resume: q1 is stopped, its HOME kept\nWhy: Session failed to start: x\n"
+            "  -> check the host\n")
+    widgets.warn(None, "Resume q1", text, modal=False)
+    assert shown[-1].text.toPlainText().splitlines() == [
+        "Could not resume q1:", "q1 is stopped, its HOME kept", "  -> check the host"]
 
 
 def test_the_structure_is_for_any_message_error_warnings_details(shown):

@@ -289,6 +289,23 @@ def test_mcp_add_refuses_a_pull_without_room(monkeypatch, tmp_path):
     assert "168 MiB" in text or "MiB" in text
 
 
+def test_the_room_check_is_off_only_where_it_is_said_so(monkeypatch, tmp_path):
+    """Regression (suite of 0.2.84: a preset's journey failed with under 1.3 GiB free on the machine's /tmp, its `mcp
+    add` refused "not enough room"): SANDBOX_AI_MCP_NO_ROOM_CHECK=1 - the live fakes' Podman, whose pulls take no
+    room - asks for none; without it a full store is refused as before."""
+    mcp = load("mcp_for_room_off", "mcp.py")
+    monkeypatch.setattr(mcp, "podman_storage", lambda: str(tmp_path))
+    real = os.statvfs
+    monkeypatch.setattr(mcp.os, "statvfs", lambda path: os.statvfs_result(
+        (real(path).f_bsize, 4096, real(path).f_blocks, 100, 100, *real(path)[5:])))
+    monkeypatch.delenv(mcp.ROOM_CHECK_OFF, raising=False)
+    with pytest.raises(ValueError):
+        mcp.check_pull_room("binwalk", {})
+    monkeypatch.setenv(mcp.ROOM_CHECK_OFF, "1")
+    assert mcp.check_pull_room("binwalk", {}) is None
+    assert Host(tmp_path / "h").env[mcp.ROOM_CHECK_OFF] == "1"
+
+
 def test_mcp_command_on_a_full_file_system_names_it(tmp_path):
     """`mcp attach ... --live` (or any mcp command) whose write hit ENOSPC: which file system, its room - not a bare
     "[Errno 28] No space left on device"."""

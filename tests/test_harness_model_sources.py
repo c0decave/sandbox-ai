@@ -195,6 +195,20 @@ def test_the_start_says_which_model_it_chose(capsys):
     assert capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize("host,variable", [("api.openai.com", "OPENAI_API_KEY"), ("openrouter.ai", "OPENROUTER_API_KEY")])
+def test_a_key_whose_provider_has_no_default_model_says_the_start_needs_a_model(host, variable, capsys):
+    """review 2026-12-17: Qwen Code with only an OpenAI or OpenRouter key and no --model started with no auth type, no
+    provider and no model, and the start said nothing (Qwen Code's table lists no model of either)."""
+    argv = ["qwen", "--no-config", "--api-key", f"{host}={variable}"]
+    assert s.key_model(s.parse_args(argv)) is None
+    s.key_model_note(s.parse_args(argv))
+    err = capsys.readouterr().err
+    assert f"note: Qwen Code starts with no model: {host}'s key has no default model" in err and "--model NAME" in err
+    s.key_model_note(s.parse_args([*argv, "--model", "gpt-x"]))
+    s.key_model_note(s.parse_args([*argv, "--dry-run"]))
+    assert capsys.readouterr().err == ""
+
+
 # --- a start whose harness has no login of its own and is given no model ---------------------------------------------
 
 NO_LOGIN = tuple(agent for agent in AGENTS if agent in s.NO_LOGIN_AGENTS)

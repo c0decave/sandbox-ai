@@ -467,3 +467,25 @@ def test_a_killed_launcher_s_relay_folder_goes_with_its_run(tmp_path):
     other.mkdir()
     liveness.discard(run)
     assert sorted(p.name for p in run.parent.iterdir()) == [other.name]
+
+
+def standalone(path):
+    """The modules PATH imports that are not of Python's standard library, and whether it loads a file beside it -
+    what a file mounted alone into a container must not need."""
+    import ast
+    tree = ast.parse(Path(path).read_text())
+    names = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+    names |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
+    return sorted(names - set(sys.stdlib_module_names)), "spec_from_file_location" in Path(path).read_text()
+
+
+def test_what_cairn_s_containers_get_mounted_needs_nothing_beside_it(tmp_path):
+    """Check of Cairn out of the box (2026-12-17), after 0.2.83 split sandbox-ai's big modules and mounts the
+    runtime's parts file by file: every file of sandbox-ai's mounted into Cairn's container (its runtime, its init,
+    the relay's worker side) and into the agent's (the relay) runs alone - the standard library only, no file loaded
+    from beside it, which would not be there."""
+    a = argparse.Namespace(cairn_board=None)
+    own = [source for source, _, _ in cairn.mounts(a, tmp_path) if Path(source).suffix == ".py"]
+    assert sorted(Path(p).name for p in own) == ["cairn_relay.py", "cairn_runtime.py", "pid1.py"]
+    for path in own + [ROOT / "sandbox" / "cairn_relay.py"]:
+        assert standalone(path) == ([], False), path

@@ -821,7 +821,7 @@ def test_set_kinds(scenario):
         with pytest.raises(KeyError):
             rt.set_kinds("no such group")
     else:  # what the human denied: pairs only
-        assert rt.set_kinds("refused") == ("tcp",) and rt.DENY_SETS == ("refused",)
+        assert rt.set_kinds("refused") == ("tcp",)
 
 
 def test_set_declarations(scenario):
@@ -989,7 +989,9 @@ def test_commit_plan(scenario):
         plan = rt.commit_plan([(chain, {"run_nets4": ["192.0.2.0/24"]}, True, True)], {"run_nets4": frozenset(["192.0.2.0/24"])})
         assert [effects for _, effects in plan] == [[]] and "element" not in plan[0][0]
     else:  # what refuses is added first and taken back last: never more let through than the old or the new state
-        plan = rt.commit_plan([(chain, {"refused_tcp4": ["192.0.2.9 . 6 . 22"]}, True, True),
+        refused = ["flush chain inet agent_sandbox refused", "add rule inet agent_sandbox refused meta nfproto ipv4 meta "
+                   "l4proto tcp ct original ip daddr . meta l4proto . ct original proto-dst @refused_tcp4 reject with tcp reset"]
+        plan = rt.commit_plan([(refused, {"refused_tcp4": ["192.0.2.9 . 6 . 22"]}, True, True),
                                (chain, {"run_nets4": []}, True, True)],
                               {"refused_tcp4": frozenset(["192.0.2.8 . 6 . 22"]), "run_nets4": frozenset(["192.0.2.0/24"])})
         verbs = [effect[:2] for _, effects in plan for effect in effects]

@@ -30,7 +30,7 @@ def rt():
     return load("sandbox_runtime_for_host_labels", "runtime.py")
 
 
-NAMES = [entry["domain"] for entry in json.loads(FILE.read_text())["entries"]]
+NAMES = [entry.get("domain") or entry["host"] for entry in json.loads(FILE.read_text())["entries"]]
 VARIANTS = (NAMES + ["a." + n for n in NAMES[::3]] + ["b.a." + n for n in NAMES[::5]] + [n.upper() + "." for n in NAMES[::4]]
             + ["example.org", "sentry.io.example.org", "notsentry.io", "evil-sentry.io", "192.0.2.7", "[2001:db8::1]", "::1",
                "", None, " sentry.io ", "x" * 300, "a\nb.sentry.io", "api.anthropic.com:443", 5])
@@ -73,6 +73,22 @@ def test_a_more_specific_entry_wins_and_a_host_entry_is_that_name_only(hl, tmp_p
         ["Wide", "Wide", "Narrow", "Narrow", "Exact"]
     assert hl.host_kind("z.h.y.io") is None and hl.host_kind("y.io") is None
     hl.reset()
+
+
+# Names a service's customer chose (review 72): the service's label made an attacker's own host look like the service.
+TENANT_NAMES = ["attacker-res.openai.azure.com", "evil-tenant.auth0.com", "evil-tenant.us.auth0.com",
+                "d1234abcd.cloudfront.net", "raw.githubusercontent.com", "objects.githubusercontent.com",
+                "evil.sourceforge.net", "evil-mirror.dl.sourceforge.net"]
+
+
+@pytest.mark.parametrize("host", TENANT_NAMES)
+def test_a_name_a_tenant_chose_gets_no_label(hl, rt, host):
+    assert hl.host_kind(host) is None and rt.host_kind(host) is None
+
+
+def test_the_services_own_names_keep_their_label(hl, rt):
+    for host in ("sourceforge.net", "downloads.sourceforge.net", "github.com", "api.openai.com"):
+        assert hl.host_kind(host) == rt.host_kind(host) and hl.host_kind(host)["category"] in ("code-host", "model-provider")
 
 
 def test_approvals_and_endcause_label_without_loading_the_runtime(monkeypatch):

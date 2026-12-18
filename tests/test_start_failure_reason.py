@@ -63,16 +63,67 @@ def test_a_firewall_nft_refuses_says_what_nft_said_and_no_modprobe_hint(tmp_path
         rt.inner_bootstrap()
     want = ("the firewall could not be set up: nft refused its rules "
             "(netlink: Error: Could not process rule: Message too long)")
-    assert str(caught.value) == want
+    assert str(caught.value).startswith(want + "; call 1 of 1: the table, ")
+    want = str(caught.value)
     assert "modprobe" not in str(caught.value) and "modprobe" not in capsys.readouterr().err
     assert (control / "start-error.txt").read_text() == want  # for the launcher outside (it says it first)
     assert fake.calls[0][1].get("stderr") == subprocess.PIPE  # nft's words are taken, not lost in the log
 
 
+class RefusingCall:
+    """subprocess.run for `nft -f -`: takes the calls before the one numbered FAIL, refuses that one with STDERR."""
+
+    def __init__(self, fail, stderr):
+        self.fail, self.stderr, self.calls = fail, stderr, []
+
+    def __call__(self, command, **kwargs):
+        self.calls.append((command, kwargs.get("input")))
+        if command[:3] == ["nft", "-f", "-"] and len([c for c, _ in self.calls if c[:3] == ["nft", "-f", "-"]]) == self.fail + 1:
+            raise subprocess.CalledProcessError(1, command, stderr=self.stderr)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+
+def test_a_call_of_a_long_firewall_that_nft_refuses_is_named_with_what_it_holds_and_its_size(tmp_path, monkeypatch):
+    """0.2.84 (user: a start that said only nft's bare "Message too long"): which call of the firewall nft refused -
+    the table, or the addresses of which sets - and its size, so that the message itself says where it grew; for
+    "Message too long" what the container's socket takes too (net.core.wmem_max), the diagnostic to send."""
+    addresses = [f"2001:db8:{i:x}::1" for i in range(1, 3000)]
+    text = s.firewall_rules([], addresses, tcp=[("192.0.2.1", 22)])
+    calls = rt.firewall_calls(text)
+    assert len(calls) > 5
+    _, control = bootstrap(monkeypatch, tmp_path, text, TOO_LONG)
+    fake = RefusingCall(3, TOO_LONG)
+    monkeypatch.setattr(rt.subprocess, "run", fake)
+    monkeypatch.setattr(rt, "WMEM_MAX_FILE", tmp_path / "wmem_max", raising=False)
+    (tmp_path / "wmem_max").write_text("212992\n")
+    with pytest.raises(RuntimeError) as caught:
+        rt.inner_bootstrap()
+    said = str(caught.value)
+    assert said.startswith("the firewall could not be set up: nft refused its rules (netlink: Error: Could not process "
+                           "rule: Message too long)")
+    assert f"call 4 of {len(calls)}: the addresses of start_https6 (256 elements), {len(calls[3].encode())} bytes" in said
+    assert "net.core.wmem_max 212992" in said
+    assert (control / "start-error.txt").read_text() == said  # (the launcher outside says the same)
+    assert len(said) < 400  # (short: one sentence)
+    # the table's own call: named as the table, with the elements that came with it
+    _, control = bootstrap(monkeypatch, tmp_path, text, TOO_LONG)
+    monkeypatch.setattr(rt.subprocess, "run", RefusingCall(0, TOO_LONG))
+    with pytest.raises(RuntimeError) as caught:
+        rt.inner_bootstrap()
+    assert f"call 1 of {len(calls)}: the table and 256 elements, {len(calls[0].encode())} bytes" in str(caught.value)
+    # another error of nft: the call is named, nothing about the socket
+    _, control = bootstrap(monkeypatch, tmp_path, text, TOO_LONG)
+    monkeypatch.setattr(rt.subprocess, "run", RefusingCall(2, "Error: Could not process rule: Invalid argument\n"))
+    with pytest.raises(RuntimeError) as caught:
+        rt.inner_bootstrap()
+    assert "call 3 of" in str(caught.value) and "wmem_max" not in str(caught.value)
+
+
 def test_nft_words_with_the_rules_file_position_lose_the_position_and_keep_the_error(tmp_path, monkeypatch):
     bootstrap(monkeypatch, tmp_path, PLAIN, "/sandbox/session/firewall.nft:12:3-44: Error: Could not process rule: "
               "Invalid argument\n  add rule inet agent_sandbox x\n  ^^^^\n")
-    with pytest.raises(RuntimeError, match=r"\(Error: Could not process rule: Invalid argument\)$"):
+    with pytest.raises(RuntimeError, match=r"\(Error: Could not process rule: Invalid argument\); call 1 of 1: the table, "
+                                           r"\d+ bytes$"):
         rt.inner_bootstrap()
 
 
@@ -124,7 +175,8 @@ def test_an_nft_that_says_nothing_is_still_a_short_sentence(tmp_path, monkeypatc
     bootstrap(monkeypatch, tmp_path, PLAIN, None)
     with pytest.raises(RuntimeError) as caught:
         rt.inner_bootstrap()
-    assert str(caught.value) == "the firewall could not be set up: nft refused its rules (status 1)"
+    assert str(caught.value) == ("the firewall could not be set up: nft refused its rules (status 1); call 1 of 1: the "
+                                 f"table, {len(PLAIN)} bytes")
 
 
 # --- the launcher outside takes it over ---------------------------------------------------------------------------
@@ -214,6 +266,25 @@ def test_no_escape_or_bidi_character_of_the_log_reaches_the_message_of_a_failed_
     text = sessions.failed_start(session_dir(tmp_path / "two", log, CAUSE), 1)
     assert "warning: a\\x1bb" in text and "warning: a\\x07b" in text
 
+
+
+def test_a_credential_in_the_log_never_reaches_the_message_of_a_failed_start(tmp_path):
+    """Review of the last 72 hours (0.2.83): the live lines of a start are scrubbed (progress.shown), the failure
+    message built from the same log was not - a registry or proxy URL with its password was said in clear."""
+    secret = "hunter2secret"
+    url = "https://bob" + ":" + secret + "@registry.example/v2/x"  # (built: the privacy check reads source)
+    log = (f"agent-sandbox: warning: the registry {url} answered slowly\n"
+           f"Error: initializing source docker://{url}: pinging container registry: 401\n")
+    for name, cause, said in (("cause", f"the image could not be pulled from {url}", None),
+                              ("tail", None, None),
+                              ("said", None, {f"agent-sandbox: warning: the registry {url} answered slowly"})):
+        (tmp_path / name).mkdir()
+        directory = session_dir(tmp_path / name, log, cause)
+        text = sessions.failed_start(directory, 125, said=said)
+        assert secret not in text and "bob:***@registry.example" in text, (name, text)
+        assert (said is None) == ("answered slowly" in text), (name, text)  # (a line said already stays left out)
+    (tmp_path / "why").mkdir()
+    assert secret not in (sessions.start_error(session_dir(tmp_path / "why", log, f"pull of {url} failed")) or "")
 
 def test_the_warnings_are_deduplicated_at_most_five_and_the_rest_is_counted(tmp_path):
     many = "".join(f"agent-sandbox: warning: thing {n} is odd\n" for n in range(9)) * 2

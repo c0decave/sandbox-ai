@@ -94,7 +94,7 @@ Ein Neustart (`resume --restart`, Neu starten in der App, `mode --restart`, `age
 - `--dns` löst Namen auf, öffnet aber keine Adressen. Resolver können Daten in Abfragenamen hinaustragen, deshalb ist es eine bewusste Aufweitung.
 - `--egress-all-allow` hält eingehenden Verkehr und Weiterleitung geschlossen und den Loopback des Hosts verborgen, aber das lokale Netz ist erreichbar, auch Dienste, die der Host an seinen LAN-Adressen anbietet.
 - `127.0.0.1` ist die Sandbox selbst, außer Ports, die mit `--allow-host-port` geöffnet sind.
-- Die IP-Filterung kann Domains nicht unterscheiden, die sich CDN-Adressen teilen; der Verbindungsproxy schon: Eine TLS-Verbindung zu einer Adresse, die für die Hosts des Laufs geöffnet ist, muss einen von ihnen nennen (ein anderer Name wird nachgefragt oder abgelehnt), ebenso der Host-Header jeder Anfrage. Auf einer Adresse, die Sie selbst geöffnet haben (`--allow-tcp`, `--allow-net`, eine von Ihnen genehmigte Verbindung), wird ein dort neuer Name (der TLS-Servername oder der Host von einfachem HTTP) einmal nachgefragt - einmal, für diesen Lauf oder immer erlauben (immer merkt sich den Namen, nicht die Adresse); mit `--ask off`, `--ask allow` oder bei erlaubtem gesamtem ausgehendem Verkehr wird nichts gefragt, und das Verbindungsprotokoll nennt jeden dort benutzten Namen. Ohne Proxy (`--no-proxy`) entscheidet allein die Adresse.
+- Die IP-Filterung kann Domains nicht unterscheiden, die sich CDN-Adressen teilen; der Verbindungsproxy schon: Eine TLS-Verbindung zu einer Adresse, die für die Hosts des Laufs geöffnet ist, muss einen von ihnen nennen (ein anderer Name wird nachgefragt oder abgelehnt), ebenso der Host-Header jeder Anfrage. Auf einer Adresse, die Sie selbst geöffnet haben (`--allow-tcp`, `--allow-net`, eine von Ihnen genehmigte Verbindung), wird ein dort neuer Name (der TLS-Servername oder der Host von einfachem HTTP) einmal nachgefragt - einmal, für diesen Lauf oder immer erlauben (immer merkt sich den Namen, nicht die Adresse); eine Ablehnung bekommt der Client gesagt (`403`, `sandbox-ai: refused: ...`; bei TLS in einem Handshake der Sitzungs-CA), nie ein bloßes Schließen. `--decide address-names[@ADRESSE]=allow` lässt dort jeden Namen ohne Rückfrage durch, protokolliert (die Pentest-Profile *everything* setzen das: eine Host-Header-Injection ist der Test), und die Frage bietet das für ihre Adresse an (`sandbox-ai approvals allow ID --all-of-kind --host`, für den Lauf oder mit `--keep` gemerkt); mit `--ask off`, `--ask allow` oder bei erlaubtem gesamtem ausgehendem Verkehr wird nichts gefragt, und das Verbindungsprotokoll nennt jeden dort benutzten Namen. Ohne Proxy (`--no-proxy`) entscheidet allein die Adresse.
 - Podman nutzt `pasta`, Bubblewrap `slirp4netns`; es werden keine Ports veröffentlicht.
 - **Ein Ziel, das niemand erlaubt hat, schließt nie einen Handschlag mit dem Proxy ab** (das SYN-Tor): sein SYN wird gehalten, während Sie gefragt werden (`connecting`, nie `established`), und mit einem Reset beantwortet, sobald es abgelehnt oder nicht gefragt wird. Ohne Fragen (`--ask off`) wird die Ablehnung trotzdem festgehalten: das Ziel steht in `egress-denied.jsonl` (Seite Aktivität, `sandbox-ai logs`) - nicht im Verbindungsprotokoll des Proxys, der es nie sah. Mit einem Wildcard und echtem DNS (`--dns`, `--nameserver`) ist das Tor für den Lauf aus und der Start sagt es.
 - **Ein erfolgreiches `connect()` beweist keine Erreichbarkeit** (ein Fund des Containment-Tests 2026-12, PENT-02). Bei `slirp4netns` (Bubblewrap) wird der TCP-Handshake lokal abgeschlossen, daher gelingt `connect()` zu einer verbotenen Adresse oder einem verbotenen Port - aber kein Byte erreicht das Ziel: Firewall und Verbindungs-Proxy lehnen es hinter dem Handshake ab; der lokale Handshake von slirp4netns ist seine eigene Sache, nicht die des Proxys. Ein Portscanner innen meldet jeden Port als offen; prüfen Sie mit Daten (`curl`, ein Lesen) und lesen Sie die Blocked-Liste, was abgelehnt wurde.
@@ -436,7 +436,7 @@ Jede Art von Zugangsdaten für eine laufende Sandbox:
 **Echtes DNS im Lauf:** `--dns` (oder `--nameserver IP`, wiederholbar) lässt den DNS-Stub der Sandbox jeden nicht festgeschriebenen Namen an diese Nameserver weiterleiten und jede Abfrage protokollieren (`dns.jsonl` im Log-Verzeichnis).
 
 - Nur die eigenen Fragen des Stubs erreichen sie (UDP 53); die Adressen, auf die die Namen auflösen, bleiben zu, außer Sie erlauben sie auch.
-- Ein Name mit Canary-Token wird nie weitergeleitet. Der Stub leitet nur Abfragen weiter, die den einen angesehenen Namen tragen: mehrere Fragen, ein komprimierter oder überlanger Name oder Einträge neben der Frage werden abgelehnt (`FORMERR`, in `egress-denied.jsonl` protokolliert, jeder Name auf Canary-Token durchsucht).
+- Ein Name mit Canary-Token wird nie weitergeleitet - außer `canaries=report` des Laufs lässt ihn durch (die Pentest-Vorlagen): gemeldet, geht er dann weiter wie jeder Name. Der Stub leitet nur Abfragen weiter, die den einen angesehenen Namen tragen: mehrere Fragen, ein komprimierter oder überlanger Name oder Einträge neben der Frage werden abgelehnt (`FORMERR`, in `egress-denied.jsonl` protokolliert, jeder Name auf Canary-Token durchsucht).
 - Ein Programm, das diese Nameserver selbst fragt (`dig @SERVER`, UDP oder TCP), wird abgelehnt. Der Agent läuft als Benutzer des Supervisors, die Firewall erkennt die Fragen des Stubs also an einer Markierung auf seinen Sockets (nur ein Prozess mit `CAP_NET_ADMIN` setzt eine; der Agent hat keine), und der Verbindungs-Proxy listet sie nicht.
 - Namen können den Stub weiter verlassen, protokolliert. Er braucht den Stub, den jeder Lauf mit Verbindungs-Proxy oder `--log-dir` hat.
 - `--dns` beim Start ist etwas anderes: Dort nennt `resolv.conf` die Nameserver selbst, und sie sind ihm offen.
@@ -1218,6 +1218,9 @@ erlauben…**.
 | `embedded-urls@HOST` | `report`, `ask`, `block`, `allow` | je nach Modus: gemeldet, wo der Host der URL erreichbar ist, gefragt, wo nicht, dort in `high` und `paranoid` **gesperrt** | `report` lässt durch und protokolliert; `ask` fragt, wo der Host nicht erreichbar ist; `block` lehnt dort ab; `allow` sieht nicht hin |
 | `relays@HOST` | `deny`, `ask`, `allow` | `deny` | HOST ist das Relay |
 | `exfil@HOST` | `deny`, `ask`, `allow`, `allow-oob` | `deny` | HOST ist der Dienst (und die Namen darunter); `allow-oob` erlaubt nur die Callback-Gruppe, für blinde SSRF-, XXE- und RCE-Tests |
+| `parse-safety@HOST` | `on`, `off` | `on` | eine Anfrage, die der Proxy nicht eindeutig so lesen kann wie der Server - mehrdeutige Rahmung (`Content-Length` mit `Transfer-Encoding`, ein verschleiertes `Transfer-Encoding`), ein zweiter `Host`, `#` oder ein Leerzeichen im Ziel, ein einzelnes CR, ein `Connection`-Header, der ein Hop-by-Hop-Feld nennt, ein Ziel über 8000 Zeichen, ein Kopf über 64 KiB, ein `h2c`-Upgrade: `on` lehnt sie ab (`400`/`431`, `sandbox-ai: refused: ...` mit dem Grund; ein `h2c`-Upgrade wird entfernt), `off` gibt sie weiter, wie sie kam, Byte für Byte, und leitet den Rest dieser Verbindung ungelesen weiter (`raw` im Protokoll). **Mit off können Geheimniswächter, Köder (Canaries) und Push-Prüfung nicht mehr sicher sein, eine solche Anfrage zu sehen** |
+| `canaries@HOST` | `block`, `report` | die Canary-Entscheidung des Laufs (`on_send`) | ein [Canary-Token](security.md#köderdateien-canaries) auf dem Weg hinaus (Anfrage, Git-Push, DNS-Abfrage) und ein Body, den der Proxy nicht danach durchsuchen kann (`br`, `zstd`): `report` lässt es durch, gemeldet (die Pentest-Vorlagen), `block` lehnt ab; das eigene `on_send` eines Regelwerks, des Modus oder der Richtlinie bleibt |
+| `address-names@ADRESSE` | `ask`, `allow` | `ask` | ein neuer TLS-Servername oder `Host`-Header auf einer Adresse, die Sie geöffnet haben (`--allow-tcp IP:PORT` ...): `ask` stellt die Frage, `allow` lässt jeden Namen durch, protokolliert (`address_name` im Protokoll) |
 | `xss`, `sqli`, `path-traversal`, `command-injection`, `destructive-http`, `destructive-sql` `[@HOST]` | `allow`, `report`, `ask`, `block`, danach optional `+except=` und `+allow=` | `off`: nichts wird gesucht | die [Sicherheitstest-Muster](#sicherheitstest-muster-sql-injection-erlaubt-zerstörerisches-sql-nicht) unten |
 | `test-actions[@HOST]` | `all`, `none` oder `ssrf,proxy-requests,relays,oob-callback,exfil,xss,sqli,...` | none | die Menge auf einmal: `all` sind `ssrf`, `proxy-requests` (als `allow-inner`), `relays`, `oob-callback` und - als `report` - `xss`, `sqli`, `path-traversal` und `command-injection`; **nicht** `exfil`, `destructive-http` und `destructive-sql`, die absichtlich einzeln genannt werden (sie zu nennen erlaubt sie). Die Entscheidung der Art ist genauer und gilt vor der Menge; ein Host vor dem Lauf ([Entwurf](../../design/test-actions.md)) |
 
@@ -1235,7 +1238,8 @@ sandbox-ai approvals kinds LAUF exfil=default                      # zurück zum
   hat die Knöpfe *für diesen Host in diesem Lauf*, *immer (dieses Projekt)* und *ablehnen*.
 - **Die Pentest-Vorlagen** (`artex-pentest`, `pentest-lab`, `cairn-pentest-board`) erlauben URLs in Anfragen und Proxy-Anfragen
   (`allow-inner`) für die Hosts des Umfangs und setzen die Sicherheitstest-Muster unten (SQL-Injection erlaubt, zerstörerisches
-  SQL blockiert ...); die Callback-Dienste bleiben aus, bis Sie sie erlauben.
+  SQL blockiert ...); die Callback-Dienste bleiben aus, bis Sie sie erlauben. Ein austretendes Canary-Token wird gemeldet, nicht
+  abgelehnt (`canaries=report`).
 - **Die Administration** kann das Lockern einer Art verbieten: `"forbid_decide": ["exfil", "relays", "embedded-urls",
   "proxy-requests", "sqli", "destructive-sql", "test-actions"]` (jede hier genannte Art, auch die Sicherheitstest-Muster) in der
   Richtlinie. Ein Start mit einem solchen `--decide` wird abgelehnt, die laufende
@@ -1243,7 +1247,7 @@ sandbox-ai approvals kinds LAUF exfil=default                      # zurück zum
 - **Was der Agent sieht:** `403` und ein Text, der mit `proxy request refused`, `embedded URL refused`, `relay service
   refused`, `exfiltration service refused` oder `security test pattern refused` beginnt, mit der Entscheidung, um die der Mensch
   zu bitten ist. Die Liste Abgelehnt nennt die Arten *proxy-request*, *embedded-url*, *relay*, *exfil*, *test-action* und
-  *malformed* (eine kaputte Anfragezeile, mehrere `Host`-Header ...).
+  *malformed* (eine kaputte Anfragezeile, mehrere `Host`-Header ...: `400` mit dem Grund und dem Schalter, `parse-safety@HOST=off`).
 - **Die eigenen Verbindungen des Ziels sieht und begrenzt sandbox-ai gar nicht**: was ein SSRF das Ziel tun lässt, verlässt das
   Ziel, nicht die Sandbox. Beurteilt wird hier nur die Anfrage des Agenten, die die URL trägt.
 
@@ -1298,7 +1302,9 @@ sandbox-ai approvals kinds LAUF destructive-sql@app.example.org=report   # durch
 | `destructive-http` | die Methoden `delete` (auch PURGE), `put`, `patch` und `webdav` (PROPFIND, MOVE, COPY, MKCOL, PROPPATCH, LOCK); auch über `X-HTTP-Method-Override` oder `_method` (Query, Formular, JSON, Multipart); und `post-paths`: ein POST an einen Pfad mit einem Segment, das mit delete, remove, destroy, drop, purge, wipe, truncate oder erase beginnt oder sie nach `-` `_` `.` hat (`bulk-delete`, `deleteuser.php`; nicht, wenn sein letztes Wort sagt, dass es nur ansieht: `delete-preview`, `delete-dry-run`, `purge-cache-status`, `/delete/preview`, `drop-down`), oder mit `action=delete` in Query oder Body | gleich | `+allow=delete,put,patch,webdav,post-paths` (welche Methoden zählen: lassen Sie die weg, die durchgehen) | `ask` |
 
 Die **Pentest-Vorlagen** (`pentest-lab`, `artex-pentest`, `cairn-pentest-board`) setzen genau die letzte Spalte für die Hosts des
-Umfangs; `pentest-burp` sendet keine Anfragen über den Proxy der Sandbox (Burp tut es und fragt vorher). `test-actions=all`
+Umfangs und `canaries=report` für den ganzen Lauf (ein austretendes Canary-Token wird gemeldet, nie abgelehnt:
+[Köderdateien](security.md#köderdateien-canaries)); `pentest-burp` sendet keine Anfragen über den Proxy der Sandbox (Burp tut es und fragt vorher)
+und setzt nur `canaries=report`. `test-actions=all`
 schaltet `xss`, `sqli`, `path-traversal` und `command-injection` als `report` für den Lauf ein und lässt die beiden
 zerstörerischen in Ruhe: sie werden absichtlich einzeln genannt.
 
@@ -1350,7 +1356,9 @@ Freigaben von selbst aus. Alles lässt sich ändern, während der Lauf geht.
   gelockert, jedes Muster gemeldet), `web-app-standard` (was die Pentest-Vorlagen setzen), `web-app-aggressive` (dazu SSRF,
   Proxy-Anfragen zu jedem Host, Callback-Dienste, `DELETE`/`PUT`/`PATCH` erlaubt; zerstörerisches SQL und zerstörerische Befehle
   bleiben gesperrt), `lab-everything` und `pentest-everything` (alles erlaubt, auch zerstörerisches SQL, Befehle, HTTP und
-  Exfiltrationsdienste). *Alles* ist eine einzige Wahl: keine zusätzliche Bestätigung, kein Pflicht-Geltungsbereich, keine
+  Exfiltrationsdienste, und jeder `Host`-Header oder Servername auf einem geöffneten Ziel ohne Rückfrage: `address-names=allow`;
+  was der Proxy nicht eindeutig lesen kann, geht Byte für Byte weiter: `parse-safety=off`; ein austretendes Canary-Token wird
+  gemeldet: `canaries=report`). *Alles* ist eine einzige Wahl: keine zusätzliche Bestätigung, kein Pflicht-Geltungsbereich, keine
   Nur-Labor-Regel - nur das `forbid_decide` des Administrators hält etwas zurück, und die Antwort sagt genau das.
 - **Geltungsbereich:** Namen (`example.org`: er und die Namen darunter), `*.example.org` (nur die Namen darunter), Adressen,
   Netze (`192.0.2.0/24`, `2001:db8::/32`) und Adressbereiche (`192.0.2.5-192.0.2.9`); leer: jeder Host.

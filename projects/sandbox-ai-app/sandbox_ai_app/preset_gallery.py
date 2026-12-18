@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGraphicsScene, QHBoxLayout, QLabel,
@@ -226,7 +226,7 @@ class PresetCard(QFrame):
                             QEvent.Type.Polish, QEvent.Type.LanguageChange):
             if self.measured is not None and self.measured_before is None:
                 self.measured_before = self.measured
-                QTimer.singleShot(0, self, self.check_hint)
+                widgets.single_shot(0, self, self.check_hint)
             self.measured = None
         return super().event(event)
 
@@ -540,7 +540,7 @@ class PresetGallery(QDialog):
     def next_batch(self):
         if self.queue:
             generation = self.generation
-            QTimer.singleShot(0, self, lambda: self.generation == generation and self.make_next())
+            widgets.single_shot(0, self, lambda: self.generation == generation and self.make_next())
 
     def make_next(self):
         """One batch of the cards still to make (the event loop runs between two: the gallery answers)."""

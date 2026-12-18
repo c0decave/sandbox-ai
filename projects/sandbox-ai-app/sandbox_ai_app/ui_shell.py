@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtWidgets import (
     QApplication, QDockWidget, QFrame, QHBoxLayout, QLabel, QScrollArea, QStackedWidget, QTabBar, QWidget,
 )
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 
 from .i18n import N_, tr
@@ -639,7 +639,7 @@ class KeepFocusOnActivation(QObject):
             if time.monotonic() - self.since > self.DEADLINE:
                 self.stop()
             else:  # once Qt has handled the activation (it gives the panel's first field the keyboard)
-                QTimer.singleShot(0, self, self.give_back)
+                widgets.single_shot(0, self, self.give_back)
         return False
 
     def give_back(self):

@@ -964,6 +964,14 @@ class AllowedSection(QWidget):
         refresh.clicked.connect(lambda: self.refresh())
         self.summary = plain_label(role="secondary", selectable=True)
         layout.addWidget(flow(*self.bar_buttons()))
+        # A button made here that a bar leaves out (AllowancesPanel has its own set: no Allow everything…, no Resume
+        # writes…) is the section's, hidden: parentless it would live on, and the click it holds would keep the section
+        # and its window after they closed.
+        for button in (self.revoke, self.everything, self.untaint, self.resume_writes, self.keep, self.keep_all,
+                       self.copy, self.expand, self.collapse, self.refresh_button):
+            if button.parent() is None:
+                button.setParent(self)
+                button.hide()
         layout.addWidget(self.summary)
         self.filter = QLineEdit()
         self.filter.setClearButtonEnabled(True)

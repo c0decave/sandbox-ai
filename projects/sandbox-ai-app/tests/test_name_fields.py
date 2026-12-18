@@ -344,3 +344,82 @@ def test_the_board_offers_vpn_profiles_and_secrets_of_its_host(qapp, wait, value
     assert isinstance(field, NF.NameField) and wait(lambda: field.offered() == ["home"])
     assert guide.answers()["--vpn"] == "home"
     page.deleteLater()
+
+
+def test_a_read_given_up_at_the_windows_end_keeps_nothing_of_the_field(qapp, wait):
+    """Leaks of 0.2.84 (a dialog test kept ~21,000 objects now and then: a whole window and its backend with the
+    sandbox-ai modules it had loaded): the window's end gives up every call in flight (ThreadCall.abandon_all), and a
+    call given up never reports - the field's callback waited in _waiting for good, and with it the field, its
+    dialog, its window and the backend. What waits for a read holds the field weakly now."""
+    import gc
+    import weakref
+    from PySide6.QtCore import QEvent
+    sai = FakeSai()
+    sai.gates["local"] = gate = threading.Event()
+    parent = QtWidgets.QWidget()
+    field = NF.NameField("secret", sai, "local", parent=parent)
+    assert NF._waiting, "the read is in flight"
+    widgets.ThreadCall.abandon_all()  # the window's end
+    gate.set()
+    assert wait(lambda: not widgets.ThreadCall.running())
+    for _ in range(5):
+        qapp.processEvents()
+    gone = weakref.ref(field)
+    parent.deleteLater()
+    del field, parent
+    for _ in range(3):
+        qapp.processEvents()
+        QtWidgets.QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    assert gone() is None, "a read given up kept its field"
+
+
+def test_a_backend_that_went_with_a_read_in_flight_does_not_hold_up_a_new_one(qapp, wait, monkeypatch):
+    """_waiting is keyed by id(sai): a new backend at the address of one that went (its read given up) found that read
+    "in flight" and waited for it for good - its fields said "Reading…" for ever. A read in flight is joined only by
+    the backend it is for. (Every backend at one address here: id() made to say so.)"""
+    import gc
+    from PySide6.QtCore import QEvent
+    monkeypatch.setattr(NF, "id", lambda _thing: 4242, raising=False)
+    went = FakeSai()
+    went.gates["local"] = gate = threading.Event()
+    first = NF.NameField("secret", went, "local")
+    widgets.ThreadCall.abandon_all()  # its window's end
+    gate.set()
+    assert wait(lambda: not widgets.ThreadCall.running())
+    first.deleteLater()
+    del first, went
+    for _ in range(3):
+        qapp.processEvents()
+        QtWidgets.QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    sai = FakeSai()
+    field = NF.NameField("secret", sai, "local")
+    assert wait(lambda: field.offered() == ["TS_KEY", "VPN_HOME"]), "its own read, not the one of the backend that went"
+    assert sai.calls == [("secrets", "local")]
+
+
+def test_a_read_given_up_is_dropped_with_what_its_callbacks_hold(qapp, wait):
+    """A caller of names_of other than a field (the Board's secret suggestions: a callback that fills a list field)
+    holds what it holds strongly: a read given up is dropped by the next names_of, and that with it."""
+    import gc
+    import weakref
+
+    class Held:
+        pass
+    sai = FakeSai()
+    sai.gates["local"] = gate = threading.Event()
+    held = Held()
+    gone = weakref.ref(held)
+    NF.names_of(sai, "secret", "local", lambda names, problem, h=held: None)
+    del held
+    widgets.ThreadCall.abandon_all()  # the window's end
+    gate.set()
+    assert wait(lambda: not widgets.ThreadCall.running())
+    for _ in range(5):  # (the given-up call lets go of what it holds on the GUI thread: ThreadCall._dispose)
+        qapp.processEvents()
+    answers = []
+    NF.names_of(sai, "vpn", "local", lambda names, problem: answers.append(names))
+    gc.collect()
+    assert gone() is None, "a read given up kept what its callback holds"
+    assert wait(lambda: answers), "the next read is answered"

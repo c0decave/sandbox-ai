@@ -399,6 +399,38 @@ class ProxyServer(ProxyServerExchange):
             found["process"] = process
         return found
 
+    def refuse_said(self, client, first, address, entry):
+        """Refuse a connection whose first bytes FIRST were only peeked, and SAY why - never a bare close a tester takes
+        for the target's answer: plain HTTP gets "403" and "sandbox-ai: refused: " ENTRY's reason; TLS the same inside
+        a handshake of the session CA for the name it asked for (else ADDRESS). Nothing reaches the server. Where the
+        client does not take it (another protocol, a CA it does not trust) the connection ends as before. Then ENTRY is
+        logged."""
+        import ssl
+        message = f"sandbox-ai: refused: {printable_text(entry.get('reason'), 600)}\n".encode()
+        answer = (b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+                  + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
+        self.resolve(entry, REFUSAL_WAIT)
+        said = None
+        try:
+            client.settimeout(PEEK_TIMEOUT * 5)
+            if first[:1] == b"\x16":
+                kind, name = client_hello_sni(first)
+                said = self.server_context(name if kind == "tls" and name else address).wrap_socket(client,
+                                                                                                    server_side=True)
+            elif HTTP_START.match(LEADING_CRLF.sub(b"", first or b"")):
+                said = client
+            if said is not None:
+                Stream(said).head()  # (the request is read before the answer: unread bytes would reset the close)
+                send_all(said, answer)
+                self.linger(said, seconds=1.0)
+        except (OSError, ValueError, ssl.SSLError):
+            pass
+        with contextlib.suppress(OSError):
+            if said is None:
+                client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            client.close()
+        self.log(entry)
+
     def refuse(self, client, entry, reset=False):
         """Close CLIENT (with a reset: no lingering half-open connection), then log ENTRY. The lookup gets a few
         milliseconds first (the kernel forgets the client's socket once it is reset), never more."""
@@ -562,7 +594,9 @@ class ProxyServer(ProxyServerExchange):
             with contextlib.suppress(ValueError):
                 self.secret_guard.settings = {**self.secret_guard.settings, **secret_settings(secrets_)}
         if isinstance(settings.get("canary_block"), bool) and isinstance(self.config.get("canary"), dict):
-            self.config["canary"] = {**self.config["canary"], "block": settings["canary_block"]}
+            # (the mode chose it: canaries=report does not loosen it - canary_decided)
+            self.config["canary"] = {**self.config["canary"], "block": settings["canary_block"],
+                                     "on_send_by": "sandbox-ai mode"}
             self._canary = None  # (canary_matchers builds it anew)
 
     def close_revoked(self, serial):
@@ -1000,8 +1034,9 @@ class ProxyServer(ProxyServerExchange):
                     tracked["once"] = True  # allowed for this connection alone: a revoke of something else keeps it
             first = self.peek(client) if first is None else first
             refusal = self.name_gate(first, address, port, record, tracked)
-            if refusal:  # a new name on an address the human opened itself, and not allowed (F1b)
-                self.refuse(client, {**record, **self.origin(first), "event": "denied", "reason": refusal}, reset=True)
+            if refusal:  # a new name on an address the human opened itself, and not allowed (F1b): said to the client
+                self.refuse_said(client, first, address, {**record, **self.origin(first), "event": "denied",
+                                                          "reason": refusal})
                 return
             kind, name = client_hello_sni(first)
             listed = self.dns_listed(host=question_name(name), way="sni") if kind == "tls" and name else None
@@ -1054,7 +1089,11 @@ class ProxyServer(ProxyServerExchange):
                     if not self.passthrough_allowed(first, address, port, record):
                         return
                     late = self.late_name(first, address, port, record, tracked)
-                    if late:  # (the name it asks for now is judged as that of a client that spoke at once)
+                    if late and not tracked.get("named"):  # (judged as that of a client that spoke at once: said)
+                        self.refuse_said(client, first, address, {**record, **self.origin(first), "event": "denied",
+                                                                  "reason": late})
+                        return
+                    if late:  # (a name that is none of the run's hosts on an address open for them: as at once)
                         with contextlib.suppress(OSError):
                             client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
                         self.log({**record, **self.origin(first), "event": "denied", "reason": late})
@@ -1201,19 +1240,26 @@ class ProxyServer(ProxyServerExchange):
         if not name or maybe_address(name) or not self.directly_open(address, port):
             return None
         record.setdefault("address_name", printable_text(name, 253))
-        if self.released_name(name) or name in tracked.setdefault("names", set()) or self.asker is None or \
-                self.config.get("ask_names") is False:
+        if self.released_name(name) or name in tracked.setdefault("names", set()):
             return None
+        key, value = self.decision_scope("address-names", address)
+        if value == "allow":  # (address-names@ADDRESS=allow, the pentest profiles "everything": any name, recorded)
+            record["address_name_decided"] = key
+            return None
+        if self.asker is None or self.config.get("ask_names") is False:
+            return None
+        # (of the kind address-names: an answer for the whole kind allows every new name on ADDRESS for the run)
         question = {"destination": record.get("destination") or f"{address}:{port}", "address": address, "port": port,
                     "name": printable_text(name, 253), "protocol": "tls" if first[:1] == b"\x16" else "http",
-                    **self.asked_by(record)}
+                    "category": "address-names", **self.asked_by(record)}
         answer = self.asker("name", question)
         record["approval"] = approval_record(answer)
         if isinstance(answer, dict) and answer.get("decision") == "allow":
             tracked["names"].add(name)
             return None
         return (f"{address} is open because you opened it, and the name {printable_text(name, 253)} is new on it (one "
-                f"address serves many sites): {not_approved(answer or {'reason': 'no answer'})}")
+                f"address serves many sites): {not_approved(answer or {'reason': 'no answer'})}; every name there: "
+                f"sandbox-ai approvals kinds RUN address-names@{address}=allow")
 
     @staticmethod
     def stranger_reason(address, name):

@@ -382,3 +382,73 @@ def test_a_call_that_nft_refuses_after_the_first_deletes_the_table_so_that_nothi
         rt.load_firewall(big_firewall())
     assert len(fake.calls) == 1
 
+
+
+# --- a session with everything (0.2.84): no call above what a rootless container's socket sends ---------------------------
+#
+# The numbers above are by the text; here every call of the start and of a run's changes, for a session with all there
+# is at once, by a generous estimate of its netlink (nft_sim.netlink_estimate: about ten bytes for a character of a rule,
+# NETLINK_PER_ELEMENT for an element), against the smallest socket buffer. What grows with an input is in sets (the
+# addresses, the pairs, the networks, the nameservers, what the human denied); the rest is bounded by the run's own
+# limits: the host ports a kill switch tells apart (runtime.CUT_PORTS), the ports relayed at a time (RELAY_PORTS).
+
+NETLINK_BOUND = SMALLEST_WMEM_MAX * 3 // 4
+
+
+def everything():
+    """300 allowed names with 40 addresses each (20 IPv4, 20 IPv6), 200 --allow-tcp pairs, 70 networks, three
+    nameservers, CUT_PORTS host ports; a VPN's marks, the lent tunnel, the Mac's address, the SYN gate, the log."""
+    names = {f"n{i}.example.com": [f"203.0.{i // 2 % 256}.{(i % 2) * 120 + j + 1}" for j in range(20)] +
+             [f"2001:db8:{i:x}:{j:x}::1" for j in range(20)] for i in range(300)}
+    addresses = [address for found in names.values() for address in found]
+    tcp = [(f"192.0.2.{i % 250 + 1}", 1000 + i) for i in range(150)] + \
+        [(f"2001:db8:ff::{i:x}", 2000 + i) for i in range(50)]
+    nets = [f"198.51.{i}.0/24" for i in range(50)] + [f"2001:db8:{i:x}00::/40" for i in range(1, 21)]
+    ports = list(range(3000, 3000 + rt.CUT_PORTS))
+    return addresses, tcp, nets, ports
+
+
+def test_every_call_of_a_session_with_everything_stays_below_the_socket():
+    addresses, tcp, nets, ports = everything()
+    text = s.firewall_rules(nets, addresses, log=True, dns=["192.0.2.53", "2001:db8::53", "198.51.100.53"], tcp=tcp,
+                            proxy={"port": 3128, "loopback": ports}, vpn_mark="meta mark 0xca6c", check_mark=0xca6d,
+                            lend_mark=0xca6e, machine_host="192.168.127.254", gate={"ask": False})
+    calls = rt.firewall_calls(text)
+    assert len(calls) > 40
+    sizes = [nft_sim.netlink_estimate(call) for call in calls]
+    assert max(sizes) < NETLINK_BOUND, sizes
+    assert sum(len(found) for found in nft_sim.Ruleset(text).members.values()) > 12000  # (all of it is there)
+
+
+def test_every_change_of_a_run_with_everything_stays_below_the_socket():
+    addresses, tcp, nets, ports = everything()
+    sent = []
+
+    class Relay:
+        def __init__(self, port, directory, **options):
+            self.port, self.allowed = port, None
+
+        def close(self):
+            pass
+
+        def __getattr__(self, name):  # (what a cut asks of a relay: nothing to do here)
+            return lambda *args, **kwargs: None
+    run = rt.RuntimeNetwork({"https": addresses[:3000], "nets": [], "tcp": [], "loopback": ports}, None, sent.append)
+    run.gated, run.proxied, run.relay_dir, run.relay_factory = True, True, "/nonexistent", Relay
+    run.cut_settings = rt.cut_settings({"host_ports": ports, "api": {
+        "https": addresses[:rt.CUT_API_LIMIT], "tcp": [list(pair) for pair in tcp], "loopback": ports[:8], "names": []},
+        "tor": False, "bypass": [], "machine_host": "192.168.127.254"})
+    run.vpn_mark, run.lend_mark = "meta mark 0xca6c", 0xca6e
+    run.start_base = rt.mode_base({"all": False, "nets": nets, "https": addresses[:3000], "tcp": [list(p) for p in tcp],
+                                   "dns": ["192.0.2.53"], "loopback": ports, "passes": s.firewall_passes({"port": 3128}),
+                                   "log": True})
+    run.change({"op": "allow", "https": addresses, "tcp": [list(pair) for pair in tcp], "nets": nets,
+                "host_ports": list(range(4000, 4000 + rt.RELAY_PORTS))})
+    run.set_refused([(address, 443) for address in addresses[:3000]])
+    for cut in ("api", "remote", "local", "all", "off"):
+        run.set_cut(cut)
+    run.set_base({"all": False, "nets": nets[:5], "https": addresses[:100], "tcp": [], "dns": [], "loopback": ports[:3]})
+    run.change({"op": "revoke", "https": addresses[:6000]})
+    assert len(sent) > 100
+    sizes = [nft_sim.netlink_estimate(call) for call in sent]
+    assert max(sizes) < NETLINK_BOUND, max(sizes)

@@ -109,6 +109,7 @@ def test_the_pentest_presets_set_the_guard_for_their_scope(m, preset, values):
     assert "security-test patterns are set for the scope" in document["description"]
     assert "Sicherheitstest-Muster" in document["translations"]["de"]["description"]
     assert not any(key.startswith(("exfil", "relays", "test-actions")) for key in decided)  # (the callbacks stay off)
+    assert decided["canaries"] == "report"  # a canary token leaving is reported, never refused (user 2026-12-18)
     assert any("callback" in note for note in document["notes"])
 
 
@@ -117,4 +118,5 @@ def test_a_preset_without_its_optional_domain_sets_the_target_only(m):
         pytest.skip("this preset needs Podman")
     plan = m.plan("--preset", "artex-pentest", "--preset-value", "target=192.0.2.5")
     assert set(plan["decide"]["settings"]) == {"embedded-urls@192.0.2.5", "proxy-requests@192.0.2.5",
-                                               *(f"{kind}@192.0.2.5" for kind in rt.ATTACK_CATEGORIES)}
+                                               *(f"{kind}@192.0.2.5" for kind in rt.ATTACK_CATEGORIES), "canaries"}
+    assert plan["decide"]["settings"]["canaries"] == "report"  # (for the whole run: user 2026-12-18)

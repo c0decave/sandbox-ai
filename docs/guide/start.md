@@ -708,6 +708,8 @@ sandbox-ai claude --preset artex-pentest --preset-value target=10.10.10.5 --pres
 | `--artex-data fresh\|session` (`-xd`) | its data (PostgreSQL, its findings, its skills) new at every start, or kept with the session (a Podman volume) |
 | `--artex-port PORT` (`-xp`) | the port of this computer's 127.0.0.1 its console is forwarded to (default 8787, or the next free one) |
 
+**In the app:** the ARTEX row below the running start (Sessions), right-click *Open its console…*: its address, user and password, and on this computer it opens in your browser.
+
 On **another host** (`sandbox-ai hosts run HOST -- claude --artex`, or the Board with that host chosen) "this computer" is that host: the console is on *its* 127.0.0.1, and from here it is reached through an SSH tunnel (`ssh -L 8787:127.0.0.1:8787 USER@ADDRESS`); `sandbox-ai hosts run HOST -- artex console` prints its address and password there.
 
 **sandbox-ai's patches** (`sandbox/artex-build/`, also in the image at `/opt/artex/sandbox-ai`):

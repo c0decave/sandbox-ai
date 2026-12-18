@@ -13,12 +13,13 @@ import html
 import math
 import weakref
 
-from PySide6.QtCore import QByteArray, QEvent, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QEvent, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication, QPushButton, QScrollArea, QToolTip
 
 from . import theme
+from .widgets import single_shot
 
 SIZE = 18  # px: an icon in its button
 KEPT = 512  # pixmaps kept at most (theme after theme: the old ones go)
@@ -83,6 +84,11 @@ SVGS = {
     "attach-app": _svg('<rect x="2.5" y="3.5" width="19" height="17" rx="2"/><path d="M2.5 8h19"/>',
                        '<path d="M6.5 11.5l3 2.5-3 2.5M12 16.5h5"/>'),
     "shell": _svg('<path d="M4 6l6 6-6 6"/><path d="M12.5 18.5h8"/>'),
+    # (a window split in three panes: Split right / down)
+    "panes": _svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M12 12h9"/>'),
+    # (a magic wand with its sparks: the tab's menu of shells, file managers and panes - shell_menu.py)
+    "wand": _svg('<path d="M3.5 20.5l10-10"/><path d="M12.5 7.5l4 4"/>',
+                 '<path d="M17.5 2.5v4M15.5 4.5h4M7 3.5v3M5.5 5h3M20 13v3M18.5 14.5h3"/>'),
     # (a window with its bar at the left and two panes: one sandbox's operator window)
     "operator": _svg('<rect x="2.5" y="3.5" width="19" height="17" rx="2"/><path d="M8 3.5v17M8 12h13.5M14.5 12v8.5"/>'),
     "pause": _svg('<path d="M8.5 5.5v13M15.5 5.5v13"/>'),
@@ -291,7 +297,7 @@ def set_texts_shown(on):
     # of the texts after they went.
     for area in areas.values():
         refit(area)
-        QTimer.singleShot(0, area, lambda a=area: refit(a))  # (and once what is still pending is laid out)
+        single_shot(0, area, lambda a=area: refit(a))  # (and once what is still pending is laid out)
 
 
 def refit(area):

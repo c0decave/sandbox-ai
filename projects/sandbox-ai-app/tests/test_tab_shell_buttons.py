@@ -11,21 +11,22 @@ from PySide6.QtGui import QColor  # noqa: E402
 from PySide6.QtWidgets import QProxyStyle, QStyle, QTabBar, QToolButton  # noqa: E402
 from sandbox_ai_app import host_shell as H, tab_icons, theme  # noqa: E402
 from test_host_shell import host_shell_view, page, session  # noqa: E402,F401
-from test_host_shell_in_tab import _instance, agent_tab, buttons_of, strip_of  # noqa: E402
+from conftest import open_tab  # noqa: E402
+from test_host_shell_in_tab import _instance, agent_tab, buttons_of, choose, strip_of, wand_entry  # noqa: E402
 from test_terminal_reopen import sai, stub_web, terminal  # noqa: E402,F401
 
 
 def inside_sandbox(page, wait, view):
     """The sandbox button clicked: the shell that came into VIEW."""
     before = len(view.inside)
-    strip_of(view).sandbox_opener.click()
+    choose(page, view, "Shell in the sandbox")
     assert wait(lambda: len(view.inside) == before + 1, 30), "no shell inside the tab"
     return view.inside[-1]
 
 
 def inside_host(page, wait, view):
     before = len(view.inside)
-    strip_of(view).opener.click()
+    choose(page, view, "Shell on the host")
     assert wait(lambda: len(view.inside) == before + 1, 30), "no host shell inside the tab"
     return view.inside[-1]
 
@@ -43,7 +44,7 @@ def near(one, other, spread=40):
                                                  (one.blue(), other.blue())))
 
 
-def test_both_buttons_sit_right_of_the_name_before_the_close_button(page, qapp, sai):
+def test_the_wand_sits_right_of_the_name_before_the_close_button(page, qapp, sai):
     view = agent_tab(page, sai)
     page.resize(1100, 600)
     page.show()
@@ -54,14 +55,14 @@ def test_both_buttons_sit_right_of_the_name_before_the_close_button(page, qapp, 
     holder = bar.tabButton(index, QTabBar.ButtonPosition.RightSide)
     assert holder is not None and holder.close_button is not None, "the [x] stays"
     assert strip.parentWidget() is holder
-    one, two, close = strip.sandbox_opener, strip.opener, holder.close_button
-    spots = [widget.mapTo(bar, widget.rect().topLeft()).x() for widget in (one, two, close)]
-    assert spots == sorted(spots) and len(set(spots)) == 3, "sandbox shell, host shell, then the [x]"
+    one, close = strip.wand, holder.close_button
+    spots = [widget.mapTo(bar, widget.rect().topLeft()).x() for widget in (one, close)]
+    assert spots == sorted(spots) and len(set(spots)) == 2, "the wand, then the [x]"
     name = bar.fontMetrics().horizontalAdvance(bar.tabText(index))
     assert spots[0] >= bar.tabRect(index).left() + name, "right of the name's text"
-    assert spots[2] + close.width() <= bar.tabRect(index).right() + 1, "the [x] inside the tab"
+    assert spots[1] + close.width() <= bar.tabRect(index).right() + 1, "the [x] inside the tab"
     assert not bar.tabIcon(index).isNull(), "the tab's own icon stays at the left"
-    assert one.isVisibleTo(strip) and two.isVisibleTo(strip)
+    assert one.isVisibleTo(strip) and not hasattr(strip, "opener") and not hasattr(strip, "sandbox_opener")
     seen = []
     bar.tabCloseRequested.connect(seen.append)
     close.click()
@@ -88,27 +89,35 @@ def test_on_a_style_that_puts_the_close_button_left_nothing_is_left_of_the_name_
         assert tab.inside_strip.parentWidget() is holder and holder.close_button is not None
     page.show()
     qapp.processEvents()
-    assert view.inside_strip.sandbox_opener.isVisibleTo(view.inside_strip)
+    assert view.inside_strip.wand.isVisibleTo(view.inside_strip)
 
 
-def test_the_sandbox_button_is_in_the_text_colour_and_the_host_button_red(page, qapp, sai):
+def entry_colour(entry):
+    """The colour of the strongest pixel of a menu entry's icon."""
+    image = entry[5].pixmap(16).toImage()
+    best = max((image.pixelColor(x, y) for x in range(image.width()) for y in range(image.height())),
+               key=lambda color: color.alpha())
+    return QColor(best.red(), best.green(), best.blue())
+
+
+def test_the_wand_is_in_the_text_colour_and_the_host_shell_entry_has_its_red_prompt(page, qapp, sai):
     view = agent_tab(page, sai)
     strip = strip_of(view)
-    assert near(dominant(strip.sandbox_opener), QColor(theme.colors()["text"]))
-    assert near(dominant(strip.opener), QColor(theme.color("bad")))
-    assert not near(dominant(strip.sandbox_opener), QColor(theme.color("bad")))
-    assert not strip.sandbox_opener.text() and not strip.opener.text(), "only the small logos"
+    assert near(dominant(strip.wand), QColor(theme.colors()["text"]))
+    assert not strip.wand.text(), "only the small drawing"
+    assert near(entry_colour(wand_entry(page, view, "Shell on the host")), QColor(theme.color("bad")))
+    assert near(entry_colour(wand_entry(page, view, "Shell in the sandbox")), QColor(theme.colors()["text"]))
 
 
-def test_each_button_says_what_it_opens_and_where(page, qapp, sai):
+def test_the_wand_says_what_it_offers_and_each_entry_what_it_opens_and_where(page, qapp, sai):
     view = agent_tab(page, sai)
     strip = strip_of(view)
-    sandbox, host = strip.sandbox_opener.toolTip(), strip.opener.toolTip()
-    assert "shell in the sandbox of work" in sandbox and "under the agent's rules" in sandbox
-    assert "Ctrl+Shift+S" in sandbox
-    assert "shell on the host of work" in host and "outside the sandbox" in host and "all your rights" in host
-    assert strip.sandbox_opener.accessibleName() == "Shell in the sandbox"
-    assert strip.opener.accessibleName() == "Shell on the host"
+    tip = strip.wand.toolTip()
+    assert "of work" in tip and "under the agent's rules" in tip and "outside it" in tip and "all your rights" in tip
+    assert "Ctrl+Shift+S" in tip and "Ctrl+Shift+T" in tip
+    assert strip.wand.accessibleName() == "Shells, file managers and panes"
+    assert "under the agent's rules" in wand_entry(page, view, "Shell in the sandbox")[4]
+    assert "all your rights" in wand_entry(page, view, "Shell on the host")[4]
 
 
 def test_a_click_on_the_sandbox_button_opens_sandbox_ai_shell_inside_the_tab(page, qapp, wait, sai):
@@ -122,8 +131,8 @@ def test_a_click_on_the_sandbox_button_opens_sandbox_ai_shell_inside_the_tab(pag
     assert H.of(shell).sandboxed and shell.running
     assert wait(lambda: "shell work" in sai.log.read_text() if sai.log.exists() else False, 20)
     assert shell.host_header.title.property("role") != "notice-error", "it is under the agent's rules: no warning"
-    assert len(buttons_of(view)) == 1 and strip_of(view).sandbox_opener.isVisibleTo(strip_of(view)), \
-        "both openers stay, the shell's icon after them"
+    assert len(buttons_of(view)) == 1 and strip_of(view).wand.isVisibleTo(strip_of(view)), \
+        "the wand stays, the shell's icon after it"
     icon = buttons_of(view)[-1]
     assert icon.isChecked() and "Shell in the sandbox 1 of work" in icon.toolTip()
     assert near(dominant(icon), QColor(theme.colors()["text"])) or near(dominant(icon), QColor(theme.colors()["window"]))
@@ -140,7 +149,7 @@ def test_a_click_on_the_host_button_opens_a_shell_on_the_host_inside_the_tab(pag
     assert shell.host_header.title.property("role") == "notice-error"
     icon = buttons_of(view)[-1]
     assert near(dominant(icon), QColor(theme.color("bad"))) or near(dominant(icon), QColor(theme.colors()["window"]))
-    assert strip_of(view).opener.isVisibleTo(strip_of(view)), "the host button stays for the next shell"
+    assert strip_of(view).wand.isVisibleTo(strip_of(view)), "the wand stays for the next shell"
 
 
 def test_both_kinds_open_in_one_tab_with_their_own_numbers_and_switch_with_one_key(page, qapp, wait, sai):
@@ -175,15 +184,17 @@ def test_a_sandbox_shell_can_be_a_tab_of_its_own_and_is_no_host_shell_there(page
     assert page.tabs.tabBar().tabTextColor(index) != QColor(theme.color("bad"))
 
 
-def test_the_right_click_on_each_button_has_its_click_and_the_tab_of_its_own(page, qapp, sai, monkeypatch):
+def test_a_click_and_a_right_click_on_the_wand_open_the_same_menu(page, qapp, sai, monkeypatch):
     view = agent_tab(page, sai)
     seen = []
-    monkeypatch.setattr(H, "exec_dropped", lambda menu, position: seen.append([a.text() for a in menu.actions()]))
+    monkeypatch.setattr(H, "exec_dropped", lambda menu, position: seen.append([a.text() for a in menu.actions()
+                                                                                if not a.isSeparator()]))
     strip = strip_of(view)
-    strip.sandbox_opener.customContextMenuRequested.emit(strip.sandbox_opener.rect().center())
-    strip.opener.customContextMenuRequested.emit(strip.opener.rect().center())
-    assert seen == [["Shell in the sandbox", "Shell in the sandbox in a tab of its own"],
-                    ["Session HOST Shell", "Session HOST Shell in a tab of its own"]]
+    strip.wand.click()
+    strip.wand.customContextMenuRequested.emit(strip.wand.rect().center())
+    assert seen[0] == seen[1] == ["Shell in the sandbox", "Shell on the host", "File manager: /work",
+                                  "File manager: ~/", "Split right", "Split right with a shell on the host",
+                                  "Split down", "Split down with a shell on the host"]
 
 
 def test_the_sandbox_shell_is_also_offered_by_the_menu_of_an_open_shell(page, qapp, wait, sai, monkeypatch):
@@ -198,27 +209,34 @@ def test_the_sandbox_shell_is_also_offered_by_the_menu_of_an_open_shell(page, qa
 
 @pytest.mark.parametrize("state, reason", [("paused", "Only while the session runs"),
                                            ("stopped", "Only while the session runs")])
-def test_both_buttons_are_greyed_out_with_their_reason_while_the_session_does_not_run(page, sai, state, reason):
+def test_both_shell_entries_are_greyed_out_with_their_reason_while_the_session_does_not_run(page, sai, state, reason):
     view = agent_tab(page, sai, state=state)
     strip = strip_of(view)
-    for button in (strip.sandbox_opener, strip.opener):
-        assert not button.isEnabled() and reason in button.toolTip()
-        assert "the sandbox" in button.toolTip() or "the host" in button.toolTip(), "still says what it would open"
+    assert reason in strip.wand.toolTip() and "the host" in strip.wand.toolTip(), "the wand says why, and what it offers"
+    for text in ("Shell in the sandbox", "Shell on the host"):
+        _text, enabled, why, _act, _tip, _icon = wand_entry(page, view, text)
+        assert not enabled and reason in why
     page.known["session:work"] = _instance("work", "running")
     page.host_shells.refresh_tabs()
-    assert strip.sandbox_opener.isEnabled() and strip.opener.isEnabled()
-    assert reason not in strip.sandbox_opener.toolTip() and reason not in strip.opener.toolTip()
+    assert wand_entry(page, view, "Shell in the sandbox")[1] and wand_entry(page, view, "Shell on the host")[1]
+    assert reason not in strip.wand.toolTip()
 
 
-def test_without_sandbox_ai_to_ask_both_are_greyed_out_and_a_disabled_click_opens_nothing(page, sai):
+def test_without_sandbox_ai_to_ask_both_are_greyed_out_and_a_menu_click_opens_nothing(page, sai, monkeypatch):
     view = agent_tab(page, sai)
     page.sai = None
     strip = strip_of(view)
     strip.sync()
-    for button in (strip.sandbox_opener, strip.opener):
-        assert not button.isEnabled() and "Not a session the app knows" in button.toolTip()
-    strip.sandbox_opener.click()
-    strip.opener.click()
+    assert "Not a session the app knows" in strip.wand.toolTip()
+    for text in ("Shell in the sandbox", "Shell on the host"):
+        entry = wand_entry(page, view, text)
+        assert not entry[1] and "Not a session the app knows" in entry[2]
+    from sandbox_ai_app import widgets
+    menu = widgets.context_menu(page, page.host_shells.wand_entries(view))
+    for action in menu.actions():
+        if action.text() in ("Shell in the sandbox", "Shell on the host"):
+            assert not action.isEnabled()
+            action.trigger()
     assert view.inside == []
     page.sai = sai
 
@@ -274,7 +292,7 @@ def test_the_strip_follows_the_holder_when_the_tab_is_inserted_again(page, qapp,
     strip = strip_of(view)
     assert old is not holder and strip.parentWidget() is holder
     assert bar.tabButton(index, QTabBar.ButtonPosition.RightSide) is holder
-    assert strip.sandbox_opener.isVisibleTo(strip) and strip.opener.isVisibleTo(strip)
+    assert strip.wand.isVisibleTo(strip)
 
 
 def test_every_button_paints_its_logo_under_every_theme_s_style_sheet(page, qapp, wait, sai):
@@ -291,7 +309,7 @@ def test_every_button_paints_its_logo_under_every_theme_s_style_sheet(page, qapp
         for name in [name for name in theme.THEMES if name != "system"]:
             theme.apply(name)
             qapp.processEvents()
-            for button in (strip.sandbox_opener, strip.opener, *buttons_of(view)):
+            for button in (strip.wand, *buttons_of(view)):
                 image = button.grab().toImage()
                 colours = {image.pixelColor(x, y).rgb() for x in range(image.width()) for y in range(image.height())}
                 assert len(colours) > 3, f"{button.objectName()} paints no logo in {name}"
@@ -389,3 +407,104 @@ def test_closing_a_tab_whose_only_open_shell_is_a_sandbox_shell_does_not_call_it
     page.close_tab(page.tabs.indexOf(view))
     assert page.tabs.indexOf(view) >= 0, "asked, not closed"
     assert asked and "host" not in asked[0].lower(), asked
+
+
+# -- the wand's file managers, its keys and the tab's right click (user 2026-12-17) --
+
+class FakeSessions:
+    """The Sessions page as far as the wand needs it: the folders it has read, and the file manager's request."""
+    FOLDER_WHY = {"home-packed": "Its HOME is packed to save space: Resume unpacks it."}
+
+    def __init__(self, instances, found):
+        self.instances, self.found, self.opened, self.reads = instances, found, [], []
+        self.folders_known, self.folders_waiting = {}, {}
+        self.folder_request = object()
+
+    def has_folders(self, instance):
+        return instance.kind == "session"
+
+    def read_folders(self, instance):
+        self.reads.append(instance.key)
+
+        def arrive():
+            self.folders_known[instance.key] = (0, self.found, None)
+            for fill in self.folders_waiting.pop(instance.key, []):
+                fill()
+        self.arrive = arrive
+
+    def open_folder(self, instance, path):
+        self.opened.append(path)
+
+
+def fake_sessions(page, found):
+    sessions = FakeSessions(page.known, found)
+    page.sessions_page = lambda: sessions
+    return sessions
+
+
+def test_the_file_manager_entries_open_the_sessions_work_folder_and_its_home(page, sai):
+    view = agent_tab(page, sai)
+    sessions = fake_sessions(page, [{"kind": "workspace", "path": "/p/work", "why": None},
+                                    {"kind": "home", "path": "/p/home", "why": None}])
+    sessions.folders_known["session:work"] = (0, sessions.found, None)
+    choose(page, view, "File manager: /work")
+    choose(page, view, "File manager: ~/")
+    assert sessions.opened == ["/p/work", "/p/home"]
+
+
+def test_a_file_manager_entry_reads_the_folders_first_when_they_are_not_known_yet(page, sai):
+    view = agent_tab(page, sai)
+    said = []
+    page.status_line = said.append
+    sessions = fake_sessions(page, [{"kind": "workspace", "path": "/p/work", "why": None}])
+    choose(page, view, "File manager: /work")
+    assert sessions.reads == ["session:work"] and sessions.opened == [] and said == ["Reading its folders…"]
+    sessions.arrive()
+    assert sessions.opened == ["/p/work"]
+
+
+def test_a_home_that_is_not_there_says_so_with_the_reason_first(page, sai):
+    view = agent_tab(page, sai)
+    said = []
+    page.status_line = said.append
+    sessions = fake_sessions(page, [{"kind": "home", "path": None, "why": "home-packed"}])
+    sessions.folders_known["session:work"] = (0, sessions.found, None)
+    choose(page, view, "File manager: ~/")
+    assert sessions.opened == [] and said == ["No file manager: Its HOME is packed to save space: Resume unpacks it."]
+
+
+def test_the_file_manager_entries_are_greyed_out_where_the_app_has_no_sessions_page(page, sai):
+    view = agent_tab(page, sai)
+    for text in ("File manager: /work", "File manager: ~/"):
+        _text, enabled, why, _act, _tip, _icon = wand_entry(page, view, text)
+        assert not enabled and why == "Not available here"
+
+
+def test_the_wand_key_opens_the_menu_of_the_current_tab_and_the_key_is_free(page, qapp, sai, monkeypatch):
+    from PySide6.QtGui import QKeySequence
+    from sandbox_ai_app import shell_menu
+    view = agent_tab(page, sai)
+    seen = []
+    monkeypatch.setattr(H, "exec_dropped", lambda menu, position: seen.append([a.text() for a in menu.actions()
+                                                                                if not a.isSeparator()]))
+    assert page.wand_key.key() == QKeySequence(shell_menu.WAND_KEY)
+    page.wand_key.activated.emit()
+    assert seen and seen[0][0] == "Shell in the sandbox"
+
+
+def test_the_tab_s_and_the_terminal_s_right_click_menus_have_the_wand_entries(page, qapp, sai):
+    from sandbox_ai_app import widgets
+    view = agent_tab(page, sai)
+    groups = [entry for entry in page.tab_menu_entries(page.tabs.indexOf(view)) if isinstance(entry, widgets.MenuGroup)]
+    mine = [group for group in groups if group.title == "Shells, file managers and panes"]
+    assert len(mine) == 1
+    first = ["Shell in the sandbox", "Shell on the host", "File manager: /work", "File manager: ~/"]
+    assert [entry[0] for entry in mine[0].entries if entry][:4] == first
+    submenus = [callback for text, _enabled, callback in view.menu_actions({}) if isinstance(callback, list)]
+    assert len(submenus) == 1 and [entry[0] for entry in submenus[0] if entry][:4] == first
+    menu = view.show_menu("{}", view.mapToGlobal(view.rect().center()))
+    assert "Shells, file managers and panes" in [action.text() for action in menu.actions()]
+    menu.close()
+    build = open_tab(page, ["sh", "-c", "sleep 60"], "build")
+    assert not [entry for entry in page.tab_menu_entries(page.tabs.indexOf(build))
+                if isinstance(entry, widgets.MenuGroup) and entry.title == "Shells, file managers and panes"]

@@ -276,7 +276,7 @@ def test_the_entry_is_in_the_tabs_menu_after_open_shell_and_in_the_terminals_rig
     view = open_tab(page, sai.command("attach", "work"), "work")
     page.sessions_page = lambda: type("S", (), {"instances": {"session:work": session()}})()
     view.instance_key = "session:work"
-    names = [entry[0] for entry in page.tab_actions(page.tabs.indexOf(view)) if entry]
+    names = [entry[0] for entry in page.tab_actions(page.tabs.indexOf(view)) if isinstance(entry, tuple)]
     assert names.index("Open shell") + 1 == names.index("Session HOST Shell")
     menu = {text: (enabled, callback) for text, enabled, callback in view.menu_actions({}) if callback is not None}
     assert menu["Session HOST Shell"][0]
@@ -406,12 +406,13 @@ def test_the_button_a_double_click_on_the_header_and_on_the_tab_move_it(page, qa
 
 def test_the_menus_of_a_host_shell_are_its_own_in_the_tab_the_header_and_the_terminal(page, qapp, wait):
     view = opened(page, qapp, wait)
-    tab = [entry[0] for entry in page.tab_actions(page.tabs.indexOf(view)) if entry]
+    tab = [entry[0] for entry in page.tab_actions(page.tabs.indexOf(view)) if entry and not entry[0].startswith("Split")]
     assert tab == ["Open in its own window", "Close the shell"], "no session's commands for a shell of the host"
     inside = [text for text, _enabled, callback in view.menu_actions({}) if callback is not None]
     assert "Open in its own window" in inside and "Close the shell" in inside and "Show on the Board" not in inside
     page.host_shells.to_window(view)
-    assert [entry[0] for entry in page.host_shells.actions(view) if entry][0] == "Back into the tabs"
+    assert [entry[0] for entry in page.host_shells.actions(view) if entry and not entry[0].startswith("Split")][0] == \
+        "Back into the tabs"
     assert "Back into the tabs" in [text for text, _e, cb in view.menu_actions({}) if cb is not None]
 
 

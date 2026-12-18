@@ -1573,7 +1573,9 @@ CALL_MARK = "# --- the next nft call ---"  # a comment: the file stays one valid
 SET_LAYOUT = (("start", ("nets", "https", "tcp", "dns")), ("run", ("nets", "https", "tcp", "stub")),
               ("gate", ("nets", "https", "tcp")), ("mode", ("nets", "https", "tcp", "dns", "stub")),
               ("refused", ("tcp",)), ("cut_api", ("https", "tcp")), ("cut_bypass", ("tcp",)))
-DENY_SETS = ("refused",)  # a set whose elements refuse (every other: what is let through)
+# Which sets refuse what they hold is not a list of names: the rules say it (refusing_sets) - "refused" always, the
+# kill switch's cut_bypass where the "local" cut behind Tor refuses its targets (where "remote" keeps them: lets through).
+REFUSING_RULE = LazyRegex(r"(?:^|\s)(?:drop|reject)(?:\s|$)")
 TCP_PROTOCOL = 6          # (a number: no protocol name from /etc/protocols, which the images do not carry)
 
 
@@ -1731,7 +1733,16 @@ def replace_script(rules, sets):
     return "\n".join(lines) + "\n"
 
 
-def commit_ops(parts, loaded):
+def refusing_sets(rules):
+    """The names of the sets that a rule of RULES (nft commands, or one text of them) refuses with: a rule that looks a
+    packet up in @SET and drops or rejects it (what that set holds is refused; every other set's lets through). A quoted
+    text (a log prefix, a comment) is no verdict."""
+    lines = rules.splitlines() if isinstance(rules, str) else list(rules or ())
+    words = [re.sub(r'"[^"]*"', '""', line) for line in lines if line.startswith("add rule ")]
+    return {name for line in words if REFUSING_RULE.search(line) for name in re.findall(r"@([A-Za-z0-9_]+)", line)}
+
+
+def commit_ops(parts, loaded, rules_before=None):
     """The ops (element_op; the rules of the chains: (text, 0, ("rules", None, text))) that bring the firewall to PARTS,
     given what its sets hold now (LOADED: {name: frozenset of elements}), in the order they must apply. PARTS:
     [(rules, sets, before, after)]: a group's chain rules (nft commands, replacing the chains), its SETS {name:
@@ -1741,13 +1752,19 @@ def commit_ops(parts, loaded):
     is taken back first and added last - and where its chain did nothing yet (a mode that starts, a kill switch that
     starts: the set is not looked at until the rules come) both come BEFORE the rules, the elements it holds no more
     first (an interval set refuses a new element that overlaps an old one: a wider network, after a change that was
-    not finished, would never load), taken back AFTER them where its chain stops doing anything."""
+    not finished, would never load), taken back AFTER them where its chain stops doing anything. A set refuses where a
+    rule of the new state or of the one before (RULES_BEFORE: the text of the rules now in place, None: not known)
+    refuses with it (refusing_sets): the kill switch's cut_bypass refuses in the "local" cut and lets through in
+    "remote" - a cut from "api" to "local" gets its targets before the rules, one from "local" to "api" loses them
+    after the rules."""
     first, middle, last, closing = [], [], [], []
     rules = []
-    for group, (lines, sets, before, after) in enumerate(parts):
+    for lines, _, _, _ in parts:
         rules += lines
+    refusing = refusing_sets(rules) | refusing_sets(rules_before or "")
+    for lines, sets, before, after in parts:
         for name, wanted in sets.items():
-            have, deny = loaded.get(name, frozenset()), name.split("_")[0] in DENY_SETS
+            have, deny = loaded.get(name, frozenset()), name in refusing
             adds = element_ops("add", {name: [e for e in wanted if e not in have]})
             gone = element_ops("delete", {name: sorted(have - set(wanted))})
             if deny:
@@ -1762,12 +1779,20 @@ def commit_ops(parts, loaded):
     return [*first, *middle, (text, 0, ("rules", None, text)), *last, *closing]
 
 
-def commit_plan(parts, loaded):
+def commit_plan(parts, loaded, rules_before=None):
     """The calls to nft [(script, effects)] that bring the firewall to PARTS (commit_ops) given what its sets hold now
     (LOADED), each call's EFFECTS [(verb, name, elements)] of its sets' changes, which the caller keeps in LOADED. A change
     that fits one call is one call."""
     return [(call_text(call), [op[2] for op in call if op[2] is not None and op[2][0] != "rules"])
-            for call in pack_calls(commit_ops(parts, loaded))]
+            for call in pack_calls(commit_ops(parts, loaded, rules_before))]
+
+
+def empty_chains(rules):
+    """The rules (one text, as commit_ops' rules op) that leave the chains RULES (nft commands) replace as the launcher
+    made them: empty (firewall_rules: runtime, cut, mode, relay, gate, refused) - the cut's mode chains, which the first
+    cut adds, are added empty too. Where the first change of a run goes back to when it fails (RuntimeNetwork._undo)."""
+    lines = [line for line in rules if line.startswith(("add chain ", "flush chain "))]
+    return "\n".join(lines) + "\n"
 
 
 def runtime_parts(state):
@@ -2081,3 +2106,136 @@ def write_new(path, text, mode, owner=None):
 
 
 NFT_SECONDS = 30  # one firewall change during the run, at most
+
+
+# --- an open TCP flow ended without the connection proxy: the kernel's connection tracking (ctnetlink) ----------------
+#
+# Without the proxy the agent's TCP goes out directly, and the firewall lets an established flow pass (`ct state
+# established meta l4proto tcp accept`): a revoke alone closes what it takes back for new connections only. So
+# RuntimeNetwork.change deletes the conntrack entries of the run's TCP flows to what it took back (end_tcp_flows, in the
+# sandbox's own network namespace, where the supervisor runs nft): the flow's next packet is a new one to the firewall,
+# meets the allow-lists again and, no longer allowed, is answered with a reset (FLOW_RESET, the output chain's end) - the
+# agent's socket ends at once, as the proxy's close_revoked ends the connections it carries.
+NETLINK_NETFILTER = 12
+CT_GET, CT_DELETE = (1 << 8) | 1, (1 << 8) | 2  # NFNL_SUBSYS_CTNETLINK << 8 | IPCTNL_MSG_CT_GET, IPCTNL_MSG_CT_DELETE
+NLMSG_ERROR, NLMSG_DONE = 2, 3
+NLM_F_REQUEST, NLM_F_ACK, NLM_F_DUMP = 0x1, 0x4, 0x300
+NLA_F_NESTED, NLA_TYPE_MASK = 0x8000, 0x3fff
+CTA_TUPLE_ORIG, CTA_ZONE, CTA_TUPLE_IP, CTA_TUPLE_PROTO = 1, 18, 1, 2
+CTA_IP_DST = {socket.AF_INET: (2, 4), socket.AF_INET6: (4, 16)}  # family: (attribute, length of the address)
+CTA_PROTO_NUM, CTA_PROTO_DST_PORT = 1, 3
+FLOW_SECONDS = 5  # one answer of the kernel, at most
+# The output chain's last rule without the proxy: a TCP packet that is no SYN and that nothing accepted - a flow whose
+# conntrack entry a revoke deleted - gets a reset; a dropped one would leave the agent's socket waiting for minutes.
+FLOW_RESET = "tcp flags & syn != syn reject with tcp reset"
+
+
+def netlink_attributes(data):
+    """{type: value} of the netlink attributes in DATA (the nested flag masked off; the first of a type)."""
+    found, at = {}, 0
+    while at + 4 <= len(data):
+        length, kind = struct.unpack_from("=HH", data, at)
+        if length < 4 or at + length > len(data):
+            break
+        found.setdefault(kind & NLA_TYPE_MASK, data[at + 4:at + length])
+        at += (length + 3) & ~3
+    return found
+
+
+def netlink_attribute(kind, value):
+    return struct.pack("=HH", 4 + len(value), kind) + value + b"\0" * (-len(value) % 4)
+
+
+def netlink_messages(data):
+    """(type, sequence number, payload) of each netlink message in DATA."""
+    at = 0
+    while at + 16 <= len(data):
+        length, kind, _, seq, _ = struct.unpack_from("=IHHII", data, at)
+        if length < 16 or at + length > len(data):
+            break
+        yield kind, seq, data[at + 16:at + length]
+        at += (length + 3) & ~3
+
+
+def conntrack_tcp_flow(payload):
+    """(family, destination address, destination port, CTA_TUPLE_ORIG's value, CTA_ZONE's value or None) of the
+    conntrack entry in PAYLOAD (its nfgenmsg and attributes), by its original direction; None for one that is not TCP."""
+    if len(payload) < 4 or payload[0] not in CTA_IP_DST:
+        return None
+    top = netlink_attributes(payload[4:])
+    original = top.get(CTA_TUPLE_ORIG)
+    if original is None:
+        return None
+    parts = netlink_attributes(original)
+    kind, size = CTA_IP_DST[payload[0]]
+    address = netlink_attributes(parts.get(CTA_TUPLE_IP, b"")).get(kind)
+    proto = netlink_attributes(parts.get(CTA_TUPLE_PROTO, b""))
+    port = proto.get(CTA_PROTO_DST_PORT)
+    if proto.get(CTA_PROTO_NUM) != b"\x06" or address is None or len(address) != size or port is None or len(port) != 2:
+        return None
+    return payload[0], ipaddress.ip_address(address), struct.unpack("!H", port)[0], original, top.get(CTA_ZONE)
+
+
+def end_tcp_flows(gone, open_socket=None):
+    """Delete the conntrack entries of the open TCP flows to GONE ({"nets": networks, "https": networks on port 443,
+    "tcp": {(address, port)}}, what a revoke took back); how many it deleted. OPEN_SOCKET: a NETLINK_NETFILTER socket
+    (tests). OSError when the kernel refuses (no ctnetlink, no CAP_NET_ADMIN in the namespace): nothing is said to
+    have ended then."""
+    nets = [ipaddress.ip_network(net) for net in gone.get("nets", ())]
+    https = [ipaddress.ip_network(net) for net in gone.get("https", ())]
+    pairs = {(str(address), int(port)) for address, port in gone.get("tcp", ())}
+
+    def taken_back(address, port):
+        return (str(address), port) in pairs or any(address in net for net in nets) or \
+            (port == 443 and any(address in net for net in https))
+    if open_socket is None:
+        sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER)
+        try:
+            sock.bind((0, 0))
+        except OSError:
+            sock.close()
+            raise
+    else:
+        sock = open_socket()
+    sequence = [0]
+
+    def request(kind, flags, family, attributes=b""):
+        sequence[0] += 1
+        body = struct.pack("=BBH", family, 0, 0) + attributes
+        sock.send(struct.pack("=IHHII", 16 + len(body), kind, NLM_F_REQUEST | flags, sequence[0], 0) + body)
+        return sequence[0]
+
+    def replies(number):
+        """The payloads of the kernel's answer to request NUMBER, up to its end (done, an acknowledgement)."""
+        while True:
+            data = sock.recv(1 << 16)
+            if not data:
+                raise OSError(errno.EIO, "the kernel's netlink socket closed")
+            for kind, seq, payload in netlink_messages(data):
+                if seq != number:
+                    continue
+                if kind == NLMSG_DONE:
+                    return
+                if kind == NLMSG_ERROR:
+                    code = -struct.unpack_from("=i", payload)[0] if len(payload) >= 4 else errno.EIO
+                    if code:
+                        raise OSError(code, os.strerror(code))
+                    return
+                yield payload
+    with contextlib.closing(sock):
+        sock.settimeout(FLOW_SECONDS)
+        flows = [flow for flow in map(conntrack_tcp_flow, replies(request(CT_GET, NLM_F_DUMP, socket.AF_UNSPEC)))
+                 if flow is not None and taken_back(flow[1], flow[2])]
+        ended = 0
+        for family, _, _, original, zone in flows:
+            attributes = netlink_attribute(CTA_TUPLE_ORIG | NLA_F_NESTED, original) + \
+                (netlink_attribute(CTA_ZONE, zone) if zone is not None else b"")
+            try:
+                for _ in replies(request(CT_DELETE, NLM_F_ACK, family, attributes)):
+                    pass
+            except OSError as exc:
+                if exc.errno != errno.ENOENT:  # (one that ended meanwhile: gone already)
+                    raise
+                continue
+            ended += 1
+        return ended

@@ -53,6 +53,11 @@ PASSED = {"tcp", "tls", "tls-passthrough", "http", "upgraded"}
 LOOPBACK = {"127.0.0.1", "localhost", "::1", "host.containers.internal"}
 
 
+def start_name(name):
+    """The start's name Live.start and Live.spawn give the check NAME."""
+    return f"{name}-{os.getpid()}"
+
+
 def image_exists(image):
     return bool(PODMAN) and subprocess.run([PODMAN, "image", "exists", image], capture_output=True).returncode == 0
 
@@ -124,12 +129,7 @@ class Live:
     def start(self, agent, options, args, name, timeout=900):
         """A real start of AGENT (foreground, no tmux, nothing kept, no questions) with OPTIONS and the agent's ARGS;
         (exit status, stdout, stderr, its log directory)."""
-        work, logs = self.tmp / f"work-{name}", self.tmp / f"logs-{name}"
-        work.mkdir(exist_ok=True)
-        command = [str(SAI), agent, "--workspace", str(work), "--no-config", "--no-auth", "--no-tmux", "--no-keep",
-                   "--ask", "off", "--log-dir", str(logs), "--name", f"{name}-{os.getpid()}", *options, "--", *args]
-        process = subprocess.Popen(command, env=self.env, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, start_new_session=True)
+        process, logs = self.spawn(agent, options, args, name)
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -141,6 +141,16 @@ class Live:
                 os.killpg(process.pid, signal.SIGTERM)
                 process.wait(timeout=120)
         return process.returncode, stdout, stderr, logs
+
+    def spawn(self, agent, options, args, name):
+        """The start of start(), not waited for: (its process, its log directory). Its workspace is
+        self.tmp/work-NAME (the sandbox's /work), its name NAME-PID (start_name)."""
+        work, logs = self.tmp / f"work-{name}", self.tmp / f"logs-{name}"
+        work.mkdir(exist_ok=True)
+        command = [str(SAI), agent, "--workspace", str(work), "--no-config", "--no-auth", "--no-tmux", "--no-keep",
+                   "--ask", "off", "--log-dir", str(logs), "--name", start_name(name), *options, "--", *args]
+        return subprocess.Popen(command, env=self.env, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True), logs
 
     def probe(self, agent, options, script, name):
         """start with --binary /bin/sh running SCRIPT (probe_args: -c SCRIPT, or SCRIPT as a file in the workspace)."""

@@ -169,8 +169,8 @@ EVENTS = {
 
 class Slow(http.server.BaseHTTPRequestHandler):
     """A model server like LM Studio's: the headers at once, then nothing for WAIT seconds (it reads the prompt),
-    then its events. PLAN: [(seconds before, bytes)] in place of that; GONE: whether the client's connection was
-    closed when the wait was over."""
+    then its events. PLAN: [(seconds before, bytes)] in place of that - or (an Event, bytes): silent until it is set;
+    GONE: whether the client's connection was closed when the wait was over."""
     protocol_version = "HTTP/1.1"
     wait, plan, gone, events = 1.0, None, [], EVENTS["chat"]
 
@@ -186,7 +186,10 @@ class Slow(http.server.BaseHTTPRequestHandler):
         self.wfile.flush()
         try:
             for before, data in Slow.plan or [(Slow.wait, Slow.events[0])] + [(0, e) for e in Slow.events[1:]]:
-                time.sleep(before)
+                if isinstance(before, threading.Event):  # (until the agent has what the test waits for)
+                    before.wait(10)
+                else:
+                    time.sleep(before)
                 readable = select.select([self.connection], [], [], 0)[0]
                 Slow.gone.append(bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b"")
                 self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
@@ -310,20 +313,57 @@ def leading(body, beat=COMMENT):
     return count, body
 
 
+def whole_chunks_of(data):
+    """The payload of the whole chunks in DATA, an answer read so far (its head, then a chunked body)."""
+    _, _, body = data.partition(b"\r\n\r\n")
+    out = b""
+    while b"\r\n" in body:
+        size, _, rest = body.partition(b"\r\n")
+        size = int(size, 16)
+        if not size or len(rest) < size + 2:
+            break
+        out, body = out + rest[:size], rest[size + 2:]
+    return out
+
+
+def post_watching(relay, path, document, triggers):
+    """Relay.post, reading the answer as it comes: each (condition, event) of TRIGGERS is set once the condition
+    holds for the body the agent has so far - so the server's next piece waits for what the agent got, not a time."""
+    body = json.dumps(document).encode()
+    with socket.create_connection(("127.0.0.1", relay.port), timeout=20) as sock:
+        sock.sendall(b"POST " + path.encode() + b" HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json"
+                     b"\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+        data = b""
+        while chunk := sock.recv(65536):
+            data += chunk
+            got = whole_chunks_of(data)
+            for condition, event in triggers:
+                if not event.is_set() and condition(got):
+                    event.set()
+    return data
+
+
 @pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
 def test_e2e_with_a_key_the_whole_event_reaches_the_agent_before_a_beat_and_the_key_stays_masked(tmp_path, slow):
     """With a credential of the run (the server's key here; a git login's token as much) the proxy scrubs every
     answer and keeps its last bytes back until the next piece, so that a key a server echoes never passes in two
     halves. Before a beat those bytes go out: the agent has the whole event, then the beats. A key in the answer is
-    masked as ever, also one that comes in two pieces with a pause between them (inside an event: no beat there)."""
+    masked as ever, also one that comes in two pieces with a pause between them (inside an event: no beat there).
+    The server's silences before and after the first event last until the agent has two beats (not 0.6 s for two beats
+    of 0.25 s: a machine busy for 0.1 s - the full suites - had one, suite 2 of 0.2.84); the pause inside the event
+    is a time, long enough for two beats, none of which may come."""
     first = EVENTS["chat"][0]
     echo = b'data: {"id": "c", "choices": [{"index": 0, "delta": {"content": "the key is ' + KEY.encode() + b'"}}]}\n\n'
     cut = echo.index(KEY.encode()) + 8
-    Slow.plan = [(0.6, first), (0.6, echo[:cut]), (0.6, echo[cut:]), (0, b"data: [DONE]\n\n")]
+    go_first, go_echo = threading.Event(), threading.Event()
+    Slow.plan = [(go_first, first), (go_echo, echo[:cut]), (0.6, echo[cut:]), (0, b"data: [DONE]\n\n")]
     relay = relay_with(tmp_path, slow, 0.25)
     try:
         relay.server.config["llm"][0]["key"] = KEY
-        _, body = live.dechunk(relay.post(PATHS["chat"], request("chat")))
+        two_after_first = (lambda got: first in got and leading(got[got.index(first) + len(first):])[0] >= 2)
+        _, body = live.dechunk(post_watching(relay, PATHS["chat"], request("chat"),
+                                             [(lambda got: leading(got)[0] >= 2, go_first),
+                                              (two_after_first, go_echo)]))
         masked = echo.replace(KEY.encode(), b"*" * len(KEY))
         assert KEY.encode() not in body and body.replace(COMMENT, b"") == first + masked + b"data: [DONE]\n\n"
         before, rest = leading(body)

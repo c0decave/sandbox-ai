@@ -66,3 +66,26 @@ def test_the_sessions_host_below_the_tabs_follows_the_tab_shown(page, sai, tmp_p
     page.tabs.setCurrentWidget(remote)
     page.tabs.setCurrentWidget(plain)
     assert page.host.currentData() == "ct1", "a tab of no session leaves it"
+
+
+def test_the_hosts_are_read_once_for_all_the_tabs_of_one_look(page, sai, tmp_path, monkeypatch):
+    """Review of 2026-12-17 (M2): mark_where read and parsed hosts.json (sai.host_entries) on the GUI thread for each
+    remote tab - at every look of the page, change of theme and of a host's place. One look reads it once."""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+    reads = []
+    monkeypatch.setattr(sai, "hosts_supported", lambda: True, raising=False)
+    monkeypatch.setattr(sai, "host_entries", lambda: reads.append(1) or [
+        {"name": f"ct{i}", "ssh": f"u@10.0.0.{i}"} for i in range(1, 4)], raising=False)
+    monkeypatch.setattr(page, "host_of", lambda argv: next(h for h in ("ct1", "ct2", "ct3") if h in argv))
+    for host in ("ct1", "ct2", "ct3"):
+        open_tab(page, [fake_ssh(tmp_path), "-tt", host, "sandbox-ai attach web"], f"{host}: web")
+    reads.clear()
+    page.places_changed(None)
+    assert len(reads) == 1, reads
+    reads.clear()
+    QApplication.sendEvent(page, QEvent(QEvent.Type.PaletteChange))
+    assert len(reads) == 1, reads
+    reads.clear()
+    page.places_changed(None)
+    assert len(reads) == 1, "read anew at the next look (a host added meanwhile is seen)"

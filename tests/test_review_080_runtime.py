@@ -690,8 +690,8 @@ def test_a_new_name_on_an_address_the_human_opened_is_asked(tmp_path, allow):
         assert asked == []
         assert shared.get("other.test").endswith(b"site of other.test")           # allowed
         assert asked == [("name", "other.test", SHARED, 443)]
-        with pytest.raises((ssl.SSLError, OSError)):
-            shared.get("third.test")                                              # denied: the connection ends
+        denied = shared.get("third.test")                                         # denied: said to the client
+        assert denied.startswith(b"HTTP/1.1 403") and b"sandbox-ai: refused: " in denied and b"third.test" in denied
         assert asked[-1] == ("name", "third.test", SHARED, 443) and "third.test" not in shared.served
         # a Host header that names another new site inside a connection that named a released host: asked too
         answer = shared.get("example.test", host="third.test")
@@ -799,7 +799,7 @@ def test_a_body_the_proxy_cannot_unpack_does_not_pass_the_canary_block(tmp_path,
                       if r.get("event") in ("http", "denied")][-1]
             if status == b"403":
                 assert b"cannot be searched" in answer and record["event"] == "denied"
-                assert "canary" in record["reason"] and "--canary-block off" in record["reason"]
+                assert "canary" in record["reason"] and "canaries=report" in record["reason"]
             else:
                 assert record["event"] == "http" and record["canary_unread"] == encoding
             # a body it reads (gzip, without a token) and a request without a body pass as before

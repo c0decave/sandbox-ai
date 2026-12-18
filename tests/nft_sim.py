@@ -489,3 +489,37 @@ def elements(text, name):
         if match:
             found += [part.strip() for part in match[1].split(",")]
     return found
+
+
+# --- how big a call's netlink batch is -----------------------------------------------------------------------------------
+#
+# nft sends one call's commands as ONE netlink batch; a rootless container's socket cannot send one above
+# net.core.wmem_max (about 208 KiB on a stock kernel: "Message too long"). The size, estimated from the text without a
+# kernel, generously (the encoding of nftables' netlink messages: every attribute a 4-byte header and its value padded
+# to 4 bytes): a rule is a message header (~60 bytes) and one expression per match, load, comparison, lookup and verdict
+# (36-76 bytes each) - about ten times its text; an element of a named set (`add element`) at most NETLINK_PER_ELEMENT
+# (an interval is two elements, an IPv6 key 16 bytes); an element of an anonymous set in a rule (`{ 22, 80 }`) is an
+# element of its own set message, 48 bytes at most.
+NETLINK_PER_RULE = 64
+NETLINK_PER_CHARACTER = 10
+NETLINK_PER_ELEMENT = 160
+NETLINK_PER_ANONYMOUS_ELEMENT = 48
+
+
+def netlink_estimate(text):
+    """The bytes of netlink the nft call TEXT sends at most (estimated, see above)."""
+    total = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or line == "}":
+            continue
+        if re.match(r"(?:add|delete) element ", line):
+            total += NETLINK_PER_RULE + NETLINK_PER_ELEMENT * (line.count(",") + 1)
+            continue
+        anonymous = 0
+        for found in re.findall(r"\{([^{}]*)\}", line):
+            if ";" not in found:  # (a set's or chain's own block is no set of values)
+                anonymous += found.count(",") + 1
+                line = line.replace("{" + found + "}", "{}", 1)
+        total += NETLINK_PER_RULE + NETLINK_PER_CHARACTER * len(line) + NETLINK_PER_ANONYMOUS_ELEMENT * anonymous
+    return total

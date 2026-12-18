@@ -81,7 +81,8 @@ class LoadDialog(QDialog):
         self.ttl.textChanged.connect(lambda *_: self.validate())
         if kind in LL.TTL_KINDS:
             form.addRow(tr("Unload after idle (seconds)"), self.ttl)
-        else:
+        else:  # (the dialog's, hidden: parentless it would live on, and its textChanged would keep the dialog)
+            self.ttl.setParent(self)
             self.ttl.hide()
         layout.addLayout(form)
         self.support_panel = MPV.SupportPanel()

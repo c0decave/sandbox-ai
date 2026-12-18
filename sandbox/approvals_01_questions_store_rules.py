@@ -232,10 +232,11 @@ DNS_RELEASE = "allowing opens HTTPS (port 443) of its addresses only"
 # the buttons that offer it.
 ATTACK_CATEGORIES = ("xss", "sqli", "path-traversal", "command-injection", "destructive-http", "destructive-sql")
 DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes", "proxy-requests", "embedded-urls", "relays", "exfil",
-                     "untrusted-certs", "revocation", *ATTACK_CATEGORIES, "test-actions")
+                     "untrusted-certs", "revocation", "address-names", "parse-safety", "canaries", *ATTACK_CATEGORIES,
+                     "test-actions")
 # the URL guard's kinds and the attack patterns (runtime.GUARD_VALUES, runtime.ATTACK_CATEGORIES)
 GUARD_CATEGORIES = ("proxy-requests", "embedded-urls", "relays", "exfil", "untrusted-certs", "revocation",
-                    *ATTACK_CATEGORIES)
+                    "address-names", "parse-safety", "canaries", *ATTACK_CATEGORIES)
 # A policy that cannot be read holds back loosening every kind it could forbid (fail closed) - and tightening nothing
 # (decide_forbidden never holds a stricter value): what the live commands and the app use then.
 FORBID_ALL = (*GUARD_CATEGORIES, "test-actions")
@@ -326,11 +327,19 @@ GUARD_PHRASES = {"proxy-requests": "proxy requests through {host}", "embedded-ur
                  "relays": "the relay service {host}", "exfil": "the service {host}",
                  "untrusted-certs": "the untrusted certificate of {host}",
                  "revocation": "the revocation check of the certificate of {host}",
+                 "address-names": "new names on the address {host}",
+                 "parse-safety": "requests to {host} the proxy cannot read one way only",
+                 "canaries": "canary tokens in requests to {host}",
                  "xss": "XSS payloads in requests to {host}", "sqli": "SQL injection payloads in requests to {host}",
                  "path-traversal": "path traversal payloads in requests to {host}",
                  "command-injection": "command injection payloads in requests to {host}",
                  "destructive-http": "DELETE, PUT and PATCH requests to {host}",
                  "destructive-sql": "destructive SQL in requests to {host}"}
+
+
+GUARD_NO_DENY = ("address-names",)  # kinds with no value that refuses all (ask or allow): a no is the question's own
+ADDRESS_NAMES_NO_DENY = ("address-names takes ask or allow: new names on an address are refused one by one - deny this "
+                         "question alone")
 
 
 def guard_value(question, category, decision):
@@ -342,7 +351,9 @@ def guard_value(question, category, decision):
         # (allow-inner passes only an inner host the run may reach anyway: for another one allow is the value that does)
         return {"proxy-requests": "allow" if guard.get("reachable") == "no" else "allow-inner", "embedded-urls": "allow", "relays": "allow",
                 "exfil": "allow-oob" if guard.get("category_of") == "oob-callback" else "allow",
-                "untrusted-certs": "allow", "revocation": "off", **{kind: "allow" for kind in ATTACK_CATEGORIES}}[category]
+                "untrusted-certs": "allow", "revocation": "off", "address-names": "allow",
+                "parse-safety": "off", "canaries": "report",
+                **{kind: "allow" for kind in ATTACK_CATEGORIES}}[category]
     return "block" if category == "embedded-urls" or category in ATTACK_CATEGORIES else "deny"
 
 
@@ -380,7 +391,7 @@ def guard_choices(question, category, widest):
              {"decision": "deny", "scope": "run", "label": f"Refuse {phrase} in this run", "category": f"{category}@{host}",
               "all_of_kind": True, "host": host, "enabled": True, "reason": "",
               "why": f"--decide {category}@{host}={guard_value(question, category, 'deny')} for this run"}]
-    return found
+    return found if category not in GUARD_NO_DENY else found[:2]
 
 
 def held_text(decision, scope):

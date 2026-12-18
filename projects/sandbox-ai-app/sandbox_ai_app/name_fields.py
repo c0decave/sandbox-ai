@@ -85,7 +85,11 @@ class Hub(QObject):
 
 _hub = []
 _kept = {}  # (id(sai), kind, host) -> (weak reference to sai, generation, time read, names or None, problem or None)
-_waiting = {}  # (id(sai), kind, host, generation) -> [done(names, problem)]
+# (id(sai), kind, host, generation) -> [weak reference to sai, [done(names, problem)], its ThreadCall]: the read in
+# flight. A read given up (ThreadCall.abandon_all: the window's end) never reports: its entry is dropped by the next
+# names_of (with the callbacks it holds: a field's holds the field weakly, _Source.reload), and a new backend at the
+# address of the one that went never joins it.
+_waiting = {}
 _generation = {}  # (kind, host) -> a number that grows with each change: a read begun before it is not kept
 
 
@@ -123,18 +127,23 @@ def names_of(sai, kind, host, done, keep=KEEP_SECONDS):
         done(kept[3], kept[4])
         return
     waiting = key + (generation,)
-    if waiting in _waiting:  # read already: this one waits for the same answer
-        _waiting[waiting].append(done)
+    for stale in [k for k, e in _waiting.items() if e[0]() is None or getattr(e[2], "abandoned", False)]:
+        del _waiting[stale]  # (given up, or its backend went: it never reports)
+    entry = _waiting.get(waiting)
+    if entry is not None and entry[0]() is sai:  # read already: this one waits for the same answer
+        entry[1].append(done)
         return
-    _waiting[waiting] = [done]
+    entry = _waiting[waiting] = [_weak(sai), [done], None]
 
     def finished(result, error):
         names, problem = (result, None) if error is None else (None, printable_text(str(error))[-200:] or "?")
         if _generation.get((kind, host), 0) == generation:  # (a failure too, for a moment: FAILED_SECONDS)
             _kept[key] = (_weak(sai), generation, time.monotonic(), names, problem)
-        for callback in _waiting.pop(waiting, []):
+        if _waiting.get(waiting) is entry:  # (not a newer read's entry)
+            del _waiting[waiting]
+        for callback in entry[1]:
             callback(names, problem)
-    background(read_names, sai, kind, host, timeout=READ_SECONDS, done=finished)
+    entry[2] = background(read_names, sai, kind, host, timeout=READ_SECONDS, done=finished)
 
 
 def _weak(sai):
@@ -208,8 +217,13 @@ class _Source:
             self.names = None
         self.reading = True
         self.show_names(None, None)
-        names_of(self.sai, self.kind, host, lambda names, problem: alive(self) and self._read(token, host, names,
-                                                                                              problem), keep)
+        me = weakref.ref(self)  # (held weakly: a read given up never answers, and its callback is kept - _waiting)
+
+        def read(names, problem):
+            field = me()
+            if field is not None and alive(field):
+                field._read(token, host, names, problem)
+        names_of(self.sai, self.kind, host, read, keep)
 
     def _read(self, token, host, names, problem):
         if token != self.token or host != self.host:

@@ -540,8 +540,11 @@ class MonitorPage(QWidget):
     def click_room(self):
         if not self.usage.boxes and self.usage.feed.data is None:
             return
-        self.make_room(self.usage.room_for(min(len(self.usage.boxes), ROOM_CLICK)))
-        QTimer.singleShot(0, self, lambda: self.make_room(self.usage.room_for(min(len(self.usage.boxes), ROOM_CLICK))))
+
+        def room():
+            self.make_room(self.usage.room_for(min(len(self.usage.boxes), ROOM_CLICK)))
+        room()
+        widgets.single_shot(0, self, room)  # (and once the layout that follows is done)
 
     # -- reading --
 

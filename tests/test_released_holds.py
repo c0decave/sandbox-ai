@@ -3,6 +3,7 @@ habe das Gefühl da funktioniert was nicht." What the human released stays relea
 button and the docs said - at every layer that decides it: the firewall's rules, the connection proxy's allow-list and
 its decision for a connection, the sandbox's /etc/hosts and DNS stub, and what `net show` says. The matrix of
 docs/reviews/released-holds-2026-11-27.md, cell by cell, against the real code (tests/released_holds_harness.py)."""
+import errno
 import importlib.util
 import json
 import os
@@ -118,6 +119,27 @@ def test_taking_a_connection_back_closes_every_layer_and_ends_an_open_connection
         assert (result, asked) == ("refused", None)
     else:
         assert result == "refused" and asked is not None, "asked again"
+
+
+def test_without_the_proxy_a_revoke_ends_the_open_flows_or_says_that_they_stay(box):
+    """A run without the connection proxy (--no-proxy): its open TCP flows to what `net revoke` took back are ended by
+    the supervisor (runtime.end_tcp_flows: their conntrack entries deleted, the firewall resets their next packet);
+    where the kernel refuses that, the revoke says that such a connection stays open (review of 2026-12-17, L1)."""
+    box.network.proxied, ended = False, []
+    box.network.end_flows = ended.append
+    assert box.net("allow", RUN, "--allow-tcp", f"{CDN4}:8443")[0] == 0
+    status, lines = box.net("revoke", RUN, "--allow-tcp", f"{CDN4}:8443")
+    assert status == 0 and ended == [{"nets": set(), "https": set(), "tcp": {(CDN4, 8443)}}], (lines, ended)
+    assert not [line for line in lines if "stays open" in line], lines
+
+    def refuse(gone):
+        raise OSError(errno.EPERM, "Operation not permitted")
+    box.network.end_flows = refuse
+    assert box.net("allow", RUN, "--allow-tcp", f"{CDN4}:8443")[0] == 0
+    status, lines = box.net("revoke", RUN, "--allow-tcp", f"{CDN4}:8443")
+    assert status == 0 and not box.firewall(CDN4, 8443), "closed for new connections all the same"
+    assert [line for line in lines if line.startswith("note: a connection open now to what was taken back stays open "
+                                                      "until it ends") and "Operation not permitted" in line], lines
 
 
 SETTINGS = {"host_ports": [], "api": {"https": [], "tcp": [], "loopback": [], "names": []}, "tor": False,

@@ -492,6 +492,14 @@ GUARD_OPENS = {  # what a loosened decision of the URL guard opens, said at the 
                              "named: no -k needed, and nothing checks that server (ask: each is asked about)"},
     "revocation": {"*": "a certificate its CA withdrew (revoked) is not looked for at the hosts named: the CA's OCSP "
                         "responder and CRL are not asked, so such a certificate passes as any other"},
+    "address-names": {"*": "any server name or Host header on the addresses named (opened by --allow-tcp and the like) "
+                           "passes without a question, recorded: one address may serve many sites"},
+    "parse-safety": {"*": "a request the proxy cannot read one way only (ambiguous framing, a second Host, a fragment, a "
+                          "bare CR, a head over the limits, an h2c upgrade) goes to the hosts named as it came, byte for "
+                          "byte, and the rest of its connection unread: the secret guard, the canaries and the push check "
+                          "can no longer be sure to see it"},
+    "canaries": {"*": "a canary token on its way to the hosts named, and a body the proxy cannot search for one (br, "
+                      "zstd), passes and is reported, not refused (a ruleset's or the mode's own canary decision stays)"},
     **{category: {"*": text} for category, text in {
         "xss": "cross-site scripting payloads in requests are not stopped (report: recorded)",
         "sqli": "SQL injection payloads in requests are not stopped (report: recorded; +except= holds a sub-rule back)",

@@ -6869,13 +6869,13 @@ function limitMoment(epoch) {
 function limitLine(a) {
   const now = Date.now() / 1000, windows = (Array.isArray(a.windows) ? a.windows : []).filter(w => w && typeof w === "object").slice(0, 24);
   windows.sort((x, y) => (x.bucket !== "window") - (y.bucket !== "window") || limitWindowLabel(x).localeCompare(limitWindowLabel(y)));
-  const parts = []; let soonest = null, used = false;
+  const parts = []; let soonest = null;
   const gone = (w) => w.bucket === "window" && limitFinite(w.resets_at) && w.resets_at <= now;
   for (const w of windows) {
     const label = limitWindowLabel(w);
     if (gone(w)) { parts.push(`${label} ${limitWord("reset")}`); continue; }
     let text;
-    if (limitFinite(w.used_pct)) { text = `${label} ${limitWhole(w.used_pct, a.show)}%`; used = true; }
+    if (limitFinite(w.used_pct)) text = `${label} ${limitWhole(w.used_pct, a.show)}% ${limitWord(a.show === "used" ? "used" : "left")}`;  // (the word after each share)
     else if (limitFinite(w.remaining)) text = `${label} ${numberText(w.remaining)} ${limitWord("left")}`;
     else continue;
     if (w.bucket === "minute" && limitFinite(w.remaining)) text += ` (${numberText(w.remaining)} ${limitWord("left")})`;
@@ -6883,7 +6883,6 @@ function limitLine(a) {
     if (w.bucket === "window" && limitFinite(w.resets_at)) soonest = soonest === null ? w.resets_at : Math.min(soonest, w.resets_at);
   }
   let text = parts.join(", ");
-  if (text && used) text += " " + limitWord(a.show === "used" ? "used" : "left");
   const credits = a.credits && typeof a.credits === "object" ? a.credits : null;
   if (credits && limitFinite(credits.balance)) text += (text ? "; " : "") + `${limitWord("balance")} ${numberText(credits.balance)}` + (credits.currency ? ` ${String(credits.currency).slice(0, 8)}` : "");
   const reached = a.status === "reached" && Array.isArray(a.reached) ? a.reached : null;  // (a 429: which limit, and when it resets)

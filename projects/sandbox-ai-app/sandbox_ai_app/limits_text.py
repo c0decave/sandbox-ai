@@ -94,9 +94,9 @@ def expired(window, now):
 
 
 def line(account, now=None, show="left"):
-    """The short line of an account or a record: "5h 46%, weekly 92% left; resets 14:20" (SHOW, the usage_limits setting
-    "show" of the host the account is of: "used" says "5h 54%, weekly 8% used") - the windows that reset first, the per-minute buckets with what is left
-    after them, a balance, the soonest reset."""
+    """The short line of an account or a record: "5h 46% left, weekly 92% left; resets 14:20" (SHOW, the usage_limits
+    setting "show" of the host the account is of: "used" says "5h 54% used, weekly 8% used") - the windows that reset
+    first, the per-minute buckets with what is left after them, a balance, the soonest reset."""
     show = "used" if show == "used" else "left"
     if not isinstance(account, dict):
         return ""
@@ -109,8 +109,8 @@ def line(account, now=None, show="left"):
         if expired(window, now):
             parts.append(f"{label} {tr(WORDS['reset'])}")
             continue
-        if used is not None:
-            text = f"{label} {l10n.general(whole(used, show))}%"
+        if used is not None:  # (the word after each share: a count of a bucket follows it)
+            text = f"{label} {l10n.general(whole(used, show))}% {tr(WORDS[show])}"
         elif left is not None:
             text = f"{label} {amount(left)} {tr(WORDS['left'])}"
         else:
@@ -121,8 +121,6 @@ def line(account, now=None, show="left"):
         if window.get("bucket") == "window" and number(window.get("resets_at")) is not None:
             soonest = window["resets_at"] if soonest is None else min(soonest, window["resets_at"])
     text = ", ".join(parts)
-    if text and any(number(w.get("used_pct")) is not None and not expired(w, now) for w in windows):
-        text += " " + tr(WORDS[show])
     credits = account.get("credits")
     if isinstance(credits, dict) and number(credits.get("balance")) is not None:
         currency = str(credits.get("currency") or "")[:8]

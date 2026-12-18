@@ -216,7 +216,7 @@ class FilesPageFrameMixin:
         hosts' sandboxes' folders read now if they were not while it was hidden."""
         super().showEvent(event)
         if not self.keep_split:
-            QTimer.singleShot(0, self, self.halve)  # once the layout gave the splitter its width
+            widgets.single_shot(0, self, self.halve)  # once the layout gave the splitter its width
         if self.hosts_stale:
             self.read_host_folders()
 
@@ -786,7 +786,7 @@ class FilesPageFrameMixin:
             if self.task.running and self.task.call is running:
                 for root in roots:
                     root.sftp.interrupt()
-        QTimer.singleShot(INTERRUPT_AFTER, self, interrupt)
+        widgets.single_shot(INTERRUPT_AFTER, self, interrupt)
 
     def follow(self, started, progress, text):
         """Show PROGRESS of the job that STARTED with TEXT in the task's line."""

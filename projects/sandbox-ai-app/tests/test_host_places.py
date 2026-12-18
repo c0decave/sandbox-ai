@@ -84,6 +84,18 @@ def test_the_addresses_a_name_resolved_to_decide():
     assert HP.classify_all([]) == CLOUD, "a public-looking name that does not resolve"
 
 
+def test_a_lan_host_with_a_global_ipv6_address_beside_its_private_ipv4_is_a_server():
+    """Review 2026-12-17 (L2): a machine of the local network has a private IPv4 address and, with IPv6 at home or in
+    the office, a global one (SLAAC) - it counted as a cloud, because only "every address private" was a server. Its
+    IPv4 addresses decide; IPv6 decides only for a name that has none."""
+    assert HP.classify_all(["192.168.1.20", "2a02:8070:1234::20"]) == SERVER
+    assert HP.classify_all(["2a02:8070:1234::20", "10.0.0.5", "fe80::5"]) == SERVER
+    assert HP.classify_all(["192.168.1.20", "93.184.216.34", "2a02:8070:1234::20"]) == CLOUD, "a public IPv4 too"
+    assert HP.classify_all(["2a02:8070:1234::20"]) == CLOUD, "IPv6 only, a global one"
+    assert HP.classify_all(["fd00::20", "fe80::20"]) == SERVER, "IPv6 only, all of a local network"
+    assert HP.classify_all(["fd00::20", "2a02:8070:1234::20"]) == CLOUD
+
+
 # -- the choice of a host --
 
 def test_a_host_is_automatic_until_a_choice_is_made():
@@ -111,11 +123,17 @@ def test_choices_keeps_the_good_entries_only():
 class Lab:
     """Places with a stand-in for the thread: the lookups wait in `jobs` until the test runs them."""
 
-    def __init__(self, entries, settings=None, answers=None):
+    def __init__(self, entries, settings=None, answers=None, aliases=None):
         self.entries, self.settings, self.answers = entries, settings or {}, answers or {}
+        self.aliases, self.asked_ssh = aliases or {}, []  # ~/.ssh/config: {alias: HostName}
         self.jobs, self.changed, self.lookups, self.clock = [], [], [], [1000.0]
         self.places = HP.Places(lambda: self.entries, lambda: self.settings, run=self.run, changed=self.changed.append,
-                                resolve=self.resolve, now=lambda: self.clock[0])
+                                resolve=self.resolve, now=lambda: self.clock[0], hostname=self.hostname)
+
+    def hostname(self, name):
+        """`ssh -G NAME`'s hostname line: an alias's HostName, else the name itself."""
+        self.asked_ssh.append(name)
+        return self.aliases.get(name, name)
 
     def resolve(self, name):
         self.lookups.append(name)
@@ -201,6 +219,49 @@ def test_a_good_answer_is_kept_for_a_while_then_asked_again():
     assert lab.places.place("build") == CLOUD and len(lab.jobs) == 1
 
 
+def test_an_ssh_config_alias_is_judged_by_the_host_name_ssh_connects_to():
+    """Review 2026-12-17 (L2): hosts are reached with ssh, which reads ~/.ssh/config - an alias like lab.box
+    (HostName 192.168.1.20) went to the resolver, got NXDOMAIN, showed a cloud and was asked about every RETRY_SECONDS.
+    The look-up asks `ssh -G` first (in the same thread) and judges the HostName it names."""
+    lab = Lab([host("lab", "u@lab.box"), host("vps", "u@vps.alias"), host("nas", "u@nas.alias"),
+               host("plain", "u@build.example.com")],
+              aliases={"lab.box": "192.168.1.20", "vps.alias": "edge.example.net", "nas.alias": "nas.lan"},
+              answers={"edge.example.net": ["93.184.216.34"], "build.example.com": ["10.1.2.3"]})
+    assert [lab.places.place(n) for n in ("lab", "vps", "nas", "plain")] == [SERVER] * 4, "until known"
+    lab.finish()
+    assert lab.asked_ssh == ["lab.box", "vps.alias", "nas.alias", "build.example.com"]
+    assert [lab.places.place(n) for n in ("lab", "vps", "nas", "plain")] == [SERVER, CLOUD, SERVER, SERVER]
+    assert lab.lookups == ["edge.example.net", "build.example.com"], "an address or a local name: no resolver"
+    lab.clock[0] += HP.RETRY_SECONDS + 1
+    lab.places.place("lab")
+    assert lab.jobs == [], "a good answer: not asked again every RETRY_SECONDS"
+
+
+def test_ssh_that_cannot_say_leaves_the_name_to_the_resolver():
+    lab = Lab([host("b", "u@build.example.com")], answers={"build.example.com": ["10.1.2.3"]})
+    lab.places.hostname = lambda name: (_ for _ in ()).throw(OSError("no ssh"))
+    lab.places.place("b")
+    lab.finish()
+    assert lab.places.place("b") == SERVER and lab.lookups == ["build.example.com"]
+
+
+def test_the_host_name_ssh_connects_to_is_read_from_ssh_g(monkeypatch):
+    import subprocess
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(argv)
+        assert kwargs.get("timeout") and kwargs.get("stdin") == subprocess.DEVNULL
+        return subprocess.CompletedProcess(argv, 0, "user u\nhostname 192.168.1.20\nport 2222\n", "")
+    monkeypatch.setattr(HP.subprocess, "run", run)
+    assert HP.ssh_hostname("lab.box") == "192.168.1.20"
+    assert seen == [["ssh", "-G", "--", "lab.box"]]
+    monkeypatch.setattr(HP.subprocess, "run", lambda argv, **kwargs: subprocess.CompletedProcess(argv, 255, "", "bad"))
+    assert HP.ssh_hostname("lab.box") is None
+    for bad in ("-oProxyCommand=x", "", "a b"):
+        assert HP.ssh_hostname(bad) is None, bad
+
+
 def test_a_choice_beats_the_address_and_never_asks_a_resolver():
     lab = Lab([host("nas", "u@192.168.1.5"), host("vps", "u@203.0.113.9"), host("named", "u@x.example.com")],
               settings={"host_places": {"nas": "cloud", "vps": "server", "named": "cloud"}})
@@ -268,6 +329,12 @@ def test_a_real_lookup_runs_in_a_thread_of_its_own(qapp, wait, monkeypatch):
         seen.append((host, threading.current_thread() is threading.main_thread()))
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    import subprocess
+
+    def ssh_g(argv, **kwargs):  # (ssh -G: in the same thread, before the resolver)
+        seen.append((argv[-1], threading.current_thread() is threading.main_thread()))
+        return subprocess.CompletedProcess(argv, 0, "hostname build.example.com\n", "")
+    monkeypatch.setattr(HP.subprocess, "run", ssh_g)
     told = []
     places = HP.Places(lambda: [host("b", "u@build.example.com")], lambda: {},
                        run=lambda function, name, done: widgets.background(function, name, done=done, timeout=10,
@@ -275,7 +342,7 @@ def test_a_real_lookup_runs_in_a_thread_of_its_own(qapp, wait, monkeypatch):
                        changed=told.append)
     assert places.place("b") == SERVER
     assert wait(lambda: told, 10), "the answer never came"
-    assert seen == [("build.example.com", False)], "resolved off the GUI thread"
+    assert seen == [("build.example.com", False)] * 2, "ssh -G and the resolver off the GUI thread"
     assert places.place("b") == CLOUD
 
 

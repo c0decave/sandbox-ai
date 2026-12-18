@@ -142,19 +142,44 @@ tmux-Fenster `shell` (`sandbox-ai attach NAME`, Ctrl-b 1), bis er neu startet
 und die Weboberfläche haben neben Verbinden einen Knopf **Shell**, der sie in
 einem Terminal-Tab öffnet.
 
-**Shells auf dem Tab der Sitzung.** In der Desktop-App stehen zwei kleine
-Shell-Logos rechts vom Namen auf dem Terminal-Tab einer Sitzung, vor seinem [x].
-Das in der Textfarbe öffnet `sandbox-ai shell` (eine Shell *in* der Sandbox,
-unter den Regeln des Agenten); das rote (oder der Rechtsklick › *Session HOST
-Shell*) ist die **Session HOST Shell**: eine Shell *außerhalb* der Sandbox, mit
-allen Ihren Rechten, auf dem Host, auf dem sie läuft, und in dem Ordner, in dem
-der Prozess der Sandbox ist. Jedes öffnet in demselben Tab: Das Fenster des
-Agenten bleibt die Standardansicht, jede weitere Shell fügt ein kleines
-nummeriertes Symbol hinzu (das einer Host-Shell rot), ein Klick auf ein Symbol
-zeigt diese Shell, ein Klick auf den Titel des Tabs wieder den Agenten
-(Strg+Umschalt+S geht sie der Reihe nach durch), und ein Rechtsklick auf ein
-Symbol schließt sie oder öffnet sie in einem Fenster oder einem eigenen Tab;
-ebenso ein Rechtsklick auf ein Logo für die Shell, die es öffnet.
+**Shells auf dem Tab der Sitzung.** In der Desktop-App steht ein kleiner
+Zauberstab rechts vom Namen auf dem Terminal-Tab einer Sitzung, vor seinem [x].
+Sein Menü (ein Klick darauf oder Strg+Umschalt+T; dieselben Einträge hat der
+Rechtsklick auf den Tab und auf ein Terminal unter *Shells, Dateimanager und
+Bereiche*) hat:
+
+- *Shell in der Sandbox*: `sandbox-ai shell` (eine Shell *in* der Sandbox, unter
+  den Regeln des Agenten);
+- *Shell auf dem Host* (ihr `>_` in Rot; der ältere Name ist **Session HOST
+  Shell**): eine Shell *außerhalb* der Sandbox, mit allen Ihren Rechten, auf dem
+  Host, auf dem sie läuft, und in dem Ordner, in dem der Prozess der Sandbox ist;
+- *Dateimanager: /work* und *Dateimanager: ~/*: der Dateimanager der App in
+  /work der Sitzung (ihr erster Arbeitsbereich) und in ihrem HOME.
+
+Ein Eintrag, der nicht geht, ist ausgegraut und sagt warum (eine Sitzung, die
+nicht läuft, ein Host mit zu altem sandbox-ai). Eine Shell öffnet sich in
+demselben Tab: Das Fenster des Agenten bleibt die Standardansicht, jede weitere
+Shell fügt hinter dem Zauberstab ein kleines nummeriertes Symbol hinzu (das einer
+Host-Shell rot), ein Klick auf ein Symbol zeigt diese Shell, ein Klick auf den
+Titel des Tabs wieder den Agenten (Strg+Umschalt+S geht sie der Reihe nach
+durch), und ein Rechtsklick auf ein Symbol schließt sie oder öffnet sie in einem
+Fenster oder einem eigenen Tab.
+
+**Bereiche.** Ein Terminal der Desktop-App - der Tab einer Sitzung, eine Shell in
+der Sandbox, eine Host-Shell - lässt sich in Bereiche teilen, nebeneinander und
+untereinander, beliebig oft: *Rechts teilen* (Strg+Umschalt+E) und *Unten teilen*
+(Strg+Umschalt+U) im Menü des Zauberstabs und im Rechtsklick auf den Tab und auf ein
+Terminal. Der neue Bereich ist eine Shell in der Sandbox derselben Sitzung; *Rechts
+teilen mit einer Shell auf dem Host* (und *unten*) öffnet stattdessen eine Shell auf
+dem Host. Jeder Bereich hat seinen eigenen Fokus (sein Rand ist in der Akzentfarbe;
+anklicken, oder Strg+Umschalt+P geht zum nächsten Bereich), sein eigenes Kopieren,
+Einfügen und seine eigenen Meldungen und schließt sich allein (*Bereich schließen*,
+Strg+Umschalt+W, oder wenn seine Shell gut endet); das eigene Terminal der Sitzung
+bleibt, bis sein Tab schließt, der letzte Bereich, der schließt, schließt den Tab, und
+das Schließen des Tabs beendet jeden Bereich. Ziehen Sie den Griff zwischen zwei
+Bereichen, um ihre Größe zu ändern. Bis zu 12 Bereiche in einer Ansicht. Bereiche
+werden nach einem Neustart der App nicht wiederhergestellt (der Tab der Sitzung
+schon).
 
 **Was die Sandbox auf Ihrem Terminal darf.** `sandbox-ai attach` und
 `sandbox-ai shell` schreiben, was die Sandbox sendet, auf *Ihr* Terminal,

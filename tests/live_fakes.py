@@ -1259,6 +1259,9 @@ class Host:
                         FAKE_TOR_DIR=str(self.directory / "tor-container"),
                         FAKE_TOR_RUNTIME_FILE=str(ROOT / "sandbox" / "vpn_runtime.py"),
                         SANDBOX_AI_BUILD_NO_DNS_CHECK="1", LC_ALL="C.UTF-8", TERM="dumb",
+                        # (the fake Podman's pulls take no room: `mcp add` never refused for the machine's /tmp -
+                        # under 1.3 GiB free there in a full run, every fix that adds a server failed)
+                        SANDBOX_AI_MCP_NO_ROOM_CHECK="1",
                         # (the fake Podman has its init binary, whatever this machine has; =none: a host without)
                         SANDBOX_AI_INIT_BINARY="/usr/libexec/podman/catatonit")
         if self.shimmed:

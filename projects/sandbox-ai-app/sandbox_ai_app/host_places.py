@@ -5,16 +5,19 @@ Automatic, from the host's address (the SSH target of its entry): a private addr
 shared one (100.64/10: carriers' NAT, Tailscale), link-local (169.254/16, fe80::/10), loopback, a unique local IPv6
 address (fc00::/7), a name of a local zone (.lan, .local, .home.arpa, .internal, a Tailscale ts.net name) or a bare
 hostname (no dot) is a server; a public address or a public DNS name is a cloud. A name that says nothing by its
-spelling is resolved - in a thread (widgets.background), never on the GUI thread, a server until the answer is there
-- and is a server when everything it resolved to is private, else a cloud; a name that does not resolve is a cloud
-(asked again after RETRY_SECONDS, the answer kept KEEP_SECONDS).
+spelling is looked up - in a thread (widgets.background), never on the GUI thread, a server until the answer is there:
+first what ssh makes of it (`ssh -G`: a host is reached with ssh, and an alias of ~/.ssh/config such as lab.box is its
+HostName, judged by its spelling again), then the resolver, judged by classify_all; a name that does not resolve is a
+cloud (asked again after RETRY_SECONDS, the answer kept KEEP_SECONDS).
 
 A host's own choice beats it (Hosts page › Edit: Automatic, Server, Cloud; the app's settings.json "host_places":
 {host: "server"|"cloud"}, a host on automatic has no entry). No Qt."""
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
+import subprocess
 import threading
 import time
 import weakref
@@ -25,6 +28,8 @@ NAME = "name"  # classify's answer for a name that has to be resolved
 KEEP_SECONDS = 1800  # an answer of the resolver is kept this long
 RETRY_SECONDS = 120  # a name that did not resolve is asked again after this long
 LOOKUP_TIMEOUT = 10  # seconds a lookup may take (widgets.background)
+SSH_SECONDS = 5  # `ssh -G` (it connects nowhere), at most - part of the lookup's time
+SSH_NAME = re.compile(r"[a-z0-9_][a-z0-9_.-]{0,252}")  # a name given to ssh -G (never an option)
 
 PRIVATE = tuple(ipaddress.ip_network(net) for net in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
@@ -71,16 +76,66 @@ def classify(address):
     return NAME
 
 
+def resolve(name):
+    """The addresses NAME resolves to. BLOCKS (the system's resolver): in a thread only (widgets.background)."""
+    return [info[4][0] for info in socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)]
+
+
 def classify_all(addresses):
-    """What a name that resolved to ADDRESSES is: a SERVER when every one is private, else a CLOUD (also when it
-    resolved to none)."""
+    """What a name that resolved to ADDRESSES is. Its IPv4 addresses decide: a SERVER when every one is private, a
+    CLOUD when one is public. A machine of the local network has a private IPv4 address and, where the network has
+    IPv6, often a global IPv6 address beside it (SLAAC) - that one says nothing about where the machine stands, the
+    private IPv4 address behind the network's NAT does; a public IPv4 address among them is a machine served on the
+    internet. Only a name without IPv4 addresses is judged by its IPv6 ones: a SERVER when every one is private (unique
+    local, link-local), else a CLOUD. One that resolved to none: a CLOUD."""
     found = []
     for item in addresses or ():
         try:
             found.append(ipaddress.ip_address(str(item).partition("%")[0]))
         except ValueError:
             continue
-    return SERVER if found and all(private(one) for one in found) else CLOUD
+    v4 = [one for one in found if one.version == 4 or getattr(one, "ipv4_mapped", None) is not None]
+    judged = v4 or found
+    return SERVER if judged and all(private(one) for one in judged) else CLOUD
+
+
+def ssh_hostname(name, ssh="ssh"):
+    """The host name ssh connects to for NAME (`ssh -G`, which connects nowhere: an alias's HostName, else the name),
+    in lower case; None where ssh cannot say. BLOCKS: in a thread only (lookup)."""
+    if not isinstance(name, str) or not SSH_NAME.fullmatch(name):
+        return None
+    try:
+        done = subprocess.run([ssh, "-G", "--", name], capture_output=True, text=True, timeout=SSH_SECONDS,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if done.returncode != 0:
+        return None
+    for line in (done.stdout or "").splitlines():
+        key, _, value = line.strip().partition(" ")
+        if key.lower() == "hostname" and value.strip():
+            return value.strip().lower()
+    return None
+
+
+def lookup(name, resolve=resolve, hostname=ssh_hostname):
+    """SERVER or CLOUD for NAME (one classify calls NAME): the host ssh connects to (HOSTNAME: ssh -G) judged by its
+    spelling, else what the resolver (RESOLVE) gives for it (classify_all). BLOCKS: in a thread only. OSError (or
+    the resolver's own error) for a name that resolves to nothing."""
+    real = None
+    if hostname is not None:
+        try:
+            real = hostname(name)
+        except Exception:  # noqa: BLE001 - ssh cannot say: the name itself is looked up
+            real = None
+    real = address_of(real) or name
+    kind = classify(real)
+    if kind != NAME:
+        return kind
+    found = resolve(real)
+    if not found:
+        raise OSError(f"{real}: no address")
+    return classify_all(found)
 
 
 def choices(settings):
@@ -94,11 +149,6 @@ def choices(settings):
 def choice(host, settings):
     """AUTO, SERVER or CLOUD: what was chosen for HOST."""
     return choices(settings).get(host, AUTO)
-
-
-def resolve(name):
-    """The addresses NAME resolves to. BLOCKS (the system's resolver): in a thread only (widgets.background)."""
-    return [info[4][0] for info in socket.getaddrinfo(name, None, type=socket.SOCK_STREAM)]
 
 
 _listeners = []
@@ -125,11 +175,12 @@ class Places:
     ENTRIES() lists the hosts ([{"name", "ssh", ...}], hosts.entries), SETTINGS() is the app's settings (the choices);
     RUN(function, name, done) runs function(name) in a thread and calls done(result, error) on the GUI thread
     (widgets.background; without it a name is never resolved); CHANGED(host) is told when an answer arrived;
-    RESOLVE and NOW are for tests."""
+    RESOLVE (the resolver), HOSTNAME (ssh -G) and NOW are for tests."""
 
-    def __init__(self, entries, settings, run=None, changed=None, resolve=resolve, now=time.monotonic):
+    def __init__(self, entries, settings, run=None, changed=None, resolve=resolve, now=time.monotonic,
+                 hostname=ssh_hostname):
         self.entries, self.settings, self.run, self.changed = entries, settings, run, changed
-        self.resolver, self.now = resolve, now
+        self.resolver, self.now, self.hostname = resolve, now, hostname
         self.answers = {}  # name: (SERVER | CLOUD, time, failed)
         self.pending = {}  # name being looked up: [the hosts that asked]
         self.lock = threading.Lock()
@@ -164,6 +215,10 @@ class Places:
             self.ask(host, address)
         return found[0] if found is not None else SERVER
 
+    def look_up(self, name):
+        """SERVER or CLOUD for NAME (lookup, with this one's resolver and ssh): runs in the thread of RUN."""
+        return lookup(name, self.resolver, self.hostname)
+
     def ask(self, host, address):
         if self.run is None:
             return
@@ -177,13 +232,13 @@ class Places:
         def done(result, error, address=address):
             with self.lock:
                 hosts = self.pending.pop(address, [host])
-            failed = error is not None or not result
-            self.answers[address] = (CLOUD if failed else classify_all(result), self.now(), failed)
+            failed = error is not None or result not in (SERVER, CLOUD)
+            self.answers[address] = (CLOUD if failed else result, self.now(), failed)
             if self.changed is not None:
                 for one in hosts:
                     self.changed(one)
         try:
-            self.run(self.resolver, address, done)
+            self.run(self.look_up, address, done)
         except Exception:  # noqa: BLE001 - not asked (the application is closing): asked again at the next look
             with self.lock:
                 self.pending.pop(address, None)

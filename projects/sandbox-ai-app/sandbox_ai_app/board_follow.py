@@ -20,11 +20,10 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QTimer
-
 from . import applog, backend, short_notices
 from .files import printable
 from .i18n import tr
+from .widgets import single_shot
 
 LOCAL = "local"
 SOURCES = ("terminals", "sandboxes")  # the pages a session is active on
@@ -138,7 +137,7 @@ def select_when_read(board):
         except (RuntimeError, TypeError):  # gone, or not connected any more
             pass
     board.board_changed.connect(changed)
-    QTimer.singleShot(SELECT_WAIT, board, over)
+    single_shot(SELECT_WAIT, board, over)
 
 
 def show(window, instance, quiet=False, part=None):

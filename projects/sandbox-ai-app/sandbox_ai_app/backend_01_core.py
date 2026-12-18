@@ -3,6 +3,14 @@ the calls of the command, sessions, MCP servers, logins, bridges, approvals, dev
 from __future__ import annotations
 
 
+def read_or_empty(path):
+    """PATH's text, or "" when it cannot be read (gone, unreadable, no file)."""
+    try:
+        return path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 class SandboxAICore:
     """One sandbox-ai installation."""
 
@@ -358,8 +366,8 @@ class SandboxAICore:
         own (its "timeout"): this is only for one that does not."""
         if not hasattr(self, "_approval_seconds"):
             names = ("runtime.py", *sorted(p.name for p in self.directory.glob("runtime_[0-9][0-9]_*.py")))  # (its parts)
-            texts = [(self.directory / n).read_text() for n in names if (self.directory / n).is_file()]
-            found = next(filter(None, (re.search(r"^APPROVAL_SECONDS = ([0-9]+)", x, re.M) for x in texts)), None)
+            found = next(filter(None, (re.search(r"^APPROVAL_SECONDS = ([0-9]+)", read_or_empty(self.directory / n),
+                                                 re.M) for n in names)), None)  # (lazily; an unreadable one: passed)
             self._approval_seconds = int(found[1]) if found else 60
         try:
             mine = self.sandbox_defaults()[0].get("ask_timeout")

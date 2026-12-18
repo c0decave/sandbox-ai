@@ -44,7 +44,7 @@ def test_the_dry_run_shows_artex_beside_the_agent_on_the_loopback(host):
     assert artex["data"]["kind"] == "fresh" and "tmpfs" in artex["data"]["where"]
     # Section 9.6: no host folder beyond its data: only read-only files of sandbox-ai's.
     assert set(artex["host_files"]) <= {"/etc/resolv.conf", "/etc/hosts", "/sandbox-artex/artex_runtime.py",
-                                        "/sandbox-artex/config.json", "/sandbox-artex/ca"}
+                                        "/sandbox-artex/pid1.py", "/sandbox-artex/config.json", "/sandbox-artex/ca"}
     assert "configure it in ARTEX's console" in artex["llm"]
     assert "ARTEX in its own container beside the agent" in said and "sandbox-ai artex console" in said
     assert "its targets are only what this start's allow-list opens" in said
@@ -64,6 +64,29 @@ def test_kept_data_is_a_volume_of_the_session(host):
     found, said = plan(host, "claude", "--artex", "--artex-data", "session", "--session", "lab")
     assert found["artex"]["data"]["kind"] == "session" and "sandbox-ai-svc-" in found["artex"]["data"]["where"]
     assert "kept with the session" in said
+
+
+def test_kept_data_works_in_a_session_run_in_tmux_and_in_a_kept_named_start(host, tmp_path):
+    """Check of ARTEX out of the box (2026-12-17): --artex-data session was refused in every start a terminal or the
+    app makes - a session run under tmux. Its supervisor's run (--tmux-socket-dir, --start-id, the kept HOME as
+    --state-dir: sessions.check_start) has keep_home False, so services.volume_key found no key ("this start keeps
+    none"), and the session failed to start. A kept named start (-N NAME, kept by default) was refused in its plan
+    too. Its data is the session's volume, named by the session's key (sandbox-ai delete removes it by that key)."""
+    home = tmp_path / "kept-home"
+    home.mkdir()
+    found, said = plan(host, "claude", "--artex", "--artex-data", "session", "--tmux-socket-dir",
+                       str(tmp_path / "tmux"), "--start-id", "lab", "--state-dir", str(home))
+    assert found["artex"]["data"] == {"kind": "session",
+                                      "where": "the Podman volume sandbox-ai-svc-lab_artex-0, removed with the session"}
+    assert "kept with the session" in said
+    found, _ = plan(host, "claude", "--artex", "--artex-data", "session", "--name", "lab2", "--keep")
+    assert "sandbox-ai-svc-lab2_artex-0" in found["artex"]["data"]["where"]
+    # A session as a terminal starts it (--session NAME, in tmux): its checks pass (only the fake tmux ends it here).
+    done = host.run("claude", "--artex", "--artex-data", "session", "--session", "lab3", "--tmux")
+    assert "keeps none" not in done.stderr, done.stderr
+    # Not kept: still refused, and said.
+    done = host.run("claude", "--artex", "--artex-data", "session", "--no-keep", "--dry-run")
+    assert done.returncode != 0 and "keeps none" in done.stderr, done.stderr
 
 
 def test_the_start_makes_artex_s_files_its_folder_and_its_container_line(host, tmp_path):

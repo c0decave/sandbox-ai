@@ -1102,3 +1102,31 @@ def test_escape_answers_the_question_no_and_leaves_the_window_open(opened, qapp)
     assert not strip.isVisibleTo(window) and window.isVisible() and sai.commands("net") == []
     QTest.keyClick(window.panel.tree, Qt.Key.Key_Escape)  # (no question: the window's own Esc closes it)
     assert not window.isVisible()
+
+
+def test_a_closed_window_keeps_no_widget_of_its_own_alive(qapp, wait):
+    """Leaks of 0.2.84: the list's Allow everything… and Resume writes… (AllowedSection's own) were made in the window
+    too but never put in it (its bar has its own buttons) - parentless, they lived on, and the click callbacks they
+    hold kept the panel, its window and everything read into it. Every widget of the panel is in its window now, and
+    a closed window goes."""
+    import gc
+    import weakref
+    from PySide6.QtCore import QEvent
+    window = AW.AllowancesWindow(None, FakeSai(), "local", RUN)
+    window.show()
+    assert wait(lambda: window.panel.reading is None and window.panel.rows_run, 20), "the list was not read"
+    loose = sorted(name for name, value in vars(window.panel).items()
+                   if isinstance(value, QtWidgets.QWidget) and value is not window.panel
+                   and not window.isAncestorOf(value))
+    assert not loose, f"widgets of the panel outside its window: {loose}"
+    gone = weakref.ref(window.panel)
+    window.timer.stop()
+    window.close()
+    window.deleteLater()
+    AW.WINDOWS.clear()
+    del window
+    for _ in range(3):
+        qapp.processEvents()
+        QtWidgets.QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    assert gone() is None, "the closed window's panel stayed"

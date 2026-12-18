@@ -162,21 +162,26 @@ def app_classes():
 
 
 def timer_callbacks_that_change_windows(source):
-    """"Class.method" of every timer callback (connected to a timeout, or the target of QTimer.singleShot) that calls
-    one of WINDOW_CALLS itself or through one method of its class. SOURCE: a module's text, or the classes."""
+    """"Class.method" of every timer callback (connected to a timeout, the target of QTimer.singleShot or of
+    widgets.single_shot) that calls one of WINDOW_CALLS itself or through one method of its class. SOURCE: a module's
+    text, or the classes."""
     found = []
     for cls in (classes_of(source) if isinstance(source, str) else source):
         methods = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
         callbacks = set()
         for method in methods.values():
             for node in ast.walk(method):
-                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "single_shot":
+                    targets = node.args[2:]  # widgets.single_shot(ms, context, callable), called by its bare name
+                elif not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                     continue
-                if node.func.attr == "connect" and isinstance(node.func.value, ast.Attribute) \
+                elif node.func.attr == "connect" and isinstance(node.func.value, ast.Attribute) \
                         and node.func.value.attr == "timeout":
                     targets = node.args[:1]
                 elif node.func.attr == "singleShot" and len(node.args) >= 2:
                     targets = node.args[1:]
+                elif node.func.attr == "single_shot" and len(node.args) >= 3:
+                    targets = node.args[2:]  # widgets.single_shot(ms, context, callable)
                 else:
                     continue
                 for target in targets:
@@ -208,6 +213,8 @@ def test_the_checks_of_the_audit_find_what_they_are_for():
     timer = ("class A:\n    def start(self):\n        self.t.timeout.connect(self.tick)\n"
              "    def tick(self):\n        self.look()\n    def look(self):\n        self.window().resize(1, 2)\n")
     assert timer_callbacks_that_change_windows(timer) == ["A.tick"]
+    for shot in ("widgets.single_shot(0, self, self.tick)", "single_shot(0, self, self.tick)"):
+        assert timer_callbacks_that_change_windows(timer.replace("self.t.timeout.connect(self.tick)", shot)) == ["A.tick"]
     assert not timer_callbacks_that_change_windows(timer.replace("resize(1, 2)", "update()"))
 
 

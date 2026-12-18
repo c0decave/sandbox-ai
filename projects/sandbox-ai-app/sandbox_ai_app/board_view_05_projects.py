@@ -266,7 +266,7 @@ class BoardProjectsMixin:
         # Shown again after the project of the window's tab, which is restored right after this (activate) - not after
         # a project the human opens later: the note is dropped once the window's start is through.
         self.unnamed_again = entry.get("shown") is True
-        QTimer.singleShot(0, self, lambda: setattr(self, "unnamed_again", False))
+        widgets.single_shot(0, self, lambda: setattr(self, "unnamed_again", False))
 
     def show_unnamed(self):
         """The board of no project folder, kept while a project's board is shown (the canvas menu, "Keep them"): shown

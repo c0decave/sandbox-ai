@@ -13,9 +13,9 @@ colour - it should never happen, and the human must be able to see it.
 Read in the background for a start whose group is open while the page is on the screen, at most once per FRESH
 seconds per start (a click on Refresh, an action: at once); a sandbox-ai there without it: one row saying so, never an
 error box. A right-click on a part's row offers what its kind has elsewhere (the browser: Show its browser; Cairn:
-its board in the sandbox's browser; a service, a toolchain, a workspace, a device, a kit added while it runs: Remove
-now; an MCP server: Remove now), and Show on the Board for every row - the session's active board with that part
-selected (board_active)."""
+its board in the sandbox's browser; ARTEX: its console - its address, user and password, opened in this computer's
+browser; a service, a toolchain, a workspace, a device, a kit added while it runs: Remove now; an MCP server: Remove
+now), and Show on the Board for every row - the session's active board with that part selected (board_active)."""
 from __future__ import annotations
 
 import re
@@ -99,6 +99,23 @@ def fact(item):
         return tr("a container of its pod (service {name})", name=printable(service)) if service else \
             tr("a container of its pod")
     return printable(item.get("fact") or "")
+
+
+def artex_console_text(console, host=LOCAL):
+    """What the window of ARTEX's console says: its address, user and password; on another host how to reach it."""
+    lines = [tr("Address: {url}", url=printable(console.get("url"))),
+             tr("User: {user}", user=printable(console.get("user"))),
+             tr("Password: {password}", password=printable(console.get("password"))), ""]
+    if host == LOCAL:
+        lines.append(tr("It opens in your browser: log in with this user and password. The password is new at every "
+                        "start of ARTEX."))
+    else:
+        port = str(console.get("url") or "").rpartition(":")[2]
+        port = port if port.isdigit() else "8787"
+        lines.append(tr("This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through "
+                        "an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.",
+                        host=printable(host), port=port))
+    return "\n".join(lines)
 
 
 def tip(item):
@@ -401,6 +418,26 @@ class SessionComponents:
         background(lambda: self.sai.dns_hits(host, target), owner=self, timeout=120, work=False,
                    what="sandbox-ai dns-lists hits (the Sessions page)", done=done)
 
+    def open_artex_console(self, instance, opener=None):
+        """ARTEX's console of INSTANCE (--artex): its address, user and password (`sandbox-ai artex console START
+        --json` on its host) in a window to copy from; on this computer it opens in the desktop's browser too (the
+        console is forwarded to its 127.0.0.1). Without it the app had no way to its password but a terminal (check of
+        ARTEX out of the box, 2026-12-17)."""
+        host, target = getattr(instance, "host", LOCAL) or LOCAL, self.component_target(instance)
+
+        def done(result, error):
+            from .widgets import show_text, warn
+            if error is not None:
+                warn(self, tr("ARTEX's console"), printable_text(str(error))[:500])
+                return
+            if host == LOCAL:
+                from .terminal_tools import system_browser
+                (opener or system_browser)(result["url"])
+            show_text(self, tr("ARTEX's console: {run}", run=printable(target)),
+                      artex_console_text(result, host), modal=False)
+        background(lambda: self.sai.artex_console(host, target), owner=self, timeout=90, work=False,
+                   what="sandbox-ai artex console (the Sessions page)", done=done)
+
     # -- a part's row: its right-click --
 
     def component_at(self, item):
@@ -521,6 +558,8 @@ class SessionComponents:
         elif kind == "cairn":
             entries.append((tr("Open its board in the sandbox's browser"), True, None,
                             lambda: self.open_browser(instance)))
+        elif kind == "artex":
+            entries.append((tr("Open its console…"), True, None, lambda: self.open_artex_console(instance)))
         elif kind == "tor":
             from . import run_logs
             start = tor_view.start_of(instance)[1]

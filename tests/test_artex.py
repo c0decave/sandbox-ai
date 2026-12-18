@@ -440,7 +440,7 @@ def test_9_6_no_host_folder_but_read_only_files_no_capabilities_no_engine_socket
     assert all(",ro," in m for m in mounts), mounts
     targets = sorted(m.split("dst=")[1].split(",")[0] for m in mounts)
     assert targets == ["/etc/hosts", "/etc/resolv.conf", "/sandbox-artex/artex_runtime.py", "/sandbox-artex/ca",
-                       "/sandbox-artex/config.json"]
+                       "/sandbox-artex/config.json", "/sandbox-artex/pid1.py"]
     assert (config / "session" / "artex-ca" / "ca.pem").read_text().startswith("-----BEGIN CERTIFICATE-----")
     assert "--volume" not in argv and "/var/lib/artex:rw,exec,nosuid,nodev,size=2g,mode=0700,U" in argv
     assert "--cap-drop=ALL" in argv and "--security-opt=no-new-privileges" in argv and "--read-only" in argv
@@ -455,8 +455,27 @@ def test_9_6_no_host_folder_but_read_only_files_no_capabilities_no_engine_socket
     assert not any(workspace in word or re.search(r"(^|[=:,])/work(/|,|:|$)", word) for word in words), argv
     assert sorted(m.split("src=")[1].split(",")[0] for m in mounts if "/sandbox-artex/artex_runtime.py" in m) == \
         [str(ROOT / "sandbox" / "artex_runtime.py")], "sandbox-ai's own file, read-only"
-    assert argv[-4:] == [IMAGE_ID, "-I", "/sandbox-artex/artex_runtime.py", "serve"]
+    assert argv[-4:] == ["/usr/bin/python3", "-I", "/sandbox-artex/artex_runtime.py", "serve"]
 
+
+def test_artex_needs_no_init_of_the_host_its_pid_1_is_sandbox_ai_s_own(config):
+    """Check of ARTEX out of the box (2026-12-17): its container was created with Podman's --init, which mounts the
+    HOST's catatonit as PID 1 - on a host without that package the start failed ("lookup init binary: exec:
+    catatonit: executable file not found"), as the browser's and Cairn's did before they got pid1.py. ARTEX's PID 1 is
+    sandbox-ai's own init now (pid1.py, read-only beside its runtime, run by the image's python3): it reaps what
+    PostgreSQL, ARTEX and its tools leave and passes the run's SIGTERM on to the runtime."""
+    a = checked("--artex")
+    (config / "session").mkdir()
+    a.artex_password = "p" * 32
+    a.artex_container["record"]["id"] = IMAGE_ID
+    argv, _ = artex.create_command(a, "pod", a.artex_container, config / "session", s.launcher_namespace(),
+                                   limits=set())
+    assert "--init" not in argv
+    assert argv[-7:] == [IMAGE_ID, "-I", "/sandbox-artex/pid1.py", "/usr/bin/python3", "-I",
+                         "/sandbox-artex/artex_runtime.py", "serve"]
+    assert argv[argv.index("--entrypoint") + 1] == "/usr/bin/python3"
+    mounts = [argv[i + 1] for i, word in enumerate(argv) if word == "--mount"]
+    assert any(f"src={ROOT / 'sandbox' / 'pid1.py'},dst=/sandbox-artex/pid1.py,ro" in m for m in mounts), mounts
 
 def test_9_6_kept_data_is_a_podman_volume_never_a_host_folder(config):
     a = checked("--artex", "--artex-data", "session", "--session", "brisk-otter-lantern", keep=True)
@@ -1117,3 +1136,21 @@ def test_the_preset_asks_for_the_target_and_its_scope_is_the_allow_list():
     assert "de" in PRESET["translations"]
     assert any("written permission" in note for note in PRESET["notes"])
     assert any("AGPL-3.0" in note for note in PRESET["notes"])
+
+
+def test_what_artex_s_container_gets_mounted_needs_nothing_beside_it(tmp_path):
+    """Check of ARTEX out of the box (2026-12-17), after 0.2.83 split sandbox-ai's big modules: every file of
+    sandbox-ai's mounted into ARTEX's container (its runtime, its init) runs alone under the image's python3 (Debian's
+    3.11) - the standard library only, no file loaded from beside it, which would not be there."""
+    import ast
+    own = [source for source, _, _ in artex.mounts(argparse.Namespace(), tmp_path) if Path(source).suffix == ".py"]
+    assert sorted(Path(p).name for p in own) == ["artex_runtime.py", "pid1.py"]
+    for path in own:
+        text = Path(path).read_text()
+        tree = ast.parse(text, feature_version=(3, 11))
+        names = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import)
+                 for alias in node.names}
+        names |= {node.module.split(".")[0] for node in ast.walk(tree)
+                  if isinstance(node, ast.ImportFrom) and node.module}
+        assert not names - set(sys.stdlib_module_names), (path, names - set(sys.stdlib_module_names))
+        assert "spec_from_file_location" not in text, path

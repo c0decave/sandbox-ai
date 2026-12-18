@@ -93,7 +93,7 @@ A restart (`resume --restart`, the app's Restart, `mode --restart`, `agents add 
 - `--dns` resolves names but opens no addresses. Resolvers can carry data out in query names, so it is a deliberate widening.
 - `--egress-all-allow` keeps inbound traffic and forwarding closed and the host's loopback hidden, but the local network is reachable, including services the host offers on its LAN addresses.
 - `127.0.0.1` is the sandbox itself, except ports opened with `--allow-host-port`.
-- IP filtering cannot tell apart domains that share CDN addresses; the connection proxy does: a TLS connection to an address opened for the run's hosts must name one of them (another name is asked about or refused), and so must each request's Host header. On an address you opened yourself (`--allow-tcp`, `--allow-net`, a connection you approved) a name that is new on it (the TLS server name, or the Host of plain HTTP) is asked about once - Allow once, for this run or always (always remembers the name, not the address); with `--ask off`, `--ask allow` or everything outbound allowed nothing is asked, and the connection log names each name used there. Without the proxy (`--no-proxy`) the address alone decides.
+- IP filtering cannot tell apart domains that share CDN addresses; the connection proxy does: a TLS connection to an address opened for the run's hosts must name one of them (another name is asked about or refused), and so must each request's Host header. On an address you opened yourself (`--allow-tcp`, `--allow-net`, a connection you approved) a name that is new on it (the TLS server name, or the Host of plain HTTP) is asked about once - Allow once, for this run or always (always remembers the name, not the address); a refusal is said to the client (`403`, `sandbox-ai: refused: ...`; for TLS inside a handshake of the session CA), never a bare close. `--decide address-names[@ADDRESS]=allow` lets every name there pass without a question, recorded (the pentest profiles *everything* set it: a Host header injection is the test), and the question offers it for its address (`sandbox-ai approvals allow ID --all-of-kind --host`, for the run or kept with `--keep`); with `--ask off`, `--ask allow` or everything outbound allowed nothing is asked, and the connection log names each name used there. Without the proxy (`--no-proxy`) the address alone decides.
 - Podman uses `pasta`, Bubblewrap `slirp4netns`; no ports are published.
 - **A destination nobody allowed never completes a handshake with the proxy** (the SYN gate): its SYN is held while you are asked (`connecting`, never `established`) and answered with a reset once denied or not asked. Without questions (`--ask off`) the refusal is still recorded: the destination is in `egress-denied.jsonl` (the Activity page, `sandbox-ai logs`) - not in the proxy's connection log, which never saw it. With a wildcard and real DNS (`--dns`, `--nameserver`) the gate is off for the run and the start says so.
 - **A successful `connect()` is no proof of reachability** (a finding of the 2026-12 containment test, PENT-02). With `slirp4netns` (Bubblewrap) the TCP handshake is finished locally, so `connect()` to a forbidden address or port succeeds - but no byte reaches the destination: the firewall and the connection proxy refuse it behind the handshake; slirp4netns's local handshake is its own, not the proxy's. A port scanner inside reports every port open; check with data (`curl`, a read), and read the Blocked list for what was refused.
@@ -435,7 +435,7 @@ Every kind of credential, for a sandbox that runs:
 **Real DNS during the run:** `--dns` (or `--nameserver IP`, repeatable) makes the sandbox's DNS stub forward every name that is not pinned to those nameservers and log each lookup (`dns.jsonl` in the log directory).
 
 - Only the stub's own questions reach them (UDP 53); the addresses the names resolve to stay closed unless you allow them too.
-- A name that carries a canary token is never forwarded. The stub forwards only queries that carry the one name it looked at: several questions, a compressed or over-long name, or records beside the question are refused (`FORMERR`, logged in `egress-denied.jsonl`, every name searched for canary tokens).
+- A name that carries a canary token is never forwarded - unless the run's `canaries=report` lets it pass (the pentest presets): reported, it then goes on as any name. The stub forwards only queries that carry the one name it looked at: several questions, a compressed or over-long name, or records beside the question are refused (`FORMERR`, logged in `egress-denied.jsonl`, every name searched for canary tokens).
 - A program that asks those nameservers itself (`dig @SERVER`, UDP or TCP) is refused. The agent runs as the supervisor's user, so the firewall knows the stub's questions by a mark on its sockets (only a process with `CAP_NET_ADMIN` sets one; the agent has none), and the connection proxy does not list them.
 - Names can still leave through the stub, logged. It needs the stub, which every run with the connection proxy or `--log-dir` has.
 - `--dns` at the start is another thing: `resolv.conf` names the nameservers themselves, and they are open to it.
@@ -1214,6 +1214,9 @@ dead end: every refusal names the exact decision that lifts it, and the Blocked 
 | `embedded-urls@HOST` | `report`, `ask`, `block`, `allow` | by the mode: reported where the URL's host is one the run may reach, asked where not, **blocked** there in `high` and `paranoid` | `report` passes and records; `ask` asks where the host is not reachable; `block` refuses there; `allow` does not look |
 | `relays@HOST` | `deny`, `ask`, `allow` | `deny` | HOST is the relay |
 | `exfil@HOST` | `deny`, `ask`, `allow`, `allow-oob` | `deny` | HOST is the service (and the names below it); `allow-oob` allows the callback group only, for blind SSRF, XXE and RCE tests |
+| `parse-safety@HOST` | `on`, `off` | `on` | a request the proxy cannot read the one way the server will - ambiguous framing (`Content-Length` with `Transfer-Encoding`, an obfuscated `Transfer-Encoding`), a second `Host`, `#` or a space in the target, a bare CR, a `Connection` header naming a hop-by-hop field, a target over 8000 characters, a head over 64 KiB, an `h2c` upgrade: `on` refuses it (`400`/`431`, `sandbox-ai: refused: ...` with the reason; an `h2c` upgrade is taken off), `off` passes it on as it came, byte for byte, and relays the rest of that connection unread (`raw` in the log). **Off, the secret guard, the canaries and the push check can no longer be sure to see such a request** |
+| `canaries@HOST` | `block`, `report` | the run's canary decision (`on_send`) | a [canary token](security.md#canary-files) on its way out (a request, a git push, a DNS lookup), and a body the proxy cannot search for one (`br`, `zstd`): `report` lets it pass, reported (the pentest presets), `block` refuses it; a ruleset's, the mode's or the policy's own `on_send` stays |
+| `address-names@ADDRESS` | `ask`, `allow` | `ask` | a new TLS server name or `Host` header on an address you opened (`--allow-tcp IP:PORT` ...): `ask` puts the question, `allow` passes any name, recorded (`address_name` in the log) |
 | `xss`, `sqli`, `path-traversal`, `command-injection`, `destructive-http`, `destructive-sql` `[@HOST]` | `allow`, `report`, `ask`, `block`, then optionally `+except=` and `+allow=` | `off`: nothing is looked for | the [security test patterns](#security-test-patterns-sql-injection-allowed-destructive-sql-not) below |
 | `test-actions[@HOST]` | `all`, `none`, or `ssrf,proxy-requests,relays,oob-callback,exfil,xss,sqli,...` | none | the set at once: `all` is `ssrf`, `proxy-requests` (as `allow-inner`), `relays`, `oob-callback` and - as `report` - `xss`, `sqli`, `path-traversal` and `command-injection`; **not** `exfil`, `destructive-http` and `destructive-sql`, which are named on purpose (naming one allows it). The kind's own decision is more specific and wins; a host over the run ([design](../design/test-actions.md)) |
 
@@ -1230,14 +1233,14 @@ sandbox-ai approvals kinds RUN exfil=default                       # back to the
   administrator's policy forbids is greyed with why. A question about one of these has the buttons *for this host in this
   run*, *always (this project)* and *refuse*.
 - **The pentest presets** (`artex-pentest`, `pentest-lab`, `cairn-pentest-board`) allow URLs in requests and proxy requests
-  (`allow-inner`) for the scope's hosts and set the security test patterns below (SQL injection allowed, destructive SQL blocked ...); the callback services stay off until you allow them.
+  (`allow-inner`) for the scope's hosts and set the security test patterns below (SQL injection allowed, destructive SQL blocked ...); the callback services stay off until you allow them. A canary token leaving is reported, not refused (`canaries=report`).
 - **The administrator** can forbid loosening a kind: `"forbid_decide": ["exfil", "relays", "embedded-urls",
   "proxy-requests", "sqli", "destructive-sql", "test-actions"]` (any kind named here, the security test patterns too) in the policy. A start with such a `--decide` is refused, the running sandbox refuses
   it, the app greys it - and the refusal says it is the policy.
 - **What the agent sees:** `403` and a text that begins `proxy request refused`, `embedded URL refused`, `relay service
   refused`, `exfiltration service refused` or `security test pattern refused`, with the decision to ask the human for. The
   Blocked list names the kinds *proxy-request*, *embedded-url*, *relay*, *exfil*, *test-action* and *malformed* (a broken
-  request line, several `Host` headers ...).
+  request line, several `Host` headers ...: `400` with the reason and the switch, `parse-safety@HOST=off`).
 - **The target's own connections are not seen or limited by sandbox-ai at all**: what an SSRF makes the target do leaves the
   target, not the sandbox. Only the agent's request carrying the URL is judged here.
 
@@ -1288,7 +1291,9 @@ sandbox-ai approvals kinds RUN destructive-sql@app.example.org=report   # let it
 | `destructive-http` | the methods `delete` (also PURGE), `put`, `patch` and `webdav` (PROPFIND, MOVE, COPY, MKCOL, PROPPATCH, LOCK); also through `X-HTTP-Method-Override` or `_method` (query, form, JSON, multipart); and `post-paths`: a POST to a path with a segment that begins with, or has after a `-` `_` `.`, delete, remove, destroy, drop, purge, wipe, truncate or erase (`bulk-delete`, `deleteuser.php`; not where its last word says it only looks: `delete-preview`, `delete-dry-run`, `purge-cache-status`, `/delete/preview`, `drop-down`), or with `action=delete` in the query or body | same | `+allow=delete,put,patch,webdav,post-paths` (which methods count: leave out those that pass) | `ask` |
 
 The **pentest presets** (`pentest-lab`, `artex-pentest`, `cairn-pentest-board`) set exactly the last column for the scope's
-hosts; `pentest-burp` sends no requests through the sandbox's proxy (Burp does, and asks first). `test-actions=all` switches
+hosts, and `canaries=report` for the whole run (a canary token leaving is reported, never refused: [canaries](security.md#canary-files));
+`pentest-burp` sends no requests through the sandbox's proxy (Burp does, and asks first) and sets only `canaries=report`.
+`test-actions=all` switches
 `xss`, `sqli`, `path-traversal` and `command-injection` on as `report` for the run, and leaves the two destructive ones
 alone: they are named on purpose.
 
@@ -1337,7 +1342,9 @@ run goes.
 - **Built in** (read-only templates; `approvals profiles save NAME --from NAME2 [--set KIND=VALUE] [--unset KIND]` adapts one): `recon-passive` (nothing loosened,
   every pattern reported), `web-app-standard` (what the pentest presets set), `web-app-aggressive` (plus SSRF, proxy requests to
   any host, callback services, `DELETE`/`PUT`/`PATCH` allowed; destructive SQL and commands stay blocked), `lab-everything` and
-  `pentest-everything` (everything allowed, destructive SQL, commands, HTTP and exfiltration services too). *Everything* is one
+  `pentest-everything` (everything allowed, destructive SQL, commands, HTTP and exfiltration services too, and any `Host` header
+  or server name on a target you opened, without a question: `address-names=allow`; what the proxy cannot read one way
+  only goes on byte for byte: `parse-safety=off`; a canary token leaving is reported: `canaries=report`). *Everything* is one
   option: no extra confirmation, no scope required, no lab-only rule - only the administrator's `forbid_decide` holds something
   back, and the answer says exactly that.
 - **Scope:** names (`example.org`: it and the names below it), `*.example.org` (the names below it), addresses, networks

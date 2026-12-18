@@ -394,7 +394,6 @@ def test_a_client_that_names_its_server_late_meets_the_same_rule(tmp_path):
 
 @base.needs_openssl
 def test_a_late_name_on_an_address_the_human_opened_is_asked_about(tmp_path):
-    import ssl
     asked = []
 
     def asker(kind, details):
@@ -402,8 +401,9 @@ def test_a_late_name_on_an_address_the_human_opened_is_asked_about(tmp_path):
         return {"decision": "deny", "scope": "once", "reason": "no"}
     shared = base.Shared(tmp_path, {"tcp": [[base.SHARED, 443]]}, asker=asker)
     try:
-        with pytest.raises((ssl.SSLError, OSError)):
-            late_request(shared, "third.test", rt.PEEK_TIMEOUT + 0.5)
+        # (refused, and said to the client: user 2026-12-18 - never a bare close a tester takes for the target's answer)
+        answer = late_request(shared, "third.test", rt.PEEK_TIMEOUT + 0.5)
+        assert answer.startswith(b"HTTP/1.1 403") and b"sandbox-ai: refused: " in answer and b"third.test" in answer
         assert asked == [("name", "third.test")] and shared.served == []
     finally:
         shared.close()

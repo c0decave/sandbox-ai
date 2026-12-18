@@ -779,6 +779,28 @@ def test_kept_data_volumes(config, tmp_path):
     assert sv.forget_volumes("brisk-otter-1", ["podman"], volumes) == ["sandbox-ai-svc-brisk-otter-1_db-0"]
 
 
+def test_kept_data_volumes_in_a_session_s_own_run(config, tmp_path):
+    """A session's run under its supervisor (tmux: --tmux-socket-dir, --start-id; its kept HOME as --state-dir) has
+    keep_home False - its supervisor holds the HOME - yet its services' kept data are the session's volumes, by the
+    session's key (check of ARTEX out of the box, 2026-12-17: they were tmpfs there, and --artex-data session was
+    refused). A session that keeps no HOME keeps no data; a kept start's plan (no key yet) names its volumes by its
+    name."""
+    add_redis()
+    a = start("--service", "db:image=redis,data=/data,keep=yes")
+    sv.check(a, s)
+    a.keep_home, a.tmux_socket_dir, a.start_id, a.state_dir = False, tmp_path / "tmux", "lab", tmp_path / "home"
+    assert sv.volume_key(a) == "lab"
+    assert sv.data_mounts(a, a.services[0]) == [("/data", "volume", "sandbox-ai-svc-lab_db-0")]
+    a.state_dir = None  # a session that keeps no HOME
+    assert sv.volume_key(a) is None
+    b = start("--service", "db:image=redis,data=/data,keep=yes")
+    sv.check(b, s)
+    b.keep_home, b.start_name = True, "lab2"  # the plan of a kept named start: its key is made at the real start
+    assert sv.volume_key(b) == "lab2"
+    b.keep_home = False
+    assert sv.volume_key(b) is None
+
+
 def test_kept_data_volumes_of_two_starts_never_share_a_name(config):
     """A start's key and a service's name both may hold '-': the kept volume of the start brisk-otter's service
     lantern-db must not be the one of the start brisk-otter-lantern's service db - that start would find (podman

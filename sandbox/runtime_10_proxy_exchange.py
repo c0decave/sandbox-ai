@@ -381,6 +381,51 @@ class ProxyServerExchange:
         # taken for the answer to the next request).
         return client in ready
 
+    def bad_request(self, client, record, reason, status=400, host=None, **fields):
+        """Refuse a request the proxy must not pass on as it came (it could be read differently by the server: framing, a
+        second Host, a fragment ...): the client is TOLD - "sandbox-ai: ..." and the reason, never a bare 400 or a closed
+        connection, which a tester takes for the target's own answer - with the switch that passes it (parse-safety for
+        HOST, the server's) - and the log says it as a denial."""
+        message = f"sandbox-ai: refused: {printable_text(reason, 300)} (every request is read as the server will read " \
+                  "it; this one could be read two ways; the human passes such requests as they come: sandbox-ai " \
+                  f"approvals kinds RUN parse-safety@{printable_text(host or 'HOST', 253)}=off)\n"
+        send_all(client, f"HTTP/1.1 {status} {'Request Header Fields Too Large' if status == 431 else 'Bad Request'}\r\n"
+                         f"Content-Type: text/plain\r\nContent-Length: {len(message.encode())}\r\nConnection: close\r\n"
+                         f"\r\n{message}".encode())
+        self.log({**record, "event": "denied", **fields, "reason": printable_text(reason, 300)})
+
+    def parse_safety_off(self, origin):
+        """The setting that turned parse safety off for the server ORIGIN (parse-safety[@HOST]=off, a pentest profile's),
+        or None where it holds (on: the default)."""
+        try:
+            key, value = self.decision_scope("parse-safety", origin_host(origin))
+        except (ValueError, TypeError):
+            return None
+        return key if value == "off" else None
+
+    def unsafe(self, stream, client, upstream, origin, record, reason, sent=b"", status=400, **fields):
+        """A request the proxy cannot read the one way the server will (REASON): refused and said (bad_request) where
+        parse safety holds for ORIGIN; where it is off, passed on AS IT CAME - SENT (what was read of it) and what the
+        client sent after, byte for byte - and the rest of the connection relayed unread, logged as "raw" with the
+        setting that decided. Nothing of it is searched then (the secret guard, the canaries, the push check, the rules
+        per request): what the human chose with parse-safety=off. The head the proxy reads is still bounded (HEAD_LIMIT):
+        a longer one is not held in memory, it goes on in pieces as it comes."""
+        decided = self.parse_safety_off(origin)
+        if decided is None:
+            host = None
+            with contextlib.suppress(ValueError, TypeError):
+                host = origin_host(origin)
+            self.bad_request(client, record, reason, status=status, host=host, **fields)
+            return
+        data, stream.buffer = sent + stream.buffer, b""
+        counts, started = [0, 0], time.monotonic()
+        if data:
+            send_all(upstream, data)
+            counts[0] = len(data)
+        relay(client, upstream, counts)
+        self.log({**record, "event": "raw", **fields, "reason": printable_text(reason, 300), "decided": decided,
+                  "bytes_out": counts[0], "bytes_in": counts[1], "ms": int((time.monotonic() - started) * 1000)})
+
     def exchange(self, stream, client, upstream, scheme, origin, record):
         """HTTP/1.1 requests and responses on one connection, until either side ends it. ORIGIN is the
         server as the proxy knows it (the name its certificate was checked for, else address:port); the
@@ -397,40 +442,60 @@ class ProxyServerExchange:
                 if served and not self.next_request_or_upstream_gone(stream, client, replies, upstream):
                     return  # the server closed its idle connection: the client's goes too, before it sends on it
                 served += 1
-                head = stream.head()
+                try:
+                    head = stream.head()
+                except ValueError as exc:  # (a head over HEAD_LIMIT, or empty lines without end: said, not just closed)
+                    if "closed inside" in str(exc):
+                        raise
+                    self.unsafe(stream, client, upstream, origin, record, str(exc),
+                                status=431 if "too large" in str(exc) else 400)
+                    return
                 if head is None:
                     # (the client ended its connection between two requests: the server's side is idle)
                     return served > 1 and not stream.buffer and not replies.buffer
                 started = time.monotonic()
                 if debug:
                     DEBUG_TAP.tap = AnswerTap(client, record.get("connection"), started)
-                line, headers = parse_head(head, strict=True)
+                try:
+                    line, headers = parse_head(head, strict=True)
+                except ValueError as exc:  # (what a server could read differently: refused, and the client is told)
+                    self.unsafe(stream, client, upstream, origin, record, str(exc), sent=head)
+                    return
                 method, _, rest = line.partition(" ")
                 # Exactly METHOD SP TARGET SP VERSION, no fragment (RFC 9112): a lenient server could read another
                 # target than the one the rules and the push check saw (/x#/../gists, or "/x /gists").
                 if not REQUEST_LINE.fullmatch(line) or "#" in rest.rpartition(" ")[0]:
-                    send_all(client, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    self.log({**record, "event": "denied", "method": printable_text(method, 20),
-                              "request_line": printable_text(record_text(line), 500),
-                              "request": {"headers": record_headers(headers)},
-                              "reason": "a malformed request line (one space each, no fragment)"})
+                    words = line.split(" ")
+                    reason = ("a request target longer than 8000 characters" if len(words) == 3 and len(words[1]) > 8000
+                              else "a method longer than 20 characters" if len(words) == 3 and len(words[0]) > 20
+                              else "a malformed request line (one space each, no fragment)")
+                    self.unsafe(stream, client, upstream, origin, record, reason, sent=head,
+                                method=printable_text(method, 20),
+                                request_line=printable_text(record_text(line), 500),
+                                request={"headers": record_headers(headers)})
                     return
                 if sum(1 for name, _ in headers if name.lower() == "host") > 1:
                     # Servers disagree on which one counts; rules and logs must see the one that is used.
-                    send_all(client, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    self.log({**record, "event": "denied", "method": method, "reason": "more than one Host header",
-                              "request": {"headers": record_headers(headers)}})
+                    self.unsafe(stream, client, upstream, origin, record, "more than one Host header", sent=head,
+                                method=printable_text(method, 20),
+                                request={"headers": record_headers(headers)})
                     return
                 hopped = [token for name, value in headers if name.lower() == "connection"
                           for token in (part.strip().lower() for part in value.split(",")) if token in HOP_BY_HOP_REFUSED]
                 if hopped:
                     # "Connection: Content-Length": the next hop removes the header (RFC 9110 7.6.1), so a front end
                     # behind the server reads the framing, the host or the encoding the proxy read differently.
-                    send_all(client, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    self.log({**record, "event": "denied", "method": printable_text(method, 20),
-                              "reason": f"a Connection header that names {printable_text(', '.join(hopped), 100)}, "
-                                        "which a hop would remove from the request",
-                              "request": {"headers": record_headers(headers)}})
+                    self.unsafe(stream, client, upstream, origin, record, f"a Connection header that names "
+                                f"{printable_text(', '.join(hopped), 100)}, which a hop would remove from the request",
+                                sent=head, method=printable_text(method, 20),
+                                request={"headers": record_headers(headers)})
+                    return
+                try:
+                    request_framing(headers, line)  # (ambiguous framing - smuggling - refused before anything is decided)
+                except ValueError as exc:
+                    self.unsafe(stream, client, upstream, origin, record, str(exc), sent=head,
+                                method=printable_text(method, 20),
+                                request={"headers": record_headers(headers)})
                     return
                 if self.dns_lists or self.exfil_list:  # the Host header names a host on a list (also behind TLS)
                     given = host_authority(header(headers, "host") or "")
@@ -489,7 +554,7 @@ class ProxyServerExchange:
                                                      int(where[2]) if where[2].isdigit() else 0, record,
                                                      entry if entry else {}, name=host_given[0])
                             if refusal:  # (F1b: a Host that names a new site on an address the human opened)
-                                message = f"sandbox-ai: {refusal}\n".encode()
+                                message = f"sandbox-ai: refused: {refusal}\n".encode()
                                 send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\n"
                                          b"Connection: close\r\n" + f"Content-Length: {len(message)}\r\n\r\n".encode()
                                          + message)
@@ -561,7 +626,9 @@ class ProxyServerExchange:
                 upgrades = [token.strip().lower() for name, value in headers if name.lower() == "upgrade"
                             for token in value.split(",")]
                 websocket = upgrades == ["websocket"]
-                if upgrades and not websocket:
+                # (parse-safety off: the upgrade goes on as it came, and a switch of the server is relayed unread)
+                upgrade_kept = self.parse_safety_off(origin) if upgrades and not websocket else None
+                if upgrades and not websocket and upgrade_kept is None:
                     head = re.sub(rb"(?im)^(?:upgrade|http2-settings)[ \t]*:[^\r\n]*\r\n", b"", head)
                 # Where the request really goes: the server the proxy verified, with the path from the request
                 # line. Never the agent's Host header.
@@ -574,7 +641,9 @@ class ProxyServerExchange:
                 entry = {**record, "event": "http", "method": method, "url": record_text(url),
                          **({"host_header": claim} if claim else {}), **notes}
                 if upgrades and not websocket:
-                    entry["upgrade_removed"] = printable_text(", ".join(upgrades), 200)
+                    entry["upgrade_kept" if upgrade_kept else "upgrade_removed"] = printable_text(", ".join(upgrades), 200)
+                    if upgrade_kept:
+                        entry["decided"] = upgrade_kept
                 current["entry"] = entry
                 destination = str(record.get("destination", "")).rsplit(":", 1)[0].strip("[]") or None
                 parts, facts = None, None
@@ -1000,8 +1069,8 @@ class ProxyServerExchange:
                         status = int(status_line.split(" ")[1])
                     except (IndexError, ValueError):
                         raise ValueError("malformed HTTP status line") from None
-                    if status == 101 and not (websocket and (header(reply_headers, "upgrade") or "").strip().lower()
-                                              == "websocket"):
+                    if status == 101 and not upgrade_kept and not (websocket and (header(reply_headers, "upgrade") or
+                                                                                  "").strip().lower() == "websocket"):
                         entry.update(event="denied", status=status, request={"headers": record_headers(headers)},
                                      response={"headers": record_headers(reply_headers)},
                                      reason="the server switched to another protocol than WebSocket (its "
@@ -1493,6 +1562,7 @@ class ProxyServerExchange:
                 raise ValueError("no answer from the privacy check")
         except (OSError, ValueError) as exc:
             verdict = {"ok": False, "message": f"the privacy check is not available: {exc}"}
+        verdict = canary_push_decided(self, verdict, host)  # (canaries=report or block during the run: as it says now)
         key, setting = self.decision_scope("pushes", host, claimed) if verdict.get("ok") and verdict.get("warnings") \
             else ("pushes", "ask")
         if setting != "ask":

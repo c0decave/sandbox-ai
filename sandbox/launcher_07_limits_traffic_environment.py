@@ -1254,14 +1254,20 @@ def keyed_view(a):
 
 
 def key_model_note(a):
-    """The line a start says when it chose the model itself (keyed_view): which one, why, and how to name another."""
+    """The line a start says when it chose the model itself (keyed_view): which one, why, and how to name another; or,
+    where the agent's table lists no model of the key's provider (Qwen Code with an OpenAI key), that it has none."""
     for agent in team(a):
         view = agent_view(a, agent)  # (an agent --with has no --model of the lead's: its own default)
         model, host = key_model(view), key_host(view)
-        if model and not getattr(a, "dry_run", False):
+        if getattr(a, "dry_run", False) or host is None:
+            continue
+        if model:
             print(f"agent-sandbox: note: {AGENT_TITLES.get(agent, agent)} starts with {model}: the first model of "
                   f"{host}'s key it can use and no --model named one (--model names another; sandbox-ai models "
                   f"--agent {agent} lists them)", file=sys.stderr)
+        elif not getattr(view, "model", None):
+            print(f"agent-sandbox: note: {AGENT_TITLES.get(agent, agent)} starts with no model: {host}'s key has no "
+                  f"default model - name one with --model NAME", file=sys.stderr)
 
 
 def no_model_note(a):
@@ -2009,6 +2015,9 @@ def pod_commands(a, name, session, home):
                 # The Public Suffix List beside it: the supervisor checks host wildcards against it (runtime.py).
                 *([(HERE / "public_suffix_list.dat", "/sandbox/public_suffix_list.dat", "ro")]
                   if (HERE / "public_suffix_list.dat").is_file() else []),
+                # What hosts are (runtime.host_kind): the label of a question the supervisor asks; a label, no verdict.
+                *([(HERE / "host_kinds.json", "/sandbox/host_kinds.json", "ro")]
+                  if (HERE / "host_kinds.json").is_file() else []),
                 (session, "/sandbox/session", "ro"), (home, "/root", "rw"),
                 *((Path(src).expanduser().resolve(), dest, workspace_mode(a, index))
                   for index, (src, dest) in enumerate(workspace_targets(a))),

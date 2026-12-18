@@ -137,3 +137,30 @@ def test_the_supervisor_takes_the_proxys_name_question():
     answer = json.loads(parent.makefile("r").readline())
     assert seen == [("name", "other.example.com")] and answer["decision"] == "allow"
     parent.close()
+
+
+def test_the_name_question_offers_every_new_name_on_the_address_for_the_run(host):
+    """The proxy's name question is of the kind address-names (user 2026-12-18): its answers for the whole kind allow every
+    new name on that address for the run (address-names@ADDRESS=allow), or keep that for the project; there is no refusal
+    of every name (the kind takes ask or allow): a no is the question's own. The decision answers the open questions about
+    that address, not those about another one."""
+    thread, results = asked(host, {**DETAILS, "category": "address-names"})
+    other, others = asked(host, {**DETAILS, "category": "address-names", "address": "192.0.2.7",
+                                 "destination": "192.0.2.7:443"})
+    time.sleep(0.2)
+    found = next(q for q in (json.loads(p.read_text()) for p in host["approvals"].glob("*.json"))
+                 if q["address"] == ADDRESS)
+    assert ap.question_category(found) == "address-names" and ap.question_host(found) == ADDRESS
+    offered = ap.kind_choices(found, widest="always")
+    assert [(c["decision"], c["category"], c.get("keep", False)) for c in offered] == [
+        ("allow", f"address-names@{ADDRESS}", False), ("allow", f"address-names@{ADDRESS}", True)]
+    assert offered[0]["enabled"] and f"new names on the address {ADDRESS}" in offered[0]["label"]
+    assert f"address-names@{ADDRESS}=allow" in offered[0]["why"]
+    with pytest.raises(ValueError, match="ask or allow"):
+        ap.answer_kind(found["id"], "deny", runs=host["runs"], out=lambda line: None, host=True)
+    assert host["broker"].answer_kind(f"address-names@{ADDRESS}", "allow") == 1
+    thread.join(5)
+    assert results[0]["decision"] == "allow" and others == []
+    ap.answer(question(host)["id"], "deny", "once", runs=host["runs"], out=lambda line: None)
+    other.join(5)
+    assert others[0]["decision"] == "deny"

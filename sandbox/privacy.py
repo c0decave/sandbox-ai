@@ -1253,7 +1253,8 @@ def push_verdict(config, request):
     """{"ok": bool, "message": str} for one push: REQUEST holds the remote's "url", the "commands"
     [[old, new, ref]] and the commit ids the remote "advertised" (it has those already). The run's canary
     tokens are looked for in pushes to every remote: "canary" lists the canaries found, and such a push is
-    refused unless push.json says "canary_block": false."""
+    refused unless push.json says "canary_block": false - "without_canary" then is the verdict as it would be without that
+    (the proxy lets it pass where the run's canaries=report decides: canary_push_decided)."""
     url = str(request.get("url", ""))
     public = config.get("mode") == "always" or remote_is_public(url, config.get("own_hosts", []))
     if not public and not canary_rules(config).patterns:
@@ -1265,7 +1266,8 @@ def push_verdict(config, request):
         return verdict
     if config.get("canary_block", True) is not False:
         return {"ok": False, "canary": canaries, "message": f"this push to {remote_host(url)} carries canary tokens "
-                "(decoy credentials planted in this sandbox: " + ", ".join(canaries) + "); it is refused"}
+                "(decoy credentials planted in this sandbox: " + ", ".join(canaries) + "); it is refused",
+                "without_canary": {**verdict, "canary": canaries}}
     return {**verdict, "canary": canaries}
 
 

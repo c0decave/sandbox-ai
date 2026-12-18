@@ -202,3 +202,31 @@ def test_a_refusal_is_labelled_by_its_host_not_by_a_name_the_agent_wrote():
 def test_the_two_refusals_that_log_the_name_of_a_clienthello_as_host_say_it_is_a_claim():
     text = runtime_source()
     assert text.count('"host_claimed": True') >= 2
+
+
+# --- the list reaches the sandbox, where the supervisor asks the questions (review 72) -------------------------------
+
+def launcher():
+    spec = importlib.util.spec_from_file_location("sandbox_kinds_mount_launcher", ROOT / "sandbox/agent_sandbox.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_list_is_mounted_read_only_beside_the_runtime_in_both_backends(tmp_path, monkeypatch):
+    """runtime.host_kind reads host_kinds.json beside runtime.py (/sandbox) - the supervisor asks the questions in the
+    sandbox, and the file was not mounted there: no question of a run carried the label. Read-only beside runtime.py,
+    as the Public Suffix List is, in podman's and in Bubblewrap's command line."""
+    s = launcher()
+    assert (s.HERE / "host_kinds.json").is_file()
+    monkeypatch.setattr(s.sys.stdin, "isatty", lambda: False)
+    args = s.parse_args(["codex", "--workspace", str(tmp_path)])
+    _, run = s.pod_commands(args, "owned-fixture", tmp_path / "session", tmp_path / "home")
+    runtime_mount = next(v for v in run if v.endswith("dst=/sandbox/runtime.py,ro,nodev,nosuid"))
+    assert runtime_mount.replace("runtime.py", "host_kinds.json") in run
+    assert f"type=bind,src={s.HERE / 'host_kinds.json'},dst=/sandbox/host_kinds.json,ro,nodev,nosuid" in run
+    args = s.parse_args(["codex", "--backend", "bwrap", "--workspace", str(tmp_path)])
+    cmd = s.bwrap_command(args, tmp_path, tmp_path)
+    at = cmd.index("/sandbox/host_kinds.json")
+    assert cmd[at - 2:at + 1] == ["--ro-bind-try", str(s.HERE / "host_kinds.json"), "/sandbox/host_kinds.json"]
+    assert at > cmd.index("/sandbox")  # (on the /sandbox tmpfs, which is made read-only at the end)

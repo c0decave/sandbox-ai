@@ -378,6 +378,13 @@ the administrator's policy included):
 | `on_read` (a `read` of an alerting canary, and `context`) | `report` (notification), `ask` (pause the sandbox and ask: continue or stop), `pause`, `stop` | `report` |
 | `on_send` (a token leaving) | `report` (let it pass, notify), `block` (refuse the request, notify), `pause` (refuse and pause), `stop` (refuse and stop the sandbox) | `stop` |
 
+**The pentest presets report, never refuse** (`pentest-lab`, `artex-pentest`, `cairn-pentest-board`, `pentest-burp` and the
+pentest profiles *everything*): `--decide canaries[@HOST]=report` lets a token leaving through the proxy pass, in a
+request, a git push or a DNS lookup (forwarded where DNS is allowed), and a body the proxy cannot search for one (`br`,
+`zstd`), reported and not stopped - an exploit's own traffic is the test. `canaries=block` refuses it again; both are
+switched live (`sandbox-ai approvals kinds RUN canaries=block`), in a run started without a preset too. Where a ruleset,
+the security mode or the administrator's policy chose `on_send` itself, theirs stays (the record says `held_by`).
+
 Changes (`modify`, `move`, `delete`, `replace`) are always reported, never acted on (`git clean -x` deletes a workspace `.env`). Reads of `~/.netrc` and `~/.config/gh/hosts.yml` are only logged (curl, pip, requests, git and gh open them by themselves); their tokens leaving still counts.
 
 - Every event is written to `canaries.jsonl` in the log directory and shown by `sandbox-ai canaries list RUN`; a report is a desktop notification (once a minute per canary and kind), an entry in `sandbox-ai approvals history`, the app and the [activity](observe.md#agent-activity) timeline (kind `canary`); a refused request is a `denied` record with `canary` in the connection log.

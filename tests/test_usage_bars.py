@@ -182,7 +182,7 @@ def test_llm_limits_prints_a_text_bar_per_window_through_the_entry_point(tmp_pat
     done = subprocess.run([str(ROOT / "sandbox-ai"), "llm", "limits"], capture_output=True, text=True, env=env, timeout=60)
     assert done.returncode == 0, done.stderr
     lines = done.stdout.splitlines()
-    assert lines[0].startswith("Anthropic plan login: 5h 37%, weekly 15% left")  # (what is left: the default)
+    assert lines[0].startswith("Anthropic plan login: 5h 37% left, weekly 15% left")  # (what is left: the default)
     assert lines[1].startswith("  [####--------]  37 % left  5h  resets in 2 h 9 min (") or \
         lines[1].startswith("  [####--------]  37 % left  5h  resets in 2 h 10 min (")
     assert lines[2].startswith("  [##----------]  15 % left  weekly  resets in 2 d 23 h (") and "(warn)" in lines[2]

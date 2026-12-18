@@ -1427,10 +1427,18 @@ def container_name(pod, service):
 
 def volume_key(a):
     """Whose kept data volumes a service uses: the kept start's (its key, stable across renames), else None (its data
-    goes with the run)."""
-    if not getattr(a, "keep_home", False):
+    goes with the run).
+    A session's own run under its supervisor (tmux: --tmux-socket-dir, --start-id) has keep_home False - the
+    supervisor holds its HOME -, yet it is kept when it is given its kept HOME (--state-dir): its key is the
+    session's (--start-id), which sandbox-ai delete removes the volumes by. The plan of a kept start that has no key
+    yet (a dry run, or a session handed to tmux) names them by its name (sessions.new_key's first choice)."""
+    if getattr(a, "tmux_socket_dir", None) and not getattr(a, "mcp_socket_dir", None):
+        key = getattr(a, "start_id", None) if getattr(a, "state_dir", None) else None
+    elif not getattr(a, "keep_home", False):
         return None
-    key = getattr(a, "start_key", None) or getattr(a, "start_id", None) or getattr(a, "session", None)
+    else:
+        key = getattr(a, "start_key", None) or getattr(a, "start_id", None) or getattr(a, "session", None) or \
+            getattr(a, "start_name", None)
     return re.sub(r"[^A-Za-z0-9_.-]", "-", str(key))[:64] if key else None
 
 

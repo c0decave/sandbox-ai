@@ -92,6 +92,15 @@ def answered_reason(answer):
     return AUTO_REFUSED + (f" ({printable_text(answer['why'], 300)})" if isinstance(answer.get("why"), str) else "")
 
 
+def connect_revoked_note(shown):
+    """The note of a connection allowed and taken back (approvals deny|ask-again): SHOWN is the run's network after the
+    revoke (RuntimeNetwork.change) - its "open_kept" says why a connection open now could not be ended."""
+    if shown and shown.get("open_kept"):
+        return ("its connections are refused again from now on; a connection open now stays open until it ends ("
+                f"{shown['open_kept']})")
+    return "its connections are refused again from now on, and a connection open now ends too"
+
+
 class ApprovalBroker:
     """The supervisor's side: one request per question (repeats wait for the same answer), decisions
     remembered for the run, firewall changes for what is allowed."""
@@ -781,8 +790,8 @@ class ApprovalBroker:
             # The allow opened the firewall and the proxy's allow-list for the run (_apply), and the proxy asks only
             # about what they do not allow: taken back there too, or the destination stayed open.
             if kind == "connect":
-                self.network.change({"op": "revoke", "tcp": [[details["address"], int(details["port"])]]})
-                notes.append("its connections are refused again from now on, and a connection open now ends too")
+                notes.append(connect_revoked_note(
+                    self.network.change({"op": "revoke", "tcp": [[details["address"], int(details["port"])]]})))
             elif kind == "dns":
                 notes.append("the name stays pinned and its addresses open: sandbox-ai net revoke RUN --allow-host "
                              "NAME takes them back")
@@ -1699,6 +1708,9 @@ class Canaries:
         self.events = Path(directory if directory is not None else CONTROL_DIR) / CANARY_EVENTS
         self.stopping, self.thread = threading.Event(), None
         self.who = who  # Attribution: which process holds a canary file open right after inotify reported it
+        # (NAME -> the setting that lets a token in a lookup of NAME pass, reported - the run's canaries=report, the
+        # pentest presets: RunDecisions.canaries_reported -, or None: the token stays in the sandbox)
+        self.reported = None
 
     @classmethod
     def load(cls, directory=None, who=None):
@@ -1732,11 +1744,26 @@ class Canaries:
         return canary_event(record, self.events)
 
     def lookup(self, name, found=None):
-        """A token in a name the DNS stub was asked for (the lookup failed, but the name left the agent)."""
+        """A token in a name the DNS stub was asked for (the name left the agent): reported; the hit where the stub holds
+        the lookup (it fails), None where the run's canaries=report lets it go on as any lookup ("decided")."""
         hit = self.names.name(name)
         if hit:
-            self.report({"event": "send", "source": "dns", "host": printable_text(name, 300), **hit, **(found or {})})
+            decided = self.decided(name)
+            self.report({"event": "send", "source": "dns", "host": printable_text(name, 300), **hit,
+                         **({"decided": decided} if decided else {}), **(found or {})})
+            return None if decided else hit
         return hit
+
+    def holds(self, name):
+        """A token in NAME that the DNS stub keeps in the sandbox (not reported here: lookup does)."""
+        return bool(self.names.name(name)) and not self.decided(name)
+
+    def decided(self, name):
+        try:
+            decided = self.reported(name) if self.reported is not None else None
+        except Exception:  # noqa: BLE001 - the decision cannot be read: the token stays here
+            return None
+        return printable_text(decided, 200) if isinstance(decided, str) and decided else None
 
     def start(self):
         if self.files:
@@ -1809,23 +1836,57 @@ def canary_matchers(server):
     return cached
 
 
+def canary_decided(server, host):
+    """(block, notes) for a canary token (or an unsearchable body) on its way to HOST: the run's canary decision (proxy.json
+    "canary" "block"), loosened by the kind canaries=report (the pentest presets: reported, not refused) or tightened by
+    canaries=block - NOTES {"decided": the setting} say which setting decided. A decision a ruleset, the mode or the
+    administrator's policy made ("on_send_by") is never loosened here: NOTES {"held_by": who} say so."""
+    _, _, block, _ = canary_matchers(server)
+    scope = getattr(server, "decision_scope", None)
+    if scope is None or not host:
+        return block, {}
+    try:
+        key, value = scope("canaries", str(host).lower().rstrip(".").strip("[]"))
+    except (ValueError, TypeError):
+        return block, {}
+    if value == "block":
+        return True, {"decided": key}
+    if value == "report":
+        held = (server.config.get("canary") or {}).get("on_send_by") if isinstance(server.config, dict) else None
+        if block and isinstance(held, str) and held:
+            return True, {"held_by": printable_text(held, 100)}
+        return False, {"decided": key}
+    return block, {}
+
+
+def canary_host(origin, entry, record):
+    """The host a canary decision is made for: the server the proxy verified (ORIGIN), else the name of the connection,
+    else the address it goes to."""
+    if origin:
+        with contextlib.suppress(ValueError, TypeError):
+            return origin_host(origin)
+    return entry.get("host") or str(record.get("destination", "")).rsplit(":", 1)[0].strip("[]") or None
+
+
 def canary_found(server, hit, where, entry, record, origin=None):
-    """Report HIT (where the token was: url, header, body, sni, push); CanaryRefused when the run blocks. A token in
-    a request to the agent's model provider (ORIGIN, the server the proxy verified) entered the agent's
-    conversation: reported as context, never blocked here."""
-    _, _, block, models = canary_matchers(server)
+    """Report HIT (where the token was: url, header, body, sni, push); CanaryRefused when the run blocks (canary_decided:
+    under canaries=report it passes, reported). A token in a request to the agent's model provider (ORIGIN, the server
+    the proxy verified) entered the agent's conversation: reported as context, never blocked here."""
+    _, _, _, models = canary_matchers(server)
+    block, notes = canary_decided(server, canary_host(origin, entry, record))
     context = where in ("url", "header", "body") and str(origin or "").lower() in models
     event = {"event": "context" if context else "send", "source": "proxy", "where": where, **hit,
-             **{key: entry[key] for key in ("url", "method", "destination", "host") if key in entry}}
+             **{key: entry[key] for key in ("url", "method", "destination", "host") if key in entry},
+             **({"decided": notes["decided"]} if not block and "decided" in notes else {})}
     seen = server.__dict__.setdefault("_canary_seen", set())
     if not context or (hit.get("canary"), "context") not in seen:
         seen.add((hit.get("canary"), "context" if context else where))
         if server.who is not None:
             with contextlib.suppress(Exception):
                 server.who.request("canary", {**event, **server.asked_by(dict(record))})
-    entry["canary"] = {**hit, "where": where, **({"context": True} if context else {})}
+    entry["canary"] = {**hit, "where": where, **({"context": True} if context else {}), **notes}
     if block and not context:
-        raise CanaryRefused({**hit, "where": where})
+        raise CanaryRefused({**hit, "where": where, **notes})
 
 
 def canary_request(server, head, parts, headers, entry, record, origin=None):
@@ -1857,15 +1918,18 @@ def canary_unread(server, parts, headers, entry, origin=None):
     of encodings), passed on unchanged - but while the run blocks canary tokens it is not sent at all (CanaryRefused):
     the server unpacks it, and nobody searched it (the user's security check 2026-12-13, P5: a token in a body sent as
     `Content-Encoding: br` passed the block). Never held on its way to the model provider (ORIGIN, as canary_found:
-    the conversation is not blocked) and with --canary-block off: the record says it went unsearched
-    ("canary_unread")."""
-    _, _, block, models = canary_matchers(server)
+    the conversation is not blocked) and where the run reports canaries (canaries=report, the pentest presets; a run's
+    on_send report): the record says it went unsearched ("canary_unread")."""
+    _, _, _, models = canary_matchers(server)
     shown = printable_text(header(headers, "content-encoding") or "", 60)
     for raw, payload in parts:
         if payload and "canary_unread" not in entry:
             entry["canary_unread"] = shown
+            block, notes = canary_decided(server, canary_host(origin, entry, entry))
+            if notes.get("decided") and not block:
+                entry["canary_unread_decided"] = notes["decided"]  # (passed unsearched: the pentest presets)
             if block and str(origin or "").lower() not in models:
-                raise CanaryRefused({"canary": None, "encoding": shown, "where": "body", "unread": True})
+                raise CanaryRefused({"canary": None, "encoding": shown, "where": "body", "unread": True, **notes})
         yield raw, payload
 
 
@@ -1874,7 +1938,7 @@ def canary_refusal(server, client, refused, entry):
     unread = refused.hit.get("unread") is True
     reason = (f"its body is in a Content-Encoding the proxy cannot undo ({refused.hit.get('encoding')}), so it cannot be "
               "searched for the run's canary tokens, and this run blocks them: send it plain, as gzip or as deflate "
-              "(the human: --canary-block off records such a body instead)") if unread else \
+              "(the human: sandbox-ai approvals kinds RUN canaries=report passes it, reported)") if unread else \
         f"a canary token ({refused.hit.get('canary')}, {refused.hit.get('encoding')}) in the request's " \
         f"{refused.hit.get('where')}"
     message = f"sandbox-ai: refused: {reason}\n".encode() if unread else \
@@ -1902,15 +1966,39 @@ def canary_sni(server, client, name, record):
     return False
 
 
+def canary_push_decided(server, verdict, host):
+    """The push checker's VERDICT as the run's canary decision for HOST holds now (canary_decided): the checker blocks a
+    push with a canary token or lets it pass as the start decided (push.json "canary_block"); canaries=report during the run
+    (the pentest presets) lets it pass - the checker's verdict without that ("without_canary"), the setting that decided in
+    "canary_decided" - and canaries=block refuses one the checker let pass."""
+    verdict = dict(verdict)
+    passed = verdict.pop("without_canary", None)
+    if not verdict.get("canary"):
+        return verdict
+    block, notes = canary_decided(server, host)
+    held = isinstance(passed, dict) and "ok" in passed
+    if block == held:
+        return verdict
+    decided = {"canary_decided": notes["decided"]} if notes.get("decided") else {}
+    if not block:
+        return {**passed, "canary": verdict["canary"], **decided}
+    names = ", ".join(str(ident) for ident in verdict["canary"])
+    return {**verdict, "ok": False, **decided,
+            "message": f"this push to {host} carries canary tokens (decoy credentials planted in this sandbox: {names}); "
+                       "it is refused" + (f" ({notes['decided']})" if notes.get("decided") else "")}
+
+
 def canary_push(server, verdict, entry, record):
-    """Report the canaries the push check found in a push (it refuses the push itself when the run blocks)."""
+    """Report the canaries the push check found in a push (it refuses the push itself when the run blocks); one the run's
+    canaries=report let pass says which setting decided ("decided": the launcher reports it, never stops the run)."""
+    decided = {"decided": str(verdict["canary_decided"])} if verdict.get("ok") and verdict.get("canary_decided") else {}
     for ident in verdict.get("canary") or []:
         if server.who is not None:
             with contextlib.suppress(Exception):
                 server.who.request("canary", {"event": "send", "source": "push", "where": "push", "canary": str(ident),
-                                              "encoding": "git", "url": entry.get("url"),
+                                              "encoding": "git", "url": entry.get("url"), **decided,
                                               **server.asked_by(dict(record))})
-        entry["canary"] = {"canary": str(ident), "where": "push"}
+        entry["canary"] = {"canary": str(ident), "where": "push", **decided}
 
 
 # --- the publish check: what the agent publishes through an API, checked with the privacy rules ---------------------

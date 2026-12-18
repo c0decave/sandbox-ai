@@ -652,7 +652,9 @@ def test_ambiguous_requests_and_tunnels_never_reach_the_server(tmp_path, pki, he
                 while chunk := client.recv(1000):
                     answer += chunk
         assert seen == [] or seen == [b""], seen
-        assert not answer or answer.startswith((b"HTTP/1.1 405", b"HTTP/1.1 403"))  # (a proxy request: proxy-requests, default deny)
+        # (a proxy request: proxy-requests, default deny; ambiguous framing: a 400 that says why - pentest check 2026-12-17)
+        assert answer.startswith((b"HTTP/1.1 405", b"HTTP/1.1 403")) or (
+            answer.startswith(b"HTTP/1.1 400") and b"\r\n\r\nsandbox-ai: refused: " in answer), answer
         assert any(r.get("event") in ("error", "denied") for r in proxy.records())
     finally:
         proxy.close()

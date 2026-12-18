@@ -560,7 +560,7 @@ class NodeCloseMark(QGraphicsItem):
         event.accept()
         node = self.parentItem()
         if node is not None and self.boundingRect().contains(event.pos()):
-            QTimer.singleShot(0, node.page, lambda node_id=node.node_id, page=node.page: page.ask_remove(node_id))
+            widgets.single_shot(0, node.page, lambda node_id=node.node_id, page=node.page: page.ask_remove(node_id))
 
 
 class NodeItem(QGraphicsRectItem):
@@ -1085,7 +1085,7 @@ class BoardView(QGraphicsView):
         event.accept()
         point = event.position().toPoint()
         # The drop's own event has to return before a menu or a dialog opens (the drag would hang otherwise).
-        QTimer.singleShot(0, self, lambda: self.page.drop(what, self.mapToScene(point),
+        widgets.single_shot(0, self, lambda: self.page.drop(what, self.mapToScene(point),
                                                           self.viewport().mapToGlobal(point)))
 
 

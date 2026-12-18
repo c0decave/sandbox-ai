@@ -13,6 +13,8 @@ import signal
 import statistics
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 import pytest
@@ -20,6 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "sandbox" / "main.py"
 ROUNDS = 7
+MOST_ROUNDS = 40
 
 
 def load_main():
@@ -167,17 +170,49 @@ def test_exit_status_and_errors_are_the_scripts(isolated, tmp_path):
     assert usage.returncode == 0 and usage.stdout.startswith("Usage:  sandbox-ai ps ")
 
 
-def fastest(argvs, env):
-    """The fastest of ROUNDS runs of each of ARGVS, in seconds, with their medians: [(fastest, median)]. The runs
-    take turns (A B A B ...), so that a busy moment of this machine (the full suites beside it) falls on both alike
-    instead of on whichever ran then."""
+def cpu_seconds(argv, env):
+    """The processor time (user and system) the process of ARGV took, in seconds: what it did, without the time it
+    waited for a processor - a busy machine (the full suites beside it) makes it wait more than work more."""
+    with tempfile.TemporaryFile() as said:
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=said, env=env)
+        timer = threading.Timer(120, process.kill)
+        timer.start()
+        try:
+            _, status, used = os.wait4(process.pid, 0)
+        finally:
+            timer.cancel()
+        process.returncode = os.waitstatus_to_exitcode(status)
+        said.seek(0)
+        assert process.returncode == 0, (argv, process.returncode, said.read()[-600:])
+    return used.ru_utime + used.ru_stime
+
+
+def fastest(argvs, env, within=lambda fastest: True, rounds=ROUNDS, most=MOST_ROUNDS):
+    """The least processor time (cpu_seconds) of ROUNDS runs of each of ARGVS, with their medians: [(least, median)],
+    and the number of rounds. The runs take turns (A B A B ...), so that a busy moment of this machine falls on both
+    alike instead of on whichever ran then; while WITHIN([least of each]) is false after ROUNDS, more rounds, up to
+    MOST: on a busy machine some runs of each take longer (a processor shared, its caches taken), and the least of
+    more runs comes nearer to what each costs. A real cost stays: the least of no number of runs is below it. (What a
+    busy machine can still do: slow every one of the first ROUNDS runs of the second, and so let a cost of the first
+    through once; the next quieter run catches it.)"""
     took = [[] for _ in argvs]
-    for _ in range(ROUNDS):
+    for done in range(1, most + 1):
         for argv, times in zip(argvs, took):
-            begin = time.perf_counter()
-            subprocess.run(argv, capture_output=True, env=env, timeout=120, check=True)
-            times.append(time.perf_counter() - begin)
-    return [(min(times), statistics.median(times)) for times in took]
+            times.append(cpu_seconds(argv, env))
+        if done >= rounds and within([min(times) for times in took]):
+            break
+    return [(min(times), statistics.median(times)) for times in took], done
+
+
+def bound(alone):
+    return alone * 1.1 + 0.010
+
+
+def entry():
+    """What the `sandbox-ai` script and the pip entry point (cli.py) run: launcher/main.py, which runs main.py from
+    its cached bytecode (python3 -I main.py compiles its 1000 lines anew every time: 5 ms, which no command pays)."""
+    stub = MAIN.parent / "launcher" / "main.py"
+    return stub if stub.is_file() else MAIN
 
 
 @pytest.mark.parametrize("command", [["list", "--json"], ["approvals", "list", "--json"], ["net", "list"]])
@@ -186,14 +221,53 @@ def test_a_command_through_main_costs_no_more_than_its_script_alone(isolated, co
     own imports are the script's too, and the script's bytecode is cached) - it was 1.4 times as much (two Python
     starts, the script compiled each time); here it is 0.8-0.9 times. Bound: 1.1 times (plus 10 ms: a script in parts
     (starts.py) has its parts' bytecode cached too, so run alone it is quicker than it was, and main.py's own work is no
-    longer hidden in the script's compile time)."""
+    longer hidden in the script's compile time). Measured as the command line runs it (entry()), in processor time,
+    the least of at least ROUNDS rounds that take turns (fastest()): with wall time and python3 main.py (its 5 ms of
+    compiling included) it was 61 ms against 46 ms in the full suites beside other work (suite of 0.2.84) - and
+    0.9-1.0 times on a quiet machine. A module of 30 ms more in main.py fails it (test below)."""
     script, *prefix = load_main().PYTHON_COMMANDS[command[0]]
-    subprocess.run([sys.executable, "-I", str(MAIN), *command], capture_output=True, env=isolated, timeout=120)
-    (via_main, via_main_median), (alone, alone_median) = fastest(
-        [[sys.executable, "-I", str(MAIN), *command],
-         [sys.executable, "-I", str(MAIN.parent / script), *prefix, *command[1:]]], isolated)
-    assert via_main < alone * 1.1 + 0.010, (f"through main.py {via_main * 1000:.0f} ms (median {via_main_median * 1000:.0f}), "
-                                     f"the script alone {alone * 1000:.0f} ms (median {alone_median * 1000:.0f})")
+    through = [sys.executable, "-I", str(entry()), *command]
+    subprocess.run(through, capture_output=True, env=isolated, timeout=120)
+    ((via_main, via_main_median), (alone, alone_median)), rounds = fastest(
+        [through, [sys.executable, "-I", str(MAIN.parent / script), *prefix, *command[1:]]], isolated,
+        within=lambda least: least[0] < bound(least[1]))
+    assert via_main < bound(alone), (
+        f"through main.py {via_main * 1000:.0f} ms of processor time (median {via_main_median * 1000:.0f}), the script "
+        f"alone {alone * 1000:.0f} ms (median {alone_median * 1000:.0f}); the least of {rounds} rounds")
+
+
+def test_the_cost_through_main_sees_a_module_of_30_ms_more(isolated, tmp_path):
+    """The measure above catches what it is there for: a copy of the program whose main.py imports a module that
+    takes 30 ms of processor time costs more than the bound through main.py (and fastest() goes up to MOST_ROUNDS
+    for it: the least of no number of runs is below a real cost)."""
+    copy = tmp_path / "copy"
+    for folder in (MAIN.parent, MAIN.parent / "launcher"):  # (main.py and its stub copied, the rest linked: 50 MB)
+        mirror = copy / folder.relative_to(MAIN.parent.parent)
+        mirror.mkdir(parents=True)
+        for path in folder.iterdir():
+            if path.name in ("__pycache__", "launcher"):
+                continue
+            if path.name == "main.py":
+                shutil.copy2(path, mirror / path.name)
+            else:
+                (mirror / path.name).symlink_to(path)
+    (copy / "sandbox" / "slow_import_for_test.py").write_text(
+        "import time\nbegun = time.process_time()\nwhile time.process_time() - begun < 0.03:\n    pass\n")
+    main = (copy / "sandbox" / "main.py").read_text()
+    first = main.index("\nimport ")  # (python -I: the module by its path, as main.py loads its siblings)
+    (copy / "sandbox" / "main.py").write_text(main[:first] + (
+        "\nimport importlib.util as _u\n_s = _u.spec_from_file_location('slow_import_for_test', "
+        "__file__.rpartition('/')[0] + '/slow_import_for_test.py')\n_s.loader.exec_module(_u.module_from_spec(_s))")
+        + main[first:])
+    command = ["approvals", "list", "--json"]
+    script, *prefix = load_main().PYTHON_COMMANDS[command[0]]
+    through = [sys.executable, "-I", str(copy / "sandbox" / "launcher" / "main.py"), *command]
+    alone = [sys.executable, "-I", str(copy / "sandbox" / script), *prefix, *command[1:]]
+    for argv in (through, alone):  # (their bytecode cached first, as in the installed program)
+        subprocess.run(argv, capture_output=True, env=isolated, timeout=120, check=True)
+    ((via_main, _), (by_itself, _)), rounds = fastest([through, alone], isolated,
+                                                      within=lambda least: least[0] < bound(least[1]))
+    assert rounds == MOST_ROUNDS and via_main >= bound(by_itself), (via_main, by_itself, rounds)
 
 
 # --- performance round 2: what the app and the web interface ask every few seconds loads no launcher ------------

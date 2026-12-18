@@ -1400,6 +1400,7 @@ def bwrap_command(a, session, home):
             "--ro-bind", str(HERE / "mcp_bridge.py"), MCP_BRIDGE_PATH,  # the agent's MCP bridge (runtime.py's, small)
             "--ro-bind", str(HERE / "agent_helpers.py"), AGENT_HELPERS_PATH,  # its hooks, Git helper ... (runtime.py's)
             "--ro-bind-try", str(HERE / "public_suffix_list.dat"), "/sandbox/public_suffix_list.dat",  # runtime.py's
+            "--ro-bind-try", str(HERE / "host_kinds.json"), "/sandbox/host_kinds.json",  # (runtime.host_kind: labels)
             "--ro-bind", str(session), "/sandbox/session", "--bind", str(home), "/root"]
     for index, (src, dest) in enumerate(workspace_targets(a)):
         cmd += ["--ro-bind" if workspace_mode(a, index) == "ro" else "--bind", str(Path(src).expanduser().resolve()),

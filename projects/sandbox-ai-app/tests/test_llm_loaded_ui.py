@@ -415,3 +415,26 @@ def test_load_a_model_shows_each_models_traffic_light(qapp, sai, monkeypatch):
         raise seen[0]
     assert seen == ["checked"]
     page.close()
+
+
+@pytest.mark.parametrize("kind", ["lmstudio", "ollama"])
+def test_a_closed_load_dialog_keeps_no_field_of_its_own_alive(qapp, homes, kind):
+    """Leaks of 0.2.84: Unload after idle was made for every server but put in the form for Ollama only - for the
+    others a parentless field, owned by Python, whose textChanged callback (holding the dialog) Qt kept: the closed
+    dialog stayed. Every field is in the dialog now, and a closed dialog goes."""
+    import gc
+    import weakref
+    from PySide6.QtCore import QEvent
+    dialog = LLV.LoadDialog("lm", kind, MODELS, lambda model: None)
+    loose = sorted(name for name, value in vars(dialog).items()
+                   if isinstance(value, QtWidgets.QWidget) and not dialog.isAncestorOf(value))
+    assert not loose, f"widgets of the dialog outside it: {loose}"
+    assert dialog.ttl.isVisibleTo(dialog) == (kind in LL.TTL_KINDS)
+    gone = weakref.ref(dialog)
+    dialog.deleteLater()
+    del dialog
+    for _ in range(3):
+        qapp.processEvents()
+        QtWidgets.QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    assert gone() is None, "the closed dialog stayed"

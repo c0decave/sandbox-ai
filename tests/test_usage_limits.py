@@ -149,7 +149,7 @@ def test_the_line_names_windows_buckets_credits_and_the_reset(monkeypatch):
                            {"name": "minute", "bucket": "minute", "scope": "tokens", "limit": 40000, "remaining": 30000,
                             "used_pct": 25.0}], "credits": {"balance": 12.5, "currency": "USD"}}
     text = lim.windows_text(account, NOW, show="used")
-    assert text.startswith("5h 54%, weekly 8%, tokens/min 25% (30,000 left) used") and "balance 12.5 USD" in text
+    assert text.startswith("5h 54% used, weekly 8% used, tokens/min 25% used (30,000 left)") and "balance 12.5 USD" in text
     assert text.endswith(f"resets {lim.clock_text(NOW + 600, NOW)}")
     german = lim.windows_text(account, NOW, {"used": "genutzt", "resets": "zurückgesetzt", "left": "übrig",
                                              "reset": "zurückgesetzt", "balance": "Guthaben"}.get, show="used")

@@ -1157,6 +1157,7 @@ def start_error(directory):
     except OSError:
         return None
     l = launcher()
+    text = progress_module().scrub(text)  # (never a credential: what the start's live lines mask, progress.shown)
     text = "\n".join(l.without_traceback(l.printable(text).strip().splitlines())).strip()
     return text or None
 
@@ -1207,12 +1208,16 @@ def failed_start(directory, status, follow=None, said=False):
             text = log.read().decode(errors="replace")
     except OSError:
         text = ""
+    # Never a credential (a registry's or proxy's URL with its password): masked as the live lines are
+    # (progress.shown), the lines said compared masked too.
+    scrub = progress_module().scrub
+    text = scrub(text)
     log_line = f"Log: {directory / 'supervisor.log'}"
     cause = start_error(directory) if status != 0 else None
     lines = launcher().without_traceback(text.splitlines())  # (the whole traceback is in launcher.log)
     if lines != text.splitlines():
         LOG.info("session", f"{Path(directory).name}: its start's output held a traceback: {LOG.tail(text[-3000:])}")
-    said = said or ()  # (the lines said whole as it went on, warnings too, are above already)
+    said = {scrub(line) for line in said or ()}  # (the lines said whole as it went on, warnings too, are above already)
     unsaid = {line for line in lines if line not in said}
     warnings, skipped = failure_warnings([line for line in lines if line in unsaid])
     more = f"+{skipped} more warnings in the log" if skipped else None

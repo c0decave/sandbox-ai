@@ -123,7 +123,9 @@ def test_a_pentest_preset_sets_exactly_the_documented_decisions_for_its_scope(na
     for host in hosts:
         expected.update({f"{kind}@{host}": value for kind, value in {"embedded-urls": "allow", "proxy-requests": "allow-inner",
                                                                     **rt.PENTEST_VALUES}.items()})
+    expected["canaries"] = "report"  # for the whole run (user 2026-12-18: the pentest presets report canaries, never block)
     assert dict(word.partition("=")[::2] for word in words) == expected and len(words) == len(expected)
+    assert any("--decide canaries=report" in note and "never refused" in note for note in preset["notes"])
     shown = {key.replace("{target}", "192.0.2.5").replace("{domain}", "app.example.org"): value
              for key, value in expected.items()}
     assert rt.decide_settings(shown)  # (every word is a value the runtime takes, for the scope's hosts)
@@ -136,12 +138,16 @@ def test_a_pentest_preset_sets_exactly_the_documented_decisions_for_its_scope(na
     assert any("exfil=allow-oob" in note for note in preset["notes"])
 
 
-def test_pentest_burp_sets_no_decision_and_says_why_the_callback_note_is_about_the_agents_own_requests():
+def test_pentest_burp_sets_only_canaries_report_and_says_why_the_callback_note_is_about_the_agents_own_requests():
+    """No security-test pattern (Burp sends the requests and asks first) - its one decision is the canaries' report of
+    every pentest preset (user 2026-12-18), and its description and note say so."""
     import json
     preset = json.loads((PRESETS / "pentest-burp.json").read_text())
-    assert "--decide" not in preset["options"]
+    options = preset["options"]
+    assert [options[i + 1] for i, option in enumerate(options) if option == "--decide"] == ["canaries=report"]
     for text in (preset["description"], preset["translations"]["de"]["description"]):
-        assert "--decide sqli" in text and "destructive-sql" in text
+        assert "--decide sqli" in text and "destructive-sql" in text and "--decide canaries=report" in text
+    assert any("--decide canaries=report" in note and "never refused" in note for note in preset["notes"])
     note = next(note for note in preset["notes"] if note.startswith("Blind tests"))
     assert "does not go through this sandbox's connection proxy" in note and "exfil=allow-oob" in note
 

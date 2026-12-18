@@ -51,6 +51,9 @@ def pull_image(image, local, out=print, popen=subprocess.Popen):
 PULL_RESERVE = 256 << 20        # bytes left free beside a pulled image (the running starts write there too)
 PULL_UNKNOWN = 1 << 30          # what an image is taken to need when its catalog names no size
 PULL_FACTOR = 3                 # an image takes about this many times its rootfs archive (compressed) unpacked
+# =1: no room is asked for before a pull (the tests' fake Podman, whose pulls write a line, not an image: the free room
+# of the machine's /tmp is not what they are about)
+ROOM_CHECK_OFF = "SANDBOX_AI_MCP_NO_ROOM_CHECK"
 
 
 def podman_storage():
@@ -69,7 +72,10 @@ def check_pull_room(local, entry):
     run directory under XDG_RUNTIME_DIR) has less room than the image needs (PULL_FACTOR times the size of its rootfs
     archive in the catalog, else PULL_UNKNOWN) and PULL_RESERVE more - said with the file system, its free bytes and
     inodes and the size needed. A pull that fills the disk fails half-way (Podman: no space left on device) and takes
-    the room every running start writes its logs into with it (user report 2026-11-20)."""
+    the room every running start writes its logs into with it (user report 2026-11-20). Not asked with
+    SANDBOX_AI_MCP_NO_ROOM_CHECK=1 (ROOM_CHECK_OFF)."""
+    if os.environ.get(ROOM_CHECK_OFF) == "1":
+        return
     size = rootfs_size(entry)
     need = size * PULL_FACTOR if size else PULL_UNKNOWN
     S = statedirs_module()

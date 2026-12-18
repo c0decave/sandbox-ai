@@ -27,7 +27,6 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: "python -m pip install --require-hashes --only-binary :all: -r packaging/requirements-ci.txt"
-      # Unit, contract, matrix and end-to-end tests; live sandbox tests need --agent-live.
       - name: Tests (failures summarised as an annotation, readable through the API)
         run: |
           # Into a file, not a pipe: a process a test leaves behind would hold the pipe open and the step would hang.
@@ -52,6 +51,20 @@ jobs:
             text=$(printf 'exit %s\n%s\nlast tests:\n%s\n%s' "$status" "$failed" "$last" "$dump" | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
             echo "::error title=pytest failed::$text"
           fi
+          exit "$status"
+      # The SSH proxy end to end (tests/test_ssh_proxy_*.py: real ssh, scp, sftp and git through the real proxy program to a
+      # test upstream): they need the proxy's library, asyncssh, and skip without it - as in the step above, where it is not
+      # installed. Here it is, from the proxy image's own lock (its wheels are CPython 3.11's), and a skip fails the step.
+      - name: SSH proxy end to end (asyncssh from sandbox/Containerfile.ssh.lock)
+        if: matrix.python == '3.11' && matrix.shard == 0
+        run: |
+          python -m pip install --require-hashes --no-deps --only-binary :all: -r sandbox/Containerfile.ssh.lock
+          # (into a file, not a pipe, as above: a process a test leaves behind would hold a pipe open)
+          status=0
+          timeout --signal=INT --kill-after=60 1200 python -m pytest -v -rfEs -o faulthandler_timeout=300 \
+            tests/test_ssh_proxy_*.py > ssh-proxy.txt 2>&1 || status=$?
+          tail -n 200 ssh-proxy.txt
+          if grep -q '^SKIPPED' ssh-proxy.txt; then echo "::error title=SSH proxy tests skipped::$(grep '^SKIPPED' ssh-proxy.txt | head -5)"; exit 1; fi
           exit "$status"
 
   # The Tor kill switch in the kernel (tests/test_tor_killswitch_live.py): nftables in a network namespace of its own,
@@ -345,7 +358,8 @@ jobs:
   # loopback (tests/devtools/agent_model.py with --llm: no provider, no key), one prompt answered, one tool of
   # sandbox-ai's demo MCP server called through the bridge (it runs in the codex image), no telemetry host reached
   # (the run's logs; the refused hosts listed in the job's summary), each --AGENT-enable switch opening exactly its
-  # hosts; Cairn: its server on the sandbox's loopback and one task of its dispatcher in local mode. The same as
+  # hosts; Cairn: its server on the sandbox's loopback and one task of its dispatcher in local mode; ARTEX: its image
+  # as built, then a start beside codex as a user's first (the console on the runner's 127.0.0.1, its password). The same as
   # scripts/live_check_agents.sh on a machine of yours. Fails if a test was skipped.
   agents-live:
     runs-on: ubuntu-24.04
@@ -364,7 +378,7 @@ jobs:
           - {name: opencode2, builds: "codex opencode2", suite: tests/test_opencode2_live.py}
           - {name: pi, builds: "codex pi", suite: tests/test_pi_live.py}
           - {name: cairn, builds: "claude cairn browser", suite: tests/test_cairn_live.py}
-          - {name: artex, builds: "artex", suite: tests/test_artex_live.py}
+          - {name: artex, builds: "codex artex", suite: tests/test_artex_live.py}
     name: agents-live (${{ matrix.name }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, published 2026-07-20

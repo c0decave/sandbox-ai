@@ -39,7 +39,7 @@ def english(monkeypatch):
 
 def test_the_line_is_the_one_the_command_prints_in_english():
     assert limits_text.line(ACCOUNT, NOW) == limits.windows_text(ACCOUNT, NOW)
-    assert limits_text.line(ACCOUNT, NOW).startswith("5h 46%, weekly 92%, tokens/min 75% (30,000 left)")  # (left: the default)
+    assert limits_text.line(ACCOUNT, NOW).startswith("5h 46% left, weekly 92% left, tokens/min 75% left (30,000 left)")  # (left: the default)
     assert limits_text.line(ACCOUNT, NOW, show="used") == limits.windows_text(ACCOUNT, NOW, show="used")
     assert limits_text.line({"windows": [{"name": "5h", "bucket": "window", "used_pct": 90, "resets_at": NOW - 5}]}, NOW) \
         == "5h reset"

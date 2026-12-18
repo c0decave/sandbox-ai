@@ -37,7 +37,7 @@ import stat
 import sys
 import unicodedata
 
-from PySide6.QtCore import QEvent, QRect, QSize, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QEvent, QRect, QSize, QUrl, Qt, Signal
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFontMetrics, QKeySequence, QPainter, QPalette, QShortcut, QTextCursor,
 )
@@ -1037,7 +1037,7 @@ class EditorWindow(QDialog):
         if kind == QEvent.Type.Drop:
             # (after the drop has ended: what it opens may ask, and a question inside a drop handler holds up the
             # program the drag came from)
-            QTimer.singleShot(0, self, lambda: opener(self))
+            widgets.single_shot(0, self, lambda: opener(self))
         return True
 
     # -- reading --

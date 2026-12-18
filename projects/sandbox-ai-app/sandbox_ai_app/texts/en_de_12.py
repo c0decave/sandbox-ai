@@ -2259,4 +2259,28 @@ TEXTS = {
     'Credits used up': {
         'en': 'Credits used up',
         'de': 'Guthaben aufgebraucht'},
+    'Open its console…': {
+        'en': 'Open its console…',
+        'de': 'Seine Konsole öffnen…'},
+    "ARTEX's console": {
+        'en': "ARTEX's console",
+        'de': 'Konsole von ARTEX'},
+    "ARTEX's console: {run}": {
+        'en': "ARTEX's console: {run}",
+        'de': 'Konsole von ARTEX: {run}'},
+    'Address: {url}': {
+        'en': 'Address: {url}',
+        'de': 'Adresse: {url}'},
+    'User: {user}': {
+        'en': 'User: {user}',
+        'de': 'Benutzer: {user}'},
+    'Password: {password}': {
+        'en': 'Password: {password}',
+        'de': 'Passwort: {password}'},
+    'It opens in your browser: log in with this user and password. The password is new at every start of ARTEX.': {
+        'en': 'It opens in your browser: log in with this user and password. The password is new at every start of ARTEX.',
+        'de': 'Sie öffnet sich in Ihrem Browser: Melden Sie sich mit diesem Benutzer und Passwort an. Das Passwort ist bei jedem Start von ARTEX neu.'},
+    "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.": {
+        'en': "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.",
+        'de': 'Dieser Start läuft auf {host}: Die Konsole ist auf 127.0.0.1 von {host}. Von hier erreichen Sie sie über einen SSH-Tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS); öffnen Sie dann die Adresse oben.'},
 }

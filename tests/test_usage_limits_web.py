@@ -60,8 +60,8 @@ def run(tmp_path, language):
 @needs_node
 def test_the_line_in_english(tmp_path):
     found = run(tmp_path, "en")
-    assert found["line"].startswith("5h 54%, weekly 8%, tokens/min 25% (30,000 left) used; resets ") or \
-        found["line"].startswith("5h 54%, weekly 8%, tokens/min 25% (30,000 left) used; balance 12.5 USD; resets ")
+    assert found["line"].startswith("5h 54% used, weekly 8% used, tokens/min 25% used (30,000 left); resets ") or \
+        found["line"].startswith("5h 54% used, weekly 8% used, tokens/min 25% used (30,000 left); balance 12.5 USD; resets ")
     assert found["label"] == "Anthropic plan login" and found["llm"] == "mine (LLM server)"
     assert found["refused"].startswith("reached: 5h, spend limit; resets ")
     assert found["expired"] == "5h reset" and found["junk"] == "" and found["accounts"] == 1
@@ -71,7 +71,7 @@ def test_the_line_in_english(tmp_path):
 def test_the_line_says_what_is_left_by_default(tmp_path):
     """0.2.83: what is left, unless the usage_limits setting "show" is "used" (the account's "show", from the host)."""
     found = run(tmp_path, "en")
-    assert found["left"].startswith("5h 46%, weekly 92%, tokens/min 75% (30,000 left) left; balance 12.5 USD; resets ")
+    assert found["left"].startswith("5h 46% left, weekly 92% left, tokens/min 75% left (30,000 left); balance 12.5 USD; resets ")
     assert found["plain"] == found["left"]
 
 
@@ -321,7 +321,7 @@ def test_the_colour_is_decided_on_the_number_the_web_shows(tmp_path):
     assert [(c.split(" ")[1], t.split(" - ")[0]) for c, _a, t in found["used"]] == [
         ("ok", "69 % used"), ("warn", "70 % used"), ("full", "95 % used"), ("full", "112 % used")]
     assert found["hostLevelIgnored"][0] == "limit-bar warn"
-    assert found["line"].startswith("5h 30%, 5h 5% left")
+    assert found["line"].startswith("5h 30% left, 5h 5% left")
 @needs_node
 def test_the_per_minute_buckets_without_a_count_say_left_or_used_as_the_setting_does(tmp_path):
     left, used = rounding(tmp_path)["extras"]

@@ -386,7 +386,8 @@ def build_parser(agent=None):
                         "(a password list, ~/.kube/config), the default; workspace (a .env in each workspace, kept out of Git and "
                         "removed at the end); comma-separated, or all. A read is reported, a token leaving "
                         "(proxy, DNS, push) is refused and stops the sandbox; rulesets' \"canary\" section decides "
-                        "(sandbox-ai canaries list RUN)")
+                        "(sandbox-ai canaries list RUN); --decide canaries=report reports a token leaving through the "
+                        "proxy instead (the pentest presets)")
     p.add_argument("--no-canaries", action="store_const", const="none", dest="canaries",
                    help="Start without canary files (decoy credentials that raise an alarm when the agent opens or "
                         "sends one)")
@@ -416,7 +417,14 @@ def build_parser(agent=None):
                         "reachable, asked where not, blocked there in high and paranoid); relays (services that "
                         "fetch any URL) deny, ask, allow; exfil (paste sites, request catchers, tunnels, mining "
                         "pools) deny, ask, allow, allow-oob (the callback services only: interactsh, Burp "
-                        "Collaborator); the security test patterns xss, sqli, path-traversal, command-injection, "
+                        "Collaborator); address-names (a new server name or Host header on an address you opened, "
+                        "such as --allow-tcp IP:PORT; KIND@ADDRESS) ask (the default), allow (any name passes, "
+                        "recorded); parse-safety (a request the proxy cannot read one way only: ambiguous framing, a "
+                        "second Host, a fragment ...) on (the default: refused, said why), off (passed on as it came, "
+                        "byte for byte: the secret guard, canaries and push check can no longer be sure to see it); "
+                        "canaries (a canary token, or a body the proxy cannot search for one, on its way out) block, "
+                        "report (passes, reported; the pentest presets) - without it the run's canary decision holds; "
+                        "the security test patterns xss, sqli, path-traversal, command-injection, "
                         "destructive-http (DELETE, PUT, PATCH ...) and destructive-sql (DROP, DELETE FROM, UPDATE ...) "
                         "are looked for in a request's content only where a decision names them, and take allow (not "
                         "looked for), report, ask, block, then optionally +except=SUBRULE[:ask] (sqli: destructive-sql; "
@@ -1044,7 +1052,7 @@ def logical_cwd():
 BACKENDS = ("podman", "bwrap")
 POLICY_FILE = CONFIGIO.POLICY_FILE
 DECIDE_FORBIDDABLE = ("proxy-requests", "embedded-urls", "relays", "exfil", "untrusted-certs", "revocation",
-                      *RUNTIME.ATTACK_CATEGORIES, "test-actions")  # policy forbid_decide
+                      "address-names", "parse-safety", "canaries", *RUNTIME.ATTACK_CATEGORIES, "test-actions")  # policy forbid_decide
 POLICY_KEYS = {"version", "forbid", "backends", "max_approval_scope", "allow_within", "allow_hosts", "mcp_network",
                "subnet", "subnet6", "subnet_within", "require_vpn", "require_signed_updates", "message", "rules",
                "min_mode", "require_canaries", "forbid_keep", "lsm", "forbid_shared_wildcards", "mcp_auto_update",

@@ -285,7 +285,9 @@ class RuntimeNetwork:
         # What the firewall's sets hold ({name: frozenset of elements}: every call to nft that changed them was
         # successful) and which groups of chains do anything (commit_plan): the table starts with its run-time sets empty.
         self.loaded, self.active = {}, {"cut": False, "mode": False}
-        self.rules_applied = None  # the rules of the last change (commit_ops): where a change that fails goes back to
+        # The rules of the last change (commit_ops): where a change that fails goes back to. None until the first change,
+        # which goes back to the chains as the launcher made them (empty_chains).
+        self.rules_applied = None
         self.dns_stub = True  # the supervisor says whether the run has its DNS stub (inner_bootstrap)
         # What `net allow --no-inspect HOST` and `--upstream-ca HOST=FILE` gave during the run (the allow file's "tls": the
         # proxy reads them anew). TLS_START: the start's --no-inspect; TLS_WATCHERS: what holds its own copy of the list
@@ -326,6 +328,10 @@ class RuntimeNetwork:
         # `sandbox-ai net revoke` (change): counts the revokes, so that the proxy looks at its open connections (as it
         # does after a change of the security mode) and ends those the allow-list no longer holds.
         self.revoke_serial = 0
+        # Without the proxy (PROXIED false) a revoke ends the run's open TCP flows to what it took back here: END_FLOWS
+        # (the supervisor sets end_tcp_flows - their conntrack entries deleted, the firewall resets their next packet;
+        # None: nothing is ended, as in a test's network, which must never touch the conntrack table it runs in).
+        self.end_flows = None
         # The SYN gate (GATE_CHAINS): the firewall has the chains "gate" and "refused" (config.json "gate"; the
         # supervisor sets it), kept with every change of what is allowed; REFUSED: [(address, port)] the human denied.
         self.gated, self.refused = False, frozenset()
@@ -423,10 +429,12 @@ class RuntimeNetwork:
         if self.start_base is not None:  # the mode chain anew: it passes what STATE allows
             active["mode"] = self.mode_base is not None and not self.mode_base["all"]
             parts.append((*mode_parts(self.mode_base, effective, self.start_base), self.active["mode"], active["mode"]))
-        was = (dict(self.loaded), dict(self.active), self.rules_applied)
+        before = self.rules_applied if self.rules_applied is not None else \
+            empty_chains([line for lines, _, _, _ in parts for line in lines])
+        was = (dict(self.loaded), dict(self.active), before)
         done = []
         try:
-            for call in pack_calls(commit_ops(parts, self.loaded)):
+            for call in pack_calls(commit_ops(parts, self.loaded, before)):
                 self.apply_rules(call_text(call))
                 for op in call:
                     self._applied(op[2], active)
@@ -458,8 +466,9 @@ class RuntimeNetwork:
         each with its inverse (an element added is taken back, one taken back is added, the rules are the ones before),
         so that the firewall is as it was - "nothing was changed" is true - and every step is a state the change passed
         through itself: none lets through more than the old state or the failed one. WAS: (what the sets held, which
-        chains did something, the rules) before the change. When the undoing fails too, or the rules before are not
-        known (the start's own are not kept: the first change of a run), OSError says what the firewall holds now."""
+        chains did something, the rules: for the first change of a run the launcher's empty chains, empty_chains) before
+        the change. When the undoing fails too, or the rules before are not known, OSError says what the firewall holds
+        now."""
         loaded, active, rules = was
         inverse, blocked = [], None
         for call in reversed(done):
@@ -635,6 +644,7 @@ class RuntimeNetwork:
                              "--log-dir): start it again with --dns")
         ports = relay_ports(request)
         with self.lock:
+            before = self.state
             state = runtime_change(self.state, request)
             tls_before, self.tls = self.tls, self.tls_changed(request)
             previous = dict(self.relays)
@@ -666,8 +676,22 @@ class RuntimeNetwork:
                 self.revoke_serial += 1
                 with contextlib.suppress(OSError, subprocess.CalledProcessError):
                     self._commit(self.state, set(self.once))
+        kept = self.end_direct(before, state) if request.get("op") == "revoke" and not self.proxied else None
         with self.lock:
-            return self.shown()
+            return {**self.shown(), **({"open_kept": kept} if kept else {})}
+
+    def end_direct(self, before, after):
+        """A revoke without the proxy (BEFORE and AFTER: the run's state around it): the open TCP flows to what it took
+        back end too (end_flows). None, or why they stay open - the kernel refused (the firewall is closed for new
+        connections all the same)."""
+        gone = {key: before[key] - after[key] for key in ("nets", "https", "tcp")}
+        if self.end_flows is None or not any(gone.values()):
+            return None
+        try:
+            self.end_flows(gone)
+        except OSError as exc:
+            return f"the kernel did not let the supervisor end it: {exc.strerror or exc}"
+        return None
 
     def tls_changed(self, request):
         """The run's TLS settings after REQUEST ("no_inspect": hosts, "upstream_ca": {host: PEM} to allow, hosts to revoke), or
@@ -1561,6 +1585,7 @@ class RunRules:
         self.mode_source = next((s for s in self.started if s["name"].startswith("mode ")), None)
         self.human = [s for s in self.started if not self.own(s["name"])]
         self.extra_pinned, self.settings = {}, None
+        self.canary_start = proxy_config.get("canary") if isinstance(proxy_config.get("canary"), dict) else {}
         self.pinned, self.providers = dict(proxy_config.get("pinned", {})), list(proxy_config.get("providers", []))
         self.no_inspect = list(proxy_config.get("no_inspect", []))
         # what `net allow --no-inspect` holds a host to (no_inspect_refusal): the privacy check's pushes, the keys and tokens
@@ -1569,6 +1594,15 @@ class RunRules:
         self.credential_hosts = [str(entry.get("host") or "").lower() for key in ("api_keys", "git_tokens")
                                  for entry in proxy_config.get(key) or [] if isinstance(entry, dict)]
         self.path, self.forbid, self.lock = path, list(forbid), threading.Lock()
+
+    def canary_held(self):
+        """A ruleset, the mode or the administrator's policy chose that a canary token on its way out is refused: what
+        `sandbox-ai mode` set during the run (settings "canary_block"), else the start's (proxy.json "canary": a block
+        with "on_send_by"). canaries=report never loosens it (RunDecisions.canaries_reported)."""
+        moded = (self.settings or {}).get("canary_block") if isinstance(self.settings, dict) else None
+        if isinstance(moded, bool):
+            return moded
+        return bool(self.canary_start.get("on_send_by")) and self.canary_start.get("block", True) is not False
 
     def no_inspect_refusal(self, hosts):
         """Why `net allow --no-inspect HOSTS` is refused during the run, or None: as at the start - a public Git host with the
@@ -1754,6 +1788,18 @@ class RunDecisions:
         self.proxy_run, self.broker, self.max_scope = proxy_run, broker, max_scope
         self.forbid = [kind for kind in forbid or () if isinstance(kind, str)]  # the policy's forbid_decide
         self.lock = threading.Lock()
+
+    def canaries_reported(self, host, held=False):
+        """The setting that lets a canary token on its way to HOST (a DNS lookup's name) pass, reported - canaries=report
+        of the run, for HOST, or of its pentest profile where that applies to HOST (the pentest presets) -, else None.
+        HELD: a ruleset, the mode or the administrator's policy chose to block (RunRules.canary_held): never loosened."""
+        if held or not host:
+            return None
+        host = str(host).lower().rstrip(".")
+        with contextlib.suppress(ValueError, TypeError, KeyError):
+            key, value = decide_scope(self.decide, "canaries", host, profile=profile_active(self.profile, host)[0])
+            return key if value == "report" else None
+        return None
 
     def forget_allows(self):
         """Every kind the run allows without a question (--decide KIND=allow, or set so during the run) asks again: a

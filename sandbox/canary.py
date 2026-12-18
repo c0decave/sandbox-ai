@@ -841,8 +841,11 @@ class Plan:
                 request.setdefault(text, [text, ident, encoding])
             for text, encoding in name_forms(token).items():
                 names.setdefault(text, [text, ident, encoding])
+        by = self.decisions.get("by", {}).get("on_send")
         return {"forms": list(request.values()), "names": list(names.values()),
-                "block": self.decisions["on_send"] != "report", "model_hosts": self.model_hosts()}
+                "block": self.decisions["on_send"] != "report", "model_hosts": self.model_hosts(),
+                # (who chose it - a ruleset, the mode, the policy's rules: canaries=report does not loosen theirs)
+                **({"on_send_by": str(by)} if by else {})}
 
     def model_hosts(self):
         """The hosts of the run's model providers (the lead's, the companions', --frontier, --llm)."""
@@ -965,6 +968,11 @@ class Plan:
         kind = event.get("event")
         decisions = self.live_decisions()
         if kind == "send":
+            # (the proxy let a request or a push pass, the DNS stub a lookup, by the run's canaries=report - the pentest
+            # presets - and says so: reported, not stopped; a ruleset's or the mode's own on_send stays, as they held it)
+            if event.get("source") in ("proxy", "push", "dns") and event.get("decided") and \
+                    not decisions.get("by", {}).get("on_send"):
+                return "report"
             return decisions["on_send"]
         if kind == "context" or (kind == "read" and entry.get("reads") == "alert"):
             return decisions["on_read"]

@@ -802,7 +802,7 @@ class FilesPageMenusMixin:
             event.setDropAction(plan.action)
             event.accept()
             # (after the drop has ended: a menu or a question inside a drop handler would hold up where it came from)
-            QTimer.singleShot(0, self, lambda: self.chooser_drop(plan) if chooser else self.run_drop(plan))
+            widgets.single_shot(0, self, lambda: self.chooser_drop(plan) if chooser else self.run_drop(plan))
             return True
         self.mark_drop(widget, not plan.refused)
         self.drop_hint(plan)

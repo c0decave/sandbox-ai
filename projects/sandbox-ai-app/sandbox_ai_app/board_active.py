@@ -19,13 +19,12 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QPushButton, QVBoxLayout
 
 from . import applog, backend, board as B, live_parts as LP
 from .files import printable, printable_text
 from .i18n import tr
-from .widgets import background, plain_label, safe_tooltip
+from .widgets import background, plain_label, safe_tooltip, single_shot
 
 LOCAL = "local"
 SECRET_VALUED = ("--env", "--mcp-env")  # recorded by NAME only (a value may be a secret): taken from the saved options
@@ -227,7 +226,7 @@ class BoardActive:
             return
         if target["host"] != LOCAL and self.remote_project != (target["host"], target["folder"]) and \
                 time.monotonic() - since < self.REMOTE_WAIT:
-            QTimer.singleShot(200, self, lambda: self.take_when_read(target, data, part, token, since))
+            single_shot(200, self, lambda: self.take_when_read(target, data, part, token, since))
             return
         if target["host"] == LOCAL and self.key_of(self.directory) != self.key_of(target["folder"]):
             self.show_banner("", "", False, False)  # (another project shown meanwhile: the human went elsewhere)
@@ -305,7 +304,7 @@ class BoardActive:
         self.live_parts = None  # (the rows read anew for this board)
         if part is not None:
             from .board_follow import select_part
-            QTimer.singleShot(0, self, lambda: select_part(self, part[0], part[1]) or select_part(self))
+            single_shot(0, self, lambda: select_part(self, part[0], part[1]) or select_part(self))
         applog.log("INFO", "board", f"the active board of {printable(target['name'])} is shown "
                                     f"({changes(data)} changes since its start)")
         return True
