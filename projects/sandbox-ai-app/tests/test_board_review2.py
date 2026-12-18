@@ -537,6 +537,30 @@ def test_a_restyle_queued_for_a_board_that_went_does_not_run(qapp, tmp_path, mon
     assert not raised, raised[0][-3000:]
 
 
+def test_a_restyle_queued_for_a_board_that_went_keeps_nothing_of_it(qapp, tmp_path, monkeypatch, raised):
+    """CI of 0.2.83 (app part 2 ran out of its 2700 s): PySide6 keeps the callable of QTimer.singleShot(0, page,
+    page.restyle) for good when the page goes before the timer fired - the page, its window and all they hold stayed
+    in memory, ~30 MB for each theme change of test_dialog_changes, and every later test of the process ran 3 to 5 times
+    slower (the collector walked all of it). The queued restyle is the page's own timer now: it goes with the page."""
+    import gc
+    import weakref
+    from PySide6.QtCore import QEvent
+    isolated(tmp_path, monkeypatch)
+    view = make_page(backend.SandboxAI(), qapp)
+    qapp.sendEvent(view, QEvent(QEvent.Type.PaletteChange))  # a new theme: its restyle is queued
+    assert view.restyle_queued
+    gone = weakref.ref(view)
+    end_page(view)
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    del view
+    for _ in range(5):
+        qapp.processEvents()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    gc.collect()
+    assert gone() is None, "the queued restyle kept the page that went"
+    assert not raised, raised[0][-3000:]
+
+
 # -- R2-6: the board of no project folder (a new installation's first board, another host's board) was not kept --
 
 def restart(window, monkeypatch):

@@ -226,16 +226,27 @@ def test_runtime_and_the_module_share_one_set_of_names(tmp_path):
                for name in s.BROWSER_SHIMS)
 
 
-def test_the_module_starts_faster_than_runtime(lone):
-    """The point of the file: a start is the standard library's imports, not 1 MB compiled (0.45 s -> 0.06 s)."""
+def test_the_module_starts_faster_than_runtime(lone, tmp_path):
+    """The point of the file: a start is the standard library's imports, not 1 MB compiled (0.45 s -> 0.06 s).
+
+    runtime.py is measured as the sandbox starts it: its parts compiled from their source, no bytecode cache read
+    (runtime.part_code under /sandbox/). On the host it reads the cache of its parts (since the split, 5d805a3d1)
+    and starts in 0.06 s too - the comparison with that was a coin toss (suite of 0.2.84: 0.031 s against 0.059 s
+    / 2). Here no cache is read or written (-B, an empty pycache_prefix): what every hook call in the sandbox would
+    pay without this file."""
     import time
     message = json.dumps(CALL).encode()
+    empty = tmp_path / "no-bytecode"
+    empty.mkdir()
 
-    def best(script):
+    def best(script, *python):
         times = []
         for _ in range(3):
             began = time.monotonic()
-            run(script, "--internal-hook", "claude", "PostToolUse", stdin=message)
+            subprocess.run([sys.executable, "-I", *python, str(script), "--internal-hook", "claude", "PostToolUse"],
+                           input=message, capture_output=True, timeout=60)
             times.append(time.monotonic() - began)
         return min(times)
-    assert best(lone) < best(ROOT / "sandbox" / "runtime.py") / 2
+    as_in_the_sandbox = best(ROOT / "sandbox" / "runtime.py", "-B", "-X", f"pycache_prefix={empty}")
+    assert not any(empty.iterdir()), "no bytecode written"
+    assert best(lone) < as_in_the_sandbox / 2

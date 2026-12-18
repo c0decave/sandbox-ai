@@ -462,6 +462,7 @@ class SandboxTests(unittest.TestCase):
         stop = threading.Event()
         stop.seen, stop.threads = {"seen"}, [Mock(), Mock()]
         with tempfile.TemporaryDirectory() as logs, patch.object(sr, "LOG_DIR", Path(logs)), \
+                patch.object(s.RUNTIME, "FIREWALL_FILE", Path(logs) / "firewall.nft"), \
                 patch.object(s.RUNTIME, "SESSION_CONFIG", Path(logs) / "absent.json"), \
                 patch.object(s.RUNTIME, "CONTROL_DIR", Path(logs) / "absent-control"), \
                 patch.object(s.RUNTIME, "GUI_CONFIG", Path(logs) / "absent-gui.json"), \
@@ -470,6 +471,9 @@ class SandboxTests(unittest.TestCase):
                 patch.object(s.subprocess, "run"), patch.object(s.subprocess, "Popen"), patch.object(sr, "namespace_state", return_value={}), \
                 patch.object(sr, "firejail_command", return_value=["fj"]), patch.object(sr, "wait_child", return_value=7), \
                 patch.object(sr, "start_loggers", return_value=stop), patch.object(sr, "poll_denied") as poll:
+            # The firewall the launcher writes (bootstrap reads it: not the one of a sandbox running the tests, and
+            # none on a CI runner, which has no /sandbox/session at all)
+            (Path(logs) / "firewall.nft").write_text("table inet agent_sandbox {\n}\n")
             self.assertEqual(s.inner_bootstrap(), 7)
         self.assertTrue(stop.is_set())
         for thread in stop.threads:

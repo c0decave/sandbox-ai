@@ -139,6 +139,11 @@ def test_cli_entrypoint_exit_contract(mode, tmp_path, monkeypatch, capsys):
         child = Mock()
         child.wait.return_value = -signal.SIGTERM
         monkeypatch.setattr(subprocess, "Popen", Mock(return_value=child))
+        # The firewall the launcher writes, which bootstrap reads (a fresh runtime.py: its FIREWALL_FILE cannot be
+        # patched): a CI runner has no /sandbox/session/firewall.nft at all.
+        firewall, read_text = str(s.RUNTIME.FIREWALL_FILE), Path.read_text
+        monkeypatch.setattr(Path, "read_text", lambda path, *args, **kwargs: "table inet agent_sandbox {\n}\n"
+                            if str(path) == firewall else read_text(path, *args, **kwargs))
         source = RUNTIME
         argv = [str(RUNTIME), "--internal-bootstrap"]
         expected = 128 + signal.SIGTERM

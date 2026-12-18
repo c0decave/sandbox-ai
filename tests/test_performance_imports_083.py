@@ -15,6 +15,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SANDBOX = ROOT / "sandbox"
 HEAVY = ("hashlib", "hmac", "secrets", "base64", "socket", "html", "gzip", "heapq", "queue", "datetime")
+# Python 3.9's collections imports heapq at its top (for Counter.most_common; lazily since 3.10), and every program loads
+# collections (functools, re and runpy import it): there heapq is no module a command chose to load (CI of 0.2.83).
+HEAVY = tuple(name for name in HEAVY if name != "heapq" or sys.version_info >= (3, 10))
 
 RUNNER = r"""
 import json, os, runpy, sys

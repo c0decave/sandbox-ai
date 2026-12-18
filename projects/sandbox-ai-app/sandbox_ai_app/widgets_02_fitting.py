@@ -725,6 +725,19 @@ class LabelFollower(QObject):
         return False
 
 
+def single_shot(ms, context, function):
+    """FUNCTION() once, MS milliseconds from now, unless CONTEXT (a QObject) went meanwhile: QTimer.singleShot(ms,
+    context, function) as it is meant - PySide6 (6.12) keeps that single shot's callable for good when its context goes
+    before it fired, and with it all the callable holds (a page, its window: the app tests' theme changes kept every
+    test's window, ~30 MB each, and the tests after them ran 3 to 5 times slower; CI of 0.2.83). A timer of CONTEXT's
+    own goes with it, and with it the callable."""
+    timer = QTimer(context)
+    timer.setSingleShot(True)
+    timer.timeout.connect(function)
+    timer.timeout.connect(timer.deleteLater)
+    timer.start(ms)
+
+
 class LayoutWatch(QObject):
     """Calls back once (in the next turn of the event loop) whenever the layout of the widget it watches asks to be
     laid out again - an event filter on that widget alone."""
@@ -737,7 +750,7 @@ class LayoutWatch(QObject):
     def eventFilter(self, watched, event):  # noqa: N802
         if event.type() == QEvent.Type.LayoutRequest and not self.pending:
             self.pending = True
-            QTimer.singleShot(0, self, self.run)
+            single_shot(0, self, self.run)  # (gone with the widget: its callback too)
         return False
 
     def run(self):
@@ -826,7 +839,7 @@ class ContentFollower(QObject):
         if kind == QEvent.Type.LayoutRequest and not self.pending and dialog.isVisible() and \
                 dialog.property("placedAt") is not None:
             self.pending = True
-            QTimer.singleShot(0, self, self.run)
+            single_shot(0, self, self.run)
         elif watched is not dialog and isinstance(watched, QLabel):
             if kind in LABEL_EVENTS:
                 form_label_height(watched)
@@ -1094,7 +1107,7 @@ def fitting_dialogs():
             result = original(dialog, event)  # (a message box sizes itself here; Qt centres a dialog here)
             # (after the button boxes chose theirs, as they are shown, and once Qt chose its own after the show: the
             # first button of the focus chain that takes one, a hidden one too)
-            QTimer.singleShot(0, dialog, lambda d=dialog: ensure_default_button(d))
+            single_shot(0, dialog, lambda d=dialog: ensure_default_button(d))  # (a dialog gone first: not kept)
             if own_rule(dialog):
                 place(dialog)
                 if not isinstance(dialog, Box):  # (a message box sizes itself)

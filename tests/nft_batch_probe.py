@@ -39,9 +39,11 @@ sh("ip", "link", "set", "lo", "up")
 sh("ip", "link", "add", "d0", "type", "dummy")
 sh("ip", "link", "set", "d0", "up")
 sh("ip", "addr", "add", "192.168.1.10/24", "dev", "d0")
-sh("ip", "route", "add", "default", "via", "192.168.1.1", "dev", "d0")
+# replace, not add: in the debian:bookworm container of the CI job the namespace is Docker's, with a default route of its
+# own through eth0 ("File exists"; CI of 0.2.83) - the probe's addresses must go to d0 there too, as in an empty one.
+sh("ip", "route", "replace", "default", "via", "192.168.1.1", "dev", "d0")
 sh("ip", "-6", "addr", "add", "fd00:1::10/64", "dev", "d0", "nodad")
-sh("ip", "-6", "route", "add", "default", "via", "fd00:1::1", "dev", "d0")
+sh("ip", "-6", "route", "replace", "default", "via", "fd00:1::1", "dev", "d0")
 
 accepted = []
 

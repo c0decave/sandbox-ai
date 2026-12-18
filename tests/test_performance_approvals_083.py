@@ -153,7 +153,10 @@ def test_only_the_open_questions_are_opened(tmp_path, monkeypatch):
     runs = [("run", {"directory": str(tmp_path / "run")})]
     opened = []
     real = Path.read_text
-    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (opened.append(self.name), real(self, *a, **k))[1])
+    # Only what is read in this directory: the spy is on every Path of the process, and a waiting try another test
+    # left behind (a broker of the sandbox polling its question's .answer file) may read one meanwhile (CI of 0.2.83).
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (
+        opened.append(self.name) if self.parent == approvals else None, real(self, *a, **k))[1])
     found = ap.questions(runs)
     assert len(found) == 50
     assert [name for name in opened if not name.endswith(".state")] == sorted(f"{q['id']}.json" for _, _, q in found)

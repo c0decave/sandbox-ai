@@ -743,7 +743,8 @@ class BoardFrameMixin:
             self.restyle_pending = True
             if self.isVisible() and not getattr(self, "restyle_queued", False):
                 self.restyle_queued = True
-                QTimer.singleShot(0, self, self.restyle)  # (with the page as its context: not run once it went)
+                # (not run once the page went, and not keeping it then: widgets.single_shot)
+                widgets.single_shot(0, self, self.restyle)
         super().changeEvent(event)
 
     def restyle(self):
