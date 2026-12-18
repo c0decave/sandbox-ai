@@ -167,3 +167,23 @@ def test_canary_push_decided(scenario):
         server = deciding(canary_server()[0], {})
         assert rt.canary_push_decided(server, {"ok": True, "message": "x"}, "git.example") == {"ok": True, "message": "x"}
         assert rt.canary_push_decided(server, HELD, "git.example")["ok"] is False
+
+
+# --- which call of the firewall nft refused (runtime_03: firewall_refused names it) ---
+
+def test_firewall_call_part(scenario):
+    if scenario == "happy":  # the addresses of the sets a call fills, with how many elements; more than four: " ..."
+        call = ("add element inet sandbox start_https6 { 2001:db8::1, 2001:db8::2 }\n"
+                "add element inet sandbox start_https4 { 192.0.2.1 }\n")
+        assert rt.firewall_call_part(call) == "the addresses of start_https6, start_https4 (3 elements)"
+        many = "".join(f"add element inet sandbox set{i} {{ 192.0.2.{i} }}\n" for i in range(6))
+        assert rt.firewall_call_part(many) == "the addresses of set0, set1, set2, set3 ... (6 elements)"
+    elif scenario == "sad":  # the table's own call: named as the table, with the elements that came with it, if any
+        table = "table inet sandbox {\n  chain output {\n  }\n}\n"
+        assert rt.firewall_call_part(table) == "the table"
+        assert rt.firewall_call_part(table + "add element inet sandbox s { 192.0.2.1, 192.0.2.2 }\n") == \
+            "the table and 2 elements"
+    else:  # neither a table nor elements (a flush, a rule; a cut-off element line): its non-empty lines counted
+        assert rt.firewall_call_part("flush set inet sandbox s\n\nadd rule inet sandbox output accept\n") == "2 lines"
+        assert rt.firewall_call_part("add element inet\n") == "1 lines"
+        assert rt.firewall_call_part("") == "0 lines"

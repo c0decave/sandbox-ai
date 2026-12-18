@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import home_guard  # noqa: E402
 from docs_text import docs  # noqa: E402
 from parts_source import module_source  # noqa: E402
+from stdlib_names import stdlib_module_names  # noqa: E402
 
 home_guard.ensure()
 
@@ -476,7 +477,7 @@ def standalone(path):
     tree = ast.parse(Path(path).read_text())
     names = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
     names |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
-    return sorted(names - set(sys.stdlib_module_names)), "spec_from_file_location" in Path(path).read_text()
+    return sorted(names - stdlib_module_names()), "spec_from_file_location" in Path(path).read_text()
 
 
 def test_what_cairn_s_containers_get_mounted_needs_nothing_beside_it(tmp_path):

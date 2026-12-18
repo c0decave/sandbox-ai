@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import home_guard  # noqa: E402
 from parts_source import module_source  # noqa: E402
+from stdlib_names import stdlib_module_names  # noqa: E402
 
 home_guard.ensure()
 
@@ -1152,5 +1153,5 @@ def test_what_artex_s_container_gets_mounted_needs_nothing_beside_it(tmp_path):
                  for alias in node.names}
         names |= {node.module.split(".")[0] for node in ast.walk(tree)
                   if isinstance(node, ast.ImportFrom) and node.module}
-        assert not names - set(sys.stdlib_module_names), (path, names - set(sys.stdlib_module_names))
+        assert not names - stdlib_module_names(), (path, names - stdlib_module_names())
         assert "spec_from_file_location" not in text, path

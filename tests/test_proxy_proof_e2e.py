@@ -101,7 +101,14 @@ class Upstream(http.server.BaseHTTPRequestHandler):
             complete = True
         else:
             while got < length:
-                data = self.rfile.read(min(65536, length - got))
+                try:
+                    data = self.rfile.read(min(65536, length - got))
+                except OSError:
+                    # A cut upload ends with a reset as well as with an end: the proxy lets go of a server whose TLS
+                    # 1.3 session tickets it never read (nothing asked it to answer yet), and a socket closed with
+                    # unread bytes sends a reset. Python 3.11's ssl reads that as the end, 3.9's and 3.13's raise
+                    # (CI of 0.2.84: the handler died, nothing was recorded) - either way the body stays incomplete.
+                    break
                 if not data:
                     break
                 digest.update(data)
