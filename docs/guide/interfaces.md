@@ -29,7 +29,7 @@ The two graphical ways to work: the web interface and the desktop app.
 ```bash
 sandbox-ai web user add admin      # a password (12+ characters) and a TOTP app (the otpauth URI is shown once)
 sandbox-ai web vendor              # xterm.js for the terminals (pinned, checked against its SHA-512)
-sandbox-ai web serve               # https://localhost:8443/ (its certificate's fingerprint is printed)
+sandbox-ai web serve               # https://127.0.0.1:8443/ (its certificate's fingerprint is printed)
 sandbox-ai web serve --listen 0.0.0.0:8443 --hostname box.lan   # reachable from your network
 ```
 
@@ -46,14 +46,14 @@ sandbox-ai web serve --listen 0.0.0.0:8443 --hostname box.lan   # reachable from
 
 Security of the service:
 
-- **HTTPS only**, with a certificate of its own made at the first start (or `--cert`/`--key`); `127.0.0.1` unless `--listen` says otherwise. From elsewhere prefer an SSH tunnel (`ssh -L 8443:localhost:8443 box`) or a reverse proxy of yours.
+- **HTTPS only**, with a certificate of its own made at the first start (or `--cert`/`--key`); `127.0.0.1` unless `--listen` says otherwise. From elsewhere prefer an SSH tunnel (`ssh -L 127.0.0.1:8443:127.0.0.1:8443 box`) or a reverse proxy of yours.
 - **Login: password and TOTP.**
   - `web user add NAME --no-totp` makes a password-only login: your choice, warned about when made, in `web user list`, at service start (louder when it listens beyond this machine) and at each login; `web user reset NAME` gives it TOTP.
   - The password is a scrypt hash in `~/.config/sandbox-ai/web/users.json` (0600); a TOTP code counts once.
   - Failed logins slow down per address, and per address and user (doubling waits). Many failures for one user slow every address that fails again, but never lock the owner out. Only the connection's own address counts (`X-Forwarded-For` is never read).
 - **Sessions** live in memory: 30 minutes without use (the page's own polls do not count), 12 hours at most. Cookie: `__Host-`, `HttpOnly`, `Secure`, `SameSite=Strict`.
 - **Every change** needs the session's CSRF token, a same-origin request and JSON; the `Host` header must be one of the service's names (no DNS rebinding). Strict Content Security Policy; server text is shown only as text.
-- **Limits:** at most 64 connections at once (one without a session is kept 10 seconds), at most 16 from one address (IPv6: its /64); TLS handshake, request line and headers within 10 seconds of the first byte, the body within 30. A connection refused at a limit is said in the audit log and the service's output (at most once a minute, with the count).
+- **Limits:** at most 64 connections at once (one without a session is kept 10 seconds), at most 16 from one address (IPv6: its /64); TLS handshake, request line and headers within 10 seconds of the first byte, the body within 30. A connection refused at a limit is said in the audit log (`connection-refused`: its `address`, `why`, `counted_as` when its address's share was the reason, `refused_since_last`) and the service's output, at most once a minute: those refused within the minute are said when it ends, and when the service stops.
 - **Every action is one sandbox-ai command**, each argument quoted on its own, on this machine or over SSH: the browser cannot send a shell command. Terminals are a WebSocket into a pty running `sandbox-ai attach`, `sandbox-ai shell` or a start there (`ssh -tt` for a host); closing the tab detaches, the start runs on (a shell's tab ends that shell).
 - **An audit log** (`~/.local/state/sandbox-ai/web/audit.jsonl`) records logins, failures, changes and terminals, secrets left out.
 - **No sandbox reaches it:** the launcher refuses `--allow-host-port` for the port of a running web service.

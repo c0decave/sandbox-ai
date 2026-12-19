@@ -62,7 +62,7 @@ def test_web_serve_says_its_address_fingerprint_and_warnings_at_once_into_a_pipe
     try:
         said = lines_within(service.stdout, 60, "without a second factor")
         assert service.poll() is None, said
-        assert any(line.startswith("sandbox-ai web: https://localhost:") for line in said), said
+        assert any(line.startswith("sandbox-ai web: https://127.0.0.1:") for line in said), said
         assert any("certificate SHA-256" in line for line in said), said
         assert any("without a second factor (TOTP): alice" in line for line in said), said
     finally:

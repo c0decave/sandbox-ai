@@ -1253,8 +1253,11 @@ class Stream:
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
-    # Connections refused since the log said so last, and when that was (say_refused); OUT: the service's output.
-    refused, refused_said, out = 0, None, None
+    # Connections refused since the log said so last, when that was, the last of them (address, why, counted_as) and
+    # the timer that says them when REFUSED_EVERY ends (say_refused); OUT: the service's output. THREAD, TIMER and
+    # CLOCK: the tests' own stand-ins can take their place.
+    refused, refused_said, refused_last, refused_timer, out = 0, None, None, None, None
+    thread, timer, clock = threading.Thread, threading.Timer, staticmethod(time.monotonic)
 
     def __init__(self, address, context, ipv6=False, limit=None):
         self.address_family = socket.AF_INET6 if ipv6 else socket.AF_INET
@@ -1268,22 +1271,29 @@ class Server(http.server.ThreadingHTTPServer):
         """A thread for the connection, while fewer than LIMIT are served and its address holds fewer than
         PER_ADDRESS of them: else it is closed at once. The accept loop never waits for a free place, a flood of
         connections cannot start threads without bound, and one address cannot take every place."""
-        address = address_key(client_address[0] if isinstance(client_address, tuple) else str(client_address))
+        raw = client_address[0] if isinstance(client_address, tuple) else str(client_address)
+        address = address_key(raw)
         with self.active_lock:
             # This machine's own address shares one count: the browser here (and a reverse proxy) is not capped.
             full = self.active >= self.limit or (not loopback_address(address)
                                                  and self.by_address.get(address, 0) >= self.per_address)
-            if full:
+            if full and self.active >= self.limit:
+                # who holds the places (BY_ADDRESS has at most LIMIT entries: cheap)
+                most = sorted(self.by_address.items(), key=lambda item: (-item[1], item[0]))[:3]
+                why = (f"{self.active} connections open already (at most {self.limit} at once"
+                       + ("; most from " + ", ".join(f"{key}: {count}" for key, count in most) if most else "")
+                       + ")")
+                counted = None
+            elif full:
                 held = f"{self.per_address} connection" + ("" if self.per_address == 1 else "s")
-                why = (f"{self.active} connections open already (at most {self.limit} at once)"
-                       if self.active >= self.limit else
-                       f"{address} holds {held} already (at most {self.per_address} for one address)")
+                why = f"{address} holds {held} already (at most {self.per_address} for one address)"
+                counted = address
             else:
                 self.active += 1
                 self.by_address[address] = self.by_address.get(address, 0) + 1
         if full:
             self.shutdown_request(request)
-            self.say_refused(address, why)
+            self.say_refused(raw, why, counted)
             return
         try:
             super().process_request(request, client_address)
@@ -1291,25 +1301,69 @@ class Server(http.server.ThreadingHTTPServer):
             self.finished(address)
             raise
 
-    def say_refused(self, address, why, clock=time.monotonic):
+    def say_refused(self, address, why, counted_as=None):
         """A connection closed for want of a place said in the audit log and the service's output, not only as a dropped
-        connection in the browser: at most every REFUSED_EVERY seconds, with the count since the last line, and from a
-        thread of its own (a write may wait for the log's lock; the accept loop never waits)."""
-        now = clock()
+        connection in the browser: ADDRESS (the connection's own, as every event of the log has it), WHY, COUNTED_AS
+        (what its address's share was counted under, when that share was the reason) and the count of all refused
+        since the last line. At most one line every REFUSED_EVERY seconds: those refused within it are said when it
+        ends (one timer), what is left at server_close(). Written from a thread of its own (a write may wait for the
+        log's lock): the accept loop never waits, and a thread that cannot start loses no count."""
         with self.active_lock:
             self.refused += 1
-            if self.refused_said is not None and now - self.refused_said < REFUSED_EVERY:
-                return
-            count, self.refused, self.refused_said = self.refused, 0, now
+            self.refused_last = (address, why, counted_as)
+            if self.refused_timer is not None:
+                return  # said when the window ends
+            now, before = self.clock(), self.refused_said
+            if before is None or now - before >= REFUSED_EVERY:
+                count, self.refused, self.refused_said, timer = self.refused, 0, now, None
+            else:
+                count, timer = None, self.timer(REFUSED_EVERY - (now - before), self.flush_refused)
+                timer.daemon = True
+                self.refused_timer = timer
+        try:
+            if timer is not None:
+                timer.start()
+            else:
+                self.thread(target=self.write_refused, args=(address, why, counted_as, count), daemon=True).start()
+        except RuntimeError:  # no thread to be had (a flood): the count waits for the next line
+            with self.active_lock:
+                if timer is not None:
+                    if self.refused_timer is timer:
+                        self.refused_timer = None
+                else:
+                    self.refused += count
+                    if self.refused_said == now:
+                        self.refused_said = before
 
-        def say():
+    def flush_refused(self):
+        """The line about the connections refused since the last one, if any (the window's timer, server_close)."""
+        with self.active_lock:
+            self.refused_timer = None
+            count, last = self.refused, self.refused_last
+            if not count or last is None:
+                return
+            self.refused, self.refused_said = 0, self.clock()
+        self.write_refused(*last, count)
+
+    def write_refused(self, address, why, counted_as, count):
+        with contextlib.suppress(Exception):
+            audit("connection-refused", address=address, why=why, **({"counted_as": counted_as} if counted_as else {}),
+                  refused_since_last=count)
+        if self.out is not None:
             with contextlib.suppress(Exception):
-                audit("connection-refused", address=address, why=why, connections=count)
-            if self.out is not None:
-                with contextlib.suppress(Exception):
-                    more = f" ({count} refused since the last such line)" if count > 1 else ""
-                    self.out(f"sandbox-ai web: refused a connection from {address}: {why}{more}")
-        threading.Thread(target=say, daemon=True).start()
+                more = f" ({count} connections refused since the last such line)" if count > 1 else ""
+                self.out(f"sandbox-ai web: refused a connection from {address}: {why}{more}")
+
+    def server_close(self):
+        """Closed: what was refused since the last line is said now (the window's timer would come too late)."""
+        try:
+            with self.active_lock:
+                timer, self.refused_timer = self.refused_timer, None
+            if timer is not None:
+                timer.cancel()
+            self.flush_refused()
+        finally:
+            super().server_close()
 
     def process_request_thread(self, request, client_address):
         try:
@@ -1486,7 +1540,10 @@ def serve(listen=DEFAULT_LISTEN, hostnames=(), cert=None, key=None, out=print, r
         write_private(listen_file(), json.dumps({"address": host, "port": actual, "pid": os.getpid()}).encode())
         audit("serve", address=host, port=actual)
         shown = host if ":" not in host else f"[{host}]"
-        out(f"sandbox-ai web: https://{'localhost' if shown in ('127.0.0.1', '[::1]') else shown}:{actual}/")
+        # The address it listens on, not "localhost": a browser tries ::1 first, and whatever another user of this
+        # machine had listening on [::1]:PORT (only 127.0.0.1:PORT is this one's) got the password and the TOTP code
+        # (behind a certificate warning, clicked through for a service of its own). The certificate names both.
+        out(f"sandbox-ai web: https://{shown}:{actual}/")
         out(f"  certificate SHA-256 {fingerprint(cert)}")
         for line in no_totp_warnings(load_users(), listen):
             out(line)

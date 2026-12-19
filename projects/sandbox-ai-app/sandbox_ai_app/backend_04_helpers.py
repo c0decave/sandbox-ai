@@ -61,12 +61,15 @@ def free_local_port(preferred):
 
 def web_service_url(host_target, listen, local=False):
     """The https:// URL of a web interface that listens on LISTEN of a host reached as HOST_TARGET (its ssh
-    USER@HOST; LOCAL: this machine): its own address, or for a wildcard listener (0.0.0.0, ::) the host's name."""
+    USER@HOST; LOCAL: this machine): its own address, or for a wildcard listener (0.0.0.0, ::) the host's name - this
+    machine's loopback address (127.0.0.1, ::1), never "localhost": a browser tries ::1 first, where another user of
+    this machine may listen on the same port and take the password and TOTP code typed there."""
     address, port = web_listen_address(listen), web_listen_port(listen)
     if address.is_unspecified:
-        name = "localhost" if local else str(host_target or "").rpartition("@")[2] or "HOST"
+        name = ("127.0.0.1" if address.version == 4 else "::1") if local else \
+            str(host_target or "").rpartition("@")[2] or "HOST"
     else:
-        name = "localhost" if local and address.is_loopback else str(address)
+        name = str(address)
     if ":" in name:
         name = f"[{name}]"
     return f"https://{name}:{port}/"

@@ -1060,8 +1060,8 @@ VIEWS.update({
              cmd("sandbox-ai web vendor")),
         task(("Run it", "Es ausführen"),
              cmd("sandbox-ai web serve"),
-             ("Open https://localhost:8443/ and compare the fingerprint.",
-              "Öffnen Sie https://localhost:8443/ und vergleichen Sie den Fingerabdruck.")),
+             ("Open https://127.0.0.1:8443/ and compare the fingerprint.",
+              "Öffnen Sie https://127.0.0.1:8443/ und vergleichen Sie den Fingerabdruck.")),
     ),
     "hosts": view(
         ("Other machines whose sandbox-ai this one controls over SSH - nothing listens there but sshd.",

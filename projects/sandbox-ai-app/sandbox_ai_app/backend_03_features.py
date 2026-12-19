@@ -1006,7 +1006,7 @@ class SandboxAIFeatures:
     def host_web_tunnel_argv(self, host, listen=None, local_port=None):
         """(argv, local port) of an SSH tunnel to the web interface that listens on LISTEN (default WEB_LISTEN) of
         HOST's loopback: `ssh -N -L 127.0.0.1:LOCAL:ADDRESS:PORT` with the host's own SSH settings (its key, port and
-        known hosts), for a terminal tab; https://localhost:LOCAL/ then reaches it from this machine, for as long as
+        known hosts), for a terminal tab; https://127.0.0.1:LOCAL/ then reaches it from this machine, for as long as
         that tab runs (review 6 N4: the service's own URL named the host's localhost, unreachable from here)."""
         if host == "local":
             raise ValueError("this machine's web interface needs no tunnel")

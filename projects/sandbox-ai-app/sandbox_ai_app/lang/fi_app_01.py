@@ -2584,7 +2584,7 @@ TEXTS = {
     'Delete these {count} teams on {host}? Their members are stopped, then their HOMEs and task boards are removed for good; the workspaces stay.': {'one': 'Poistetaanko tämä {count} tiimi isännältä {host}? Sen jäsenet pysäytetään, sitten sen HOME-kansiot ja tehtävätaulu poistetaan lopullisesti; työkansiot säilyvät.', 'other': 'Poistetaanko nämä {count} tiimiä isännältä {host}? Niiden jäsenet pysäytetään, sitten niiden HOME-kansiot ja tehtävätaulut poistetaan lopullisesti; työkansiot säilyvät.'},
     '{done} of {total} done.': '{done} / {total} valmiina.',
     'Paste': 'Liitä',
-    'It listens on {listen} of {host}: only {host} itself reaches it. Forward it with: ssh -N -L 8443:{listen} {host} - then open https://localhost:8443/. (No tunnel from here: {error})': 'Se kuuntelee osoitteessa {listen} isännällä {host}: vain {host} itse tavoittaa sen. Välitä se komennolla: ssh -N -L 8443:{listen} {host} - ja avaa sitten https://localhost:8443/. (Ei tunnelia täältä: {error})',
+    'It listens on {listen} of {host}: only {host} itself reaches it. Forward it with: ssh -N -L 127.0.0.1:8443:{listen} {host} - then open https://127.0.0.1:8443/. (No tunnel from here: {error})': 'Se kuuntelee osoitteessa {listen} isännällä {host}: vain {host} itse tavoittaa sen. Välitä se komennolla: ssh -N -L 127.0.0.1:8443:{listen} {host} - ja avaa sitten https://127.0.0.1:8443/. (Ei tunnelia täältä: {error})',
     "Not an LLM server's name: {name}": 'Ei LLM-palvelimen nimi: {name}',
     'package guard': 'pakettivahti',
     'Check it on the host, start it there, then stop it here ({command})': 'Tarkista isännällä, käynnistä siellä ja pysäytä sitten täällä ({command})',

@@ -671,4 +671,5 @@ def test_a_canary_alarm_while_the_link_was_lost_suspends_the_rejoined_bridge(thr
     assert wait_for(lambda: state(three, "host1", ident).get("rejoins") == 1, 30), state(three, "host1", ident)
     assert wait_for(lambda: state(three, "host1", ident)["state"] == "suspended", 15), state(three, "host1", ident)
     assert "canary" in state(three, "host1", ident)["reason"]
-    assert any(note[2] for note in three.others["host1"].notes), "an alarm on alpha's host"
+    # (the record says suspended a moment before the alarm goes out: Bridge.suspend writes it first)
+    assert wait_for(lambda: any(note[2] for note in three.others["host1"].notes), 15), "an alarm on alpha's host"

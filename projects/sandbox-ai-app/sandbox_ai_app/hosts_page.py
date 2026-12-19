@@ -792,12 +792,12 @@ class WebPanel(QWidget):
             argv, port = self.sai.host_web_tunnel_argv(host, listen)
         except (OSError, ValueError) as exc:
             self.show_service(None, tr("It listens on {listen} of {host}: only {host} itself reaches it. Forward it "
-                                       "with: ssh -N -L 8443:{listen} {host} - then open https://localhost:8443/. "
-                                       "(No tunnel from here: {error})", listen=printable(listen),
-                                       host=printable(host), error=printable_text(str(exc))))
+                                       "with: ssh -N -L 127.0.0.1:8443:{listen} {host} - then open "
+                                       "https://127.0.0.1:8443/. (No tunnel from here: {error})",
+                                       listen=printable(listen), host=printable(host), error=printable_text(str(exc))))
             return
         self.terminal(lambda: argv, tr("web tunnel"))
-        url = f"https://localhost:{port}/"
+        url = f"https://127.0.0.1:{port}/"  # the tunnel's own address: [::1]:PORT may be another user's
         self.show_service(url, tr("It listens on {listen} of {host}, which only {host} itself reaches: the terminal "
                                   "tab \"web tunnel\" forwards it through SSH. Open {url} on this machine, as long as "
                                   "both tabs (\"web serve\" and \"web tunnel\") run.", listen=printable(listen),

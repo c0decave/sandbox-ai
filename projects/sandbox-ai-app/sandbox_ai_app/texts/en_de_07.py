@@ -2415,9 +2415,9 @@ TEXTS = {
     'It listens on {listen} of {host}: open {url} from a machine that reaches that address, as long as the terminal tab "web serve" runs.': {
         'en': 'It listens on {listen} of {host}: open {url} from a machine that reaches that address, as long as the terminal tab "web serve" runs.',
         'de': 'Er lauscht auf {listen} von {host}: Öffnen Sie {url} von einem Rechner aus, der diese Adresse erreicht, solange der Terminal-Tab „web serve“ läuft.'},
-    'It listens on {listen} of {host}: only {host} itself reaches it. Forward it with: ssh -N -L 8443:{listen} {host} - then open https://localhost:8443/. (No tunnel from here: {error})': {
-        'en': 'It listens on {listen} of {host}: only {host} itself reaches it. Forward it with: ssh -N -L 8443:{listen} {host} - then open https://localhost:8443/. (No tunnel from here: {error})',
-        'de': 'Er lauscht auf {listen} von {host}: Nur {host} selbst erreicht ihn. Leiten Sie ihn weiter mit: ssh -N -L 8443:{listen} {host} - dann öffnen Sie https://localhost:8443/. (Kein Tunnel von hier: {error})'},
+    'It listens on {listen} of {host}: only {host} itself reaches it. Forward it with: ssh -N -L 127.0.0.1:8443:{listen} {host} - then open https://127.0.0.1:8443/. (No tunnel from here: {error})': {
+        'en': 'It listens on {listen} of {host}: only {host} itself reaches it. Forward it with: ssh -N -L 127.0.0.1:8443:{listen} {host} - then open https://127.0.0.1:8443/. (No tunnel from here: {error})',
+        'de': 'Er lauscht auf {listen} von {host}: Nur {host} selbst erreicht ihn. Leiten Sie ihn weiter mit: ssh -N -L 127.0.0.1:8443:{listen} {host} - dann öffnen Sie https://127.0.0.1:8443/. (Kein Tunnel von hier: {error})'},
     'It listens on {listen} of {host}, which only {host} itself reaches: the terminal tab "web tunnel" forwards it through SSH. Open {url} on this machine, as long as both tabs ("web serve" and "web tunnel") run.': {
         'en': 'It listens on {listen} of {host}, which only {host} itself reaches: the terminal tab "web tunnel" forwards it through SSH. Open {url} on this machine, as long as both tabs ("web serve" and "web tunnel") run.',
         'de': 'Er lauscht auf {listen} von {host}, was nur {host} selbst erreicht: Der Terminal-Tab „Web-Tunnel“ leitet ihn über SSH weiter. Öffnen Sie {url} auf diesem Rechner, solange beide Tabs („web serve“ und „Web-Tunnel“) laufen.'},

@@ -322,7 +322,12 @@ def test_another_hosts_web_interface_is_forwarded_through_ssh(isolated):
         sai.host_web_tunnel_argv("local")
     assert backend.web_service_url("admin@ct1.lan", "0.0.0.0:8443") == "https://ct1.lan:8443/"
     assert backend.web_service_url("admin@ct1.lan", "192.0.2.10:8443") == "https://192.0.2.10:8443/"
-    assert backend.web_service_url(None, "127.0.0.1:8443", local=True) == "https://localhost:8443/"
+    # this machine's loopback by its address, never "localhost": a browser tries ::1 first, where another local user
+    # may listen on the same port and take the password and TOTP code (review of 0.2.84)
+    assert backend.web_service_url(None, "127.0.0.1:8443", local=True) == "https://127.0.0.1:8443/"
+    assert backend.web_service_url(None, "[::1]:8443", local=True) == "https://[::1]:8443/"
+    assert backend.web_service_url(None, "0.0.0.0:8443", local=True) == "https://127.0.0.1:8443/"
+    assert backend.web_service_url(None, "[::]:8443", local=True) == "https://[::1]:8443/"
     assert backend.web_service_url("u@h", "[::]:8443") == "https://h:8443/"
 
 
@@ -344,9 +349,16 @@ def test_run_the_service_on_another_host_says_where_to_open_it(qapp, isolated, m
         assert titles == ["ct1: web serve", "ct1: web tunnel"], titles
         tunnel = opened[1][1]
         assert tunnel[tunnel.index("-L") + 1].endswith(":127.0.0.1:8443")
-        assert panel.service_url.startswith("https://localhost:") and not panel.open_button.isHidden()
+        assert panel.service_url.startswith("https://127.0.0.1:") and not panel.open_button.isHidden()
         assert "web tunnel" in panel.status.text() and panel.service_url in panel.status.text()
         assert not [s for s in widgets.SHOWN if "Other machines" in str(s)], "the loopback: nothing to ask"
+        # no tunnel from here: the command to forward it binds this machine's 127.0.0.1 and the URL names it
+        monkeypatch.setattr(panel.sai, "host_web_tunnel_argv",
+                            lambda *_a, **_k: (_ for _ in ()).throw(ValueError("no ssh here")))
+        panel.say_where("ct1", "127.0.0.1:8443", False)
+        said = panel.status.text()
+        assert panel.service_url is None and "ssh -N -L 127.0.0.1:8443:127.0.0.1:8443 ct1" in said, said
+        assert "https://127.0.0.1:8443/" in said and "localhost" not in said, said
         panel.set_host("local")
         assert panel.service_url is None and panel.open_button.isHidden()
     finally:

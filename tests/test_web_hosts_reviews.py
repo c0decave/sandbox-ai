@@ -405,19 +405,50 @@ def test_the_service_serves_a_bounded_number_of_connections(server):
     assert https(server, "GET", "/")[0] == 200
 
 
-def test_a_connection_refused_for_want_of_a_place_says_why_in_the_log(server, monkeypatch):
+class SyncThread:
+    """threading.Thread's stand-in for Server.thread: its target runs at start(), in the caller."""
+
+    def __init__(self, target=None, args=(), kwargs=None, daemon=None, name=None):
+        self.target, self.args, self.kwargs = target, args, kwargs or {}
+
+    def start(self):
+        self.target(*self.args, **self.kwargs)
+
+
+class HeldTimer:
+    """threading.Timer's stand-in for Server.timer: start() and cancel() are noted, fire() runs it (unless
+    cancelled) when the test says the time has come."""
+
+    def __init__(self, interval, function, args=None, kwargs=None):
+        self.interval, self.function, self.started, self.cancelled, self.daemon = interval, function, False, False, None
+
+    def start(self):
+        self.started = True
+
+    def cancel(self):
+        self.cancelled = True
+
+    def fire(self):
+        if self.started and not self.cancelled:
+            self.function()
+
+
+def refused_events():
+    path = w.state_dir() / "audit.jsonl"
+    return [e for e in map(json.loads, path.read_text().splitlines()) if e["event"] == "connection-refused"] \
+        if path.is_file() else []
+
+
+def test_a_connection_refused_for_want_of_a_place_says_why_in_the_log(server):
     """A connection past the limit was closed without a word: the browser shows a dropped connection, the human found
     nothing anywhere. The audit log (and the service's output) says why - the limit or the address's share - at most
     every REFUSED_EVERY seconds with the count since, from a thread of its own (the accept loop never waits)."""
-    said = []
+    said, timers = [], []
     srv = server["server"]
     srv.out = said.append
+    srv.timer = lambda interval, function: timers.append(HeldTimer(interval, function)) or timers[-1]
     srv.limit = 2
     silent = [socket.create_connection(("127.0.0.1", server["port"]), timeout=30) for _ in range(2)]
-
-    def refused():
-        return [e for e in map(json.loads, (w.state_dir() / "audit.jsonl").read_text().splitlines())
-                if e["event"] == "connection-refused"]
     try:
         deadline = time.monotonic() + 10
         while srv.active < 2 and time.monotonic() < deadline:
@@ -426,22 +457,19 @@ def test_a_connection_refused_for_want_of_a_place_says_why_in_the_log(server, mo
             with pytest.raises((ConnectionError, ssl.SSLError, http.client.HTTPException, OSError)):
                 https(server, "GET", "/")
         deadline = time.monotonic() + 10
-        while not refused() and time.monotonic() < deadline:
+        while not refused_events() and time.monotonic() < deadline:
             time.sleep(0.05)
-        time.sleep(0.3)
-        (event,) = refused()
-        assert event["address"] == "127.0.0.1" and event["connections"] == 1, event
-        assert event["why"] == "2 connections open already (at most 2 at once)", event
+        (event,) = refused_events()
+        assert event["address"] == "127.0.0.1" and event["refused_since_last"] == 1, event
+        assert event["why"] == "2 connections open already (at most 2 at once; most from 127.0.0.1: 2)", event
+        assert "counted_as" not in event, event
         assert said == ["sandbox-ai web: refused a connection from 127.0.0.1: 2 connections open already "
-                        "(at most 2 at once)"], said
-        # REFUSED_EVERY later the next one is said with the count of those in between
-        monkeypatch.setattr(w, "REFUSED_EVERY", 0)
-        with pytest.raises((ConnectionError, ssl.SSLError, http.client.HTTPException, OSError)):
-            https(server, "GET", "/")
-        deadline = time.monotonic() + 10
-        while len(refused()) < 2 and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert refused()[1]["connections"] == 3, refused()
+                        "(at most 2 at once; most from 127.0.0.1: 2)"], said
+        # the two refused within REFUSED_EVERY are said when it ends (one timer for them), with their count
+        (timer,) = timers
+        assert timer.started and 0 < timer.interval <= w.REFUSED_EVERY, timer.interval
+        timer.fire()
+        assert [e["refused_since_last"] for e in refused_events()] == [1, 2], refused_events()
     finally:
         for sock in silent:
             sock.close()
@@ -449,12 +477,167 @@ def test_a_connection_refused_for_want_of_a_place_says_why_in_the_log(server, mo
     srv.limit, srv.per_address, srv.by_address["192.0.2.7"] = 64, 1, 1
     first, second = socket.socketpair()
     srv.process_request(first, ("192.0.2.7", 40000))
-    deadline = time.monotonic() + 10
-    while len(refused()) < 3 and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert refused()[2]["why"] == "192.0.2.7 holds 1 connection already (at most 1 for one address)", refused()
     assert second.recv(1) == b"", "closed"
     second.close()
+    timers[-1].fire()
+    assert refused_events()[2]["why"] == "192.0.2.7 holds 1 connection already (at most 1 for one address)", \
+        refused_events()
+    assert refused_events()[2]["counted_as"] == "192.0.2.7", refused_events()
+
+
+@pytest.fixture
+def refusing(home):
+    """A Server (not serving) that refuses every connection (limit 0), on a clock, threads and timers of the test's:
+    refuse(ADDRESS) hands it one connection from ADDRESS."""
+    srv = w.Server(("127.0.0.1", 0), None)
+    now, timers, said = [1000.0], [], []
+
+    def timer(interval, function):
+        timers.append(HeldTimer(interval, function))
+        return timers[-1]
+    srv.clock, srv.thread, srv.timer, srv.out, srv.limit = (lambda: now[0]), SyncThread, timer, said.append, 0
+
+    def refuse(address="127.0.0.1"):
+        first, second = socket.socketpair()
+        srv.process_request(first, (address, 40000))
+        assert second.recv(1) == b"", "closed"
+        second.close()
+    try:
+        yield type("Refusing", (), {"server": srv, "now": now, "timers": timers, "said": said, "refuse": refuse})
+    finally:
+        srv.server_close()
+
+
+def test_the_refusals_of_a_window_are_said_at_its_end_and_at_the_services_end(refusing):
+    """Review of 3dfa422fd: the count of a window was said only with the next refusal after it - a flood of 10,000 in
+    59 seconds wrote `connections: 1`, the rest maybe never (the service stopped, nothing more came). Now one timer
+    says them when the window ends, and server_close() what is left; the accept loop never waits for either."""
+    r = refusing
+    r.refuse()
+    assert [e["refused_since_last"] for e in refused_events()] == [1]
+    for _ in range(200):
+        r.now[0] += 0.25
+        r.refuse()
+    assert len(refused_events()) == 1, "not before the window ends"
+    (timer,) = r.timers  # one for the whole window: bounded
+    assert timer.started and timer.interval == pytest.approx(w.REFUSED_EVERY - 0.25), timer.interval
+    r.now[0] = 1000.0 + w.REFUSED_EVERY
+    timer.fire()
+    assert [e["refused_since_last"] for e in refused_events()] == [1, 200]
+    assert r.said[-1] == ("sandbox-ai web: refused a connection from 127.0.0.1: 0 connections open already (at most 0 "
+                          "at once) (200 connections refused since the last such line)"), r.said
+    # stopped within the next window: what was refused since is said by server_close()
+    r.now[0] += 1
+    r.refuse()
+    assert len(refused_events()) == 2 and len(r.timers) == 2
+    r.server.server_close()
+    assert r.timers[1].cancelled
+    assert [e["refused_since_last"] for e in refused_events()] == [1, 200, 1]
+    r.server.server_close()
+    assert len(refused_events()) == 3, "nothing left to say"
+
+
+def test_a_refused_connection_names_its_own_address_and_what_it_was_counted_as(refusing):
+    """Review of 3dfa422fd: the address was the one counted (an IPv6 /64, an IPv4-mapped address unmapped), unlike
+    every other event of the audit log (the connection's own); the count since the last line read as that address's,
+    and past the limit of all nothing said who held the places."""
+    r = refusing
+    srv = r.server
+    srv.limit, srv.per_address = 64, 2
+    srv.by_address.update({"2001:db8:1:2::/64": 2, "192.0.2.7": 2})
+    r.refuse("2001:db8:1:2::99")
+    r.now[0] += w.REFUSED_EVERY
+    r.refuse("::ffff:192.0.2.7")
+    first, second = refused_events()
+    assert first["address"] == "2001:db8:1:2::99" and first["counted_as"] == "2001:db8:1:2::/64", first
+    assert first["why"] == "2001:db8:1:2::/64 holds 2 connections already (at most 2 for one address)", first
+    assert second["address"] == "::ffff:192.0.2.7" and second["counted_as"] == "192.0.2.7", second
+    # past the limit of all: the three addresses that hold the most, and no counted_as
+    srv.limit = srv.active = 4
+    srv.by_address = {"192.0.2.7": 5, "192.0.2.8": 3, "127.0.0.1": 9, "192.0.2.9": 1, "192.0.2.10": 3}
+    r.now[0] += w.REFUSED_EVERY
+    r.refuse("192.0.2.11")
+    third = refused_events()[2]
+    assert third["address"] == "192.0.2.11" and "counted_as" not in third, third
+    assert third["why"] == ("4 connections open already (at most 4 at once; most from 127.0.0.1: 9, 192.0.2.7: 5, "
+                            "192.0.2.10: 3)"), third
+    assert set(third) == {"time", "event", "address", "why", "refused_since_last"}, "nothing else (no secrets)"
+
+
+def test_a_refusal_whose_line_found_no_thread_is_counted_in_the_next(refusing):
+    """Review of 3dfa422fd: Thread.start() failed (RuntimeError: can't start new thread, under a flood) - the window's
+    count was gone and the exception reached the accept loop. Now the count stays for the next line."""
+    class NoThread(SyncThread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+    r = refusing
+    r.server.thread = NoThread
+    r.refuse()
+    assert refused_events() == []
+    r.server.thread = SyncThread
+    r.now[0] += 1
+    r.refuse()
+    assert [e["refused_since_last"] for e in refused_events()] == [2]
+    # the window's timer that cannot start: its count is said by the next one
+    made = r.server.timer
+
+    def no_timer(interval, function):
+        timer = made(interval, function)
+        timer.start = NoThread.start.__get__(timer)
+        return timer
+    r.server.timer = no_timer
+    r.now[0] += 1
+    r.refuse()
+    r.server.timer = made
+    r.now[0] += 1
+    r.refuse()
+    r.timers[-1].fire()
+    assert [e["refused_since_last"] for e in refused_events()] == [2, 2]
+
+
+def ipv6_loopback():
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET6) as probe:
+        probe.bind(("::1", 0))
+        return True
+    return False
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "[::1]"])
+def test_web_serve_names_the_loopback_by_its_address_not_localhost(home, address):
+    """Review of 0.2.84 (MEDIUM): the service listens on 127.0.0.1 but said https://localhost:PORT/ - a browser tries
+    ::1 first, so whatever another local user had listening on [::1]:PORT got the human's password and TOTP code (a
+    certificate warning only, clicked through for a self-signed service). It names the address it listens on now,
+    which its certificate names (IP:127.0.0.1) and which is one of its Host names (a login from there works)."""
+    if not shutil.which("openssl"):
+        pytest.skip("needs openssl")
+    if address == "[::1]" and not ipv6_loopback():
+        pytest.skip("no IPv6 loopback here")
+    secret = add_user()
+    said, started, holder = [], threading.Event(), {}
+
+    def ready(srv):
+        holder["server"] = srv
+        started.set()
+    thread = threading.Thread(target=w.serve, kwargs={"listen": f"{address}:0", "out": said.append, "ready": ready},
+                              daemon=True)
+    thread.start()
+    assert started.wait(30)
+    srv = holder["server"]
+    try:
+        port = srv.server_address[1]
+        assert said[0] == f"sandbox-ai web: https://{address}:{port}/", said
+        context = ssl.create_default_context(cafile=str(w.cert_files()[0]))
+        connection = http.client.HTTPSConnection(address.strip("[]"), port, context=context, timeout=30)
+        connection.request("POST", "/api/login", body=json.dumps({"user": "admin", "password": "correct horse battery",
+                                                                  "code": code(secret)}),
+                           headers={"Origin": f"https://{address}:{port}", "Content-Type": "application/json"})
+        response = connection.getresponse()
+        response.read()
+        connection.close()
+        assert response.status == 200, response.status
+    finally:
+        srv.shutdown()
+        thread.join(30)
 
 
 def test_a_request_that_trickles_in_is_cut_off_and_one_address_cannot_take_every_place(server, monkeypatch):

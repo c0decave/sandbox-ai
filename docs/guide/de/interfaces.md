@@ -29,7 +29,7 @@ Die zwei grafischen Wege zu arbeiten: die Weboberfläche und die Desktop-App.
 ```bash
 sandbox-ai web user add admin      # ein Passwort (12+ Zeichen) und eine TOTP-App (die otpauth-URI wird einmal gezeigt)
 sandbox-ai web vendor              # xterm.js für die Terminals (gepinnt, gegen sein SHA-512 geprüft)
-sandbox-ai web serve               # https://localhost:8443/ (der Fingerabdruck des Zertifikats wird ausgegeben)
+sandbox-ai web serve               # https://127.0.0.1:8443/ (der Fingerabdruck des Zertifikats wird ausgegeben)
 sandbox-ai web serve --listen 0.0.0.0:8443 --hostname box.lan   # aus Ihrem Netz erreichbar
 ```
 
@@ -46,14 +46,14 @@ sandbox-ai web serve --listen 0.0.0.0:8443 --hostname box.lan   # aus Ihrem Netz
 
 Sicherheit des Dienstes:
 
-- **Nur HTTPS**, mit einem eigenen Zertifikat, beim ersten Start erzeugt (oder `--cert`/`--key`); `127.0.0.1`, solange `--listen` nichts anderes sagt. Von woanders lieber über einen SSH-Tunnel (`ssh -L 8443:localhost:8443 box`) oder einen eigenen Reverse Proxy.
+- **Nur HTTPS**, mit einem eigenen Zertifikat, beim ersten Start erzeugt (oder `--cert`/`--key`); `127.0.0.1`, solange `--listen` nichts anderes sagt. Von woanders lieber über einen SSH-Tunnel (`ssh -L 127.0.0.1:8443:127.0.0.1:8443 box`) oder einen eigenen Reverse Proxy.
 - **Anmeldung: Passwort und TOTP.**
   - `web user add NAME --no-totp` legt eine Anmeldung nur mit Passwort an: Ihre Wahl, gewarnt beim Anlegen, in `web user list`, beim Start des Dienstes (lauter, wenn er über diese Maschine hinaus lauscht) und bei jeder Anmeldung; `web user reset NAME` gibt ihr TOTP.
   - Das Passwort liegt als scrypt-Hash in `~/.config/sandbox-ai/web/users.json` (0600); ein TOTP-Code gilt einmal.
   - Fehlversuche werden je Adresse sowie je Adresse und Benutzer langsamer (sich verdoppelnde Wartezeiten). Viele Fehlversuche für einen Benutzer bremsen jede Adresse, die erneut scheitert, sperren den Inhaber aber nie aus. Es zählt nur die Adresse der Verbindung (`X-Forwarded-For` wird nie gelesen).
 - **Sitzungen** leben im Speicher: 30 Minuten ohne Nutzung (die eigenen Abfragen der Seite zählen nicht), höchstens 12 Stunden. Cookie: `__Host-`, `HttpOnly`, `Secure`, `SameSite=Strict`.
 - **Jede Änderung** braucht das CSRF-Token der Sitzung, eine Anfrage derselben Herkunft und JSON; der `Host`-Header muss einer der Namen des Dienstes sein (kein DNS-Rebinding). Strenge Content Security Policy; Text vom Server wird nur als Text gezeigt.
-- **Grenzen:** höchstens 64 Verbindungen zugleich (eine ohne Sitzung wird 10 Sekunden gehalten), höchstens 16 von einer Adresse (IPv6: ihr /64); TLS-Handshake, Anfragezeile und Header binnen 10 Sekunden ab dem ersten Byte, der Inhalt binnen 30. Eine an einer Grenze abgewiesene Verbindung steht im Audit-Log und in der Ausgabe des Dienstes (höchstens einmal pro Minute, mit der Zahl).
+- **Grenzen:** höchstens 64 Verbindungen zugleich (eine ohne Sitzung wird 10 Sekunden gehalten), höchstens 16 von einer Adresse (IPv6: ihr /64); TLS-Handshake, Anfragezeile und Header binnen 10 Sekunden ab dem ersten Byte, der Inhalt binnen 30. Eine an einer Grenze abgewiesene Verbindung steht im Audit-Log (`connection-refused`: ihre `address`, `why`, `counted_as`, wenn der Anteil ihrer Adresse der Grund war, `refused_since_last`) und in der Ausgabe des Dienstes, höchstens einmal pro Minute: die innerhalb der Minute abgewiesenen, wenn sie endet, und wenn der Dienst endet.
 - **Jede Aktion ist ein sandbox-ai-Befehl**, jedes Argument einzeln gequotet, auf dieser Maschine oder über SSH: Der Browser kann keinen Shell-Befehl schicken. Terminals sind ein WebSocket in ein pty, in dem dort `sandbox-ai attach`, `sandbox-ai shell` oder ein Start läuft (`ssh -tt` für einen Host); den Tab schließen löst nur, der Start läuft weiter (der Tab einer Shell beendet diese Shell).
 - **Ein Audit-Log** (`~/.local/state/sandbox-ai/web/audit.jsonl`) hält Anmeldungen, Fehlversuche, Änderungen und Terminals fest, ohne Geheimnisse.
 - **Keine Sandbox erreicht ihn:** Der Launcher lehnt `--allow-host-port` für den Port eines laufenden Webdienstes ab.
