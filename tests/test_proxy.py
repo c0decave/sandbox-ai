@@ -2260,6 +2260,38 @@ def test_artex_s_connections_get_no_git_login_no_api_key_and_no_key_of_the_agent
     upstream.shutdown()
 
 
+def test_a_connection_whose_owner_cannot_be_read_gets_no_credential_but_goes_on(tmp_path, pki, monkeypatch):
+    """ARTEX review r5-5: with --artex, a connection whose owner the kernel's table does not show (None) was taken for the
+    agent's and got its Git login and keys (fail open). Now it gets no credential - it may be ARTEX's - and still goes
+    through (the agent's own request is answered, only without the key); its record says why, loudly."""
+    upstream = serve(EchoHeaders, pki["server"])
+    port = upstream.server_address[1]
+    api = "sandbox-ai-api-key-placeholder-DEVTO_API_KEY"
+    config = {"llm": [llm_entry(port), artex_entry(port)], "artex": {"uid": os.getuid() + 1},
+              "git_tokens": [{"host": "example.test", "port": port, "user": "x-access-token", "token": "tok-GIT-7",
+                              "loopback": False}],
+              "api_keys": [{"host": "example.test", "port": port, "name": "DEVTO_API_KEY", "placeholder": api,
+                            "key": "devto-SECRET-0123456789"}]}
+    git = base64.b64encode(b"x-access-token:tok-GIT-7").decode()
+    for owner in (None, os.getuid()):
+        monkeypatch.setattr(rt, "socket_owner_uid", lambda local, remotes, proc=None, owner=owner: owner)
+        (tmp_path / str(owner)).mkdir()
+        proxy = Proxy(tmp_path / str(owner), pki, port, config)
+        try:
+            refs = send_to(proxy, pki, b"/o/r.git/info/refs?service=git-receive-pack", method=b"GET")
+            assert refs["authorization"] == (None if owner is None else f"Basic {git}")
+            key = send_to(proxy, pki, b"/api/articles", f"X-API-Key: {api}\r\n".encode())
+            assert key["x-api-key"] == (api if owner is None else "devto-SECRET-0123456789")
+            theirs = send_to(proxy, pki, b"/team/v1/chat/completions", f"Authorization: Bearer {PLACEHOLDER}\r\n".encode())
+            assert theirs["authorization"] == f"Bearer {PLACEHOLDER if owner is None else LLM_KEY}"
+            said = [r for r in proxy.records(wait=5, until=lambda r: r.get("event") == "http") if r.get("event") == "http"]
+            unknown = [r for r in said if r.get("artex_owner") == "unknown"]
+            assert (len(unknown) == len(said)) if owner is None else not unknown, said
+        finally:
+            proxy.close()
+    upstream.shutdown()
+
+
 def test_the_owner_of_a_connection_is_read_from_the_kernel_s_socket_table(tmp_path):
     """socket_owner_uid: the uid of the TCP socket with that local end and one of those remote ends (/proc/net/tcp,
     tcp6), the real table for a real connection; None for an end nobody has."""

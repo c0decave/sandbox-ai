@@ -257,18 +257,21 @@ TEXTS = {
     '{count} passed by name': {
         'en': '{count} passed by name',
         'de': '{count} durch Namen durchgelassen'},
-    'pass once the name is proven (the default)': {
-        'en': 'pass once the name is proven (the default)',
-        'de': 'durchlassen, sobald der Name bewiesen ist (Standard)'},
+    'follow the name to all its addresses (the default)': {
+        'en': 'follow the name to all its addresses (the default)',
+        'de': 'dem Namen zu allen seinen Adressen folgen (Standard)'},
+    'pass once the name is proven': {
+        'en': 'pass once the name is proven',
+        'de': 'durchlassen, sobald der Name bewiesen ist'},
     'ask about each address': {
         'en': 'ask about each address',
         'de': 'bei jeder Adresse fragen'},
     'Addresses of released names': {
         'en': 'Addresses of released names',
         'de': 'Adressen freigegebener Namen'},
-    "A CDN gives a name many changing addresses. Proven: an address nobody released passes for a released name once its certificate (or, unopened, this host's resolver) proves the name, never a private one. Ask: each such address is a question (address_by_name in {path}; --address-by-name wins).": {
-        'en': "A CDN gives a name many changing addresses. Proven: an address nobody released passes for a released name once its certificate (or, unopened, this host's resolver) proves the name, never a private one. Ask: each such address is a question (address_by_name in {path}; --address-by-name wins).",
-        'de': 'Ein CDN gibt einem Namen viele wechselnde Adressen. Bewiesen: Eine Adresse, die niemand freigab, geht für einen freigegebenen Namen durch, sobald ihr Zertifikat (ungeöffnet: der Resolver dieses Hosts) den Namen beweist, nie eine private. Fragen: Jede solche Adresse ist eine Rückfrage (address_by_name in {path}; --address-by-name geht vor).'},
+    "A name often has several addresses, and a CDN's change. Follow: a name you allowed opens every address it points to (at the start, in the sandbox's DNS answers, in this host's lookups) on the ports you allowed it for; a private one only for a name you gave yourself, never loopback or a metadata service. Proven: an address nobody released passes for a released name once its certificate (or, unopened, this host's resolver) proves the name, never a private one. Ask: each such address is a question (address_by_name in {path}; --address-by-name wins).": {
+        'en': "A name often has several addresses, and a CDN's change. Follow: a name you allowed opens every address it points to (at the start, in the sandbox's DNS answers, in this host's lookups) on the ports you allowed it for; a private one only for a name you gave yourself, never loopback or a metadata service. Proven: an address nobody released passes for a released name once its certificate (or, unopened, this host's resolver) proves the name, never a private one. Ask: each such address is a question (address_by_name in {path}; --address-by-name wins).",
+        'de': 'Ein Name hat oft mehrere Adressen, und die eines CDN wechseln. Folgen: Ein Name, den Sie freigaben, öffnet jede Adresse, auf die er zeigt (beim Start, in den DNS-Antworten der Sandbox, in den Abfragen dieses Hosts), auf den Ports, für die Sie ihn freigaben; eine private nur für einen Namen, den Sie selbst angaben, nie Loopback oder einen Metadaten-Dienst. Bewiesen: Eine Adresse, die niemand freigab, geht für einen freigegebenen Namen durch, sobald ihr Zertifikat (ungeöffnet: der Resolver dieses Hosts) den Namen beweist, nie eine private. Fragen: Jede solche Adresse ist eine Rückfrage (address_by_name in {path}; --address-by-name geht vor).'},
     '(Allow the name: every address that proves to be {host})': {
         'en': '(Allow the name: every address that proves to be {host})',
         'de': '(Namen erlauben: jede Adresse, die sich als {host} erweist)'},
@@ -2451,4 +2454,7 @@ TEXTS = {
     'This sandbox-ai cannot do it yet: update it.': {
         'en': 'This sandbox-ai cannot do it yet: update it.',
         'de': 'Dieses sandbox-ai kann das noch nicht: bitte aktualisieren.'},
+    'What a choice brings is pairs of --pentest-scope, --pentest-rate or --pentest-window and a value.': {
+        'en': 'What a choice brings is pairs of --pentest-scope, --pentest-rate or --pentest-window and a value.',
+        'de': 'Eine Auswahl bringt Paare aus --pentest-scope, --pentest-rate oder --pentest-window und einem Wert mit.'},
 }

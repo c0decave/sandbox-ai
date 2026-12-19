@@ -398,6 +398,9 @@ def given(record):
 
 
 def tcp_text(address, port):
+    """ADDRESS:PORT ([ADDRESS]:PORT for IPv6); a NAME (--allow-tcp NAME:PORT) as NAME:PORT, in lower case."""
+    if launcher().TCP_NAME.fullmatch(f"{str(address).lower()}:{int(port)}"):
+        return f"{str(address).lower().rstrip('.')}:{int(port)}"
     address = str(ipaddress.ip_address(str(address).strip("[]").split("%")[0]))
     return f"[{address}]:{int(port)}" if ":" in address else f"{address}:{int(port)}"
 
@@ -960,7 +963,7 @@ def telemetry_refusal(record, args):
                          f"{names[agent]}, and this run has no connection proxy to refuse it")
     launcher().check_telemetry_unproxied(argparse.Namespace(
         agent=agent, no_proxy=True, offline=False, allow=list(getattr(args, "allow", None) or []),
-        allow_tcp=list(getattr(args, "allow_tcp", None) or [])))
+        allow_tcp=[tcp_text(a, p) for a, p in tcp_given(getattr(args, "allow_tcp", None))[0]]))
 
 
 def inside_subnet(record, request):
@@ -1187,7 +1190,8 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             request["api_key_hosts"] = key_hosts
             request["api_key_https"] = sorted({address for host in key_hosts for address in names.get(host, [])}
                                               | set(launcher().host_networks(key_hosts)))
-        network = request["nets"] or request["https"] or request["tcp"] or request.get("dns") or hosts or ports or tls
+        network = request["nets"] or request["https"] or request["tcp"] or request.get("dns") or hosts or ports or tls \
+            or request.get("follow_tcp")
         if not (network or logins or wildcards or keys):
             raise ValueError(f"nothing to {args.command}: give --allow-host, --allow-domain, --allow-tcp, --allow-net, "
                              "--dns, --allow-host-port, a host set (--allow-github ...), a --git-token-* login, an "
@@ -1245,6 +1249,12 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             mine = {a for host in hosts for a in known.get(host, {}).get("addresses", [])}
             request["https"] = sorted((set(request["https"]) | {f"{a}/32" if ":" not in a else f"{a}/128" for a in mine})
                                       - {f"{a}/32" if ":" not in a else f"{a}/128" for a in kept})
+        if args.command == "revoke" and request.get("follow_tcp"):
+            # --allow-tcp NAME:PORT: the addresses the run pinned for the name (its start's, a net allow's) closed on
+            # that port; what it followed to beyond them the supervisor closes (NameFollow.change).
+            pinned = launcher().RUNTIME.HostsPins(Path(record["session_dir"]) / "hosts")()
+            request["tcp"] += [[a, port] for name, ports in request["follow_tcp"].items() for port in ports
+                               for a in pinned.get(name, []) if [a, port] not in request["tcp"]]
         if getattr(args, "keep", False):
             keep_allowed()  # as net show --keep: before anything changes
             if public_only:
@@ -1344,8 +1354,7 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
         elif hosts:
             update_hosts(record, {}, remove=hosts)
         if hosts or args.allow_tcp:  # what `net show --keep` keeps (given.json): you gave it, no approval did
-            note_given(record, args.command, hosts,
-                       launcher().tcp_targets(argparse.Namespace(allow_tcp=args.allow_tcp)))
+            note_given(record, args.command, hosts, [pair for found in tcp_given(args.allow_tcp) for pair in found])
         if wildcards:
             now = change_wildcards(record, args.command, wildcards, shared=shared)
             out(f"{name}: host wildcards: {', '.join(now) or 'none'}" + (

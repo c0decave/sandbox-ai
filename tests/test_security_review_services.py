@@ -301,7 +301,10 @@ def ask(path, message, timeout=20):
         client.settimeout(timeout)
         client.connect(str(path))
         if message is not None:
-            client.sendall((json.dumps(message) + "\n").encode())
+            try:
+                client.sendall((json.dumps(message) + "\n").encode())
+            except (BrokenPipeError, ConnectionResetError):  # (refused unread: its answer is there all the same)
+                pass
         return json.loads(client.makefile("rb").readline() or b"null")
 
 
@@ -382,6 +385,44 @@ def test_the_hook_client_refuses_the_call_when_the_server_refuses_the_peer(tmp_p
     finally:
         stop.set()
     assert status == 2 and "not a hook of this sandbox" in said.getvalue()
+
+
+def test_the_hook_client_reads_the_servers_refusal_when_its_message_found_the_socket_closed(tmp_path, monkeypatch):
+    """CI 13/14 of 0.2.84 (a BrokenPipeError): the server refuses a peer unread and closes - the agent's message can
+    find the socket closed (EPIPE). The client still reads the refusal the server wrote, so the agent is told why
+    (not "its rules could not be checked"); a refusal either way."""
+    import io
+    import threading
+    path = tmp_path / "decide.sock"
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(path))
+    listener.listen(1)
+
+    def refuse():  # (as Server.refuse_peer: an answer, then closed, nothing read)
+        connection, _ = listener.accept()
+        connection.sendall((json.dumps({"decision": "deny", "reason": "not a hook of this sandbox: test"}) + "\n")
+                           .encode())
+        connection.close()
+    thread = threading.Thread(target=refuse, daemon=True)
+    thread.start()
+    plain = socket.socket
+
+    class Late(plain):  # the agent's message is sent once the server has refused and closed (the race of CI 13)
+        def sendall(self, data, *args):
+            if threading.current_thread() is not thread:  # (the agent's side; the server's answer goes at once)
+                thread.join(5)
+                time.sleep(0.05)
+            return super().sendall(data, *args)
+    monkeypatch.setattr(rt.AGENT_HELPERS.socket, "socket", Late)
+    big = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": "/work"}
+    said = io.StringIO()
+    try:
+        status = rt.hook_client("claude", "PreToolUse", stdin=io.BytesIO(json.dumps(big).encode()), stderr=said,
+                                socket_path=path)
+    finally:
+        thread.join(5)
+        listener.close()
+    assert status == 2 and "not a hook of this sandbox: test" in said.getvalue(), said.getvalue()
 
 
 def test_the_hook_server_answers_a_bounded_number_of_messages_at_once(tmp_path, monkeypatch):

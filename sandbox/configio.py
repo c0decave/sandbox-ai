@@ -20,6 +20,8 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  # the connection log's answers (the Connections page's Response pane): the KiB of a body kept (1 to
                  # 65536, default 512), whether images, video and audio are stored too, and the TLS proxy's debug record
                  "response_body_limit", "response_media", "tls_debug",
+                 # the KiB of each direction of a connection that is no HTTP the proxy captures (0: none; default 256)
+                 "tcp_capture_limit",
                  # the folder of your own privacy rules (privacy.py) for every start without --privacy-rules
                  "privacy_rules",
                  # which writes the privacy check's warnings are asked about (--privacy-writes): every, publish

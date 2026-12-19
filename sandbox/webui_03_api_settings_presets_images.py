@@ -82,8 +82,11 @@ class ApiSettings:
                         "installation nor refreshed once a day; it ages until sandbox-ai packages update")
             return None
         if key == "address_by_name":
-            # verified (the default) after ask: an address of a released name passes once proven, no more asked about
-            if value in (None, "verified") and before == "ask":
+            # follow (the default) or verified after ask: an address of a released name passes, no more asked about
+            if value in (None, "follow") and before in ("ask", "verified"):
+                return ("address_by_name follow: a name you allowed opens every address it points to, on the ports you "
+                        "allowed it for (a private address only for a name you gave yourself), without a question")
+            if value == "verified" and before == "ask":
                 return ("address_by_name verified: an address nobody released passes for a released name once the "
                         "name is proven there, without a question")
             return None
@@ -1158,9 +1161,9 @@ class ApiSettings:
         if all(body.get(key) in (None, "") for key in ("project", "directory")):
             raise Refused(400, "which logs? Name the log directory or the project")
         export = body.get("export")
-        if export is not None and (export not in ("curl", "python", "ruby") or not isinstance(body.get("id"), str)
+        if export is not None and (export not in ("curl", "python", "ruby", "hex") or not isinstance(body.get("id"), str)
                                    or not re.fullmatch(r"\d{1,12}\.\d{1,9}", body["id"])):
-            raise Refused(400, "export is curl, python or ruby, with the request's id (CONNECTION.N)")
+            raise Refused(400, "export is curl, python, ruby or hex, with the request's id (CONNECTION.N)")
         shown = body.get("show", "wire")
         if shown not in ("wire", "response", "proxy"):
             raise Refused(400, "show is wire, response or proxy")
@@ -1172,7 +1175,7 @@ class ApiSettings:
             args.append(f"--project={clean_path(body['project'], 'project')}")
         if body.get("directory") not in (None, ""):
             args.append(clean_path(body["directory"], "directory"))
-        if export is not None:  # (Copy as curl / Python / Ruby: replay_export.py there; the proxy's credentials stars)
+        if export is not None:  # (Copy as curl / Python / Ruby / hex dump: replay_export.py there; the proxy's credentials stars)
             args += ["--connections", f"--as={export}", f"--id={body['id']}"]
             status, out, err = self.run(params["host"], args, 60)
             if status != 0:

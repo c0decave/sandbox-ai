@@ -145,7 +145,10 @@ together.
   holds each new port of an allowed target until the proxy dialed it, so nmap sees open, closed and filtered as the
   target answers (docs/guide/network.md, "dial first"). It shares the pod's loopback with the agent: with
   `--browser-control agent|both` the firewall refuses the browser's control port (127.0.0.1:9222) to ARTEX's user, so
-  its agents cannot drive the agent's browser; other ports on the pod's loopback (the agent's own servers) it reaches.
+  its agents cannot drive the agent's browser. On the pod's loopback ARTEX's user reaches only its own ports (8787,
+  8788), the connection proxy and the DNS stub; any other port there (a `--service`, the agent's own servers) answers
+  it with a reset (review r5). An upstream proxy set in ARTEX's console (its forwarder on an ephemeral loopback port)
+  does not work there.
 - **What of this computer it sees**: read-only files only - `artex_runtime.py`, its configuration (`artex.json`: ports,
   data folder, the LLM's placeholders), the sandbox's `resolv.conf` and `hosts`, the run's CA certificate. No folder of
   the project, no HOME, no login, no engine socket. Its data (PostgreSQL's cluster, ARTEX's stores and workspace, its
@@ -313,10 +316,13 @@ the new start's password stays). A copy of the whole volume (`podman volume expo
 ## The proof of a pentest flow
 
 `tests/test_artex_flow_live.py` (CI: `agents-live (artex)`) and `scripts/live_check_artex.sh` (a host, optionally a real
-model) run the same flow (`tests/devtools/artex_flow.py`): a session with `--artex --artex-data session --llm` and
-`--allow-tcp` of a throwaway target, a task through the API above, ARTEX's worker fetching the target's page once with
-curl and storing a finding. Asserted: the finding is listed; the target saw the GET and the connection proxy's log
-names it (`event: http`, the method, the URL); the model got the key on the wire and never the placeholder, ARTEX's
+model) run the same flow (`tests/devtools/artex_flow.py`): a session as a user starts it - the preset `artex-pentest` with
+`mode=all` for a throwaway target (its open port and a closed one) and the model -, a task through the API above,
+ARTEX's worker fetching the target's page once with curl and storing a finding. Asserted: pentest-all is on for the
+target only (`approvals all RUN --json`); the finding is listed and in its export (json, md-single, csv, md-zip); the
+target saw the GET and the connection proxy's log names it (`event: http`, the method, the URL) as ARTEX's
+(`process.artex`); `nmap -sT -Pn` from ARTEX's container finds the open port open and the closed one closed (the proxy
+dials first); on the pod's loopback ARTEX's user gets a reset from the agent's listener; the model got the key on the wire and never the placeholder, ARTEX's
 process holds `OPENAI_API_KEY=sandbox-ai-artex-llm-key-placeholder`, no process environment and no file of its data
 folder holds the key; ARTEX's own requests to another path of the model's server get no key, and its model requests
 ask for the answer limit it was told; a second target off the allow-list is not reached from ARTEX's container (`egress-denied.jsonl` names

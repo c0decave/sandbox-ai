@@ -7,7 +7,7 @@ sandbox-ai's patch 13 of 14 to ARTEX v0.3.31: agent/provider.go, agent/provider_
 - agent/provider_env_sandbox_test.go: both read, the compaction window 32000 for 32, bad values unset
 
 diff --git a/agent/provider.go b/agent/provider.go
-index 42c2e44..0dcbc5a 100644
+index 42c2e44..5965c1d 100644
 --- a/agent/provider.go
 +++ b/agent/provider.go
 @@ -16,6 +16,7 @@ import (
@@ -38,10 +38,10 @@ index 42c2e44..0dcbc5a 100644
  	}
  	switch prov {
  	case "openai":
-@@ -258,6 +265,15 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
+@@ -256,6 +263,15 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
+ 	return c
+ }
  
- // isFalsy reports whether an env-var string explicitly requests "off". Empty or
- // unrecognized → false (so an unset var keeps the streaming default).
 +// positiveEnv (sandbox-ai) is the environment variable name as a positive integer, else 0 (unset).
 +func positiveEnv(name string) int {
 +	n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(name)))
@@ -51,9 +51,9 @@ index 42c2e44..0dcbc5a 100644
 +	return n
 +}
 +
+ // isFalsy reports whether an env-var string explicitly requests "off". Empty or
+ // unrecognized → false (so an unset var keeps the streaming default).
  func isFalsy(s string) bool {
- 	switch strings.ToLower(strings.TrimSpace(s)) {
- 	case "0", "false", "off", "no":
 diff --git a/agent/provider_env_sandbox_test.go b/agent/provider_env_sandbox_test.go
 new file mode 100644
 index 0000000..cda12ac

@@ -50,6 +50,10 @@ EMBED_API_HOSTS = frozenset({"github.com", "api.github.com", "uploads.github.com
                              "registry.gitlab.com", "bitbucket.org", "api.bitbucket.org", "codeberg.org",
                              "registry.npmjs.org", "pypi.org", "upload.pypi.org", "test.pypi.org", "crates.io",
                              "huggingface.co", "registry-1.docker.io", "ghcr.io", "quay.io"})
+# The code hosts where pushes go (privacy.PUBLIC_GIT_HOSTS), each with the names below it: no pentest profile applies to
+# them, whatever its scope (ProxyServer.profile_shielded; review of ARTEX r5) - the push check reads what goes there.
+SHIELDED_CODE_HOSTS = ("github.com", "gitlab.com", "codeberg.org", "bitbucket.org", "gitea.com", "git.sr.ht",
+                       "dev.azure.com", "huggingface.co")
 EMBED_MODEL_HOSTS = frozenset({"api.cohere.com", "api.together.xyz", "api.fireworks.ai", "api.perplexity.ai",
                                "api.cerebras.ai", "integrate.api.nvidia.com", "api.sambanova.ai"})
 EMBED_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21, "ftps": 990, "gopher": 70, "dict": 2628,

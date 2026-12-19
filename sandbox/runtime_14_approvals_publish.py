@@ -259,6 +259,11 @@ class ApprovalBroker:
             return {"decision": "deny", "scope": "once", "reason": refusal}
         if self.blocked(kind, details):
             return {"decision": "deny", "scope": "run", "reason": "blocked always for this project"}
+        follow = getattr(self.network, "follow", None) if kind == "connect" and not self.denied_for_run(kind, details) \
+            else None  # (your "deny" of this address for the run holds)
+        followed = follow.claim(details) if follow is not None else None
+        if followed:  # an address of a name the human allowed (NameFollow): open on that name's ports now, not asked
+            return {"decision": "allow", "scope": "run", "reason": f"{FOLLOWED_REASON}: {followed}", "followed": followed}
         remember = (details.get("privacy") or {}).get("remember") if kind == "http" and isinstance(
             details.get("privacy"), dict) else None
         # What the project allows always holds only while the run may allow always (a stricter mode switched to
@@ -1001,10 +1006,10 @@ class ApprovalBroker:
 
 
 # An address is released because its name is (docs/design/address-by-name.md). ADDRESS_BY_NAME: the setting
-# (--address-by-name, defaults.json "address_by_name"): "verified" (the default) lets a connection to an address nobody
-# released pass without a question when it names a name released for its port and proves that name; "ask" asks about
-# every such address (as before this setting existed).
-ADDRESS_BY_NAME = ("verified", "ask")
+# (--address-by-name, defaults.json "address_by_name"): "follow" (the default, 0.2.84: verified, and a name the human
+# allowed opens every address it points to - NameFollow), "verified" lets a connection to an address nobody released pass
+# without a question when it names a name released for its port and proves that name; "ask" asks about every address.
+ADDRESS_BY_NAME = ("follow", "verified", "ask")
 BY_NAME_PORTS = (443,)       # the port a released name opens (--allow-host and its kin: HTTPS)
 BY_NAME_TARGETS = 1024       # addresses opened by name in one run, at most (a firewall rule each)
 # The proxy asks the supervisor only for a claimed name the run has released (the allow file's "names"); it waits for
@@ -1110,7 +1115,7 @@ class NameRelease:
 
     def __init__(self, network, setting="verified", hosts_file=Path("/etc/hosts"), wildcards=None, no_inspect=(),
                  public=None, mode=None, resolve=None, canary=None, ports=BY_NAME_PORTS, pending=()):
-        self.network, self.setting = network, setting if setting in ADDRESS_BY_NAME else "verified"
+        self.network, self.setting = network, "verified" if setting not in ("ask",) else "ask"  # (follow: verified too)
         # PENDING: names released at the start that did not resolve then (config.json "pending_hosts"): released as
         # a pinned name is, each address proven on its connection (no pin to be near: the resolver's addresses only).
         self.pending = frozenset(pending or ())

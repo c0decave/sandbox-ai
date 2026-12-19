@@ -84,6 +84,23 @@ def note_text(note):
         return tr("The chunk framing is not shown: the body as logged is not the bytes it framed.")
     if kind == "binary":
         return tr("Binary, {size} bytes: shown as a hex dump.", size=note.get("size"))
+    # (a connection that was no HTTP: capture_view.notes)
+    if kind == "capture-cut":
+        limit = note.get("limit")
+        why = {"memory": tr("the proxy held too much at once"), "turns": tr("too many turns")}.get(note.get("why")) or \
+            tr("at {limit} KiB: the setting tcp_capture_limit", limit=limit >> 10 if isinstance(limit, int) else "?")
+        return tr("The client's bytes are cut ({why}).", why=why) if note.get("way") == "out" else \
+            tr("The server's bytes are cut ({why}).", why=why)
+    if kind == "capture-masked":
+        return tr("{count} credential(s) sandbox-ai put in are stars of the same length.", count=note.get("count"))
+    if kind == "capture-redacted":
+        return tr("redact_activity masked something: not byte for byte.")
+    if kind == "capture-port":
+        return tr("{protocol}: told by the port alone.", protocol=shown(note.get("protocol")))
+    if kind == "capture-lost":
+        return tr("Not kept: {why}", why=shown(note.get("why")))
+    if kind == "capture-unreadable":
+        return tr("Not readable: {why}", why=shown(note.get("why")))
     return shown(note.get("text") or "")
 
 

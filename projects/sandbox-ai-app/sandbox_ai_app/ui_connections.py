@@ -30,7 +30,8 @@ FILTER_PAUSE = 200  # ms after the last key before a filter of the Connections p
 REMOTE_LOG_SECONDS = 5  # between two reads of another host's connections while the Connections page follows
 SEARCH_MARKS_MOST = 2000  # matches of the search marked in the panes of one record
 EXPORTS = (("curl", N_("Copy as curl command")), ("python", N_("Copy as Python script")),
-           ("ruby", N_("Copy as Ruby script")))
+           ("ruby", N_("Copy as Ruby script")), ("hex", N_("Copy as hex dump")))
+CAPTURE_EXPORTS = ("python", "hex")  # what a connection that was no HTTP can be copied as (capture_view.py)
 METHODS = ("", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT")
 OUTCOMES = (("", N_("any outcome")), ("allowed", N_("allowed")), ("refused", N_("refused")),
             ("asked", N_("asked")), ("pentest-all", N_("passed by pentest-all")), ("error", N_("error")))
@@ -258,15 +259,17 @@ class ConnectionsPage(QWidget):
         self.f_type = line(tr("content type"), tr("Only answers whose media type holds this (image, json …)"), 100)
         self.f_min = line(tr("min. size"), tr("Only requests of at least this many bytes in and out (10k, 2M)"), 70)
         self.f_max = line(tr("max. size"), tr("Only requests of at most this many bytes in and out (10k, 2M)"), 70)
+        self.f_protocol = line(tr("protocol"), tr("Only connections that spoke this protocol: http, tls, postgres, mysql, "
+                                                  "redis, smtp, ssh, tcp …; several with commas"), 90)
         self.f_since = line(tr("from"), tr("Only requests from this time on: 10:15, 2026-12-19, 2026-12-19T10:15"), 80)
         self.f_until = line(tr("to"), tr("Only requests up to this time: 10:15, 2026-12-19, 2026-12-19T10:15"), 80)
         self.clear_filters = QPushButton(tr("Clear filters"))
         self.clear_filters.setToolTip(tr("Show every request again: all filters emptied"))
         self.clear_filters.clicked.connect(lambda _=False: self.clear_all_filters())
         self.filter_widgets = (self.f_host, self.f_status, self.f_type, self.f_min, self.f_max, self.f_since,
-                               self.f_until)
-        layout.addWidget(flow(self.f_host, self.f_method, self.f_status, self.f_outcome, self.f_type, self.f_min,
-                              self.f_max, self.f_since, self.f_until, self.clear_filters))
+                               self.f_until, self.f_protocol)
+        layout.addWidget(flow(self.f_host, self.f_method, self.f_status, self.f_outcome, self.f_protocol, self.f_type,
+                              self.f_min, self.f_max, self.f_since, self.f_until, self.clear_filters))
         self.filter_note = plain_label(selectable=True)
         self.filter_note.hide()
         layout.addWidget(self.filter_note)
@@ -307,7 +310,7 @@ class ConnectionsPage(QWidget):
         """The filters and the search, kept in the app's state S (register_page_state)."""
         for name, edit in (("host", self.f_host), ("status", self.f_status), ("type", self.f_type),
                            ("min", self.f_min), ("max", self.f_max), ("since", self.f_since), ("until", self.f_until),
-                           ("method", self.f_method.lineEdit()), ("search", self.search)):
+                           ("protocol", self.f_protocol), ("method", self.f_method.lineEdit()), ("search", self.search)):
             s.text(f"connections-f-{name}", edit)
         s.choice("connections-f-outcome", self.f_outcome)
         for name, box in (("case", self.search_case), ("regex", self.search_regex), ("only", self.search_only)):
@@ -342,7 +345,7 @@ class ConnectionsPage(QWidget):
         given = {"host": self.f_host.text(), "method": self.f_method.currentText(), "status": self.f_status.text(),
                  "outcome": self.f_outcome.currentData() or "", "content_type": self.f_type.text(),
                  "min_size": self.f_min.text(), "max_size": self.f_max.text(), "since": self.f_since.text(),
-                 "until": self.f_until.text()}
+                 "until": self.f_until.text(), "protocol": self.f_protocol.text()}
         good, wrong = {}, []
         for key, value in given.items():
             if not str(value).strip():
@@ -351,6 +354,9 @@ class ConnectionsPage(QWidget):
                 found.Filters(**{key: value})
             except ValueError as exc:
                 wrong.append(str(exc))
+                continue
+            except TypeError:  # (an older sandbox-ai: no such filter)
+                wrong.append(tr("This sandbox-ai cannot filter by {what} yet: update it.", what=key))
                 continue
             good[key] = value
         widgets.set_notice(self.filter_note, "\n".join(printable(text) for text in wrong), "warn" if wrong else None)
@@ -382,8 +388,10 @@ class ConnectionsPage(QWidget):
             token, snapshot = self.search_token, list(enumerate(self.records, self.base))
             self.search_job = token
 
-            def look():
-                return {key: search.hits(record) for key, record in snapshot}
+            captured = self.captured_reader()
+
+            def look():  # (a connection that was no HTTP: its captured bytes are searched too)
+                return {key: search.hits(captured(record)) for key, record in snapshot}
             background(look, owner=self, timeout=600,
                        done=lambda found, failed: alive(self) and self.searched(token, spec, found, failed))
         elif not narrowing:
@@ -989,19 +997,56 @@ class ConnectionsPage(QWidget):
         self.show_details(shown, mode)
         path = self.file.currentData()
         self.detail_token = getattr(self, "detail_token", 0) + 1
-        if not left or not path or self.remote():
+        captured = isinstance(record, dict) and isinstance(record.get("capture"), dict)
+        if not (left or captured) or not path or self.remote():
             return
         token = self.detail_token
+        reader = self.captured_reader()
 
         def found(result, error):
             if alive(self) and token == self.detail_token and error is None and result is not None:
-                self.show_details(result[0], mode)
-        background(lambda: backend.with_bodies(record, (), path), owner=self, timeout=60, done=found)
+                if len(rows) == 1:
+                    self.exported = result
+                    self.copy_as_state(result)
+                self.show_details(result, mode)
+
+        def read():  # (a body logged once before, and the bytes of a connection that was no HTTP: from the files)
+            return reader(backend.with_bodies(record, (), path)[0] if left else record)
+        background(read, owner=self, timeout=60, done=found)
+
+    def captured_reader(self):
+        """A function from a record to it with the bytes captured of its connection (a connection that was no HTTP:
+        capture_view.attach, from the capture file beside this machine's log) - the record as it is for any other, for
+        another host's log or where this sandbox-ai has no capture_view."""
+        path = self.file.currentData()
+        try:
+            views = self.sai.module("capture_view") if path and not self.remote() else None
+        except (OSError, ImportError, AttributeError):
+            views = None
+        if views is None:
+            return lambda record: record
+        folder = Path(path).parent
+        return lambda record: views.attach(record, folder) if isinstance(record, dict) and "capture" in record \
+            else record
+
+    def captured_parsed(self, record):
+        """The lines of the light reading of a connection that was no HTTP (capture_view.parsed), [] for any other."""
+        if not isinstance(record, dict) or not isinstance(record.get("_capture"), list):
+            return []
+        try:
+            return self.sai.module("capture_view").parsed(record.get("protocol"), record["_capture"])
+        except (OSError, ImportError, AttributeError):
+            return []
 
     def show_details(self, record, mode):
         """RECORD (its bodies in) in the three panes: the request as MODE shows it - without the parts that have a
-        pane of their own, while it is shown -, the answer, the TLS proxy's debug record."""
+        pane of their own, while it is shown -, the answer, the TLS proxy's debug record. A connection that was no HTTP:
+        its conversation as it went (Parsed: the light reading of its protocol, then the record)."""
         from .response_panes import note_text, shown_text, wrapped
+        parsed = self.captured_parsed(record) if self.parsed.isChecked() else []
+        if isinstance(record, dict) and ("_capture" in record or "_capture_error" in record):
+            record = {key: value for key, value in record.items() if key not in ("_capture", "_capture_error")} \
+                if self.parsed.isChecked() else record  # (bytes: never in the JSON of the record)
         wire = self.wire_views()
         view = wire.message(record, "request") if wire is not None else None
         # (a record that holds no request - a connection refused, a DNS answer, a relayed stream: the record as it is)
@@ -1018,6 +1063,8 @@ class ConnectionsPage(QWidget):
             request = {key: value for key, value in self.viewed(record, mode).items() if key not in own} \
                 if own and isinstance(record, dict) else self.viewed(record, mode)
             text = json.dumps(request, indent=2, ensure_ascii=True)
+            if parsed:
+                text = "\n".join(printable_text(line) for line in parsed) + "\n\n" + text
         wrapped(self.detail, text)  # (a body of one long line: not wrapped)
         self.detail.setPlainText(text)
         views = self.answer_views()
@@ -1041,6 +1088,13 @@ class ConnectionsPage(QWidget):
         if exports is None:
             self.copy_state(False, tr("This sandbox-ai cannot do it yet: update it."))
             return
+        if isinstance(record, dict) and isinstance(record.get("capture"), dict):
+            if not isinstance(record.get("_capture"), list):
+                self.copy_state(False, printable_text(record.get("_capture_error") or "") or
+                                tr("The bytes of this connection are not read (yet)."))
+                return
+            self.copy_state(True, kinds=CAPTURE_EXPORTS)
+            return
         try:
             exports.request_of(record)
         except ValueError:
@@ -1048,19 +1102,23 @@ class ConnectionsPage(QWidget):
             return
         self.copy_state(True)
 
-    def copy_state(self, enabled, why=None):
-        """Copy as… and its three entries on or off (WHY: the reason, its tooltip)."""
+    def copy_state(self, enabled, why=None, kinds=None):
+        """Copy as… and its entries on or off (WHY: the reason, its tooltip); KINDS: only those entries on (a
+        connection that was no HTTP: Python and hex dump)."""
         self.copy_why = None if enabled else why
+        self.copy_kinds = kinds
         widgets.set_enabled(self.copy_as, enabled, why)
-        for action in self.copy_as.menu().actions():
-            action.setEnabled(enabled)
+        for (kind, _), action in zip(EXPORTS, self.copy_as.menu().actions()):
+            action.setEnabled(enabled and (kinds is None or kind in kinds))
 
     def copy_entries(self):
         """The right-click menu's Copy as curl command / Python script / Ruby script: the Copy as… button's own three,
         on and off as it is, with its reason."""
-        on = self.copy_as.isEnabled()
-        return [(tr(text), on, getattr(self, "copy_why", None), lambda kind=kind: self.copy_export(kind))
-                for kind, text in EXPORTS]
+        on, kinds = self.copy_as.isEnabled(), getattr(self, "copy_kinds", None)
+        return [(tr(text), on and (kinds is None or kind in kinds),
+                 getattr(self, "copy_why", None) if not on else
+                 None if kinds is None or kind in kinds else tr("This connection was no HTTP."),
+                 lambda kind=kind: self.copy_export(kind)) for kind, text in EXPORTS]
 
     def copy_export(self, kind):
         """The chosen request as KIND (curl, python, ruby) on the clipboard: exactly as it went over the wire, the

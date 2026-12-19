@@ -186,12 +186,14 @@ class ProxyServerExchange:
             return
         self.observe(Ruleset.request(name or f"{address}:{port}", "GET", "/", [], address), any_path=True)
         counts = [len(stream.buffer), len(greeting)]
+        captured = CapturedRelay(self, port, capture_limit_of(self.config))  # (inside the TLS it opened: runtime_16)
+        captured.seen(stream.buffer, greeting)
         if stream.buffer:
             send_all(server, stream.buffer)
         if greeting:
             send_all(agent, greeting)
-        relay(agent, server, counts)
-        self.log({**record, "event": "tls", "bytes_out": counts[0], "bytes_in": counts[1],
+        relay(agent, server, counts, **captured.hooks())
+        self.log({**record, "event": "tls", **captured.fields(record), "bytes_out": counts[0], "bytes_in": counts[1],
                   "ms": int((time.monotonic() - started) * 1000)})
 
     def not_http(self, agent, server, stream, origin, record, reason, started=None):
@@ -269,19 +271,28 @@ class ProxyServerExchange:
         """Whether CLIENT's connection is ARTEX's (--artex: proxy.json's "artex" names its user): its socket's owner, read
         from the kernel's table (socket_owner_uid) by its two ends - the peer and the destination it meant (RECORD),
         or the proxy's own end. ARTEX shares the agent's network: its connections get no Git login, no --api-key and
-        the --llm key only for its own placeholder (llm_entries_for). False when it cannot be told."""
+        the --llm key only for its own placeholder (llm_entries_for). With --artex, an owner that cannot be told counts
+        as ARTEX's (review r5-5: fail closed for the credentials only - the connection goes on), and RECORD says so
+        ("artex_owner": "unknown"); False without --artex."""
         uid = (self.config.get("artex") or {}).get("uid") if isinstance(self.config.get("artex"), dict) else None
         if not isinstance(uid, int) or isinstance(uid, bool):
             return False
-        try:
+        owner = None
+        with contextlib.suppress(OSError):
             peer, own = client.getpeername(), client.getsockname()
-        except OSError:
-            return False
-        remotes = [own]
-        address, _, port = str(record.get("destination", "")).rpartition(":")
-        if port.isdigit():
-            remotes.append((address.strip("[]"), int(port)))
-        return socket_owner_uid(peer, remotes) == uid
+            remotes = [own]
+            address, _, port = str(record.get("destination", "")).rpartition(":")
+            if port.isdigit():
+                remotes.append((address.strip("[]"), int(port)))
+            owner = socket_owner_uid(peer, remotes)
+        if owner is None:
+            record["artex_owner"] = "unknown"  # (in every record of the connection: no credential was added to it)
+            if not self.__dict__.get("artex_owner_said"):
+                self.__dict__["artex_owner_said"] = True
+                print("sandbox-ai proxy: --artex: the owner of a connection could not be read from the kernel's socket "
+                      "table; it gets no Git login, --api-key or --llm key of the agent's (it may be ARTEX's) - the "
+                      "connection log marks each such record artex_owner=unknown", file=sys.stderr)
+        return owner is None or owner == uid
 
     def credential_host_refusal(self, scheme, origin, port, headers, token, llm, keys):
         """Why a request the proxy would add a credential to (a Git login TOKEN, the --llm endpoint LLM, the
@@ -521,14 +532,55 @@ class ProxyServerExchange:
                 if len(first[way]) < RAW_FIRST:
                     first[way] += data[:RAW_FIRST - len(first[way])]
             return keep
+        pushes = self.raw_push_guard(decided)
+        if pushes is not None and pushes(sent):
+            self.raw_push_ended(record, decided, started)
+            return
         if sent:
             send_all(right, sent)
         if greeting:
             send_all(left, greeting)
-        relay(left, right, counts, watch=lambda data: seen("in")(data), outbound=seen("out"))
-        self.log({**record, "event": "raw", **fields, "reason": printable_text(reason, 300), "decided": decided,
+
+        def outbound(data):
+            seen("out")(data)
+            if pushes is not None and pushes(data):
+                raise OSError("a push in a connection relayed raw")  # (ends the relay: the piece is not sent)
+        captured = CapturedRelay(self, None, capture_limit_of(self.config))  # (the bytes as they went: runtime_16)
+        captured.seen(sent, greeting)
+        relay(left, right, counts, **captured.hooks(outbound=outbound, watch=lambda data: seen("in")(data)))
+        if pushes is not None and pushes.found:
+            captured.drop()
+            self.raw_push_ended(record, decided, started)
+            return
+        self.log({**record, "event": "raw", **captured.fields(record), **fields, "reason": printable_text(reason, 300),
+                  "decided": decided,
                   "bytes_out": counts[0], "bytes_in": counts[1], "ms": int((time.monotonic() - started) * 1000),
                   **{f"first_{way}": bytes(data).hex(" ") for way, data in first.items() if data}})
+
+    def raw_push_guard(self, decided):
+        """Where a pentest profile (DECIDED: its "profile:NAME") turned parse safety off and the privacy check of pushes
+        is on: a callable that is true for the piece of a connection relayed unread in which a Git push (receive-pack,
+        across pieces) begins - its .found says one did - else None. The push check stays under --pentest-all (the
+        human: review of ARTEX r5); the human's own parse-safety@HOST=off is his choice."""
+        if not str(decided or "").startswith(PROFILE_KEY) or not self.config.get("push_check"):
+            return None
+        tail = [b""]
+
+        def pushed(data):
+            text = (tail[0] + bytes(data or b"")).lower()
+            tail[0] = text[-15:]
+            if b"receive-pack" in text or b"receive%2dpack" in text:
+                pushed.found = True
+            return pushed.found
+        pushed.found = False
+        return pushed
+
+    def raw_push_ended(self, record, decided, started=None):
+        """The record of a connection relayed unread that a Git push ended (raw_push_guard)."""
+        self.log({**record, "event": "denied", "decided": decided, "reason": "a Git push in a connection the pentest "
+                  "profile relays unread (parse safety off): the privacy check of pushes reads every push, so the "
+                  "connection was ended before it reached the server - push over a connection the proxy reads",
+                  **({"ms": int((time.monotonic() - started) * 1000)} if started is not None else {})})
 
     def unsafe(self, stream, client, upstream, origin, record, reason, sent=b"", status=400, **fields):
         """A request the proxy cannot read the one way the server will (REASON): refused and said (bad_request) where
@@ -1487,9 +1539,21 @@ class ProxyServerExchange:
                         guard = WebSocketGuard(self, upgraded, record, origin if claim is None else None,
                                                current.get("secret"))
                         current["entry"] = upgraded
+                    pushes = self.raw_push_guard(upgrade_kept) if guard is None and upgrade_kept else None
+                    if pushes is not None:  # (a switch parse safety let pass under a profile: no push in it either)
+                        def guard(data, pushes=pushes):
+                            if pushes(data):
+                                raise OSError("a push in a connection relayed raw")
                     if stream.buffer:
                         if guard is not None:
-                            guard(stream.buffer)
+                            try:
+                                guard(stream.buffer)
+                            except OSError:
+                                if pushes is None:
+                                    raise
+                                current.pop("entry", None)
+                                self.raw_push_ended(upgraded, upgrade_kept)
+                                return
                         send_all(upstream, stream.buffer)
                     used_up = False
                     if replies.buffer:
@@ -1498,6 +1562,10 @@ class ProxyServerExchange:
                     if not used_up:
                         relay(client, upstream, counts, watch=ws_usage.feed if ws_usage is not None else None,
                               outbound=guard)
+                    if pushes is not None and pushes.found:
+                        current.pop("entry", None)
+                        self.raw_push_ended(upgraded, upgrade_kept)
+                        return
                     current.pop("entry", None)
                     self.log({**upgraded, "bytes_out": counts[0],
                               "bytes_in": counts[1],

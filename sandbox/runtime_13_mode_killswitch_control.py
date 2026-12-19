@@ -303,6 +303,9 @@ class RuntimeNetwork:
         # {(address, port): {names}}. The firewall opens them for the proxy; the proxy's allow-list names them apart
         # ("by_name", never under "tcp"), so every other connection there must name and prove a released name again.
         self.by_name = {}
+        # Addresses a name the human allowed points to beyond its pins (NameFollow, address_by_name follow):
+        # {(address, port): {names}}, open as the name's own (HTTPS on 443, a TCP pair on its --allow-tcp NAME:PORT).
+        self.followed, self.follow = {}, None
         self.name_released = None  # name, port -> how it is released or None (NameRelease.released)
         # allow -> {"pinned": {name: [addresses]}, "wildcards": [suffixes]}: the names released now, for the proxy's
         # allow file (NameRelease.names_for) - a claimed name outside them costs no supervisor request
@@ -370,9 +373,9 @@ class RuntimeNetwork:
             before = (self.base, self.mode_base, self.mode_serial, dict(self.relays))
             state = {"nets": set(), "https": set(), "tcp": set(), "dns": set()} if reset else self.state
             once = set() if reset else set(self.once)
-            by_name = dict(self.by_name)
-            if reset:  # (what passed by name was opened during the run: taken back with it)
-                self.by_name = {}
+            by_name, followed = dict(self.by_name), dict(self.followed)
+            if reset:  # (what passed or followed by name was opened during the run: taken back with it)
+                self.by_name, self.followed = {}, {}
             self.mode_base = narrowed
             self.base = dict(self.start_allow) if narrowed is None else {
                 **self.start_allow, "all": narrowed["all"], "nets": list(narrowed["nets"]),
@@ -387,11 +390,14 @@ class RuntimeNetwork:
                 self._commit(state, once)
             except BaseException:
                 self.base, self.mode_base, self.mode_serial = before[:3]
-                self.by_name = by_name
+                self.by_name, self.followed = by_name, followed
                 raise
             if reset:
                 self.once_count, self.no_ssh = {}, set()
         self.prune_by_name()  # (a name whose addresses the mode closed passes by name no more)
+        if self.follow is not None:  # (a narrowed run follows no name: NameFollow.active)
+            with contextlib.suppress(ValueError, OSError, subprocess.CalledProcessError):
+                self.follow.prune()
         with self.lock:
             return self.shown()
 
@@ -414,7 +420,7 @@ class RuntimeNetwork:
     def _commit(self, state, once, cuts=None, cutting=False):
         """The firewall and the proxy's allow-list for STATE (and the targets allowed ONCE), with the kill switch as it
         holds, or with CUTS when CUTTING (set_cut)."""
-        effective = dict(state, tcp=state["tcp"] | once | set(self.by_name))
+        effective = self.with_followed(dict(state, tcp=state["tcp"] | once | set(self.by_name)))
         cuts = dict(cuts or {}) if cutting else dict(self.cuts)
         # The chains' rules are one call, which changes them at once; the sets they look at change before or after it
         # (commit_plan), in calls of bounded size: a long allow-list never makes one batch too big for nft's socket.
@@ -510,7 +516,10 @@ class RuntimeNetwork:
     def _allow_list(self, state, once, cuts):
         """The proxy's allow-list for STATE, ONCE and CUTS (under the lock)."""
         # What was allowed once is not the proxy's to let everybody through (once_allowed): told apart.
-        allow = merged_allow(self.base, state, self.no_ssh)
+        allow = merged_allow(self.base, self.with_followed(state), self.no_ssh)
+        if self.followed:  # (open as the name's own; listed apart for net show and the connection log)
+            allow["followed"] = [[address, port, sorted(names)] for (address, port), names in
+                                 sorted(self.followed.items())]
         allow["once"] = [[address, port] for address, port in sorted(once)]
         if self.by_name:  # opened by name: only for a connection that names (and proves) one of its names
             allow["by_name"] = [[address, port, sorted(names)] for (address, port), names in sorted(self.by_name.items())]
@@ -639,9 +648,14 @@ class RuntimeNetwork:
                 raise ValueError(f"{network} lies outside the networks the administrator's policy allows")
 
     def change(self, request, ssh=True):
-        """Apply an allow or revoke request ({"op", "nets", "https", "tcp"}); the new state. SSH=False: the
-        destinations added may not take SSH (approvals)."""
+        """Apply an allow or revoke request ({"op", "nets", "https", "tcp"}, and the names that follow their addresses:
+        "follow_names", "follow_tcp" - NameFollow.change); the new state. SSH=False: the destinations added may not take
+        SSH (approvals)."""
         self.check_within(request)
+        follows = bool(request.get("follow_names") or request.get("follow_tcp"))
+        if follows:  # (checked before anything changes)
+            follow_names(request.get("follow_names"))
+            follow_ports(request.get("follow_tcp"))
         if request.get("op") == "allow" and request.get("dns") and not self.dns_stub:
             raise ValueError("this run has no DNS stub to forward with (it was started with --no-proxy and without "
                              "--log-dir): start it again with --dns")
@@ -679,6 +693,8 @@ class RuntimeNetwork:
                 self.revoke_serial += 1
                 with contextlib.suppress(OSError, subprocess.CalledProcessError):
                     self._commit(self.state, set(self.once))
+        if follows and self.follow is not None:
+            self.follow.change(request.get("op"), request)
         kept = self.end_direct(before, state) if request.get("op") == "revoke" and not self.proxied else None
         with self.lock:
             return {**self.shown(), **({"open_kept": kept} if kept else {})}
@@ -785,6 +801,64 @@ class RuntimeNetwork:
                 raise
         return True
 
+    def with_followed(self, state):
+        """STATE with what names follow to (followed): on port 443 as HTTPS of an allowed name, any other port as its
+        TCP pair."""
+        if not self.followed:
+            return state
+        https = {f"{address}/{32 if ':' not in address else 128}" for address, port in self.followed if port == 443}
+        tcp = {(address, port) for address, port in self.followed if port != 443}
+        return {**state, "https": set(state["https"]) | https, "tcp": set(state["tcp"]) | tcp}
+
+    def allow_followed(self, name, pairs):
+        """Open PAIRS ([(address, port)]) because NAME, which the human allowed, points there (NameFollow.learn). The
+        pairs not open for NAME before; ValueError past FOLLOW_TARGETS pairs, or outside the administrator's networks
+        (then nothing is opened)."""
+        targets = sorted({(str(ipaddress.ip_address(str(a))), int(p)) for a, p in pairs})
+        if not isinstance(name, str) or not name or not targets:
+            return []
+        self.check_within({"op": "allow", "tcp": [[a, p] for a, p in targets]})
+        with self.lock:
+            new = [target for target in targets if name not in self.followed.get(target, ())]
+            if not new:
+                return []
+            if len(set(self.followed) | set(new)) > FOLLOW_TARGETS:
+                raise ValueError(f"{FOLLOW_TARGETS} addresses and ports were opened by following names in this run")
+            before = {key: set(value) for key, value in self.followed.items()}
+            for target in new:
+                self.followed.setdefault(target, set()).add(name)
+            try:
+                self._commit(self.state, set(self.once))
+            except BaseException:
+                self.followed = before
+                raise
+        return new
+
+    def drop_followed(self, name, keep_ports=()):
+        """Close what NAME followed to (None: every name), except on KEEP_PORTS; the pairs closed (an address another
+        name follows to stays open for that one)."""
+        with self.lock:
+            before = {key: set(value) for key, value in self.followed.items()}
+            gone = []
+            for target, names in list(self.followed.items()):
+                if target[1] in keep_ports or name is not None and name not in names:
+                    continue
+                if name is None:
+                    names.clear()
+                else:
+                    names.discard(name)
+                if not names:
+                    del self.followed[target]
+                    gone.append(target)
+            if before == self.followed:
+                return gone
+            try:
+                self._commit(self.state, set(self.once))
+            except BaseException:
+                self.followed = before
+                raise
+        return gone
+
     def prune_by_name(self):
         """Close the addresses opened by name for every name that is no longer released (name_released): a revoke took
         it back, or a stricter mode closed its addresses. The (address, port, name) closed."""
@@ -832,7 +906,7 @@ class RuntimeNetwork:
         """True if what the run may reach now - its start's allowances and what was allowed during it (a "once" not)
         - holds ADDRESS:PORT, the kill switch aside (it holds over everything and gives it back when lifted)."""
         with self.lock:
-            allow = merged_allow(self.base, self.state)
+            allow = merged_allow(self.base, self.with_followed(self.state))
         try:
             return allowed_destination({k: v for k, v in allow.items() if k != "cut"}, str(address), int(port))
         except (ValueError, TypeError):
@@ -865,11 +939,15 @@ class RuntimeNetwork:
                    if self.tls["no_inspect"] or self.tls["upstream_ca"] else {}),
                 # opened because a name released for the run proved to be served there - not released by you
                 "by_name": [{"address": address, "port": port, "names": sorted(names)}
-                            for (address, port), names in sorted(self.by_name.items())]}
+                            for (address, port), names in sorted(self.by_name.items())],
+                # what the names you allowed point to beyond their pins, opened as theirs (NameFollow)
+                **({"followed": [{"address": address, "port": port, "names": sorted(names)}
+                                 for (address, port), names in sorted(self.followed.items())]} if self.followed else {})}
 
 
 NET_OPTIONS = (("nets", "--allow"), ("https", "--allow-host"), ("tcp", "--allow-tcp"), ("dns", "--dns"),
-               ("host_ports", "--allow-host-port"), ("no_inspect", "--no-inspect"), ("upstream_ca", "--upstream-ca"))
+               ("host_ports", "--allow-host-port"), ("no_inspect", "--no-inspect"), ("upstream_ca", "--upstream-ca"),
+               ("follow_tcp", "--allow-tcp"))
 
 
 def mode_refusal(mode, request, key_hosts=()):
@@ -1816,6 +1894,29 @@ CONTROL_FDS = 4  # descriptors a request may carry (SCM_RIGHTS): mcp-open hands 
 CONTROL_LIMIT = 4 << 20  # bytes of one request (rules reload sends the human's rulesets; up to 1 MiB each file)
 
 
+def pentest_targets(tcp=(), nets=(), domains=(), protected=()):
+    """The run's own targets as scope patterns: the addresses of --allow-tcp (TCP: [(address, port)]), the networks of
+    --allow-net (NETS; one address: itself), the domains of --allow-domain (DOMAINS: each with the names below it) -
+    none that is a host of PROTECTED (the model provider, an --llm server, a host the proxy holds a key or a login for),
+    each once. What `approvals all RUN on` lifts the proxy's restrictions for when no scope is given (review of ARTEX
+    r5); [] where there is none."""
+    shielded = {str(host).lower().rstrip(".").strip("[]") for host in protected or () if host}
+    items = [str(address) for address, _ in tcp or ()]
+    for net in nets or ():
+        with contextlib.suppress(ValueError):
+            network = ipaddress.ip_network(str(net), strict=False)
+            items.append(str(network.network_address) if network.num_addresses == 1 else str(network))
+    items += [str(name).lower().lstrip("*").lstrip(".").rstrip(".") for name in domains or ()]
+    found = []
+    for item in items:
+        try:
+            patterns = scope_patterns([item])
+        except ValueError:
+            continue
+        found += [pattern for pattern in patterns if pattern not in shielded and pattern not in found]
+    return found
+
+
 class RunDecisions:
     """The run's decisions per kind of question (--decide CATEGORY=ask|allow|deny): the start's, and what the human
     changes during the run (control op "decide-kind"). A change is written where the proxy reads it
@@ -1824,9 +1925,13 @@ class RunDecisions:
     MAX_SCOPE: the widest answer the administrator's policy allows - below "run", an "allow" for the rest of the
     run is held back (the policy wins); the security mode's own cap is not: you chose to allow it."""
 
-    def __init__(self, start, proxy_run, broker, max_scope="always", forbid=(), profile=None):
+    def __init__(self, start, proxy_run, broker, max_scope="always", forbid=(), profile=None, targets=()):
         self.decide = decide_settings(start or {})
         self.profile = profile_check(profile) if profile is not None else None  # (the run's pentest profile)
+        # What `approvals all RUN on` takes without a scope (review of ARTEX r5): the last scope a profile of the run
+        # had (the start's --pentest-scope first), else the run's own targets (pentest_targets: the launcher's).
+        self.kept = list(self.profile["scope"]) if self.profile else []
+        self.targets = [str(target) for target in targets or () if isinstance(target, str)]
         self.proxy_run, self.broker, self.max_scope = proxy_run, broker, max_scope
         self.forbid = [kind for kind in forbid or () if isinstance(kind, str)]  # the policy's forbid_decide
         self.lock = threading.Lock()
@@ -1930,7 +2035,8 @@ class RunDecisions:
         ValueError says why a request is none."""
         action = request.get("action", "list")
         if action == "list":
-            return {"profile": self.profile, "decide": dict(self.decide)}
+            return {"profile": self.profile, "decide": dict(self.decide),
+                    "derived": {"kept": list(self.kept), "targets": list(self.targets)}}
         if action not in ("apply", "adjust", "off"):
             raise ValueError("pentest-profile: list, apply, adjust or off")
         with self.lock:  # (read, planned and written as one: a decision set at the same moment is not lost)
@@ -1963,6 +2069,8 @@ class RunDecisions:
         if self.proxy_run is not None and Path(self.proxy_run).is_dir():
             write_decisions(self.proxy_run, plan["decide"], plan["profile"])
         self.decide, self.profile = plan["decide"], plan["profile"]
+        if self.profile and self.profile["scope"]:
+            self.kept = list(self.profile["scope"])
         return {**plan, "applied": True}
 
 
@@ -2626,6 +2734,9 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
                               **({"mode_base": network.narrowed()} if request.get("op") == "show"
                                  and network.narrowed() is not None else {}),
                               **({"taint": taint.shown()} if taint is not None and request.get("op") == "show" else {}),
+                              # the names that follow their addresses ("NAME -> addresses, followed"; NameFollow)
+                              **({"follow": network.follow.shown()}
+                                 if getattr(network, "follow", None) is not None else {}),
                               **({"privacy_pause": privacy_pause_state(proxy_run)}
                                  if request.get("op") == "show" and privacy_pause_state(proxy_run) else {}),
                               # the decisions per kind that pass or refuse without a question (--decide)

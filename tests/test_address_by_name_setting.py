@@ -1,4 +1,4 @@
-"""address_by_name: the setting (verified, the default; ask) through the real entry points - a start's option, your
+"""address_by_name: the setting (follow, the default since 0.2.84; verified; ask) through the real entry points - a start's option, your
 defaults, a trusted project file, `sandbox-ai defaults`, doctor, the start's summary, completion - and what the run
 shows of what passed by name: `sandbox-ai net show` (text and JSON) and the report's reason."""
 import importlib.util
@@ -52,7 +52,7 @@ def dry_run(host, *options, cwd=None):
 
 
 def test_the_values_are_the_same_everywhere():
-    assert launcher.ADDRESS_BY_NAME == rt.ADDRESS_BY_NAME == ("verified", "ask")
+    assert launcher.ADDRESS_BY_NAME == rt.ADDRESS_BY_NAME == ("follow", "verified", "ask")
     assert load("webui_address_by_name", "webui.py").ADDRESS_BY_NAME == launcher.ADDRESS_BY_NAME
     assert "address_by_name" in launcher.DEFAULTS_KEYS
 
@@ -60,7 +60,7 @@ def test_the_values_are_the_same_everywhere():
 def test_the_option_your_default_and_the_project_file_choose_it(host, tmp_path):
     plan = dry_run(host)
     assert plan.returncode == 0, plan.stderr
-    assert json.loads(plan.stdout)["address_by_name"] == "verified"  # the default
+    assert json.loads(plan.stdout)["address_by_name"] == "follow"  # the default
     (host / ".config/sandbox-ai/defaults.json").write_text(json.dumps({"version": 1, "address_by_name": "ask"}))
     assert json.loads(dry_run(host).stdout)["address_by_name"] == "ask"  # your default
     assert json.loads(dry_run(host, "-ab", "verified").stdout)["address_by_name"] == "verified"  # the option wins
@@ -78,13 +78,13 @@ def test_the_option_your_default_and_the_project_file_choose_it(host, tmp_path):
     assert json.loads(plan.stdout)["address_by_name"] == "verified"  # a trusted project file's option wins
     (host / ".config/sandbox-ai/defaults.json").write_text(json.dumps({"version": 1, "address_by_name": "maybe"}))
     refused = dry_run(host)
-    assert refused.returncode != 0 and "address_by_name is one of verified, ask" in refused.stderr
+    assert refused.returncode != 0 and "address_by_name is one of follow, verified, ask" in refused.stderr
 
 
 @pytest.mark.parametrize("mode", ["high", "paranoid"])
 def test_the_strict_modes_keep_it(host, mode):
     """A name released in a strict mode stays the human's (or the mode's own): by name opens nothing wider."""
-    for value in ("verified", "ask"):
+    for value in ("follow", "verified", "ask"):
         plan = dry_run(host, "--mode", mode, "--address-by-name", value)
         assert plan.returncode == 0, plan.stderr
         assert json.loads(plan.stdout)["address_by_name"] == value
@@ -97,7 +97,7 @@ def test_defaults_set_checks_the_value(host):
     shown = subprocess.run([*cli, "show", "--json"], env=env_of(host), capture_output=True, text=True)
     assert '"address_by_name"' in shown.stdout and '"verified"' in shown.stdout  # its value and its choices
     bad = subprocess.run([*cli, "set", "address_by_name", "always"], env=env_of(host), capture_output=True, text=True)
-    assert bad.returncode != 0 and "address_by_name is one of verified, ask" in bad.stderr
+    assert bad.returncode != 0 and "address_by_name is one of follow, verified, ask" in bad.stderr
     assert subprocess.run([*cli, "unset", "address_by_name"], env=env_of(host), capture_output=True).returncode == 0
 
 
@@ -110,14 +110,14 @@ def test_the_summary_and_doctor_say_it(host, tmp_path):
     assert "address by name" not in launcher.start_summary(a)
     doctor = load("doctor_address_by_name", "doctor.py")
     level, title, text, _ = doctor.check_address_by_name(tmp_path)
-    assert (level, title) == ("ok", "Address by name") and text.startswith("verified (the default)")
+    assert (level, title) == ("ok", "Address by name") and text.startswith("follow (the default)")
     (host / ".config/sandbox-ai/defaults.json").write_text(json.dumps({"version": 1, "address_by_name": "ask"}))
     level, _, text, fix = doctor.check_address_by_name(tmp_path)
-    assert text.startswith("ask (defaults address_by_name)") and "defaults set address_by_name verified" in fix
+    assert text.startswith("ask (defaults address_by_name)") and "defaults set address_by_name follow" in fix
 
 
 def test_completion_offers_the_values_and_the_name_answer():
-    assert {"verified", "ask"} <= set(completion.complete(["claude", "--address-by-name", ""]))
+    assert {"follow", "verified", "ask"} <= set(completion.complete(["claude", "--address-by-name", ""]))
     assert "--address-by-name" in completion.complete(["claude", "--address-by"])
     assert "--name" in completion.complete(["approvals", "allow", "1-2-3", "--na"])
 

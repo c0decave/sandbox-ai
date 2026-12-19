@@ -214,7 +214,10 @@ def hook_client(agent, event, stdin=None, stderr=None, socket_path=None, timeout
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
             client.settimeout(timeout)
             client.connect(str(socket_path or HOOK_SOCKET))
-            client.sendall(line)
+            try:
+                client.sendall(line)
+            except (BrokenPipeError, ConnectionResetError):  # refused unread (another peer): its answer is there
+                pass
             answer = json.loads(client.makefile("rb").readline(65536) or b"null")
         if not pre:
             return 0

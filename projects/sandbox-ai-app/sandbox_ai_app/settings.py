@@ -833,23 +833,27 @@ class SettingsDialog(QDialog):
                                    "way (privacy_writes in {path}; --privacy-writes wins).",
                                    path=breakable(printable(str(sai.sandbox_defaults_file()))))))
         # An address released because its name is (sandbox-ai's defaults: address_by_name; --address-by-name wins):
-        # verified (the default) or ask about each address.
+        # follow (the default: a name you allowed opens every address it points to), verified or ask about each address.
         self.address_by_name = QComboBox()
-        for value, text in (("verified", tr("pass once the name is proven (the default)")),
+        for value, text in (("follow", tr("follow the name to all its addresses (the default)")),
+                            ("verified", tr("pass once the name is proven")),
                             ("ask", tr("ask about each address"))):
             self.address_by_name.addItem(text, value)
         self.address_by_name.setCurrentIndex(max(0, self.address_by_name.findData(
-            defaults.get("address_by_name", "verified"))))
+            defaults.get("address_by_name", "follow"))))
         self.address_by_name.setEnabled(not problem and "address_by_name" in getattr(sai.launcher, "DEFAULTS_KEYS", ()))
         self.address_by_name.setAccessibleName(tr("Addresses of released names"))
         self.address_by_name.currentIndexChanged.connect(
             lambda _: self.save_address_by_name(self.address_by_name.currentData()))
         self.fields["address_by_name"] = self.address_by_name
         form.addRow(tr("Addresses of released names"), self.address_by_name)
-        form.addRow(explanation(tr("A CDN gives a name many changing addresses. Proven: an address nobody released "
-                                   "passes for a released name once its certificate (or, unopened, this host's "
-                                   "resolver) proves the name, never a private one. Ask: each such address is a "
-                                   "question (address_by_name in {path}; --address-by-name wins).",
+        form.addRow(explanation(tr("A name often has several addresses, and a CDN's change. Follow: a name you "
+                                   "allowed opens every address it points to (at the start, in the sandbox's DNS "
+                                   "answers, in this host's lookups) on the ports you allowed it for; a private one "
+                                   "only for a name you gave yourself, never loopback or a metadata service. Proven: "
+                                   "an address nobody released passes for a released name once its certificate (or, "
+                                   "unopened, this host's resolver) proves the name, never a private one. Ask: each "
+                                   "such address is a question (address_by_name in {path}; --address-by-name wins).",
                                    path=breakable(printable(str(sai.sandbox_defaults_file()))))))
 
         # Where an MCP server of the network egress-all may go (sandbox-ai's defaults: mcp_egress_default; a server set
@@ -1223,9 +1227,10 @@ class SettingsDialog(QDialog):
         self.changed.emit("privacy_writes")
 
     def save_address_by_name(self, value):
-        """address_by_name into sandbox-ai's defaults (verified: the default, removed; ask: every address asked)."""
+        """address_by_name into sandbox-ai's defaults (follow: the default, removed; verified; ask: every address
+        asked)."""
         try:
-            self.sai.save_sandbox_default("address_by_name", None if value == "verified" else value)
+            self.sai.save_sandbox_default("address_by_name", None if value == "follow" else value)
         except (OSError, ValueError) as exc:
             warn(self, tr("Addresses of released names"), printable_text(exc))
             return

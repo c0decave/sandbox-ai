@@ -25,10 +25,10 @@ def test_a_questions_name_is_allowed_with_its_scope(logged_in):
 
 def test_address_by_name_is_a_default_whose_verified_after_ask_is_asked_first(logged_in):
     status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "address_by_name", "value": "sometimes"})
-    assert status == 400 and "address_by_name is verified or ask" in out["error"]
+    assert status == 400 and "address_by_name is follow or verified or ask" in out["error"]
     status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "address_by_name", "value": "ask"})
     assert status == 200 and logged_in.runner.calls[-1] == ("ct1", ["defaults", "set", "address_by_name", "\"ask\""])
-    assert "address_by_name" in w.DEFAULT_KEYS and w.ADDRESS_BY_NAME == ("verified", "ask")
+    assert "address_by_name" in w.DEFAULT_KEYS and w.ADDRESS_BY_NAME == ("follow", "verified", "ask")
     # The host has ask: back to verified (or the default) lets more pass unasked - asked first.
     import json
     logged_in.runner.answers = {("defaults", "show"): (0, json.dumps({"values": {"address_by_name": "ask"}}), ""),

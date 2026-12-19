@@ -23,6 +23,11 @@ never in an export the log did not show.
            duplicates; the request line's bytes as they were (latin-1); prints the status line, the headers, the body
   ruby     the standard library: the request's bytes written to the (TLS) socket as they were - Net::HTTP would
            capitalize the header names and join duplicates -, the answer read with Net::HTTPResponse; prints it
+  hex      the request's bytes as a hex dump (offset, hex, ASCII), where the record says them byte for byte
+
+A connection that was no HTTP (databases, mail, raw TCP: its record's "capture", capture_view.py) goes as a Python
+script (socket; TLS where the proxy opened it) that sends the client's bytes again turn after turn, or as a hex dump of
+both directions; curl and Ruby are for HTTP only.
 
   export(record, kind) -> text (ValueError: the record holds no request to send)
 """
@@ -30,8 +35,9 @@ import importlib.util
 from pathlib import Path
 import re
 
-KINDS = ("curl", "python", "ruby")
-_wire = []
+KINDS = ("curl", "python", "ruby")  # the commands and scripts that send a request again
+EXPORTS = (*KINDS, "hex")           # and what else export() makes: a hex dump
+_wire, _capture = [], []
 CURL_OWN = ("user-agent", "accept", "content-type", "expect")  # what curl adds unless told not to
 
 
@@ -43,6 +49,17 @@ def wire_view():
         spec.loader.exec_module(module)
         _wire.append(module)
     return _wire[0]
+
+
+def capture_view():
+    """capture_view.py beside this file (a connection that was no HTTP: its exports), loaded once."""
+    if not _capture:
+        spec = importlib.util.spec_from_file_location("sandbox_replay_capture_view",
+                                                      Path(__file__).resolve().with_name("capture_view.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _capture.append(module)
+    return _capture[0]
 
 
 def request_of(record):
@@ -286,8 +303,23 @@ def ruby(request):
 
 
 def export(record, kind):
-    """RECORD's request as KIND (curl, python, ruby) - see the module's text."""
-    if kind not in KINDS:
-        raise ValueError(f"the export is one of {', '.join(KINDS)}")
+    """RECORD's request as KIND (curl, python, ruby, hex) - see the module's text. A connection that was no HTTP (its
+    record has a "capture": capture_view.py, its turns attached as "_capture"): python and hex only."""
+    if kind not in EXPORTS:
+        raise ValueError(f"the export is one of {', '.join(EXPORTS)}")
+    views = capture_view()
+    if views.capture_of(record) is not None:
+        if kind == "python":
+            return views.python_script(record)
+        if kind == "hex":
+            return views.hex_text(record)
+        raise ValueError(f"this connection was no HTTP ({record.get('protocol') or 'tcp'}): copy it as a Python script "
+                         "or a hex dump")
+    if kind == "hex":
+        data = wire_view().wire_bytes(record, "request")
+        if data is None:
+            raise ValueError("this request cannot be said byte for byte (cut, decoded or rebuilt): no hex dump")
+        return f"# sandbox-ai: {record.get('method', '')} {record.get('url', '')} as it went over the wire\n" + \
+            views.hex_dump(data) + "\n"
     request = request_of(record)
     return {"curl": curl, "python": python, "ruby": ruby}[kind](request)

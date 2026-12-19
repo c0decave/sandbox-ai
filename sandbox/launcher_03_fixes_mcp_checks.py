@@ -2141,7 +2141,7 @@ def wildcard_with_dns(a, given, domain):
     (runtime.NameRelease: HTTPS on port 443, its certificate or this host's own lookup), so it works then
     (wildcard_dns_note says what holds). With address_by_name ask nothing opens those addresses: refused, with the
     ways out as fixes of the start (fixes.py) - drop real DNS, address_by_name verified, or the hosts by name."""
-    if address_by_name(a) == "verified":
+    if address_by_name(a) != "ask":
         return
     dns = dns_option(a)
     hosts = f"--allow-host api.{domain}"

@@ -6249,6 +6249,17 @@ const WIRE_NOTES = {
   rewritten: () => t("The body is as the proxy passed it on to the agent (the model relay rewrote or replaced the server's)."),
   framing: () => t("The chunk framing is not shown: the body as logged is not the bytes it framed."),
   binary: (n) => t("Binary, {size} bytes: shown as a hex dump.", { size: n.size }),
+  // (a connection that was no HTTP: capture_view.notes)
+  "capture-cut": (n) => {
+    const why = n.why === "memory" ? t("the proxy held too much at once") : n.why === "turns" ? t("too many turns")
+      : t("at {limit} KiB: the setting tcp_capture_limit", { limit: Number.isInteger(n.limit) ? n.limit >> 10 : "?" });
+    return n.way === "out" ? t("The client's bytes are cut ({why}).", { why }) : t("The server's bytes are cut ({why}).", { why });
+  },
+  "capture-masked": (n) => t("{count} credential(s) sandbox-ai put in are stars of the same length.", { count: n.count }),
+  "capture-redacted": () => t("redact_activity masked something: not byte for byte."),
+  "capture-port": (n) => t("{protocol}: told by the port alone.", { protocol: n.protocol }),
+  "capture-lost": (n) => t("Not kept: {why}", { why: n.why }),
+  "capture-unreadable": (n) => t("Not readable: {why}", { why: n.why }),
 };
 const WIRE_PARTS = [["all", N_("message|All")], ["headers", N_("Headers")], ["body", N_("Body")]];
 const PARSED_STORE = "sandbox-ai-connections-parsed", PART_STORE = "sandbox-ai-connections-part";
@@ -6257,6 +6268,7 @@ function store(key, value) { try { localStorage.setItem(key, value); } catch (e)
 // One side (request or response) of a record of `logs --connections --wire`: the part chosen, as it went over the wire.
 function wireText(view, part) {
   if (!view || view.source === "none") return "";
+  if (view.source === "capture") return String((view.body || {}).text || "");  // (the conversation: no head, no parts)
   const body = String((view.body || {}).text || "");
   return part === "headers" ? String(view.head || "") : part === "body" ? body : String(view.text || "");
 }
@@ -6280,7 +6292,10 @@ function marked(text, needle, regex, cased) {
 }
 // Copy as curl / Python / Ruby: the host's sandbox-ai logs --connections --as KIND --id ID (replay_export.py there) - the
 // request as it went over the wire, straight to the target; the credentials the proxy put in stay stars.
-const REQUEST_EXPORTS = [["curl", N_("Copy as curl command")], ["python", N_("Copy as Python script")], ["ruby", N_("Copy as Ruby script")]];
+const REQUEST_EXPORTS = [["curl", N_("Copy as curl command")], ["python", N_("Copy as Python script")], ["ruby", N_("Copy as Ruby script")], ["hex", N_("Copy as hex dump")]];
+// A connection that was no HTTP (postgres, redis, smtp, raw TCP: its captured bytes, capture_view.py there): a Python
+// script (socket) that sends the client's bytes again, or a hex dump of both directions.
+const CAPTURE_EXPORTS = REQUEST_EXPORTS.filter(([kind]) => kind === "python" || kind === "hex");
 const REQUEST_OUTCOMES = [["", N_("any outcome")], ["allowed", N_("allowed")], ["refused", N_("refused")], ["asked", N_("asked")], ["pentest-all", N_("passed by pentest-all")], ["error", N_("error")]];
 const FILTER_STORE = "sandbox-ai-connections-filters";
 function requestsCard(host, where, live) {
@@ -6298,7 +6313,8 @@ function requestsCard(host, where, live) {
   const fMethod = el("input", { id: "requests-method", class: "mono", placeholder: t("GET, POST") });
   const fStatus = el("input", { id: "requests-status", class: "mono", placeholder: t("200, 4xx, none, refused") });
   const fOutcome = el("select", { id: "requests-outcome" }, REQUEST_OUTCOMES.map(([v, label]) => el("option", { value: v }, t(label))));
-  const filterFields = { grep: search, host: fHost, method: fMethod, status: fStatus };
+  const fProtocol = el("input", { id: "requests-protocol", class: "mono", placeholder: t("http, postgres, redis, smtp, tcp") });
+  const filterFields = { grep: search, host: fHost, method: fMethod, status: fStatus, protocol: fProtocol };
   let kept = {};
   try { kept = JSON.parse(stored(FILTER_STORE, "{}")) || {}; } catch (e) { kept = {}; }
   for (const [key, input] of Object.entries(filterFields)) input.value = typeof kept[key] === "string" ? kept[key] : "";
@@ -6315,15 +6331,20 @@ function requestsCard(host, where, live) {
     const needle = search.value;
     const rows = found;
     clear(list).append(...(rows.length ? rows.slice().reverse().map(x => {
-      const head = `${String(x.time || "").replace("T", " ").replace("Z", "")}  ${x.method || ""} ${x.url || ""}  ${x.status ?? ""}`;
+      const captured = foundWire && x.request && x.request.source === "capture";
+      const head = captured ? `${String(x.time || "").replace("T", " ").replace("Z", "")}  ${x.protocol || "tcp"} ${x.destination || ""}`
+        : `${String(x.time || "").replace("T", " ").replace("Z", "")}  ${x.method || ""} ${x.url || ""}  ${x.status ?? ""}`;
       let parts;
       if (foundWire) {
         parts = [];
-        for (const [side, label] of [["request", N_("Request")], ["response", N_("Response")]]) {
+        for (const [side, label] of [["request", captured ? N_("Conversation") : N_("Request")], ["response", N_("Response")]]) {
           const view = x[side];
           if (!view || view.source === "none") continue;
           parts.push(el("h4", {}, t(label)), ...notes(view), el("pre", { class: "mono" }, ...marked(wireText(view, part.value), needle, regex.checked, cased.checked)));
-          if (side === "request" && typeof x.id === "string" && /^\d+\.\d+$/.test(x.id)) parts.push(el("div", { class: "actions" }, ...REQUEST_EXPORTS.map(([kind, title]) =>
+          // (its protocol read lightly - the queries, the commands -: only when asked for, the bytes are the view)
+          if (captured && Array.isArray(view.parsed) && view.parsed.length) parts.push(el("details", {}, el("summary", {}, t("Parsed")),
+            el("pre", { class: "mono" }, ...marked(view.parsed.map(String).join("\n"), needle, regex.checked, cased.checked))));
+          if (side === "request" && typeof x.id === "string" && /^\d+\.\d+$/.test(x.id)) parts.push(el("div", { class: "actions" }, ...(captured ? CAPTURE_EXPORTS : REQUEST_EXPORTS).map(([kind, title]) =>
             el("button", { class: "secondary", onclick: (event) => busy(event.target, () => copyExport(x.id, kind)) }, t(title)))));
         }
       } else {
@@ -6370,6 +6391,7 @@ function requestsCard(host, where, live) {
     el("label", { for: "requests-search" }, t("Search")), el("span", {}, search, " ", regex, el("label", { for: "requests-regex" }, t("regular expression")), " ", cased, el("label", { for: "requests-case" }, t("match case"))),
     el("label", { for: "requests-host" }, t("Host")), fHost, el("label", { for: "requests-method" }, t("Method")), fMethod,
     el("label", { for: "requests-status" }, t("Status")), fStatus, el("label", { for: "requests-outcome" }, t("Outcome")), fOutcome,
+    el("label", { for: "requests-protocol" }, t("Protocol")), fProtocol,
     el("span"), clearFilters,
     el("span"), el("button", { class: "primary", onclick: (event) => busy(event.target, load) }, t("Show"))), result), list);
 }
@@ -9193,7 +9215,7 @@ pages.settings = async (main) => {
     ["privacy_rules", N_("Your privacy rules: a folder outside every workspace with global.rules.toml and PROJECT.rules.toml; pushes and what agents publish through an API are checked against it (empty: none)"), "/home/you/not-public"],
     ["privacy_writes", N_("Privacy warnings asked on: every (every write to a public host) or publish (issues, comments, releases, files, packages only; other writes' warnings logged). Blocking findings are refused either way (empty: every)"), "publish"],
     ["mcp_egress_default", N_("Where an MCP server of the network egress-all may go: session (what its session's agent may reach, a question for the rest) or internet (the whole public internet: a warning; a server set to session keeps to its session) (empty: session)"), "session"],
-    ["address_by_name", N_("Addresses of released names: verified (an address nobody released passes for a released name once its certificate, or the host's resolver, proves the name; never a private one) or ask (each such address is a question) (empty: verified)"), "ask"]];
+    ["address_by_name", N_("Addresses of released names: follow (a name you allowed opens every address it points to, on its ports; a private one only for a name you gave yourself), verified (an address nobody released passes for a released name once its certificate, or the host's resolver, proves the name; never a private one) or ask (each such address is a question) (empty: follow)"), "ask"]];
   const asking = el("div", { class: "row" });
   const fields = more.map(([key, label, example]) => {
     const now = values[key];

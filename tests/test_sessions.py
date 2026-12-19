@@ -38,6 +38,39 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "ENDING_WAIT", 0)
 
 
+SERVICES = m.services_module()  # (what m.services_module() gives in these tests: the volumes below are its Podman's)
+
+
+class NoVolumes:
+    """Podman's volumes as these tests see them: none (`volume ls`: an empty list), and nothing else answered (as
+    without Podman). ASKED: the podman words asked, without podman's own options."""
+
+    def __init__(self):
+        self.asked = []
+
+    def __call__(self, argv, run=None, capture=True, timeout=600, env=None):
+        words = list(argv[1:])
+        while words and words[0].startswith("-"):  # (--cgroup-manager=..., the engine's own options)
+            words.pop(0)
+        self.asked.append(words)
+        if words[:2] == ["volume", "ls"]:
+            return subprocess.CompletedProcess(argv, 0, "" if "--quiet" in words else "[]", "")
+        raise FileNotFoundError("podman")
+
+
+@pytest.fixture(autouse=True)
+def podman_volumes(monkeypatch):
+    """A start's ARTEX checks (new_key: a volume of ARTEX's data named by the new key; a failed first start's own
+    volumes) ask Podman's volumes, by subprocess - never the Podman of the machine the tests run on (a CI runner has
+    one: its answer, or `podman volume ls` itself in place of the supervisor among the processes a test's
+    subprocess.Popen saw, CI of 0.2.84), and never an answer an earlier test left in new_key's 10 s cache."""
+    volumes = NoVolumes()
+    monkeypatch.setattr(SERVICES, "run_podman", volumes)
+    monkeypatch.setattr(m, "services_module", lambda: SERVICES)
+    monkeypatch.setattr(m, "_artex_keys", None)
+    return volumes
+
+
 @pytest.fixture
 def no_podman(monkeypatch):
     """No Podman on this machine (on one with Podman too: a CI runner): no pod of a session runs. delete refuses while
@@ -1872,6 +1905,34 @@ def test_a_start_with_your_own_home_is_a_kept_session_that_resumes_on_that_folde
     assert m.resume("mine") == 0
     assert resumed and m.own_home(resumed[0]) == str(mine)
     assert mine.is_dir() and list(mine.iterdir()) == []  # (nothing of yours was made or removed)
+
+
+def test_a_start_here_never_asks_the_podman_of_the_machine_the_tests_run_on(tmp_path, monkeypatch, podman_volumes):
+    """CI of 0.2.84 (3.13, part 0): on a runner with Podman, a new start's key check (new_key: is a volume of ARTEX's
+    data named by it?) ran the runner's own `podman volume ls` - through subprocess.Popen, which the start tests
+    stand in for - whenever its 10 s answer cache had run out (a slower run): the test took that `podman volume ls`
+    for the supervisor's command ("no --state-dir"). These tests see Podman's volumes only as they say, whether the
+    machine has Podman or not, and whatever an earlier test left in that cache."""
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/bin/podman" if name == "podman"
+                        else real_which(name, *a, **k))  # (a CI runner: Podman is there)
+    monkeypatch.setattr(m, "_artex_keys", None)  # (no answer of an earlier test's start in the cache)
+    launched = []
+
+    def popen(cmd, **kwargs):
+        launched.append(cmd)
+        if "--start-id" in cmd:
+            relay_up(m.session_dir(cmd[cmd.index("--start-id") + 1]))
+        return Mock(pid=4261, poll=Mock(return_value=None), returncode=0, communicate=Mock(return_value=("", "")))
+    monkeypatch.setattr(m.subprocess, "Popen", popen)
+    monkeypatch.setattr(m, "clear_stale_pod", Mock())
+    argv = ["claude", "--workspace", "/srv/shop", "--name", "fresh"]
+    a = m.launcher().parse_args(argv)
+    a.start_name = "fresh"
+    assert m.start(a, argv) == 0
+    assert [cmd[cmd.index("--start-id") + 1] if "--start-id" in cmd else cmd for cmd in launched] == ["fresh"], \
+        "the supervisor is the one process a start runs here"
+    assert ["volume", "ls", "--quiet"] in podman_volumes.asked, "its key was checked against Podman's volumes"
 
 
 def test_your_own_home_is_not_chmoded_or_made_by_a_launch(tmp_path, monkeypatch):

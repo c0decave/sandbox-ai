@@ -67,7 +67,7 @@ veröffentlicht keine festen Netze; diese Ziele bleiben per DNS festgeschrieben.
 | `-sw`, `--allow-shared-wildcard '*.DOMAIN'` | Eine Wildcard unter einem geteilten Dienst, bei dem jeder einen Namen mieten kann (`*.blob.core.windows.net`): Die Angabe hier ist Ihre Bestätigung dieses Risikos (siehe unten). |
 | `-ys`, `--yes` | Die Risikofrage des Starts mit Ja beantworten, für Skripte (eine Wildcard unter einem geteilten Dienst, mit `--allow-host` angegeben). |
 | `-a`, `--allow-net IP_ODER_CIDR` | Jeder Port und jedes Protokoll einer Adresse oder eines Netzes; `--allow` ist sein älterer Name (gilt weiter überall: Befehlszeile, Projektdateien, Vorlagen, Board-Dateien). |
-| `-t`, `--allow-tcp IP:PORT` | Genau einen TCP-Port auf einer Adresse (IPv6: `[ADR]:PORT`). |
+| `-t`, `--allow-tcp IP:PORT` | Genau einen TCP-Port auf einer Adresse (IPv6: `[ADR]:PORT`). `NAME:PORT`: diesen Port auf jeder Adresse, auf die der Name zeigt, jetzt und später (er folgt dem Namen; auch einer privaten - Sie haben ihn genannt). |
 | `-P`, `--allow-host-port PORT` | Podman: `127.0.0.1:PORT` in der Sandbox erreicht denselben Port am Host-Loopback (mehrfach). |
 | `-R`, `--dns` | Echtes DNS über `1.1.1.1` und `8.8.8.8` (nur UDP/TCP 53 zu diesen). |
 | `-ns`, `--nameserver IP` | Stattdessen diesen Resolver nutzen (mehrfach; impliziert `--dns`). |
@@ -103,7 +103,17 @@ Ein Neustart (`resume --restart`, Neu starten in der App, `mode --restart`, `age
 - **Ein Bereich mit einer eigenen Adresse dieses Rechners wird beim Start gesagt** (0.2.84): `--allow 192.168.1.0/24`, während dieser Rechner 192.168.1.11 hat (eine zweite Adresse, eine Container-Bridge), lässt die Sandbox erreichen, was dort auf diesem Rechner lauscht, an `--allow-host-port` vorbei. Der Start warnt und nennt beides; engen Sie den Bereich ein, wenn das nicht gewollt ist.
 - **Ein erfolgreiches `connect()` beweist keine Erreichbarkeit** (ein Fund des Containment-Tests 2026-12, PENT-02). Bei `slirp4netns` (Bubblewrap) wird der TCP-Handshake lokal abgeschlossen, daher gelingt `connect()` zu einer verbotenen Adresse oder einem verbotenen Port - aber kein Byte erreicht das Ziel: Firewall und Verbindungs-Proxy lehnen es hinter dem Handshake ab; der lokale Handshake von slirp4netns ist seine eigene Sache, nicht die des Proxys. Ein Portscanner innen meldet jeden Port als offen; prüfen Sie mit Daten (`curl`, ein Lesen) und lesen Sie die Blocked-Liste, was abgelehnt wurde.
 
-**Adressen eines freigegebenen Namens (`-ab`, `--address-by-name verified|ask`).** Ein freigegebener Name (`--allow-host`, eine Host-Gruppe, ein Wildcard, der des Providers, einer im Lauf erlaubter) wird auf die Adressen festgeschrieben, die er damals hatte. Ein CDN gibt einem Namen viele wechselnde Adressen, und ein Programm mit eigenem Resolver (DoH, `--dns`) bekommt andere. Mit `verified` (Standard; `address_by_name` in Ihren Standardwerten, den Einstellungen der App, den Standardwerten der Weboberfläche) passiert eine Verbindung zu einer solchen Adresse ohne Rückfrage, sobald sie den Namen beweist:
+**Ein Name folgt seinen Adressen (`-ab follow`, der Standard, 0.2.84).** Viele Hosts haben mehrere Adressen, und ein CDN wechselt sie. Ein Name, den Sie freigaben, öffnet jede Adresse, auf die er zeigt, jetzt und später, für das, wofür er freigegeben ist (HTTPS auf 443 bei `--allow-host`, den Port bei `--allow-tcp NAME:PORT`) - Sie geben den Namen einmal frei, nicht jede Adresse:
+
+- **Woher die Adressen kommen:** der Start (jeder A- und AAAA-Eintrag, festgeschrieben), jede Antwort, die der DNS-Stub der Sandbox für den Namen weiterleitet (geöffnet, bevor die Antwort den Agenten erreicht), und der Resolver dieses Rechners, wenn der Agent eine selbst gefundene Adresse anspricht (über den Launcher gefragt, binnen 2 s; mit `--ask off` nur Gelerntes).
+- **Private Adressen** (10/8, 192.168/16, ULA, CGNAT) nur für einen Namen, den *Sie* beim Namen nannten: `--allow-host NAME`, `--allow-tcp NAME:PORT`, die Projektdatei, `net allow`. Ein Name unter einem Wildcard, der einer Host-Gruppe, des Providers, einer genehmigten Abfrage: nur öffentliche Adressen (DNS-Rebinding).
+- **Nie:** Loopback, Link-local, die Metadaten-Dienste der Clouds (169.254.169.254, fd00:ec2::254 ...), NAT64, die eigenen Adressen, Netze und das Gateway der Sandbox, was der Notschalter kappt, was `allow_within` des Administrators auslässt. Modus `paranoid`, ein im Lauf verschärfter Modus und ein "für diesen Lauf ablehnen" der Adresse folgen nichts. Höchstens 64 Adressen je Name, 2048 je Lauf.
+- **Mit dem Namen zurückgenommen:** `net revoke --allow-host NAME` oder `--allow-tcp NAME:PORT` schließt jede Adresse, der er folgte.
+- **Wo man es sieht:** der Start sagt `--allow-tcp NAME:PORT → Adressen, followed`; `sandbox-ai net show` listet *Names that follow their addresses* (`NAME → Adressen, followed`, mit Herkunft jeder Adresse: festgeschrieben, ihre DNS-Antwort, der Resolver dieses Rechners); jede Öffnung steht in `dns.jsonl` (`followed`, `proof`).
+- Eine Adresse, auf die kein freigegebener Name zeigt, wird weiter gefragt (SYN-Gate), und Dial-first gilt auch für gefolgte Adressen.
+- `--address-by-name verified` (oder `address_by_name` in Ihren Standardwerten, den Einstellungen der App, den Standardwerten der Weboberfläche) schaltet das Folgen ab; `ask` fragt jede solche Adresse. Entwurf: [docs/design/name-follows-addresses.md](../../../docs/design/name-follows-addresses.md).
+
+**Adressen eines freigegebenen Namens (`-ab verified`).** Mit `verified` wird ein freigegebener Name (`--allow-host`, eine Host-Gruppe, ein Wildcard, der des Providers, einer im Lauf erlaubter) auf die Adressen festgeschrieben, die er damals hatte. Ein CDN gibt einem Namen viele wechselnde Adressen, und ein Programm mit eigenem Resolver (DoH, `--dns`) bekommt andere. Eine Verbindung zu einer solchen Adresse passiert ohne Rückfrage, sobald sie den Namen beweist (mit `follow` gilt diese Prüfung für das, was das Folgen nicht öffnet):
 
 | Verbindung | Was gelten muss |
 |---|---|
@@ -121,7 +131,7 @@ Ein Neustart (`resume --restart`, Neu starten in der App, `mode --restart`, `age
 - Braucht zwei Labels darunter (`*.com` wird abgelehnt) und eine Sandbox, die fragt (nicht `--ask off`, nicht `--no-proxy`).
 - `net revoke` nimmt ein Wildcard zurück; schon geöffnete Namen darunter bleiben für den Lauf offen.
 
-**Wildcards und echtes DNS.** Mit `--dns`, `--nameserver` oder dem Profil `dns` fragen die Programme des Agenten die echten Nameserver, nie den Stub; keine Abfrage öffnet also einen Wildcard-Namen. Mit `address_by_name verified` (Standard) öffnet ihn stattdessen der Verbindungs-Proxy: Eine Verbindung zu `api.example.com` passiert, sobald sie den Namen beweist (HTTPS auf 443; das Zertifikat des Namens, bei einem `--no-inspect`-Host die eigene Abfrage dieses Hosts; an einer Adresse, die diese Abfrage liefert oder neben einer). Der Start sagt das einmal.
+**Wildcards und echtes DNS.** Mit `--dns`, `--nameserver` oder dem Profil `dns` fragen die Programme des Agenten die echten Nameserver, nie den Stub; keine Abfrage öffnet also einen Wildcard-Namen. Mit `address_by_name follow` (Standard) oder `verified` öffnet ihn stattdessen der Verbindungs-Proxy: Eine Verbindung zu `api.example.com` passiert, sobald sie den Namen beweist (HTTPS auf 443; das Zertifikat des Namens, bei einem `--no-inspect`-Host die eigene Abfrage dieses Hosts; an einer Adresse, die diese Abfrage liefert oder neben einer). Der Start sagt das einmal.
 
 - Andere Ports und einfaches HTTP (80) werden nie per Name geöffnet: Dort wird Adresse für Adresse gefragt.
 - Mit `address_by_name ask` öffnet nichts diese Adressen; der Start lehnt das Wildcard mit echtem DNS ab und nennt die Auswege: `--dns` weglassen, die Hosts einzeln nennen (`--allow-host api.example.com`) oder `--address-by-name verified`. Im Terminal fragt er, welcher; das Board der App bietet Schaltflächen.
@@ -889,7 +899,7 @@ sandbox-ai claude --allow-github \
 |---|---|
 | `http` | Eine Anfrage und ihre Antwort (`push` enthält das Urteil der Prüfung) |
 | `tls-passthrough` | TLS ungeöffnet durchgereicht (`--no-inspect`) |
-| `tls`, `tcp` | Andere Protokolle, in TLS oder einfach |
+| `tls`, `tcp` | Andere Protokolle, in TLS oder einfach: `protocol` (postgres, mysql, mssql, redis, mongodb, ldap, smb, ftp, smtp, pop3, imap, ssh, tcp; an den ersten Bytes erkannt, sonst am Port) und `capture`: beide Richtungen, wie sie gingen ([die Aufzeichnung](observe.md#verbindungen-die-kein-http-sind)) |
 | `upgraded` | Ein WebSocket nach dem Upgrade |
 | `denied` | Von den Netzwerkoptionen oder einer Regel nicht erlaubt, oder SSH abgelehnt; mit Prozess und dem, was der Client sandte ([Logs](observe.md#egress--und-dateizugriffs-logs)) |
 | `revocation-fetch` | Die eigene Frage des Proxys an eine CA (OCSP-Responder, CRL-Server): `method`, `url`, `status`, `bytes`, `ms`, der `host` und die `connection`, für die sie war |
@@ -1377,6 +1387,13 @@ Freigaben von selbst aus. Alles lässt sich ändern, während der Lauf geht.
     so behält der Host eines Modellanbieters, den Sie für die Konsole von ARTEX erlaubt haben, jede Prüfung
     (`--pentest-scope` mehrfach gegeben addiert sich; eine Auswahl einer Vorlage darf `"options"` mitbringen:
     `--pentest-scope`, `--pentest-rate`, `--pentest-window`).
+  - **Auch im Lauf mit Scope:** `approvals all LAUF on` (und das Kästchen der App, und `approvals profile LAUF
+    pentest-everything`) nimmt den Scope des Laufs (das `--pentest-scope` des Starts oder den letzten, den er hatte), sonst
+    die eigenen Ziele des Laufs (`--allow-tcp`, `--allow-net`, `--allow-domain`, ohne den Modellanbieter, `--llm` und Hosts
+    mit Schlüssel); keins davon: abgelehnt, mit `--scope PATTERNS` (`--scope all`: jeder Host, Ihr ausdrückliches Wort).
+  - **Nie darunter, welcher Scope auch immer:** der Modellanbieter, ein `--llm`-Server, ein Host, für den der Proxy einen
+    Schlüssel oder Login hält, und die Code-Hosts (GitHub, GitLab, Codeberg, ...) behalten jede Prüfung; ein Git-Push in
+    einer darunter roh weitergereichten Verbindung wird beendet (die Datenschutzprüfung der Pushes bleibt).
   - **Weiter durch den Proxy und protokolliert:** jede Anfrage mit Methode, URL, Headern und Body (`"pentest_all"` im
     Eintrag); ein rohes Weiterreichen mit Bytes, Dauer und den ersten Bytes je Richtung.
   - **Welche Ziele, bleibt:** die Freigabeliste, die Rückfragen zu einem neuen Ziel, eine Regel nur über Hosts, die Telemetrie
@@ -1425,7 +1442,7 @@ sandbox-ai approvals profile LAUF pentest-everything                 # jetzt anw
 sandbox-ai approvals profile LAUF --rate 2 --window 2026-12-12T09:00:00+01:00,   # im Lauf anpassen
 sandbox-ai approvals profile LAUF --off                              # entfernen (Ihre eigenen Entscheidungen bleiben)
 sandbox-ai claude --preset pentest-lab --preset-value target=192.0.2.10 --preset-value mode=all   # keine Anfragefilterung
-sandbox-ai approvals all LAUF on                                     # dasselbe im Lauf (off: wieder weg)
+sandbox-ai approvals all LAUF on [--scope PATTERNS|all]               # dasselbe im Lauf (off: wieder weg)
 sandbox-ai approvals profiles save "Shop-Test" --from-run LAUF       # den Stand des Laufs als eigenes Profil behalten
 sandbox-ai approvals profiles save "Shop-Test" --from web-app-standard --set xss=allow --unset sqli   # seine Entscheidungen ändern (ART=WERT; --set und --unset wiederholbar)
 sandbox-ai approvals profiles export shop-test shop-test.json && sandbox-ai approvals profiles import shop-test.json

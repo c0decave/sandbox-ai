@@ -256,8 +256,10 @@ def test_old_logs_are_the_files_nothing_was_written_into_for_days(tmp_path):
            aged(proj / "connections-20261001-100000-ended.jsonl.gz", b"x", 40 * DAY),  # a run that ended
            aged(proj / "llm-traffic-20261001-100000-ended.jsonl.2", b"x", 40 * DAY),
            aged(proj / "dns.jsonl", b"x", 40 * DAY),                                  # shared, folder not in use
-           aged(busy / "connections-20261001-100000-live.jsonl.3.gz", b"x", 40 * DAY)]  # a live run's older part
+           aged(busy / "connections-20261001-100000-live.jsonl.3.gz", b"x", 40 * DAY),  # a live run's older part
+           aged(proj / "capture-20261001-100000-ended.bin", b"x", 40 * DAY)]          # its captured bytes
     kept = [aged(busy / "connections-20261001-100000-live.jsonl", b"x", 40 * DAY),   # the log a live run writes
+            aged(busy / "capture-20261001-100000-live.bin", b"x", 40 * DAY),        # the capture file it writes
             aged(busy / "files.jsonl", b"x", 40 * DAY),                                # shared, folder in use
             aged(proj / "files.jsonl.20261101-100000.gz", b"x", 10 * DAY),            # younger
             aged(proj / "report.html", b"x", 40 * DAY),                                # not a log

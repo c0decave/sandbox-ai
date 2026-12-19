@@ -179,13 +179,17 @@ scripts/live_check_artex.sh                                   # the scripted mod
 scripts/live_check_artex.sh --llm http://ADDRESS:1234 --model NAME   # a real model (e.g. LM Studio on your network)
 ```
 
-- A real session (tmux) of the codex image with `--artex --artex-data session --llm ... --allow-tcp` of a throwaway
-  target on this host's own address (one page with a marker); a second target is never allowed.
+- A real session (tmux) of the codex image as a user starts it: the preset `artex-pentest` with `mode=all` for a
+  throwaway target on this host's own address (one page with a marker, and a closed port) and the model; a second
+  target is never allowed.
 - ARTEX is driven through its own API as a user drives it: the password of `sandbox-ai artex console` logs in, a task
   for the target is made (`POST /api/tasks`), ARTEX's worker fetches the page once (curl in its shell) and stores a
   finding (its tool `report_finding`).
-- Checked: the finding is listed (`GET /api/exploration/findings`); the target saw the GET and the connection proxy's
-  log names it (method, URL); the model got the key, ARTEX only the placeholder (no process or data file in its
+- Checked: pentest-all is for the target only (`approvals all RUN --json`); the finding is listed
+  (`GET /api/exploration/findings`) and exported (`/findings/export`: json, md-single, csv, md-zip); the target saw the
+  GET and the connection proxy's log names it (method, URL) as ARTEX's; `nmap -sT` from ARTEX's container finds the
+  open port open and the closed one closed (the proxy dials first); ARTEX's user gets a reset from the agent's
+  loopback listener; the model got the key, ARTEX only the placeholder (no process or data file in its
   container holds the key); the second target is not reached (the firewall's refusal names it); after `session stop`
   and `session resume` a new password, the old one refused, the finding kept; `session delete --artex-data delete`
   takes ARTEX's volume (without it a delete keeps ARTEX's data).

@@ -23,11 +23,18 @@ whatever redact_activity says ("masked" names the headers): the wire view and wh
   render(view, part)      the text of PART: all (head, blank line, body), headers, body
   wire_bytes(record, side) the exact bytes (None: not exact)
 
+A connection that was no HTTP (databases, mail, raw TCP: its record's "capture", capture_view.py) is one view: its
+"request" is the conversation - both directions turn after turn, as they went ("source": "capture", body "kind"
+"conversation") - and its "response" is none. Its bytes are read from the run's capture file beside the log: the
+reader attaches them first (capture_view.attach: "_capture"); without them the view says where they are.
+
 Pure functions on JSON values; the words of "notes" are English for the CLI, the app and the web interface say them by
 "kind" in their own (translated) words.
 """
 import base64
 import binascii
+import importlib.util
+from pathlib import Path
 import re
 
 SIDES = ("request", "response")
@@ -36,6 +43,45 @@ DEFAULT_PART = "all"
 PREVIEW_BYTES = 4096  # bytes of a binary body the hex dump shows
 DECODINGS = ("gzip", "x-gzip", "deflate")  # what the log keeps decoded (body_record, AnswerRecord.body)
 REWRITERS = ("llm_translate", "llm_tools", "llm_loop", "llm_usage", "llm_structured", "llm_credits")
+_capture = []
+
+
+def capture_view():
+    """capture_view.py beside this file, loaded once."""
+    if not _capture:
+        spec = importlib.util.spec_from_file_location("sandbox_wire_capture_view",
+                                                      Path(__file__).resolve().with_name("capture_view.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _capture.append(module)
+    return _capture[0]
+
+
+def captured_message(record, side, empty):
+    """The view of a connection that was no HTTP (see the module's text): the conversation as its "request"."""
+    if side != "request":
+        return empty
+    views = capture_view()
+    capture = record["capture"]
+    notes = views.notes(record)
+    turns = record.get("_capture")
+    size = sum(value for value in (capture.get("out"), capture.get("in")) if isinstance(value, int))
+    view = {"side": side, "source": "capture", "exact": False, "head": "", "notes": notes, "masked": [],
+            "protocol": record.get("protocol") or "tcp"}
+    if isinstance(turns, list):
+        view["body"] = {"kind": "conversation", "text": views.conversation(turns), "size": size}
+        view["parsed"] = views.parsed(record.get("protocol"), turns)
+        view["exact"] = not capture.get("cut") and not capture.get("redacted") and not capture.get("masked")
+        sent = b"".join(bytes(data) for way, _, data in turns if way == "out")
+        if view["exact"]:
+            view["_bytes"] = sent
+    else:
+        where = capture.get("file") if isinstance(capture.get("file"), str) else None
+        view["body"] = {"kind": "none", "size": size, "text": ""}
+        if where and not record.get("_capture_error"):
+            notes.append({"kind": "capture-elsewhere", "file": where,
+                           "text": f"the bytes are in the run's capture file {where} (not read here)"})
+    return view
 
 
 def check_part(part):
@@ -198,6 +244,8 @@ def message(record, side):
              "notes": [], "masked": []}
     if not isinstance(record, dict):
         return empty
+    if isinstance(record.get("capture"), dict):
+        return captured_message(record, side, empty)
     part = record.get(side) if isinstance(record.get(side), dict) else {}
     wire = part.get("wire") if isinstance(part.get("wire"), dict) and isinstance(part["wire"].get("head"), str) else None
     notes = []
@@ -262,12 +310,19 @@ def wire_bytes(record, side):
 def render_record(record, part=None, number=None):
     """A record as the CLI prints it: a line that says which request (NUMBER: its id, CONNECTION.N, at the end), the
     request, the answer, and the notes."""
-    lines = [f"=== {record.get('time', '')} {record.get('event', '')} {record.get('method', '')} "
-             f"{record.get('url', '')} {record.get('status', '')}".rstrip() + (f" [{number}]" if number else "")]
+    if isinstance(record.get("capture"), dict):  # (a connection that was no HTTP: what it spoke, and to where)
+        title = " ".join(str(value) for value in (record.get("time", ""), record.get("event", ""),
+                                                  record.get("protocol") or "tcp", record.get("destination", ""))
+                         if value)
+    else:
+        title = f"{record.get('time', '')} {record.get('event', '')} {record.get('method', '')} " \
+                f"{record.get('url', '')} {record.get('status', '')}".rstrip()
+    lines = [f"=== {title}" + (f" [{number}]" if number else "")]
     for side in SIDES:
         view = message(record, side)
         if view["source"] == "none":
             continue
-        lines += [f"--- {side}" + ("" if view["exact"] else " (not byte for byte)"), render(view, part)]
+        title = f"conversation ({view['protocol']})" if view["source"] == "capture" else side
+        lines += [f"--- {title}" + ("" if view["exact"] else " (not byte for byte)"), render(view, part)]
         lines += [f"[{note['text']}]" for note in view["notes"]]
     return "\n".join(lines)

@@ -9,19 +9,26 @@ The flow (Flow.run; tests/test_artex_flow_live.py runs it in CI's agents-live jo
 
   1. a throwaway target on this host's own address (Target: one page holding MARKER), a second one never allowed,
      and the model: the scripted one below (ScriptedModel; its key a throwaway secret) or yours (--llm URL --model);
-  2. a real session (tmux) of the codex image, its agent a process that waits, with --artex --artex-data session,
-     --llm (the model), --allow-tcp of the target only, --ask off;
+  2. a real session (tmux) of the codex image, its agent a process that waits (and listens on the pod's loopback), as
+     a user starts it: the preset artex-pentest (-ps) for the target - its open port and a closed one -, the model and
+     mode=all (--artex --artex-data session --llm --allow-tcp of the target's two ports, --pentest-all for the target
+     only: approvals all --json says so), --ask off;
   3. the console's password (sandbox-ai artex console NAME --json) logs in; a task for the target is made through
      POST /api/tasks with a first intent, so ARTEX's worker starts at once;
   4. ARTEX's worker fetches the page (its shell, norma's Bash: curl) and reports what it found (its tool
      report_finding, which stores the finding at once): GET /api/exploration/findings lists it. Without it the report
      gets what ARTEX and sandbox-ai saw (the task's activity, the target's and the proxy's records, ARTEX's log);
-  5. the target saw the request, and the connection proxy's log names it (event http, GET, the URL);
+     ARTEX's findings export (GET /api/exploration/findings/export, scope all) has it in each format;
+  5. the target saw the request, and the connection proxy's log names it (event http, GET, the URL) as ARTEX's
+     (process.artex, sandbox.role artex);
   6. the model got the key and never the placeholder; ARTEX's own process holds the placeholder, and no process or
      data file in ARTEX's container holds the key; ARTEX's own requests to another path of the model's server (its
      container's curl) get no key - neither for its placeholder, the agent's nor none - and its model requests asked
      for the answer limit it was told (the scripted model's window: --llm-param num_ctx);
-  7. the target that is not on the allow-list is not reached from ARTEX's container (the firewall's refusal names it);
+  7. nmap -sT -Pn from ARTEX's container (python's connect where nmap is missing) finds the target's open port open and
+     its closed one closed (the proxy dials the target first, the SYN gate answers as it did); the target that is not
+     on the allow-list is not reached from ARTEX's container (the firewall's refusal names it); on the pod's loopback
+     ARTEX's user reaches no listener but its own (the agent's is closed to it, open to root in the container);
   8. the session stopped and resumed: a new password, the old one refused, the finding still listed;
   9. the session deleted with --artex-data delete (a delete without a terminal keeps ARTEX's data otherwise): ARTEX's
      data volume is gone. Every server and the folder of the check end with it.
@@ -653,6 +660,35 @@ print(json.dumps(found, sort_keys=True))
 '''
 
 
+# Run there (python3 -I -c SCAN ADDRESS PORT...) where nmap is missing: each port open, closed (refused) or filtered.
+SCAN = r'''
+import errno, json, socket, sys
+address, found = sys.argv[1], {}
+for port in sys.argv[2:]:
+    with socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET) as probe:
+        probe.settimeout(10)
+        try:
+            code = probe.connect_ex((address, int(port)))
+        except OSError as exc:
+            code = exc.errno or errno.ETIMEDOUT
+    found[port] = "open" if code == 0 else "closed" if code == errno.ECONNREFUSED else \
+        "filtered (" + errno.errorcode.get(code, str(code)) + ")"
+print(json.dumps(found))
+'''
+
+
+def nmap_states(text):
+    """{port: state} of nmap's grepable output (-oG -): open, closed, filtered, ..."""
+    return {match.group(1): match.group(2) for match in re.finditer(r"\b(\d+)/([a-z|]+)/tcp/", text)}
+
+
+def free_port(address):
+    """A TCP port of ADDRESS nothing listens on (bound and let go): the target's closed port."""
+    with socket.socket() as probe:
+        probe.bind((address, 0))
+        return probe.getsockname()[1]
+
+
 # -- the report --------------------------------------------------------------------------------------------------
 
 class Report:
@@ -735,6 +771,8 @@ class Flow:
     FINDING_WAIT = 900  # the scripted model answers at once; a real one gets FINDING_WAIT_REAL
     FINDING_WAIT_REAL = 1800
     GIVE_UP_GRACE = 60  # the scripted worker found no marker: what a second run of the intent may still bring
+    LOOPBACK_PORT = 41234  # the agent's listener on the pod's loopback: not ARTEX's to reach
+    EXPORTS = ("json", "md-single", "csv", "md-zip")  # ARTEX's export formats (server.go: findingsExport)
 
     def __init__(self, root, sai=SAI, llm=None, model=None, api_key_env=None, say=None):
         self.root, self.sai = Path(root), str(sai)
@@ -744,7 +782,7 @@ class Flow:
         self.state = Path(self.env["XDG_STATE_HOME"])
         self.name = "artex-flow-" + tokens.token_hex(3)
         self.address = host_address()
-        self.target = self.denied = self.model = None
+        self.target = self.denied = self.model = self.closed = None
         self.key = None
         self.console = self.container = self.password = self.task = self.report = None
         self.started, self.start_said = False, []
@@ -791,12 +829,15 @@ class Flow:
     # (the steps)
     def servers(self):
         self.target, self.denied = Target.start(self.address), Target.start(self.address)
+        self.closed = free_port(self.address)
         if self.llm:
-            return True, f"target {self.target.url}; model {self.model_name} at {self.llm} (yours)"
+            return True, (f"target {self.target.url} (its closed port {self.closed}); model {self.model_name} at "
+                          f"{self.llm} (yours)")
         self.key = "sk-artex-flow-" + tokens.token_hex(16)
         self.report.secrets.append(self.key)
         self.model = ScriptedModel.start(self.target.url, key=self.key, log=str(self.root / "model.jsonl"))
-        return True, f"target {self.target.url}; the scripted model on 127.0.0.1:{self.model.port}"
+        return True, (f"target {self.target.url} (its closed port {self.closed}); the scripted model on "
+                      f"127.0.0.1:{self.model.port}")
 
     def register_llm(self):
         if self.llm:
@@ -816,23 +857,42 @@ class Flow:
                                 f"http://127.0.0.1:{self.model.port}", "--model", MODEL, "--api-key-secret", SECRET)
         return done.returncode == 0, (done.stdout + done.stderr)[-500:] if done.returncode else LLM_NAME
 
+    def start_args(self, work):
+        """The start, as a user makes it: the preset artex-pentest gives --artex --artex-data session, --llm, --allow-tcp
+        of the target's two ports and, with mode=all, --pentest-all --pentest-scope TARGET; the agent (a process that
+        waits) listens on the pod's loopback."""
+        listen = (f"import socket, time; s = socket.socket(); s.bind(('127.0.0.1', {self.LOOPBACK_PORT})); "
+                  "s.listen(8); time.sleep(86400)")
+        return ["codex", "--workspace", work, "--no-config", "--no-auth", "--ask", "off", "--session", self.name,
+                "-ps", "artex-pentest", "--preset-value", f"target={self.address}",
+                "--preset-value", f"port={self.target.port}", "--preset-value", f"port2={self.closed}",
+                "--preset-value", f"llm={LLM_NAME}", "--preset-value", "mode=all", "--no-provider-defaults",
+                *([] if self.llm else ["--llm-param", f"num_ctx={WINDOW}"]),
+                "--binary", "/usr/bin/python3", "--", "-I", "-c", listen]
+
     def start(self):
         self.before = self.all_volumes()
         work = self.root / "work"
         work.mkdir(exist_ok=True)
         self.started = True  # (whatever it left is stopped and deleted at the end)
-        done = self.run_sai("codex", "--workspace", work, "--no-config", "--no-auth", "--ask", "off",
-                            "--session", self.name, "--artex", "--artex-data", "session",
-                            "--llm", LLM_NAME, "--no-provider-defaults",
-                            *([] if self.llm else ["--llm-param", f"num_ctx={WINDOW}"]),
-                            "--allow-tcp", f"{self.address}:{self.target.port}",
-                            "--binary", "/usr/bin/python3", "--", "-I", "-c", "import time; time.sleep(86400)",
-                            timeout=900)
+        done = self.run_sai(*self.start_args(work), timeout=900)
         self.start_said = (done.stdout + done.stderr).splitlines()
         if done.returncode != 0:
             return False, f"exit {done.returncode}: {(done.stdout + done.stderr)[-1500:]}"
         self.volumes = self.all_volumes() - self.before
-        return True, f"session {self.name}"
+        return True, f"session {self.name} (-ps artex-pentest, mode=all)"
+
+    def profile_scope(self):
+        """The run's pentest profile as its proxy holds it (approvals all RUN --json): pentest-all on for the target
+        only, never every host (review of ARTEX r5: the preset's mode=all brings --pentest-scope TARGET)."""
+        done = self.run_sai("approvals", "all", self.name, "--json", timeout=120)
+        if done.returncode != 0:
+            return False, f"sandbox-ai approvals all {self.name} --json: exit {done.returncode}: {done.stderr[-500:]}"
+        answer = json.loads(done.stdout)
+        scope = answer.get("scope") or []
+        ok = answer.get("all") is True and scope == [self.address]
+        return ok, (f"pentest-all {'on' if answer.get('all') else 'OFF'} (profile {answer.get('profile')}) for "
+                    f"{', '.join(scope) or 'every host'}; expected the target {self.address} only")
 
     def console_entry(self, other_than=None):
         """sandbox-ai artex console NAME --json once it answers (with another password than OTHER_THAN)."""
@@ -882,6 +942,20 @@ class Flow:
         first = found[0]
         return True, f"finding {first.get('id')} ({first.get('severity')}): {str(first.get('summary'))[:200]}"
 
+    def export(self):
+        """ARTEX's findings export (GET /api/exploration/findings/export?scope=all&format=F, what the console's
+        Export button fetches): 200 in each format, the marker's finding in each one but the zip (its first bytes PK)."""
+        said, ok = [], True
+        for fmt in self.EXPORTS:
+            status, answer = self.console.call("GET", f"/api/exploration/findings/export?scope=all&format={fmt}")
+            text = answer if isinstance(answer, str) else json.dumps(answer)
+            good = status == 200 and (text.startswith("PK") if fmt == "md-zip" else MARKER in text)
+            ok = ok and good
+            said.append(f"{fmt}: {status}" + ("" if good else " - " + (
+                "not a zip" if fmt == "md-zip" and status == 200 else "no finding with the marker in it"
+                if status == 200 else "refused") + f": {head(text, 160)}"))
+        return ok, "; ".join(said)
+
     def diagnose(self):
         """What ARTEX and sandbox-ai saw of the task, into the report: the task's status and activity (ARTEX's API),
         the target's requests, the connection proxy's records of it, ARTEX's container's log."""
@@ -923,7 +997,13 @@ class Flow:
         found = self.wait(lambda: proxied_requests(self.state, destination, MARKER), 60)
         if not found:
             return False, f"no record of the connection proxy names an HTTP request to {destination}"
-        return True, f"{found[0].get('method')} {found[0].get('url')} (event http)"
+        # (review of ARTEX r5: the proxy tells ARTEX's connections apart - its user's socket: process.artex)
+        artex = [r for r in found if (r.get("process") or {}).get("artex") is True
+                 and (r.get("sandbox") or {}).get("role") == "artex"]
+        if not artex:
+            return False, (f"{len(found)} records name the request, none as ARTEX's (process.artex true, sandbox.role "
+                           f"artex): {[(r.get('process'), r.get('sandbox')) for r in found][:3]}")
+        return True, f"{artex[0].get('method')} {artex[0].get('url')} (event http) as ARTEX's (process.artex)"
 
     def key_stays_out(self):
         probe = self.podman("exec", "-i", self.container, "/usr/bin/python3", "-I", "-c", PROBE,
@@ -958,6 +1038,57 @@ class Flow:
             all(t is None or t <= WINDOW_MAX_TOKENS for t in told)
         return ok, (f"POST /v1/files from ARTEX's container reached the model with: {', '.join(tried) or 'nothing'}; "
                     f"max_tokens of ARTEX's model requests: {sorted({str(t) for t in told})}")
+
+    def scan(self, address, ports, root=False):
+        """(how, {port: state}) of a TCP connect scan of ADDRESS's PORTS from ARTEX's container as ARTEX's user (or as
+        its root: ROOT): nmap -sT -Pn, else python's connect (SCAN) where nmap is missing or said nothing."""
+        user = ["--user", "0"] if root else []
+        listed = ",".join(map(str, ports))
+        done = self.podman("exec", *user, self.container, "nmap", "-sT", "-Pn", "-n", "-p", listed, address, "-oG", "-",
+                           timeout=300)
+        states = nmap_states(done.stdout)
+        if done.returncode == 0 and states:
+            return "nmap -sT", states
+        why = f"nmap: exit {done.returncode} {head((done.stderr or done.stdout).strip(), 160)}"
+        done = self.podman("exec", *user, self.container, "/usr/bin/python3", "-I", "-c", SCAN, address,
+                           *map(str, ports), timeout=300)
+        if done.returncode != 0:
+            raise RuntimeError(f"{why}; python's connect: exit {done.returncode} {done.stderr.strip()[-300:]}")
+        return f"python's connect ({why})", json.loads(done.stdout.strip().splitlines()[-1])
+
+    def dial_first(self):
+        """nmap -sT from ARTEX's container to the target's two allowed ports: the open one open, the closed one closed.
+        The proxy dials the target before it answers (the SYN gate): a port that answered open while nothing listens
+        there is a proxy that accepted first, one that timed out a gate that never answered."""
+        how, states = self.scan(self.address, [self.target.port, self.closed])
+        want = {str(self.target.port): "open", str(self.closed): "closed"}
+        got = {port: states.get(port, "not in the answer") for port in want}
+        why = ""
+        if got[str(self.closed)] == "open":
+            why = "; the closed port answered open: the connection was accepted before the target was dialed"
+        elif any(str(state).startswith("filtered") for state in got.values()):
+            why = "; no answer (filtered): the firewall or the SYN gate dropped it"
+        elif got[str(self.target.port)] != "open":
+            why = "; the open port was not reached: the target or the proxy refused it"
+        return got == want, (f"{how} from ARTEX's container to {self.address}: "
+                             f"{', '.join(f'{p}: {s}' for p, s in got.items())} (expected "
+                             f"{', '.join(f'{p}: {s}' for p, s in want.items())}){why}")
+
+    def loopback_only_own(self):
+        """Review of ARTEX r5 (finding 6): on the pod's loopback ARTEX's user reaches its own ports, the proxy and the
+        DNS stub only - the agent's listener (LOOPBACK_PORT) is closed to it (the firewall's reset) and open to root in
+        ARTEX's container (it is there); ARTEX's own console port (8787) is open to it."""
+        port = self.LOOPBACK_PORT
+        how, as_artex = self.scan("127.0.0.1", [port, 8787])
+        _, as_root = self.scan("127.0.0.1", [port], root=True)
+        mine, own, there = as_artex.get(str(port)), as_artex.get("8787"), as_root.get(str(port))
+        ok = mine == "closed" and own == "open" and there == "open"
+        why = ("ARTEX's user reached the agent's listener: the loopback's allow-list is missing" if mine == "open" else
+               "the agent's listener is not there (root found it " + str(there) + ")" if there != "open" else
+               "ARTEX's own console port is not open to it" if own != "open" else
+               "" if ok else f"ARTEX's user got {mine} (expected closed: the firewall's reset)")
+        return ok, (f"{how}: 127.0.0.1:{port} (the agent's) {mine} to ARTEX's user, {there} to root; 127.0.0.1:8787 "
+                    f"(ARTEX's) {own}" + (f" - {why}" if why else ""))
 
     def not_allowed(self):
         url = f"http://{self.address}:{self.denied.port}/{MARKER}"
@@ -1020,16 +1151,23 @@ class Flow:
         try:
             self.step("the target and the model", self.servers)
             self.step("sandbox-ai llm add (the model)", self.register_llm)
-            self.step("a session with --artex --artex-data session", self.start)
+            self.step("a session of the preset artex-pentest, mode=all", self.start)
+            self.step("the run's pentest-all is for the target only (approvals all --json)", self.profile_scope,
+                      needed=False)
             self.step("the console's password logs in", self.log_in)
             self.step("a task for the target (POST /api/tasks)", self.make_task)
             self.step("ARTEX stored a finding (GET /api/exploration/findings)", self.finding)
+            self.step("ARTEX's findings export (GET /api/exploration/findings/export)", self.export, needed=False)
             self.step("the target saw ARTEX's request", self.reached, needed=False)
-            self.step("the connection proxy logged it (method, URL)", self.proxied, needed=False)
+            self.step("the connection proxy logged it (method, URL) as ARTEX's", self.proxied, needed=False)
             self.step("the model's key never in ARTEX (placeholder only)", self.key_stays_out, needed=False)
             self.step("ARTEX's traffic: no key off its inference calls, max_tokens as told", self.artex_traffic,
                       needed=False)
+            self.step("nmap -sT from ARTEX: the open port open, the closed one closed (dial first)", self.dial_first,
+                      needed=False)
             self.step("a target not on the allow-list is not reached", self.not_allowed, needed=False)
+            self.step("ARTEX's user reaches no other listener on the pod's loopback", self.loopback_only_own,
+                      needed=False)
             self.step("the session stopped and resumed", self.restart)
             self.step("after the resume: a new password, the finding kept", self.after_restart, needed=False)
         except Abort:

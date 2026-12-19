@@ -3182,7 +3182,7 @@ const TEXTS = {
   "its certificate, checked on this connection": { "de": "sein Zertifikat, auf dieser Verbindung geprüft" },
   "this host's resolver, asked when you answer": { "de": "der Resolver dieses Hosts, gefragt, wenn Sie antworten" },
   "{name} at every address that proves to be it ({proof})": { "de": "{name} an jeder Adresse, die sich als dieser Name erweist ({proof})" },
-  "Addresses of released names: verified (an address nobody released passes for a released name once its certificate, or the host's resolver, proves the name; never a private one) or ask (each such address is a question) (empty: verified)": { "de": "Adressen freigegebener Namen: verified (eine Adresse, die niemand freigab, geht für einen freigegebenen Namen durch, sobald ihr Zertifikat oder der Resolver des Hosts den Namen beweist; nie eine private) oder ask (jede solche Adresse ist eine Rückfrage) (leer: verified)" },
+  "Addresses of released names: follow (a name you allowed opens every address it points to, on its ports; a private one only for a name you gave yourself), verified (an address nobody released passes for a released name once its certificate, or the host's resolver, proves the name; never a private one) or ask (each such address is a question) (empty: follow)": { "de": "Adressen freigegebener Namen: follow (ein Name, den Sie freigaben, öffnet jede Adresse, auf die er zeigt, auf seinen Ports; eine private nur für einen Namen, den Sie selbst angaben), verified (eine Adresse, die niemand freigab, geht für einen freigegebenen Namen durch, sobald ihr Zertifikat oder der Resolver des Hosts den Namen beweist; nie eine private) oder ask (jede solche Adresse ist eine Rückfrage) (leer: follow)" },
   "Passed by name (not released by you)": { "de": "Durch Namen durchgelassen (nicht von Ihnen freigegeben)" },
   "Addresses of a released name that proved to be it (its certificate, or the host's resolver); each connection there proves its name again.": { "de": "Adressen eines freigegebenen Namens, die sich als dieser erwiesen (sein Zertifikat oder der Resolver des Hosts); jede Verbindung dorthin beweist ihren Namen erneut." },
   "Address": { "de": "Adresse" },
@@ -3532,7 +3532,22 @@ const TEXTS = {
   "The console is on {host}'s 127.0.0.1. From another computer: an SSH tunnel to {host} (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above; or sandbox-ai hosts run {host} --artex-tunnel -- artex console {name}.": { "de": "Die Konsole liegt auf 127.0.0.1 von {host}. Von einem anderen Rechner: ein SSH-Tunnel zu {host} (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), dann die Adresse oben öffnen; oder sandbox-ai hosts run {host} --artex-tunnel -- artex console {name}." },
   "ARTEX console…": { "de": "ARTEX-Konsole…" },
   "The console is on 127.0.0.1 of the computer sandbox-ai's web interface runs on: open the address above there. From another computer: an SSH tunnel to that computer (ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.": { "de": "Die Konsole liegt auf 127.0.0.1 des Rechners, auf dem die Weboberfläche von sandbox-ai läuft: Öffnen Sie dort die Adresse oben. Von einem anderen Rechner: ein SSH-Tunnel zu diesem Rechner (ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS), dann die Adresse oben öffnen." },
-  "ARTEX's console of this start: its address and user; its password when you ask (sandbox-ai artex console)": { "de": "Die Konsole von ARTEX dieses Starts: Adresse und Benutzer; das Passwort, wenn Sie es anfordern (sandbox-ai artex console)" }
+  "ARTEX's console of this start: its address and user; its password when you ask (sandbox-ai artex console)": { "de": "Die Konsole von ARTEX dieses Starts: Adresse und Benutzer; das Passwort, wenn Sie es anfordern (sandbox-ai artex console)" },
+  // == the connections that were no HTTP (the capture of the proxy, 2026-12-19) ==
+  "Copy as hex dump": { "de": "Als Hex-Dump kopieren" },
+  "http, postgres, redis, smtp, tcp": { "de": "http, postgres, redis, smtp, tcp" },
+  "Conversation": { "de": "Gespräch" },
+  "Protocol": { "de": "Protokoll" },
+  "the proxy held too much at once": { "de": "der Proxy hielt zu viel auf einmal" },
+  "too many turns": { "de": "zu viele Wechsel" },
+  "at {limit} KiB: the setting tcp_capture_limit": { "de": "bei {limit} KiB: die Einstellung tcp_capture_limit" },
+  "The client's bytes are cut ({why}).": { "de": "Die Bytes des Clients sind abgeschnitten ({why})." },
+  "The server's bytes are cut ({why}).": { "de": "Die Bytes des Servers sind abgeschnitten ({why})." },
+  "{count} credential(s) sandbox-ai put in are stars of the same length.": { "de": "{count} von sandbox-ai eingesetzte Zugangsdaten sind Sterne gleicher Länge." },
+  "redact_activity masked something: not byte for byte.": { "de": "redact_activity hat etwas maskiert: nicht Byte für Byte." },
+  "{protocol}: told by the port alone.": { "de": "{protocol}: nur am Port erkannt." },
+  "Not kept: {why}": { "de": "Nicht aufbewahrt: {why}" },
+  "Not readable: {why}": { "de": "Nicht lesbar: {why}" }
 };
 
 loadLanguage(LANGUAGE);

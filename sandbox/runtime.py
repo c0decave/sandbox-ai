@@ -490,6 +490,8 @@ PARTS = (
     "runtime_13_mode_killswitch_control.py",
     "runtime_14_approvals_publish.py",
     "runtime_15_secret_guard_untrusted.py",
+    "runtime_16_tcp_capture.py",
+    "runtime_19_name_follow.py",  # (17: the UDP relay, 18: QUIC)
 )
 
 

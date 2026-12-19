@@ -238,7 +238,7 @@ def m(tmp_path, monkeypatch, capsys):
 
 def test_a_start_with_both_runs_with_the_wildcard_and_says_it_once(m):
     run = m.run("--allow-domain", "glama.ai", "--dns")
-    assert run.config["wildcards"] == ["*.glama.ai"] and run.config["address_by_name"] == "verified"
+    assert run.config["wildcards"] == ["*.glama.ai"] and run.config["address_by_name"] == "follow"
     assert run.err.count("names below glama.ai are opened as their connection proves them") == 1
 
 

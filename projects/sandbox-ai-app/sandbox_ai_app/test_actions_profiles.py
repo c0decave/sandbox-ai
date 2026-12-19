@@ -462,7 +462,12 @@ class ProfilePanel(QWidget):
                 printable(k) for k in sorted(held))) + " " + tr("The profile is applied without lifting the proxy's "
                                                                  "restrictions."))
         elif on:
-            self.owner.say(tr("Done: no request filtering - every restriction of the connection proxy is lifted; each "
+            scope = said.get("scope") if isinstance(said, dict) and isinstance(said.get("scope"), list) else None
+            self.owner.say(tr("Done: no request filtering for {scope} - every restriction of the connection proxy is "
+                              "lifted there; each request is logged. Which targets the run reaches stays as it is.",
+                              scope=", ".join(printable(str(item)) for item in scope) or tr("every host"))
+                           if scope is not None else
+                           tr("Done: no request filtering - every restriction of the connection proxy is lifted; each "
                               "request is logged. Which targets the run reaches stays as it is."))
         else:
             self.owner.say(tr("Done: the profile is off; your own choices stay."))

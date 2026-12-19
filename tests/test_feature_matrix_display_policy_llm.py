@@ -463,7 +463,11 @@ def subnet_moves_only_the_sandbox(m):
     for name in ("resolv.conf", "nsswitch.conf", "hosts"):
         assert own.sub("", run.files[name]) == own.sub("", plain.files[name]), name
     assert run.proxy["allow"] == plain.proxy["allow"]
-    assert "10.20.0" not in run.firewall + json.dumps(run.proxy) + json.dumps(run.config)
+    # (only the name-follow's "own" names it: the sandbox's own network, never followed to)
+    follow = dict(run.config.get("follow") or {})
+    assert follow.pop("own", None) == ["10.20.0.0/24"] and (plain.config.get("follow") or {}).get("own") == []
+    config = {**run.config, "follow": follow}
+    assert "10.20.0" not in run.firewall + json.dumps(run.proxy) + json.dumps(config)
     assert run.run_record["subnets"] == ["10.20.0.0/24"] and plain.run_record["subnets"] == []
 
 

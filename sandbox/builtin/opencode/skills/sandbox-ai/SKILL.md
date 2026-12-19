@@ -45,15 +45,15 @@ section "OpenCode in this sandbox".
 
 Only the agent's provider is reachable by default; the human may have allowed more. Names that are not allowed do
 not resolve, other addresses are refused. Below a host wildcard the human allowed (`--allow-host '*.example.com'`)
-every name works after a moment at its first lookup (`example.com` itself only if allowed on its own, or with
-`--allow-domain example.com`, which allows both). An allowed name covers its CDN addresses too, once proven.
+every name works after a moment at its first lookup (`example.com` itself only if allowed too, or with
+`--allow-domain example.com`, which allows both). An allowed name covers every address it points to.
 
 - Check before you guess: `getent hosts NAME`, `curl -sSv https://NAME/ -o /dev/null`. "Could not resolve host" or
   "connection refused/reset" usually means: not allowed. An allowed host that does not answer fails alike;
   `sandbox-ai logs` on the host tells the two apart and names the option that allows what was blocked.
 - **During this run** the human can allow it on the host: `sandbox-ai net allow $SANDBOX_AI_RUN --allow-host NAME`
   (TCP/443), `--allow-domain DOMAIN` (the domain and every name below it; not a public suffix such as `co.uk` or a
-  hosting service such as `github.io`), `--allow-tcp IP:PORT`, `--allow-net IP_OR_CIDR` (every port),
+  hosting service such as `github.io`), `--allow-tcp IP_OR_NAME:PORT`, `--allow-net IP_OR_CIDR` (every port),
   `--allow-host-port PORT` (host loopback; its LAN address: `--allow-tcp` at start), a host set (`--allow-github`,
   `--allow-pypi`, `--allow-npm`, `--allow-gitlab`, `--allow-kernel-org`, `--allow-duckduckgo`) or real DNS (`--dns`,
   `--nameserver IP`); `--keep` keeps it for the next starts too. `sandbox-ai net show $SANDBOX_AI_RUN` lists what
@@ -494,7 +494,7 @@ merged after every file of yours): change your own settings in `~/.config/openco
 | A website or API | `--allow-host NAME` | answer the question, or `sandbox-ai net allow $SANDBOX_AI_RUN --allow-host NAME` (`--keep`: for the next starts too) |
 | A whole domain (the domain and every name below it) | `--allow-domain DOMAIN` (not a public suffix or hosting service such as `co.uk`, `github.io`) | `sandbox-ai net allow $SANDBOX_AI_RUN --allow-domain DOMAIN` |
 | GitHub, PyPI, npm, GitLab (host sets) | `--allow-github`, `--allow-pypi`, `--allow-npm`, `--allow-gitlab` | the same with `sandbox-ai net allow $SANDBOX_AI_RUN --allow-github` |
-| A port on an address | `--allow-tcp IP:PORT` | `sandbox-ai net allow $SANDBOX_AI_RUN --allow-tcp IP:PORT` |
+| A port on an address or name | `--allow-tcp IP_OR_NAME:PORT` | `sandbox-ai net allow $SANDBOX_AI_RUN --allow-tcp IP:PORT` |
 | Every port of an address or network | `--allow-net IP_OR_CIDR` | `sandbox-ai net allow $SANDBOX_AI_RUN --allow-net IP_OR_CIDR` |
 | A model server in their own network behind Tor | `--vpn-bypass-tcp ADDRESS:PORT` | `sandbox-ai resume NAME --restart --vpn-bypass-tcp ADDRESS:PORT` |
 | A request a rule refused, or nobody answered | - | the app's Approvals › Questions (Refused, Timed out), or `sandbox-ai approvals allow ID --scope run` |

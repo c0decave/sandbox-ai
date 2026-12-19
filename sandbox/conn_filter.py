@@ -7,7 +7,7 @@ and `sandbox-ai logs --connections --grep PATTERN [--regex] [--case] --host --me
                                             logged - a binary one as its bytes) and its URL; case-insensitive unless
                                             CASE; PATTERN a regular expression with REGEX. hits(record), count(text),
                                             spans(text)
-  Filters(host=, method=, status=, outcome=, content_type=, min_size=, max_size=, since=, until=)
+  Filters(host=, method=, status=, outcome=, content_type=, min_size=, max_size=, since=, until=, protocol=)
                                             matches(record); a wrong value is a ValueError that names the filter
 
   host          a name, or a pattern with * (*.example.org: the name and every name below it); case does not matter
@@ -20,6 +20,11 @@ and `sandbox-ai logs --connections --grep PATTERN [--regex] [--case] --host --me
   min_size, max_size   bytes in and out together (the Bytes column), 10k and 2M allowed; a record without a size passes
                 neither
   since, until  a time of day (10:15, 10:15:30) or the beginning of a time stamp (2026-12-19, 2026-12-19T10:15)
+  protocol      what the connection spoke (protocol_of): http, tls, postgres, mysql, mssql, redis, mongodb, ldap,
+                smb, ftp, smtp, pop3, imap, ssh, tcp ...; several with commas
+
+The search also reads the bytes captured of a connection that was no HTTP (capture_view.py) once they are attached to
+its record ("_capture": capture_view.attach - the reader of the log does that, the file is beside the log).
 
 Pure functions on JSON values; the run or session is the log chosen (one log per run).
 """
@@ -61,6 +66,23 @@ def host_of(record):
         return record["host"].lower()
     destination = record.get("destination")
     return str(destination).rpartition(":")[0].strip("[]").lower() if isinstance(destination, str) else ""
+
+
+PROTOCOL_WORD = re.compile(r"^[a-z0-9][a-z0-9._+-]{0,31}$")
+# What the proxy labels a connection with (runtime.wire_protocol), and "http" for a request: the usual values of the
+# protocol filter (any other word is taken - a later sandbox-ai may label more, UDP flows their own).
+PROTOCOLS = ("http", "tls", "postgres", "mysql", "mssql", "redis", "mongodb", "ldap", "smb", "ftp", "smtp", "pop3",
+             "imap", "ssh", "tcp")
+
+
+def protocol_of(record):
+    """What a record's connection spoke: its "protocol" (the proxy's label), else "http" for a request, else "" (a
+    refusal before anything was said, a record of an older sandbox-ai)."""
+    if isinstance(record.get("protocol"), str) and record["protocol"]:
+        return record["protocol"].lower()
+    if record.get("event") == "http" or isinstance(record.get("method"), str):
+        return "http"
+    return ""
 
 
 def outcome_of(record):
@@ -115,7 +137,7 @@ class Filters:
     """The filters given (None or "" leave one out)."""
 
     def __init__(self, host=None, method=None, status=None, outcome=None, content_type=None, min_size=None,
-                 max_size=None, since=None, until=None):
+                 max_size=None, since=None, until=None, protocol=None):
         given = lambda value: value is not None and str(value).strip() != ""  # noqa: E731
         self.host = str(host).strip().lower() if given(host) else None
         self.method = str(method).strip().upper() if given(method) else None
@@ -136,9 +158,17 @@ class Filters:
         self.max_size = parse_size(max_size) if given(max_size) else None
         self.since = time_bound(since, "from") if given(since) else None
         self.until = time_bound(until, "to") if given(until) else None
+        self.protocol = None
+        if given(protocol):
+            words = [word.strip().lower() for word in str(protocol).split(",") if word.strip()]
+            bad = [word for word in words if not PROTOCOL_WORD.match(word)]
+            if bad or not words:
+                raise ValueError(f"protocol: {', '.join(bad) or protocol!r} is no protocol (http, tls, postgres, "
+                                 "redis, tcp ...)")
+            self.protocol = words
         self.empty = all(value is None for value in (self.host, self.method, self.status, self.outcome,
                                                      self.content_type, self.min_size, self.max_size, self.since,
-                                                     self.until))
+                                                     self.until, self.protocol))
 
     def host_matches(self, host):
         if "*" in self.host or "?" in self.host:
@@ -179,6 +209,8 @@ class Filters:
         if self.outcome is not None and outcome_of(record) != self.outcome:
             return False
         if self.content_type is not None and self.content_type not in content_type_of(record):
+            return False
+        if self.protocol is not None and protocol_of(record) not in self.protocol:
             return False
         if self.min_size is not None or self.max_size is not None:
             size = size_of(record)
@@ -224,6 +256,10 @@ def haystack(record):
         text = body_text(part.get("body"))
         if text:
             found.append(text)
+    turns = record.get("_capture")  # (a connection that was no HTTP: its bytes, each turn as latin-1 text)
+    if isinstance(turns, list):
+        found += [bytes(turn[2]).decode("latin-1") for turn in turns if isinstance(turn, (list, tuple))
+                  and len(turn) == 3 and isinstance(turn[2], (bytes, bytearray))]
     return found
 
 

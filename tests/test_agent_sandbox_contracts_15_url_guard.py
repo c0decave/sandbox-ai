@@ -1350,21 +1350,26 @@ def test_pentest_plan(scenario):
 
 def test_answer_settings(scenario):
     """The proxy's keys for the answers the connection log keeps (the Response pane): defaults response_body_limit (KiB),
-    response_media, tls_debug."""
+    response_media, tls_debug; and tcp_capture_limit (KiB of each direction of a connection that is no HTTP)."""
     a = s.parse_args(["claude"])
+    default = {"response_limit": 512 << 10, "response_media": False, "tls_debug": False, "capture_limit": 256 << 10}
     if scenario == "happy":
-        a.answer_defaults = {"response_body_limit": 128, "response_media": True, "tls_debug": True}
-        assert s.answer_settings(a) == {"response_limit": 128 << 10, "response_media": True, "tls_debug": True}
+        a.answer_defaults = {"response_body_limit": 128, "response_media": True, "tls_debug": True,
+                             "tcp_capture_limit": 1024}
+        assert s.answer_settings(a) == {"response_limit": 128 << 10, "response_media": True, "tls_debug": True,
+                                        "capture_limit": 1024 << 10}
     elif scenario == "sad":  # no default, a limit out of range or no number, values that are not true: the defaults
-        assert s.answer_settings(a) == {"response_limit": 512 << 10, "response_media": False, "tls_debug": False}
+        assert s.answer_settings(a) == default
         for bad in (0, 70000, True, "512", None, 1.5):
-            a.answer_defaults = {"response_body_limit": bad, "response_media": "yes", "tls_debug": 1}
-            assert s.answer_settings(a) == {"response_limit": 512 << 10, "response_media": False, "tls_debug": False}
+            a.answer_defaults = {"response_body_limit": bad, "response_media": "yes", "tls_debug": 1,
+                                 "tcp_capture_limit": bad if bad != 0 else -1}
+            assert s.answer_settings(a) == default
     else:  # the ends of the range; something that is no dictionary
-        a.answer_defaults = {"response_body_limit": 1}
-        assert s.answer_settings(a)["response_limit"] == 1024
-        a.answer_defaults = {"response_body_limit": 65536}
+        a.answer_defaults = {"response_body_limit": 1, "tcp_capture_limit": 0}
+        assert s.answer_settings(a)["response_limit"] == 1024 and s.answer_settings(a)["capture_limit"] == 0
+        a.answer_defaults = {"response_body_limit": 65536, "tcp_capture_limit": 65536}
         assert s.answer_settings(a)["response_limit"] == 65536 << 10
+        assert s.answer_settings(a)["capture_limit"] == 65536 << 10
         a.answer_defaults = ["x"]
         assert s.answer_settings(a)["response_limit"] == 512 << 10
 

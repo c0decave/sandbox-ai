@@ -2,7 +2,7 @@
 --name): the Approvals page's Allow the name (once, for this run, always) - its menu, the table's right-click menu,
 the Questions window, a question's notification - each one click, capped as the address's scope is; never offered
 where the name cannot be proven. Allowed now lists the addresses that passed by name apart (never revoked there).
-Settings: address_by_name (verified, the default; ask)."""
+Settings: address_by_name (follow, the default; verified; ask)."""
 import json
 
 import pytest
@@ -144,11 +144,12 @@ def test_settings_save_address_by_name(env, qapp, monkeypatch):
         pytest.skip("no SettingsDialog")
     try:
         box = dialog.address_by_name
-        assert [box.itemData(i) for i in range(box.count())] == ["verified", "ask"]
-        assert box.currentData() == "verified"
+        assert [box.itemData(i) for i in range(box.count())] == ["follow", "verified", "ask"]
+        assert box.currentData() == "follow"
         box.setCurrentIndex(box.findData("ask"))
         box.setCurrentIndex(box.findData("verified"))
-        assert saved == [("address_by_name", "ask"), ("address_by_name", None)]
+        box.setCurrentIndex(box.findData("follow"))
+        assert saved == [("address_by_name", "ask"), ("address_by_name", "verified"), ("address_by_name", None)]
     finally:
         dialog.deleteLater()
 
@@ -156,5 +157,5 @@ def test_settings_save_address_by_name(env, qapp, monkeypatch):
 def test_every_new_text_is_in_german(qapp):
     for text in ("Allow the name", "Allow the name once", "Allow the name for this run", "Allow the name always",
                  "passed by name", "Addresses of released names", "ask about each address",
-                 "pass once the name is proven (the default)"):
+                 "pass once the name is proven", "follow the name to all its addresses (the default)"):
         assert i18n.TEXTS[text]["de"] and i18n.TEXTS[text]["de"] != text

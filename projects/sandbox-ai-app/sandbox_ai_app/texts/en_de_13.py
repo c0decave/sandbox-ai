@@ -2871,6 +2871,9 @@ TEXTS = {
     'Done: no request filtering - every restriction of the connection proxy is lifted; each request is logged. Which targets the run reaches stays as it is.': {
         'en': 'Done: no request filtering - every restriction of the connection proxy is lifted; each request is logged. Which targets the run reaches stays as it is.',
         'de': 'Erledigt: keine Anfragefilterung - jede Beschränkung des Verbindungs-Proxys ist aufgehoben; jede Anfrage wird protokolliert. Welche Ziele der Lauf erreicht, bleibt, wie es ist.'},
+    'Done: no request filtering for {scope} - every restriction of the connection proxy is lifted there; each request is logged. Which targets the run reaches stays as it is.': {
+        'en': 'Done: no request filtering for {scope} - every restriction of the connection proxy is lifted there; each request is logged. Which targets the run reaches stays as it is.',
+        'de': 'Erledigt: keine Anfragefilterung für {scope} - jede Beschränkung des Verbindungs-Proxys ist dort aufgehoben; jede Anfrage wird protokolliert. Welche Ziele der Lauf erreicht, bleibt, wie es ist.'},
     'sandbox-ai artex console gave no usable answer.': {
         'en': 'sandbox-ai artex console gave no usable answer.',
         'de': 'sandbox-ai artex console gab keine verwendbare Antwort.'},
@@ -2892,4 +2895,53 @@ TEXTS = {
     "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from here through an SSH tunnel: {command}; its address (the next free port, if {port} is taken), user and password: sandbox-ai artex console there (sandbox-ai hosts run {host} --artex-tunnel -- artex console NAME opens the tunnel too).": {
         'en': "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from here through an SSH tunnel: {command}; its address (the next free port, if {port} is taken), user and password: sandbox-ai artex console there (sandbox-ai hosts run {host} --artex-tunnel -- artex console NAME opens the tunnel too).",
         'de': 'Dieser Start läuft auf {host}: Die Konsole von ARTEX ist auf 127.0.0.1 von {host}, nicht dieses Rechners. Von hier erreichen Sie sie über einen SSH-Tunnel: {command}; ihre Adresse (der nächste freie Port, falls {port} belegt ist), Benutzer und Passwort: dort sandbox-ai artex console (sandbox-ai hosts run {host} --artex-tunnel -- artex console NAME öffnet auch den Tunnel).'},
+    # == Connections: the connections that were no HTTP (databases, mail, raw TCP: the capture of the proxy) ==
+    'Copy as hex dump': {
+        'en': 'Copy as hex dump',
+        'de': 'Als Hex-Dump kopieren'},
+    'protocol': {
+        'en': 'protocol',
+        'de': 'Protokoll'},
+    'Only connections that spoke this protocol: http, tls, postgres, mysql, redis, smtp, ssh, tcp …; several with commas': {
+        'en': 'Only connections that spoke this protocol: http, tls, postgres, mysql, redis, smtp, ssh, tcp …; several with commas',
+        'de': 'Nur Verbindungen mit diesem Protokoll: http, tls, postgres, mysql, redis, smtp, ssh, tcp …; mehrere durch Kommas getrennt'},
+    'This sandbox-ai cannot filter by {what} yet: update it.': {
+        'en': 'This sandbox-ai cannot filter by {what} yet: update it.',
+        'de': 'Dieses sandbox-ai kann noch nicht nach {what} filtern: aktualisieren Sie es.'},
+    'The bytes of this connection are not read (yet).': {
+        'en': 'The bytes of this connection are not read (yet).',
+        'de': 'Die Bytes dieser Verbindung sind (noch) nicht gelesen.'},
+    'This connection was no HTTP.': {
+        'en': 'This connection was no HTTP.',
+        'de': 'Diese Verbindung war kein HTTP.'},
+    'the proxy held too much at once': {
+        'en': 'the proxy held too much at once',
+        'de': 'der Proxy hielt zu viel auf einmal'},
+    'too many turns': {
+        'en': 'too many turns',
+        'de': 'zu viele Wechsel'},
+    'at {limit} KiB: the setting tcp_capture_limit': {
+        'en': 'at {limit} KiB: the setting tcp_capture_limit',
+        'de': 'bei {limit} KiB: die Einstellung tcp_capture_limit'},
+    "The client's bytes are cut ({why}).": {
+        'en': "The client's bytes are cut ({why}).",
+        'de': 'Die Bytes des Clients sind abgeschnitten ({why}).'},
+    "The server's bytes are cut ({why}).": {
+        'en': "The server's bytes are cut ({why}).",
+        'de': 'Die Bytes des Servers sind abgeschnitten ({why}).'},
+    '{count} credential(s) sandbox-ai put in are stars of the same length.': {
+        'en': '{count} credential(s) sandbox-ai put in are stars of the same length.',
+        'de': '{count} von sandbox-ai eingesetzte Zugangsdaten sind Sterne gleicher Länge.'},
+    'redact_activity masked something: not byte for byte.': {
+        'en': 'redact_activity masked something: not byte for byte.',
+        'de': 'redact_activity hat etwas maskiert: nicht Byte für Byte.'},
+    '{protocol}: told by the port alone.': {
+        'en': '{protocol}: told by the port alone.',
+        'de': '{protocol}: nur am Port erkannt.'},
+    'Not kept: {why}': {
+        'en': 'Not kept: {why}',
+        'de': 'Nicht aufbewahrt: {why}'},
+    'Not readable: {why}': {
+        'en': 'Not readable: {why}',
+        'de': 'Nicht lesbar: {why}'},
 }

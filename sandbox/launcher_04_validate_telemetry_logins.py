@@ -1329,14 +1329,45 @@ def refused_loopback(pairs):
     return checked
 
 
+def only_loopback(pairs):
+    """[(uid, (port, ...))] of firewall_rules' LOOPBACK_ONLY, validated: ValueError for anything but a uid and whole TCP
+    or UDP port numbers (sorted, each once) - nothing else goes into a rule."""
+    checked = []
+    for pair in pairs or ():
+        uid, ports = pair
+        if not isinstance(uid, int) or isinstance(uid, bool) or not 0 <= uid < 2 ** 32 or \
+                not isinstance(ports, (tuple, list)) or not ports or \
+                not all(isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= 65535 for n in ports):
+            raise ValueError(f"not a user and the ports of the loopback it may reach: {pair!r}")
+        checked.append((uid, tuple(sorted(set(ports)))))
+    return checked
+
+
+def loopback_only_rules(pairs):
+    """The output chain's rules of LOOPBACK_ONLY (only_loopback): on the loopback, the user reaches only its ports - TCP
+    and DNS (UDP 53) to them, what the proxy's NAT redirected (a host port: the proxy judges it) - and any other new
+    connection there gets a reset (TCP) or is refused; its replies (established) and the agent's packets are untouched."""
+    rules = []
+    for uid, ports in only_loopback(pairs):
+        listed = ", ".join(map(str, ports))
+        rules += [f'meta skuid {uid} oifname "lo" ct status dnat accept',
+                  f'meta skuid {uid} oifname "lo" tcp dport {{ {listed} }} accept',
+                  *([f'meta skuid {uid} oifname "lo" udp dport 53 accept'] if 53 in ports else []),
+                  f'meta skuid {uid} oifname "lo" ct state new meta l4proto tcp reject with tcp reset',
+                  f'meta skuid {uid} oifname "lo" ct state new reject']
+    return rules
+
+
 def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=(), proxy=None, vpn_mark=None,
-                   vpn_rules=(), machine_host=None, check_mark=None, lend_mark=None, gate=None, loopback_refused=(), named=()):
+                   vpn_rules=(), machine_host=None, check_mark=None, lend_mark=None, gate=None, loopback_refused=(),
+                   named=(), loopback_only=()):
     """The sandbox's nftables table. PROXY ({"port", "loopback"}) redirects every TCP connection of the agent
     to the connection proxy, except the proxy's own (PROXY_UID) and those to loopback ports other than
     LOOPBACK (the host's forwarded ports). LOOPBACK_REFUSED ([(uid, port)], refused_loopback): ports of the loopback
-    one user may not reach (ARTEX's: artex.loopback_refused). NAMED ([(address, port)]: llm_named) never waits for
-    dial first (GATE "dial_first": off behind Tor, syn_gate). The chain "runtime" holds what `sandbox-ai net` allows
-    later.
+    one user may not reach (ARTEX's: artex.loopback_refused). LOOPBACK_ONLY ([(uid, ports)], only_loopback): a user
+    that reaches only those ports of the loopback (ARTEX's: artex.loopback_allowed). NAMED ([(address, port)]:
+    llm_named) never waits for dial first (GATE "dial_first": off behind Tor, syn_gate). The chain "runtime" holds
+    what `sandbox-ai net` allows later.
     VPN_MARK (an nft match, see vpn.py) lets the VPN's own packets pass, unredirected: only a process with
     CAP_NET_ADMIN can mark one, and the VPN's kill switch limits where they go. VPN_RULES (vpn.py: Tor's
     loopback ports) open the output chain, before loopback is accepted. MACHINE_HOST (macOS): the Mac's address in
@@ -1409,6 +1440,8 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
              # Ports of the pod's loopback refused to one user (ARTEX's: --browser's control, artex.loopback_refused).
              *[f'  meta skuid {uid} oifname "lo" tcp dport {port} reject with tcp reset'
                for uid, port in refused_loopback(loopback_refused)],
+             # A user that reaches only its own ports there (ARTEX's: review r5-6, artex.loopback_allowed).
+             *[f"  {rule}" for rule in loopback_only_rules(loopback_only)],
              '  oifname "lo" accept', "  jump mode",
              # What an open flow keeps: a TCP connection (the proxy's own, which it ends itself when a destination is
              # taken back; without the proxy the agent's own, whose conntrack entry a revoke deletes - runtime.
@@ -1481,7 +1514,7 @@ def syn_gate(a, log_name):
     with the proxy (said at the start)."""
     if not log_name:
         return None
-    if address_by_name(a) == "verified" and host_wildcards(a) and nameservers(a):
+    if address_by_name(a) != "ask" and host_wildcards(a) and nameservers(a):
         return None
     # Dial first (runtime.PROBE_CHAIN) - not behind Tor: the proxy's dial goes on to tor's TransPort as all its
     # connections do, which completes every handshake itself (each port "open", each first SYN held for nothing).

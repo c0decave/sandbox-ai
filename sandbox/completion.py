@@ -982,6 +982,7 @@ VALUES = {"--groups": lambda: ["images", "mcp", "toolchains", "data"],  # instal
           "--method": lambda: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"],
           "--status": lambda: ["1xx", "2xx", "3xx", "4xx", "5xx", "none", "refused"],
           "--outcome": lambda: list(module("conn_filter").OUTCOMES),
+          "--protocol": lambda: list(module("conn_filter").PROTOCOLS),  # logs --connections: what a connection spoke
           "--size": lambda: browser_sizes(),  # browser start: its display (any WxH is taken)
           "--home": start_names, "--unpack": start_names, "--detail": start_names,  # gc: a kept start
           "--hide": lambda: hide_globs(),  # the suggested globs (any other is yours)

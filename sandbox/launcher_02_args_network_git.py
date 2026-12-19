@@ -158,6 +158,7 @@ def parse_args(argv, parser=None):
                     setattr(a, action.dest, copy.deepcopy(value))
     expand_domains(a)
     expand_shared_wildcards(a)
+    split_tcp_names(a)
     # Commas are invalid in workspace paths, so they can separate entries.
     a.workspaces = [part for value in (a.workspace or [logical_cwd()]) for part in value.split(",")]
     a.cwd_project = project_directory(a)
@@ -245,6 +246,8 @@ def settle_network(a, hosts, resolve_names):
                           **load_ssh_proxy_module().resolved_network(a, hosts, resolve_names)}
     except Unresolved as exc:  # the --llm server's name: the start cannot work without it
         raise ValueError(required_refusal(a, exc, sorted(exc.failed))) from None
+    a.follow_pins = follow_tcp_network(a, hosts, resolve_names)  # --allow-tcp NAME:PORT (pinned with --llm's)
+    a.llm_pins = {**a.follow_pins, **a.llm_pins}
     resolved = [addr for values in hosts.values() for addr in values]
     own_address_subnets(a, resolved)
     check_subnets(a, resolved)
@@ -570,8 +573,15 @@ def reach(a):
             covered.add(host)
     for wildcard in host_wildcards(a):
         add("wildcard", wildcard, *source_of("host", wildcard, "hosts"))
+    named = {}  # --allow-tcp NAME:PORT: the name, the addresses it was opened on at the start (it follows them)
+    for name, port in getattr(a, "allow_tcp_names", None) or []:
+        given = f"{name}:{port}"
+        hosts = [t.rpartition(":")[0].strip("[]") for t in a.allow_tcp if implied.get(f"tcp:{t}") == f"--allow-tcp {given}"]
+        named.update((t, given) for t in a.allow_tcp if implied.get(f"tcp:{t}") == f"--allow-tcp {given}")
+        add("tcp", given, source_of("tcp", given, "tcp")[0], "followed", hosts=hosts)
     for target in dict.fromkeys(a.allow_tcp):
-        add("tcp", target, *source_of("tcp", target, "tcp"))
+        if target not in named:
+            add("tcp", target, *source_of("tcp", target, "tcp"))
     for net in dict.fromkeys(a.allow):
         add("network", net, *source_of("net", net, "nets"))
     for port in dict.fromkeys(str(p) for p in a.allow_host_port):
@@ -912,7 +922,8 @@ def load_user_defaults(a):
                          "check's warnings are asked about: every one, or only those to publishing endpoints)")
     if "address_by_name" in document and document["address_by_name"] not in ADDRESS_BY_NAME:
         raise ValueError(f"{path}: address_by_name is one of {', '.join(ADDRESS_BY_NAME)} (a connection to an address "
-                         "nobody released, for a released name: passes once the name is proven, or is asked about)")
+                         "nobody released, for a released name: follows the name, passes once the name is proven, "
+                         "or is asked about)")
     if "mcp_egress_default" in document and document["mcp_egress_default"] not in MCP_EGRESS_DEFAULTS:
         raise ValueError(f"{path}: mcp_egress_default is one of {', '.join(MCP_EGRESS_DEFAULTS)} (where an egress-all "
                          "MCP server may go: what its session's agent may reach, or the whole internet)")
@@ -1026,6 +1037,13 @@ def load_user_defaults(a):
                                               or not low <= document["response_body_limit"] <= high):
         raise ValueError(f"{path}: response_body_limit is a number of KiB, {low} to {high} (the answer body the "
                          f"connection log keeps of each request; without it {RUNTIME.RESPONSE_LIMIT >> 10})")
+    low, high = RUNTIME.CAPTURE_LIMIT_RANGE
+    if "tcp_capture_limit" in document and (not isinstance(document["tcp_capture_limit"], int)
+                                            or isinstance(document["tcp_capture_limit"], bool)
+                                            or not low <= document["tcp_capture_limit"] <= high):
+        raise ValueError(f"{path}: tcp_capture_limit is a number of KiB, {low} to {high} (what the proxy keeps of each "
+                         f"direction of a connection that is no HTTP: databases, mail, raw TCP; 0: nothing; without it "
+                         f"{RUNTIME.CAPTURE_LIMIT >> 10})")
     for key in ("response_media", "tls_debug"):
         if key in document and not isinstance(document[key], bool):
             raise ValueError(f"{path}: {key} is true or false ("
@@ -1655,18 +1673,112 @@ def git_environment(a):
 
 
 def tcp_targets(a):
-    """[(address, port)] from --allow-tcp."""
+    """[(address, port)] from --allow-tcp (its NAME:PORT entries are a.allow_tcp_names: split_tcp_names)."""
     result = []
     for value in a.allow_tcp:
         match = re.fullmatch(r"\[([0-9A-Fa-f:.]+)\]:(\d{1,5})|([0-9.]+):(\d{1,5})", value)
+        named = TCP_NAME.fullmatch(str(value).lower())
+        if not match and named and named[1] in LOOPBACK_NAMES:
+            raise ValueError(f"--allow-tcp {printable(value)[:100]}: this computer's own port is --allow-host-port "
+                             f"{named[2]} (the sandbox's loopback is its own)")
+        if not match and named:
+            raise ValueError(f"--allow-tcp port out of range: {printable(value)[:100]!r}")
         if not match:
-            raise ValueError(f"--allow-tcp expects IP:PORT or [IPv6]:PORT: {value!r}")
+            raise ValueError(f"--allow-tcp expects IP:PORT, [IPv6]:PORT or NAME:PORT: {value!r}")
         address, port = ipaddress.ip_address(match[1] or match[3]), int(match[2] or match[4])
         if not 1 <= port <= 65535:
             raise ValueError(f"--allow-tcp port out of range: {value!r}")
         result.append((str(address), port))
     return result
 
+
+# --allow-tcp NAME:PORT: the name follows its addresses (runtime NameFollow, docs/design/name-follows-addresses.md).
+TCP_NAME = re.compile(r"((?=[^:]{1,253}\.?:)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z](?:[a-z0-9-]{0,61}"
+                      r"[a-z0-9])?)\.?:(\d{1,5})")
+LOOPBACK_NAMES = ("localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback")
+
+
+def split_tcp_names(a):
+    """--allow-tcp NAME:PORT taken out of a.allow_tcp into a.allow_tcp_names [(name, port)] (lower case, without a
+    trailing dot, each once): IP:PORT entries stay, and so does anything else (tcp_targets refuses it with why: a port
+    out of range, localhost). Returns a.allow_tcp_names."""
+    kept, names = [], list(getattr(a, "allow_tcp_names", None) or [])
+    for value in getattr(a, "allow_tcp", None) or []:
+        match = TCP_NAME.fullmatch(str(value).lower())
+        if not match or match[1] in LOOPBACK_NAMES or not 1 <= int(match[2]) <= 65535:
+            kept.append(value)
+        elif (match[1], int(match[2])) not in names:
+            names.append((match[1], int(match[2])))
+    a.allow_tcp, a.allow_tcp_names = kept, names
+    return names
+
+
+def follow_tcp_network(a, hosts, resolve_names, say=None):
+    """At the start, once the allowed HOSTS are resolved: each --allow-tcp NAME:PORT's name resolved (RESOLVE_NAMES,
+    unless HOSTS has it), pinned ({name: addresses}, returned for /etc/hosts) and each of its addresses opened on that
+    port (added to --allow-tcp, implied by "--allow-tcp NAME:PORT"). Addresses a name may never point to
+    (runtime.follow_refusal: loopback, link-local, metadata; a private one is fine, the human gave the name) and those
+    outside the administrator's ceiling or the sandbox's own --subnet are left out, each said (SAY, default stderr);
+    ValueError for a name left with none. A name that does not resolve now is said and still follows (config.json
+    "follow"): its addresses open once the run learns them."""
+    say = say or (lambda line: print(f"agent-sandbox: {line}", file=sys.stderr))
+    names = getattr(a, "allow_tcp_names", None) or []
+    if not names or a.offline:
+        return {}
+    a.implied_allows = getattr(a, "implied_allows", None) or {}
+    pins, found = {}, {}
+    for name in dict.fromkeys(name for name, _ in names):
+        if (hosts or {}).get(name):
+            found[name] = list(hosts[name])
+            continue
+        try:
+            found[name] = pins[name] = list(resolve_names([name])[name])
+        except Unresolved as exc:
+            text = (exc.failed.get(name) or {}).get("text") or "no address"
+            say(f"--allow-tcp {printable(name)}: does not resolve {exc.where} now ({printable(text)}): its addresses "
+                "open once the run learns them (the agent's lookup, this computer's)")
+    for name, port in names:
+        given, left = f"{name}:{port}", []
+        for address in found.get(name) or []:
+            ip = ipaddress.ip_address(address)
+            why = RUNTIME.follow_refusal(ip, True) or \
+                (None if within_ceiling(a, network=address) else "outside the administrator's networks") or \
+                ("inside the sandbox's own network" if in_subnet(a, address) else None)
+            if why:
+                say(f"--allow-tcp {printable(given)}: {address} left out: {why}")
+                continue
+            left.append(address)
+            target = f"[{address}]:{port}" if ip.version == 6 else f"{address}:{port}"
+            if target not in a.allow_tcp:
+                a.allow_tcp.append(target)
+            a.implied_allows.setdefault(f"tcp:{target}", f"--allow-tcp {given}")
+        if found.get(name) and not left:
+            raise ValueError(f"--allow-tcp {printable(given)}: it points only to addresses never opened by name: "
+                             f"{', '.join(found[name])}")
+        if left:
+            say(f"--allow-tcp {printable(given)} \u2192 {', '.join(left)}, followed (an address it points to later "
+                "opens on that port too)")
+        if name in pins:  # (what is left out is no port's: the same for each port of the name)
+            pins[name] = left
+    return pins
+
+
+def follow_config(a):
+    """config.json's "follow" (runtime NameFollow): {"explicit": the names the human gave by name - --allow-tcp
+    NAME:PORT, an --allow-host NAME of the start's options or the project file, never a wildcard, a host set's, an
+    approval's or what another option implies (those follow to public addresses only) -, "tcp": {name: [ports]},
+    "own": the sandbox's own --subnet/--subnet6}."""
+    tcp = {}
+    for name, port in getattr(a, "allow_tcp_names", None) or []:
+        tcp.setdefault(name, []).append(port)
+    given = given_by(getattr(a, "start_tokens", None) or [])["hosts"] | \
+        given_by((getattr(a, "project_document", None) or {}).get("options") or [])["hosts"]
+    implied = getattr(a, "implied_allows", None) or {}
+    remembered = set(getattr(a, "remembered_hosts", None) or [])
+    explicit = [host for host in allowed_hosts(a) if host in given and not host.startswith("*.")
+                and f"host:{host}" not in implied and host not in remembered]
+    return {"explicit": sorted({*tcp, *explicit}), "tcp": {name: sorted(set(ports)) for name, ports in tcp.items()},
+            "own": [str(v) for v in (getattr(a, "subnet", None), getattr(a, "subnet6", None)) if v]}
 
 def config_store():
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sandbox-ai" / "trusted.json"

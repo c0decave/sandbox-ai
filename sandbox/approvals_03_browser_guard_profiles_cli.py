@@ -1361,14 +1361,36 @@ def profile_summary(profile, now=None):
 
 
 ALL_PROFILE = "pentest-everything"  # what `approvals all RUN on` and --pentest-all apply
+EVERY_HOST = ("all", "*", "none")  # `approvals all RUN on --scope all`: every host, the human's explicit word
+ALL_NO_SCOPE = ("pentest-all not turned on: no scope - the run has no target of its own (--allow-tcp, --allow-net, "
+                "--allow-domain) and no --pentest-scope; give one: sandbox-ai approvals all RUN on --scope PATTERNS "
+                "(--scope all: every host)")
 
 
-def all_change(record, state=None, out=print, as_json=False):
-    """`approvals all [RUN] [on|off]`: --pentest-all in a running sandbox - on applies the pentest profile "everything"
-    (profile_change), off takes a profile with "all" off (the run's own decisions stay), nothing shows it. ValueError says
-    why not."""
+def all_scope(listed, given=None):
+    """The scope (patterns; [] every host) pentest-all takes in a running sandbox (review of ARTEX r5: never every host
+    unasked): GIVEN (--scope: "all" or "*" every host), else - LISTED, the supervisor's op pentest-profile list - the
+    scope of the profile applied now, else the last one the run had (the start's --pentest-scope first), else the run's
+    own targets without the model provider, --llm and keyed hosts. ValueError (naming --scope) where there is none."""
+    if given is not None:
+        text = ",".join(given) if isinstance(given, list) else str(given)
+        return [] if text.strip().lower() in EVERY_HOST else profiles_module().override("scope", text)
+    derived = (listed or {}).get("derived") or {}
+    for found in (((listed or {}).get("profile") or {}).get("scope"), derived.get("kept"), derived.get("targets")):
+        if isinstance(found, list) and found:
+            return [str(pattern) for pattern in found]
+    raise ValueError(ALL_NO_SCOPE)
+
+
+def all_change(record, state=None, out=print, as_json=False, scope=None):
+    """`approvals all [RUN] [on|off] [--scope PATTERNS]`: --pentest-all in a running sandbox - on applies the pentest
+    profile "everything" (profile_change) for SCOPE, else for the scope all_scope derives, off takes a profile with "all"
+    off (the run's own decisions stay), nothing shows it. ValueError says why not."""
+    if scope is not None and state != "on":
+        raise ValueError("--scope goes with on: sandbox-ai approvals all RUN on --scope PATTERNS")
     if state == "on":
-        result = profile_change(record, ALL_PROFILE, out=(lambda _line: None) if as_json else out, as_json=False)
+        result = profile_change(record, ALL_PROFILE, scope=all_scope(None, scope) if scope is not None else UNSET,
+                                out=(lambda _line: None) if as_json else out, as_json=False)
     else:
         current = (net().ask(record["directory"], {"op": "pentest-profile", "action": "list"}) or {}).get("profile")
         if state == "off":
@@ -1380,13 +1402,15 @@ def all_change(record, state=None, out=print, as_json=False):
             result = {"profile": current, "run": record.get("run")}
     profile = result.get("profile")
     on = bool((profile or {}).get("all")) and profile_state(profile) == "active"
+    where = shown(", ".join((profile or {}).get("scope") or []) or "every host", 300)
     if as_json:
         out(json.dumps({"run": record.get("run"), "all": on, "profile": (profile or {}).get("name"),
+                        **({"scope": list(profile.get("scope") or [])} if on else {}),
                         **({"held": result["held"]} if result.get("held") else {})}, indent=2))
     else:
         out(f"{shown(record.get('run') or '?', 80)}: pentest-all: " + (
-            f"on (the pentest profile {shown(profile['name'], 80)}: no restriction of the connection proxy; which targets "
-            "the run reaches stays as it is)" if on else "off"))
+            f"on for {where} (the pentest profile {shown(profile['name'], 80)}: no restriction of the connection proxy "
+            "there; which targets the run reaches stays as it is)" if on else "off"))
     return result
 
 
@@ -1438,6 +1462,11 @@ def profile_change(record, name=None, scope=UNSET, rate=UNSET, window=UNSET, off
         request = {"action": "apply", "profile": store.resolve(
             name, scope=None if scope is UNSET else ",".join(scope) if isinstance(scope, list) else scope,
             rate=False if rate is UNSET else rate, window=False if window is UNSET else window)}
+        if request["profile"].get("all") and scope is UNSET and not request["profile"]["scope"]:
+            # (a profile that lifts every restriction of the proxy, without a scope: never every host unasked - the
+            # run's scope, else its own targets; review of ARTEX r5)
+            listed = net().ask(record["directory"], {"op": "pentest-profile", "action": "list"}) or {}
+            request["profile"] = {**request["profile"], "scope": all_scope(listed)}
     elif given:
         request = {"action": "adjust", **given}
     if dry and request["action"] != "list":
@@ -1783,12 +1812,16 @@ def main(argv, out=print):
     everything = commands.add_parser(
         "all", help="Turn --pentest-all on or off in a running sandbox, or show it",
         description="Turn --pentest-all on or off in a running sandbox, no restart: on applies the pentest profile pentest-everything "
+                    "for --scope, else the run's scope, else its own targets - none of them: refused "
                     "(every decision allowed, and every restriction of the connection proxy lifted - its rules for what "
                     "a request holds, the secret guard, its questions about a request, a protocol it cannot read; each "
                     "pass is in the connection log); off takes it off (the run's own decisions stay). Which targets the "
                     "run reaches stays as it is: the allow-list and the questions for a new destination. The same as "
                     "approvals profile RUN pentest-everything and approvals profile RUN --off.")
     everything.add_argument("words", nargs="*", metavar="[RUN] [on|off]", help="the running sandbox and on or off")
+    everything.add_argument("--scope", metavar="PATTERNS",
+                            help="with on: the hosts it lifts the restrictions for (all: every host); else the run's "
+                                 "scope, else its own targets (--allow-tcp, --allow-net, --allow-domain)")
     everything.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     stored = commands.add_parser(
         "profiles", help="the pentest profiles: built-in, your own, import and export",
@@ -1854,7 +1887,7 @@ def main(argv, out=print):
             if len(words) > 1:
                 raise ValueError("approvals all [RUN] [on|off]")
             record = net().choose(net().running(), words[0] if words else None, command="approvals all")
-            all_change(record, state, out=out, as_json=args.json)
+            all_change(record, state, out=out, as_json=args.json, scope=args.scope)
             return 0
         if args.command == "profile":
             runs = net().running()

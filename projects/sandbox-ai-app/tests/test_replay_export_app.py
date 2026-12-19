@@ -14,7 +14,7 @@ from sandbox_ai_app import backend, widgets  # noqa: E402
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                 reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
 
-ENTRIES = ["Copy as curl command", "Copy as Python script", "Copy as Ruby script"]
+ENTRIES = ["Copy as curl command", "Copy as Python script", "Copy as Ruby script", "Copy as hex dump"]
 
 
 @pytest.fixture
@@ -63,7 +63,7 @@ def test_right_click_and_the_button_offer_the_three_exports(qapp, env):
     qapp.processEvents()
     entries = dict(menu_texts(page))
     assert all(entries.get(text) is True for text in ENTRIES), entries
-    assert [text for text, _ in menu_texts(page)][:3] == ENTRIES  # (first: the request's own commands)
+    assert [text for text, _ in menu_texts(page)][:4] == ENTRIES  # (first: the request's own commands)
     assert [action.text() for action in page.copy_as.menu().actions()] == ENTRIES
     assert page.copy_as.isEnabled()
     for action, kind in zip(page.copy_as.menu().actions(), ("curl", "python", "ruby")):

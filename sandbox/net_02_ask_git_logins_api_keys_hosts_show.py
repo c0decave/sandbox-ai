@@ -600,6 +600,24 @@ def kind_tag_of(kinds, name):
     return f" [{printable(label)}]" if label else ""
 
 
+# How an address became a followed name's (runtime FOLLOW_PROOFS), as net show says it.
+FOLLOW_PROOF_TEXT = {"pinned": "pinned", "stub": "its DNS answer", "resolver": "this computer's resolver"}
+
+
+def followed_rows(value):
+    """The supervisor's "follow" (NameFollow.shown) as checked rows: [{"name", "ports", "explicit", "pinned",
+    "followed": [{"address", "proof"}]}]; anything malformed left out (an older supervisor sends none)."""
+    rows = []
+    for entry in value if isinstance(value, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            continue
+        rows.append({"name": entry["name"], "ports": [p for p in entry.get("ports") or [] if isinstance(p, int)],
+                     "explicit": entry.get("explicit") is True,
+                     "pinned": [str(a) for a in entry.get("pinned") or [] if isinstance(a, str)],
+                     "followed": [{"address": str(f["address"]), "proof": str(f.get("proof") or "")}
+                                  for f in entry.get("followed") or [] if isinstance(f, dict) and f.get("address")]})
+    return rows
+
 def show(result, out=print, names=None, run=None, as_json=False, logins=(), wildcards=(), api_keys=(), title=None,
          hints=True, started=None, mode=None, from_questions=None, added_wildcards=None, variables=(), kept=()):
     """What the run may reach and why: STARTED (run.json "reach": what its start opened, each with its source; None
@@ -639,6 +657,9 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                 "names": [str(n) for n in e.get("names", []) if isinstance(n, str)]}
                for e in result.get("by_name", []) or [] if isinstance(e, dict) and e.get("address") and
                isinstance(e.get("port"), int)]
+    # (a name `net allow` pinned just now: the supervisor answered before /etc/hosts had it)
+    follow = [{**e, "pinned": e["pinned"] or sorted(str(a) for a in (names.get(e["name"]) or {}).get("addresses", []))}
+              if isinstance(names.get(e["name"]), dict) else e for e in followed_rows(result.get("follow"))]
     tls = result.get("tls") if isinstance(result.get("tls"), dict) else None
     kinds = host_kinds_of({*(h for hosts in by_address.values() for h in hosts), *wildcards,
                            *(n for e in by_name for n in e["names"]),
@@ -665,7 +686,7 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                         "host_ports": relayed,
                         "https": [{"address": a, "names": sorted(by_address.get(a, []))} for a in https],
                         "tcp": [{"address": a, "port": p, "names": sorted(by_address.get(a, []))} for a, p in tcp],
-                        "by_name": by_name},
+                        "by_name": by_name, **({"follow": follow} if follow else {})},
                        indent=2))
         return
     t = textout()
@@ -775,6 +796,16 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                   "always (approved.json)" if entry.get("scope") == "always" else "this run"]
                  for value, entry in from_questions.items() if not value.startswith("*.")], out)
         out("")
+    if follow:
+        t.section("Names that follow their addresses", out,
+                  note="every address a name you allowed points to opens on its ports (private ones only for a name "
+                       "you gave yourself); taken back with the name; off: --address-by-name verified")
+        t.table(["NAME", "PORTS", "ADDRESSES"],
+                [[printable(e["name"]) + kind_tag_of(kinds, e["name"]), ", ".join(map(str, e["ports"])) or "-",
+                  "\u2192 " + (", ".join([*e["pinned"], *(f"{f['address']} ({FOLLOW_PROOF_TEXT.get(f['proof'], 'followed')})"
+                                                          for f in e["followed"])]) or "none yet") + ", followed"]
+                 for e in follow], out)
+        out("")
     if by_name:
         t.section("Passed by name (not released by you)", out,
                   note="addresses of a released name that proved to be it (its certificate, or the host's resolver); "
@@ -827,7 +858,7 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
     out("")
     if hints:
         out(t.style(f"  take back: sandbox-ai net revoke {printable(run) if run else '[RUN]'} --allow-host NAME | "
-                    "--allow-domain DOMAIN | --allow-tcp IP:PORT | --allow IP_OR_CIDR | --dns", "muted"))
+                    "--allow-domain DOMAIN | --allow-tcp IP:PORT | --allow-tcp NAME:PORT | --allow IP_OR_CIDR | --dns", "muted"))
 
 
 def show_orphan(record, out=print, as_json=False):

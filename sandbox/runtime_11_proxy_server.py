@@ -143,8 +143,21 @@ class ProxyServer(ProxyServerExchange):
         return self.profile_live if self.decide_live is not None else self.profile_start
 
     def profile_for(self, host):
-        """The run's pentest profile where it applies to HOST now (its scope covers it and its window is open), else None."""
-        return profile_active(self.run_profile(), host)[0]
+        """The run's pentest profile where it applies to HOST now (its scope covers it and its window is open, and HOST is
+        not profile_shielded), else None."""
+        return None if self.profile_shielded(host) else profile_active(self.run_profile(), host)[0]
+
+    def profile_shielded(self, host):
+        """HOST is one no pentest profile applies to, whatever its scope (review of ARTEX r5): the run's model provider, an
+        --llm server, a host the proxy holds a key or a login for (strict_upstream), a code host where pushes go (the code
+        hosts of EMBED_API_HOSTS, the public Git hosts the privacy check knows) - every restriction stays there."""
+        text = str(host or "").strip().lower().rstrip(".").strip("[]")
+        if not text:
+            return False
+        public = (self.config.get("ssh") or {}).get("public_names") or () if isinstance(self.config, dict) else ()
+        return text in EMBED_API_HOSTS or any(text == name or text.endswith("." + name) for name in
+                                              (*public, *SHIELDED_CODE_HOSTS) if isinstance(name, str)) or \
+            self.strict_upstream(text)
 
     def everything(self, *hosts):
         """The name of the run's pentest profile where it lifts every restriction of the proxy for one of HOSTS now ("all":
@@ -155,7 +168,7 @@ class ProxyServer(ProxyServerExchange):
             text = text[1:].split("]", 1)[0] if text.startswith("[") else \
                 text.rsplit(":", 1)[0] if text.count(":") == 1 else text
             found.append(text.rstrip("."))
-        return profile_everything(self.run_profile(), *found)
+        return profile_everything(self.run_profile(), *(host for host in found if not self.profile_shielded(host)))
 
     def raw_or_denied(self, client, upstream, origin, record, reason, started):
         """A client that sent no HTTP the proxy reads where only that goes (REASON): refused, or relayed raw where parse
@@ -1286,10 +1299,9 @@ class ProxyServer(ProxyServerExchange):
             else:
                 self.observe(Ruleset.request(f"[{address}]:{port}" if ":" in address else f"{address}:{port}", "GET",
                                              "/", [], address), any_path=True)
-                counts = [0, 0]
-                relay(client, upstream, counts)
-                self.log({**record, "event": "tcp",
-                          "protocol": "ssh" if ssh_banner(first) or ssh_banner(server_first) else None,
+                counts, captured = [0, 0], CapturedRelay(self, port, capture_limit_of(self.config))
+                relay(client, upstream, counts, **captured.hooks())  # (the bytes kept as they pass: runtime_16)
+                self.log({**record, "event": "tcp", **captured.fields(record, first, server_first),
                           "bytes_out": counts[0], "bytes_in": counts[1], "ms": int((time.monotonic() - started) * 1000)})
         except Exception as exc:  # noqa: BLE001 - one broken connection must not stop the proxy
             self.log({**record, "event": "error", "error": f"{type(exc).__name__}: {exc}",
@@ -1621,7 +1633,7 @@ class ProxyServer(ProxyServerExchange):
         """A connection to an address nobody released may pass by name in this run: the supervisor is there to decide
         (NameRelease), the setting address_by_name is not ask, and the run releases a name at all (the allow file's
         "names", which the supervisor writes)."""
-        if self.who is None or self.config.get("address_by_name", "verified") != "verified":
+        if self.who is None or self.config.get("address_by_name", "follow") not in ("follow", "verified"):
             return False
         names = self.allow().get("names")
         return isinstance(names, dict) and bool(names.get("pinned") or names.get("wildcards"))
@@ -2270,6 +2282,8 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
         # What the run's model requests cost, its budgets; the log goes to the supervisor's descriptor.
         server.spend = SpendMeter(config["spend"], int(spend_fd) if spend_fd.isdigit() else None,
                                   PROXY_RUN / SPEND_CONTROL)
+    # The bytes of the connections that are no HTTP (runtime_16): to the run's capture file, which the supervisor opened.
+    server.capture_file = proxy_capture_file(config)
     server.serve(listeners)
     if config.get("dial_first") and channel is not None:  # (the firewall's chain "probe" waits for its dials)
         server.probe = SynProbe(server, channel.send)
@@ -2324,17 +2338,20 @@ def start_proxy(cfg, broker=None, who=None, taint=None, names=None, probes=None)
         names is not None or probes is not None else (None, None)
     traffic = start_traffic_log(cfg)
     spend = open_spend_log(cfg)
+    capture = open_capture_file(cfg)  # (the bytes of the connections that are no HTTP: runtime_16)
     try:
         ask = [str(theirs.fileno()), *([] if broker is not None else ["--no-ask"])] if theirs else []
         env = {**base_env(), **({LLM_TRAFFIC_ENV: str(traffic)} if traffic is not None else {}),
-               **({SPEND_ENV: str(spend)} if spend is not None else {})}
+               **({SPEND_ENV: str(spend)} if spend is not None else {}),
+               **({CAPTURE_ENV: str(capture)} if capture is not None else {})}
         # stdin is how the proxy is stopped: it runs as its own user, which the supervisor may not signal
         # (Podman gives it no CAP_KILL); it exits when the pipe closes.
         process = subprocess.Popen([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", "--internal-proxy", str(log_fd),
                                     str(ready_w), *ask],
                                    pass_fds=(log_fd, ready_w, *([theirs.fileno()] if theirs else []),
                                              *([traffic] if traffic is not None else []),
-                                             *([spend] if spend is not None else [])),
+                                             *([spend] if spend is not None else []),
+                                             *([capture] if capture is not None else [])),
                                    env=env, stdin=subprocess.PIPE)
         os.close(ready_w)
         ready_w = -1
@@ -2357,6 +2374,8 @@ def start_proxy(cfg, broker=None, who=None, taint=None, names=None, probes=None)
             os.close(traffic)  # the proxy's end: the supervisor's writer reads until the proxy closes it
         if spend is not None:
             os.close(spend)
+        if capture is not None:
+            os.close(capture)
     if mine is not None:
         threading.Thread(target=serve_asks, args=(mine, broker, who, taint, names, probes), daemon=True).start()
     trust_session_ca()

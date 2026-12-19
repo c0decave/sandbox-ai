@@ -708,6 +708,35 @@ def test_the_pinned_release_is_v0_3_31_at_least_14_days_old_and_both_stages_name
     assert "go 1.26.10" in CONTAINERFILE and "golang:1.26.10-bookworm" in CONTAINERFILE, "go.mod's go line"
 
 
+def test_each_function_a_patch_adds_in_go_has_its_own_doc_comment():
+    """ARTEX review r5-7: patch 0013 put positiveEnv between isFalsy's doc comment and isFalsy, so go doc took isFalsy's
+    words for positiveEnv's and isFalsy had none. On the new side of every hunk, the comment block right above a
+    func names no other func of the patch."""
+    import re as re_
+    for name, text in PATCHES.items():
+        new_side = []
+        for line in diff(text):
+            if line.startswith("@@"):
+                new_side.append(None)  # (a hunk's border: no block runs across it)
+            elif line.startswith(("diff --git", "--- ", "+++ ", "index ", "new file mode", "-")):
+                continue
+            elif line.startswith(("+", " ")):
+                new_side.append(line[1:])
+        funcs = {m[1] for m in (re_.match(r"func (?:\([^)]*\) )?([A-Za-z_]\w*)", line or "") for line in new_side) if m}
+        for index, line in enumerate(new_side):
+            found = re_.match(r"func (?:\([^)]*\) )?([A-Za-z_]\w*)", line or "")
+            if not found:
+                continue
+            block, above = [], index - 1
+            while above >= 0 and new_side[above] is not None and new_side[above].startswith("//"):
+                block.insert(0, new_side[above])
+                above -= 1
+            if above < 0 or new_side[above] is None:
+                continue  # (the block may start before the hunk: not judged)
+            named = [other for other in funcs - {found[1]} if any(c.startswith(f"// {other} ") for c in block)]
+            assert not named, (name, found[1], block)  # (another func's words above this one)
+
+
 def test_every_patch_is_a_well_formed_diff_whose_hunks_count_right():
     """Offline stand-in for 'the patches apply' (the real check needs ARTEX_SOURCE, above): every hunk header's line
     counts match its body, every file has its ---/+++ pair, and nothing is left of a rejected hunk."""
@@ -890,6 +919,18 @@ def test_a_service_cannot_take_its_name_or_ports():
     a.services = [{"name": "db", "ports": [8788]}]
     with pytest.raises(ValueError, match="port 8788 is ARTEX's"):
         s.check_artex(a)
+
+
+@pytest.mark.parametrize("user", ["1000", "1000:1000", "1000:5"])
+def test_a_service_cannot_run_as_artex_s_user(user):
+    """ARTEX review r5-3: the proxy and the firewall tell ARTEX's connections by its uid 1000 - a service running as 1000
+    would be taken for ARTEX (no credentials, 9222 refused): refused, naming user=."""
+    a = start("--artex")
+    a.services = [{"name": "db", "ports": [], "user": user}]
+    with pytest.raises(ValueError, match=r"--service db: user 1000 is ARTEX's.*user="):
+        s.check_artex(a)
+    a.services = [{"name": "db", "ports": [], "user": "1001:1000"}, {"name": "cache", "ports": [], "user": None}]
+    assert s.check_artex(a)["user"] == "1000:1000"
 
 
 # -- its data kept with the session by default (0.2.84) --
@@ -1322,6 +1363,48 @@ def test_artexs_user_cannot_reach_the_browsers_control_port():
         s.firewall_rules([], [], loopback_refused=[("1000; flush ruleset", 9222)])
 
 
+def test_artexs_user_reaches_only_its_own_the_proxys_and_the_dns_stubs_ports_on_the_loopback():
+    """ARTEX review r5-6: ARTEX (uid 1000) reached every listener on the pod's loopback but 9222 - a --service port, the
+    agent's dev server, an agent's own API. Now its user reaches there only its own ports (8787, 8788), the connection
+    proxy (its redirect target, and what is redirected to it: a host port) and the DNS stub; any other new connection
+    gets a reset (UDP: refused). Its outbound connections, redirected to the proxy, still pass; replies of its own
+    servers pass; the agent (uid 0) is unaffected."""
+    import nft_sim
+    a = start("--artex")
+    a.artex_container = {"name": "artex"}
+    allowed = artex.loopback_allowed(a, s)
+    assert allowed == [(1000, (53, artex.PORT, artex.PROXY_PORT, s.PROXY_PORT))]
+    assert artex.loopback_allowed(start(), s) == []
+    host_port = 11434
+    for gate in (None, {"ask": True}):
+        table = nft_sim.Ruleset(s.firewall_rules(
+            [], [], tcp=[("192.0.2.10", 80)], proxy={"port": s.PROXY_PORT, "loopback": [host_port]}, gate=gate,
+            loopback_only=allowed))
+
+        def verdict(dst, port, proto="tcp", oif="lo", uid=1000, state="new", sport=40000):
+            return table.verdict(nft_sim.Packet(dst, proto, port, oif=oif, uid=uid, state=state, sport=sport),
+                                 detail=True)
+        for port in (artex.PORT, artex.PROXY_PORT, s.PROXY_PORT):
+            assert verdict("127.0.0.1", port) == "accept", port
+            assert verdict("::1", port) == "accept", port
+        assert verdict("127.0.0.1", 53, "udp") == "accept" and verdict("127.0.0.1", 53) == "accept"
+        for port in (9222, 5432, 6379, 3000, 8080, 41234):  # the browser, a --service, a dev server, an ephemeral one
+            assert verdict("127.0.0.1", port) == "reject", port
+            assert verdict("::1", port) == "reject", port
+            assert verdict("127.0.0.1", port, uid=0) == "accept", port  # (the agent's)
+        assert verdict("127.0.0.1", 5353, "udp") == "reject" and verdict("127.0.0.1", 5353, "udp", uid=0) == "accept"
+        # its outbound connection: redirected to the proxy (its interface stays the one it was routed to), passes as
+        # the agent's does (with the SYN gate: once the proxy dialed it - dial first - for both alike)
+        for dst, port, oif in (("192.0.2.10", 80, "eth0"), ("127.0.0.1", host_port, "lo")):
+            # (a host port, 127.0.0.1:PORT - the --llm server of the host: redirected to the proxy on the loopback)
+            assert verdict(dst, port, oif=oif) == verdict(dst, port, oif=oif, uid=0), (dst, port, gate)
+            assert gate or verdict(dst, port, oif=oif) == "accept", (dst, port)
+        # a reply of its own server to the agent's client (established): passes
+        assert verdict("127.0.0.1", 41234, state="established", sport=artex.PORT) == "accept"
+    with pytest.raises(ValueError):
+        s.firewall_rules([], [], loopback_only=[(1000, ("53; flush ruleset",))])
+
+
 def test_a_whole_start_with_artex_and_the_agents_browser_refuses_artex_the_control_port(tmp_path, monkeypatch, capsys):
     """The same through main() (the backend a recorder): the firewall.nft a start with --artex and --browser-control
     agent writes refuses 127.0.0.1:9222 to ARTEX's user, not to the agent's."""
@@ -1337,3 +1420,7 @@ def test_a_whole_start_with_artex_and_the_agents_browser_refuses_artex_the_contr
     assert table.verdict(nft_sim.Packet("127.0.0.1", "tcp", 9222, oif="lo", uid=1000), detail=True) == "reject"
     assert table.verdict(nft_sim.Packet("127.0.0.1", "tcp", 9222, oif="lo", uid=0)) == "accept"
     assert table.verdict(nft_sim.Packet("127.0.0.1", "tcp", own.PORT, oif="lo", uid=1000)) == "accept"
+    # (review r5-6: and every other port of the loopback but its own, the proxy's and the DNS stub's)
+    assert table.verdict(nft_sim.Packet("127.0.0.1", "tcp", 5432, oif="lo", uid=1000), detail=True) == "reject"
+    assert table.verdict(nft_sim.Packet("127.0.0.1", "tcp", 5432, oif="lo", uid=0)) == "accept"
+    assert table.verdict(nft_sim.Packet("127.0.0.1", "udp", 53, oif="lo", uid=1000)) == "accept"

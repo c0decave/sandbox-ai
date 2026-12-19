@@ -26,7 +26,9 @@ says so, its size kept), response_media (true: images, video and audio answers a
 too; false, the default: only their type, size and SHA-256), tls_debug (true: the connection log's records carry
 the TLS proxy's debug record - what it negotiated with the server and the agent, the certificate chain, its
 decisions, what it changed, timings, its own answers; `sandbox-ai logs --connections --proxy`; false, the
-default; it applies from the next start),
+default; it applies from the next start), tcp_capture_limit (KiB of each direction of a connection that is no HTTP -
+databases, mail, LDAP, SMB, raw TCP - the proxy keeps in the run's capture file, 0 to 65536, default 256; 0: none;
+from the next start),
 redact_activity (true: the records of a start - the connection log, the LLM traffic log, the MCP calls, the processes,
 the Activity timeline - are redacted: token shapes, values under key names such as api_key, session_id or signature,
 login headers, the credentials the proxy adds, the secrets of the start and the canary tokens; false, the default:
@@ -109,10 +111,11 @@ privacy_writes (which writes the privacy check's warnings are asked about: every
 checks, POST, PUT, PATCH and DELETE with a body to a host a push to would be checked for; publish - only those to a
 forge's or registry's publishing endpoints, the others' warnings recorded; blocking findings are refused in both;
 --privacy-writes wins, the modes high and paranoid hold every).
-address_by_name (a connection to an address nobody released, for a host name released for its port: verified - the
-default - passes once the name is proven: the server's certificate for it and that name as every request's Host, or,
-where TLS stays unopened, the host's own resolver giving the name that address; never a private address; ask - asked
-about, as every unreleased address; --address-by-name wins).
+address_by_name (a connection to an address nobody released, for a host name released for its port: follow - the
+default - opens every address a name you allowed points to, on its ports (a private one only for a name you gave
+yourself), else as verified; verified - passes once the name is proven: the server's certificate for it and that name
+as every request's Host, or, where TLS stays unopened, the host's own resolver giving the name that address; never a
+private address; ask - asked about, as every unreleased address; --address-by-name wins).
 mcp_egress_default (where an MCP server of the network egress-all may go: session, the default - what its session's
 agent may reach, a question for the rest -, or internet - the whole public internet, as before 0.2.80; a warning is
 said where you set it; a server set to --network session or internet keeps its own; a running server follows at

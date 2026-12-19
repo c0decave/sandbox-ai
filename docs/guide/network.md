@@ -66,7 +66,7 @@ stable ranges; its hosts stay DNS-pinned.
 | `-sw`, `--allow-shared-wildcard '*.DOMAIN'` | A wildcard below a shared service where anyone can rent a name (`*.blob.core.windows.net`): giving it here is your confirmation of that risk (see below). |
 | `-ys`, `--yes` | Answer the start's risk question with yes, for scripts (a wildcard below a shared service given with `--allow-host`). |
 | `-a`, `--allow-net IP_OR_CIDR` | Every port and protocol of an address or network; `--allow` is its older name (still taken everywhere: the command line, project files, presets, board files). |
-| `-t`, `--allow-tcp IP:PORT` | Exactly one TCP port on one address (IPv6: `[ADDR]:PORT`). |
+| `-t`, `--allow-tcp IP:PORT` | Exactly one TCP port on one address (IPv6: `[ADDR]:PORT`). `NAME:PORT`: that port on every address the name points to, now and later (it follows the name; a private address too, you named it). |
 | `-P`, `--allow-host-port PORT` | Podman: `127.0.0.1:PORT` in the sandbox reaches the same port on the host's loopback (repeatable). |
 | `-R`, `--dns` | Real DNS via `1.1.1.1` and `8.8.8.8` (UDP/TCP 53 to them only). |
 | `-ns`, `--nameserver IP` | Use this resolver instead (repeatable; implies `--dns`). |
@@ -102,7 +102,17 @@ A restart (`resume --restart`, the app's Restart, `mode --restart`, `agents add 
 - **A range that holds this computer's own address is said at the start** (0.2.84): `--allow 192.168.1.0/24` with this computer at 192.168.1.11 (a second address, a container bridge) lets the sandbox reach what listens there on this computer, past `--allow-host-port`. The start warns, naming both; narrow the range if that is not meant.
 - **A successful `connect()` is no proof of reachability** (a finding of the 2026-12 containment test, PENT-02). With `slirp4netns` (Bubblewrap) the TCP handshake is finished locally, so `connect()` to a forbidden address or port succeeds - but no byte reaches the destination: the firewall and the connection proxy refuse it behind the handshake; slirp4netns's local handshake is its own, not the proxy's. A port scanner inside reports every port open; check with data (`curl`, a read), and read the Blocked list for what was refused.
 
-**Addresses of a released name (`-ab`, `--address-by-name verified|ask`).** A released name (`--allow-host`, a host set, a wildcard, the provider's, one allowed during the run) is pinned to the addresses it had then. A CDN gives a name many changing addresses, and a program with its own resolver (DoH, `--dns`) gets others. With `verified` (default; `address_by_name` in your defaults, the app's Settings, the web Defaults) a connection to such an address passes without a question once it proves the name:
+**A name follows its addresses (`-ab follow`, the default, 0.2.84).** Many hosts have several addresses, and a CDN changes them. A name you allowed opens every address it points to, now and later, for what it was allowed for (HTTPS on 443 for `--allow-host`, the port of `--allow-tcp NAME:PORT`) - you allow the name once, not each address:
+
+- **Where the addresses come from:** the start (every A and AAAA record, pinned), each answer the sandbox's DNS stub forwards for the name (opened before the answer reaches the agent), and this computer's resolver when the agent connects to an address it found itself (asked through the launcher, within 2 s; with `--ask off` only what was learned).
+- **Private addresses** (10/8, 192.168/16, ULA, CGNAT) only for a name *you* gave by name: `--allow-host NAME`, `--allow-tcp NAME:PORT`, the project file, `net allow`. A name below a wildcard, a host set's, the provider's, an approved lookup's: public addresses only (DNS rebinding).
+- **Never:** loopback, link-local, the clouds' metadata services (169.254.169.254, fd00:ec2::254 ...), NAT64, the sandbox's own addresses, networks and gateway, what the kill switch cuts, what the administrator's `allow_within` leaves out. Mode `paranoid`, a mode made stricter during the run and a "deny for this run" of the address follow nothing. At most 64 addresses per name, 2048 per run.
+- **Taken back with the name:** `net revoke --allow-host NAME` or `--allow-tcp NAME:PORT` closes every address it followed to.
+- **Where to see it:** the start says `--allow-tcp NAME:PORT → addresses, followed`; `sandbox-ai net show` lists *Names that follow their addresses* (`NAME → addresses, followed`, with how each was learned: pinned, its DNS answer, this computer's resolver); each opening is in `dns.jsonl` (`followed`, `proof`).
+- An address no allowed name points to is still asked about (the SYN gate), and dial first applies to followed addresses too.
+- `--address-by-name verified` (or `address_by_name` in your defaults, the app's Settings, the web Defaults) turns following off; `ask` asks about every such address. Design: [docs/design/name-follows-addresses.md](../../docs/design/name-follows-addresses.md).
+
+**Addresses of a released name (`-ab verified`).** With `verified` a released name (`--allow-host`, a host set, a wildcard, the provider's, one allowed during the run) is pinned to the addresses it had then. A CDN gives a name many changing addresses, and a program with its own resolver (DoH, `--dns`) gets others. A connection to such an address passes without a question once it proves the name (with `follow` this check applies to what following does not open):
 
 | Connection | What must hold |
 |---|---|
@@ -120,7 +130,7 @@ A restart (`resume --restart`, the app's Restart, `mode --restart`, `agents add 
 - Needs two labels below it (`*.com` is refused) and a sandbox that asks (not `--ask off`, not `--no-proxy`).
 - `net revoke` takes a wildcard back; names already opened below it stay open for the run.
 
-**Wildcards and real DNS.** With `--dns`, `--nameserver` or the profile `dns` the agent asks the real nameservers, never the stub, so no lookup opens a wildcard name. With `address_by_name verified` (default) the proxy opens it instead: a connection to `api.example.com` passes once it proves the name (HTTPS on 443; the name's certificate, or for a `--no-inspect` host this host's own lookup; at an address this host's lookup gives or next to one). The start says so once.
+**Wildcards and real DNS.** With `--dns`, `--nameserver` or the profile `dns` the agent asks the real nameservers, never the stub, so no lookup opens a wildcard name. With `address_by_name follow` (default) or `verified` the proxy opens it instead: a connection to `api.example.com` passes once it proves the name (HTTPS on 443; the name's certificate, or for a `--no-inspect` host this host's own lookup; at an address this host's lookup gives or next to one). The start says so once.
 
 - Other ports and plain HTTP (80) are never opened by name: they are asked about, address by address.
 - With `address_by_name ask` nothing opens those addresses, so the start refuses the wildcard with real DNS and names the ways out: drop `--dns`, name the hosts (`--allow-host api.example.com`), or `--address-by-name verified`. On a terminal it asks which; the app's Board offers buttons.
@@ -888,7 +898,7 @@ sandbox-ai claude --allow-github \
 |---|---|
 | `http` | One request and its response (`push` holds the check's verdict) |
 | `tls-passthrough` | TLS passed through unopened (`--no-inspect`) |
-| `tls`, `tcp` | Other protocols, inside TLS or plain |
+| `tls`, `tcp` | Other protocols, inside TLS or plain: `protocol` (postgres, mysql, mssql, redis, mongodb, ldap, smb, ftp, smtp, pop3, imap, ssh, tcp; by the first bytes, else the port) and `capture`: both directions as they went ([the capture](observe.md#connections-that-are-no-http)) |
 | `upgraded` | A WebSocket after the upgrade |
 | `denied` | Not allowed by the network options or a rule, or SSH refused; with the process and what the client sent ([logs](observe.md#egress-and-file-access-logs)) |
 | `revocation-fetch` | The proxy's own question to a CA (OCSP responder, CRL server): `method`, `url`, `status`, `bytes`, `ms`, the `host` and `connection` it was for |
@@ -1363,6 +1373,13 @@ run goes.
   - **The pentest presets' `mode=all` is for their target (and domain) only:** it passes `--pentest-scope` with them, so
     a model provider's host you allowed for ARTEX's console keeps every check (`--pentest-scope` given more than once
     adds up; a preset's choice may bring `"options"`: `--pentest-scope`, `--pentest-rate`, `--pentest-window`).
+  - **During the run it is scoped too:** `approvals all RUN on` (and the app's checkbox, and `approvals profile RUN
+    pentest-everything`) takes the run's scope (the start's `--pentest-scope`, or the last one it had), else the run's
+    own targets (`--allow-tcp`, `--allow-net`, `--allow-domain`, without the model provider, `--llm` and keyed hosts);
+    none of them: refused, naming `--scope PATTERNS` (`--scope all`: every host, your explicit word).
+  - **Never under it, whatever the scope:** the model provider, an `--llm` server, a host the proxy holds a key or login
+    for, and the code hosts (GitHub, GitLab, Codeberg, ...) keep every check; a Git push in a connection relayed raw
+    under it is ended (the privacy check of pushes stays).
   - **Still through the proxy and logged:** each request with method, URL, headers and body (`"pentest_all"` in its record);
     a raw relay with its bytes, duration and first bytes each way.
   - **Which targets stays:** the allow-list, the questions for a new destination, a rule of hosts alone, the agents'
@@ -1406,7 +1423,7 @@ sandbox-ai approvals profile RUN pentest-everything                  # apply it,
 sandbox-ai approvals profile RUN --rate 2 --window 2026-12-12T09:00:00+01:00,   # adjust it while it runs
 sandbox-ai approvals profile RUN --off                               # take it off (your own decisions stay)
 sandbox-ai claude --preset pentest-lab --preset-value target=192.0.2.10 --preset-value mode=all   # no request filtering
-sandbox-ai approvals all RUN on                                      # the same during the run (off: takes it off)
+sandbox-ai approvals all RUN on [--scope PATTERNS|all]                # the same during the run (off: takes it off)
 sandbox-ai approvals profiles save "Shop test" --from-run RUN        # keep what the run holds as your own profile
 sandbox-ai approvals profiles save "Shop test" --from web-app-standard --set xss=allow --unset sqli   # edit its decisions (KIND=VALUE; --set and --unset repeat)
 sandbox-ai approvals profiles export shop-test shop-test.json && sandbox-ai approvals profiles import shop-test.json

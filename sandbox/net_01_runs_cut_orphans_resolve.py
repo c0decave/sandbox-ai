@@ -1315,11 +1315,25 @@ def request_for(args, op, resolver=resolve):
         if "%" in value:
             raise ValueError(f"--allow does not accept an IPv6 scope ID: {value!r}")
         ipaddress.ip_network(value, strict=False)
-    tcp = l.tcp_targets(argparse.Namespace(allow_tcp=args.allow_tcp))
+    tcp, tcp_names = tcp_given(args.allow_tcp)
     names = resolver(hosts) if op == "allow" else {}
     https = sorted({address for addresses in names.values() for address in addresses}
                    | set(l.host_networks(hosts)))
     request = {"op": op, "nets": list(args.allow), "https": https, "tcp": [[a, p] for a, p in tcp]}
+    # The names the human gave follow their addresses (runtime NameFollow): --allow-host NAME on HTTPS (private ones
+    # too), --allow-tcp NAME:PORT on its port - resolved here, pinned, each address it may point to opened now.
+    given = [h for h in args.allow_host if not h.startswith("*.") and h not in getattr(args, "domain_hosts", ())]
+    if given:
+        request["follow_names"] = list(dict.fromkeys(h.lower().rstrip(".") for h in given))
+    if tcp_names:
+        request["follow_tcp"] = {}
+        for name, port in tcp_names:
+            request["follow_tcp"].setdefault(name, []).append(port)
+        if op == "allow":
+            pins = followed_targets(tcp_names, resolver(sorted(request["follow_tcp"])))
+            request["tcp"] += [[a, port] for name, port in tcp_names for a in pins[name]
+                               if [a, port] not in request["tcp"]]
+            names = {**names, **{name: found for name, found in pins.items() if name not in names}}
     ports = sorted(set(getattr(args, "allow_host_port", None) or []))
     if ports:
         request["host_ports"] = ports
@@ -1340,6 +1354,29 @@ def request_for(args, op, resolver=resolve):
         request["shared_wildcards"] = shared  # their risk confirmed (the control op's "shared")
     return request, names, hosts
 
+
+def tcp_given(values):
+    """--allow-tcp VALUES as ([(address, port)], [(name, port)]): NAME:PORT apart (the launcher's split_tcp_names);
+    ValueError, naming --allow-tcp, for anything else."""
+    l = launcher()
+    given = argparse.Namespace(allow_tcp=list(values or []))
+    names = l.split_tcp_names(given)
+    return l.tcp_targets(given), names
+
+
+def followed_targets(tcp_names, found):
+    """{name: [addresses]} of --allow-tcp NAME:PORT (TCP_NAMES) that may be opened: FOUND ({name: addresses}, the
+    resolver's) without what a name never opens (runtime.follow_refusal; the human gave the name, so a private one is
+    fine). ValueError for a name left with none, saying why."""
+    l, result = launcher(), {}
+    for name in dict.fromkeys(name for name, _ in tcp_names):
+        addresses = [str(a) for a in found.get(name) or []]
+        refused = {a: l.RUNTIME.follow_refusal(ipaddress.ip_address(a), True) for a in addresses}
+        result[name] = [a for a in addresses if not refused[a]]
+        if not result[name]:
+            why = "; ".join(f"{a}: {refused[a]}" for a in addresses) or "no address"
+            raise ValueError(f"--allow-tcp {name}: nothing it points to can be opened ({why})")
+    return result
 
 def tls_request(args, record):
     """The TLS part of an allow or revoke request: {"no_inspect": [hosts], "upstream_ca": {host: PEM} (allow) or [hosts]
@@ -1474,7 +1511,7 @@ def change_wildcards(record, op, wildcards, apply=True, shared=()):
             raise ValueError("--allow-host *.DOMAIN (and --allow-domain) needs a sandbox that asks (not one started "
                              "with --ask off or --no-proxy): a name below it is opened as its lookup is answered, and "
                              "nobody answers it there; name the hosts one by one (--allow-host NAME)")
-        if real_dns(record) and config.get("address_by_name") != "verified":
+        if real_dns(record) and config.get("address_by_name") not in ("follow", "verified"):
             # (the start's own rule, agent_sandbox.wildcard_with_dns: with address_by_name verified the proxy opens
             # a name below it as its connection proves it; a run of a sandbox-ai before 0.2.25 has no such setting)
             raise ValueError("--allow-host *.DOMAIN (and --allow-domain) cannot be added to this sandbox: it was "

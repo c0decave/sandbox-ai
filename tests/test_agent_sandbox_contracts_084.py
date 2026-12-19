@@ -4,10 +4,12 @@ decision of the pentest presets (canaries=report, user 2026-12-18). Same module 
 `rt` the runtime with its parts. The kernel's netlink socket is test_revoke_ends_direct_flows' stand-in."""
 import errno
 import json
+import os
 import ipaddress
 import socket
 import struct
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -627,3 +629,333 @@ def test_sandbox_own_address(scenario):
         assert rt.sandbox_own_address("192.0.2.77") is False and rt.sandbox_own_address("not an address") is False
     else:  # loopback, unspecified, multicast: never "the sandbox's own" in this sense
         assert not any(rt.sandbox_own_address(a) for a in ("127.0.0.1", "::1", "0.0.0.0", "::", "224.0.0.1"))
+
+
+# --- ARTEX reaches only its own ports of the pod's loopback (review of ARTEX r5, finding 6) ------------------------------
+
+def test_only_loopback(scenario):
+    if scenario == "happy":  # a user and its ports: sorted, each once
+        assert s.only_loopback([(1000, (8788, 53, 8787, 53))]) == [(1000, (53, 8787, 8788))]
+    elif scenario == "sad":  # anything but a uid and whole port numbers never reaches a rule
+        for bad in ([("1000", (53,))], [(1000, ())], [(1000, (0,))], [(1000, ("53",))], [(True, (53,))],
+                    [(1000, 53)], [(-1, (53,))]):
+            with pytest.raises(ValueError):
+                s.only_loopback(bad)
+    else:  # nothing: no rule
+        assert s.only_loopback(()) == [] and s.only_loopback(None) == []
+
+
+def test_loopback_only_rules(scenario):
+    if scenario == "happy":  # its ports, DNS over UDP, the redirected, then the rest refused - in that order
+        rules = s.loopback_only_rules([(1000, (53, 8787))])
+        assert rules[0].endswith("ct status dnat accept") and "tcp dport { 53, 8787 } accept" in rules[1]
+        assert "udp dport 53 accept" in rules[2] and rules[-2].endswith("reject with tcp reset") and \
+            rules[-1].endswith("ct state new reject")
+        assert all(rule.startswith('meta skuid 1000 oifname "lo" ') for rule in rules)
+    elif scenario == "sad":  # a bad pair: refused, no rule
+        with pytest.raises(ValueError):
+            s.loopback_only_rules([(1000, ("8787; flush ruleset",))])
+    else:  # no port 53: no UDP rule; nothing: no rule
+        assert not any("udp" in rule for rule in s.loopback_only_rules([(1000, (8787,))]))
+        assert s.loopback_only_rules(()) == []
+
+
+def test_loopback_allowed(scenario):
+    import argparse
+    artex = s.load_artex_module()
+    if scenario == "happy":  # ARTEX: its two ports, the proxy's and the DNS stub's
+        assert artex.loopback_allowed(argparse.Namespace(artex_container={"name": "artex"}), s) == \
+            [(1000, tuple(sorted({53, artex.PORT, artex.PROXY_PORT, s.PROXY_PORT})))]
+    elif scenario == "sad":  # no ARTEX: nothing
+        assert artex.loopback_allowed(argparse.Namespace(), s) == []
+    else:  # an ARTEX of none (None): nothing either
+        assert artex.loopback_allowed(argparse.Namespace(artex_container=None), s) == []
+
+
+# --- `approvals all RUN on` is never unscoped (review of ARTEX r5, finding 1) --------------------------------------------
+
+def test_pentest_targets(scenario):
+    if scenario == "happy":  # --allow-tcp's addresses, --allow-net's networks, --allow-domain's domains: each once
+        assert rt.pentest_targets([("192.0.2.10", 80), ("192.0.2.10", 22)], ["198.51.100.0/24"], ["*.lab.example"]) == \
+            ["192.0.2.10", "198.51.100.0/24", "lab.example"]
+    elif scenario == "sad":  # the model provider, an --llm server, a keyed host: never; a bad item: left out
+        assert rt.pentest_targets([("192.0.2.30", 1234)], ["not-a-net"], ["llm.example"],
+                                  protected=["192.0.2.30", "llm.example."]) == []
+    else:  # nothing: no target; one address as a network: the address
+        assert rt.pentest_targets() == [] and rt.pentest_targets(nets=["192.0.2.7/32"]) == ["192.0.2.7"]
+
+
+def test_with_pentest_targets(scenario):
+    import argparse
+    a = argparse.Namespace(allow_tcp=["192.0.2.10:80", "192.0.2.30:1234"], allow=["198.51.100.0/24"],
+                           allow_domain=["lab.example"], llm_pins={"llm.lab": ["192.0.2.30"]})
+    if scenario == "happy":  # the run's own targets, the --llm server's address left out
+        config = s.with_pentest_targets({"providers": ["api.anthropic.com"], "llm": []}, a)
+        assert config["pentest_targets"] == ["192.0.2.10", "198.51.100.0/24", "lab.example"]
+    elif scenario == "sad":  # a keyed host and an --llm entry's own address: left out too
+        config = s.with_pentest_targets({"llm": [{"host": "lab.example", "addresses": ["192.0.2.10"]}],
+                                         "api_keys": [{"host": "198.51.100.0/24"}]}, a)
+        assert config["pentest_targets"] == []
+    else:  # no target at all: [] (the start's own config is kept as it is)
+        config = s.with_pentest_targets({"port": 1}, argparse.Namespace(allow_tcp=[], allow=[], allow_domain=[]))
+        assert config == {"port": 1, "pentest_targets": []}
+
+
+def test_all_scope(scenario):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("approvals_all_scope",
+                                                  Path(__file__).resolve().parents[1] / "sandbox/approvals.py")
+    ap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ap)
+    listed = {"profile": None, "derived": {"kept": ["192.0.2.10"], "targets": ["192.0.2.10", "192.0.2.20"]}}
+    if scenario == "happy":  # the profile's own scope first, then the kept one, then the run's targets
+        assert ap.all_scope({**listed, "profile": {"scope": ["lab.example"]}}) == ["lab.example"]
+        assert ap.all_scope(listed) == ["192.0.2.10"]
+        assert ap.all_scope({"derived": {"kept": [], "targets": ["192.0.2.20"]}}) == ["192.0.2.20"]
+        assert ap.all_scope(listed, "lab.example") == ["lab.example"]  # (given: it wins)
+    elif scenario == "sad":  # nothing to derive it from: refused, naming --scope
+        with pytest.raises(ValueError, match="--scope PATTERNS"):
+            ap.all_scope({"profile": {"scope": []}, "derived": {"kept": [], "targets": []}})
+        with pytest.raises(ValueError, match="--scope PATTERNS"):
+            ap.all_scope(None)  # (an older supervisor: no "derived")
+    else:  # the human's explicit word for every host
+        for every in ("all", "*", "none", "ALL"):
+            assert ap.all_scope(None, every) == []
+
+
+# --- the capture of connections that are no HTTP (runtime_16_tcp_capture.py) ----------------------------------------
+
+def test_capture_name(scenario):
+    if scenario == "happy":  # beside the run's connection log
+        assert rt.capture_name("connections-20261219-101010-run1.jsonl") == "capture-20261219-101010-run1.bin"
+    elif scenario == "sad":  # another log, a path, nothing
+        assert rt.capture_name("spend-20261219-101010-run1.jsonl") is None
+        assert rt.capture_name("../connections-x.jsonl") is None and rt.capture_name(None) is None
+    else:  # a rotated part is no run's log name
+        assert rt.capture_name("connections-20261219-101010-run1.jsonl.1.gz") is None
+
+
+def test_capture_limit_of(scenario):
+    if scenario == "happy":
+        assert rt.capture_limit_of({"capture_limit": 4096}) == 4096
+    elif scenario == "sad":  # not a number, beyond the range, a bool: the default
+        for value in ("1", -1, (rt.CAPTURE_LIMIT_RANGE[1] << 10) + 1, True):
+            assert rt.capture_limit_of({"capture_limit": value}) == rt.CAPTURE_LIMIT
+        assert rt.capture_limit_of(None) == rt.CAPTURE_LIMIT
+    else:  # 0: nothing captured
+        assert rt.capture_limit_of({"capture_limit": 0}) == 0
+
+
+def test_wire_protocol(scenario):
+    if scenario == "happy":  # the first bytes say it
+        assert rt.wire_protocol(9000, b"*1\r\n$4\r\nPING\r\n") == ("redis", "bytes")
+    elif scenario == "sad":  # nothing says it
+        assert rt.wire_protocol(9000, b"\x01\x02\x03") == ("tcp", None)
+    else:  # only the port says it
+        assert rt.wire_protocol(3306) == ("mysql", "port")
+
+
+def test_protocol_of_server(scenario):
+    if scenario == "happy":
+        assert rt.protocol_of_server(1143, b"* OK ready\r\n") == "imap"
+    elif scenario == "sad":
+        assert rt.protocol_of_server(80, b"HTTP/1.1 200 OK\r\n") is None
+    else:  # a bare 220 banner: the client's command decides
+        assert rt.protocol_of_server(9000, b"220 hi\r\n", b"EHLO x\r\n") == "smtp"
+        assert rt.protocol_of_server(9000, b"220 hi\r\n", b"USER a\r\n") == "ftp"
+
+
+def test_protocol_of_client(scenario):
+    if scenario == "happy":
+        assert rt.protocol_of_client(struct.pack(">II", 8, 80877103)) == "postgres"
+    elif scenario == "sad":
+        assert rt.protocol_of_client(b"hello") is None
+    else:  # empty
+        assert rt.protocol_of_client(b"") is None
+
+
+def test_ldap_message(scenario):
+    if scenario == "happy":  # a simple bind
+        assert rt.ldap_message(bytes.fromhex("300c020101600702010304008000"))
+    elif scenario == "sad":  # a SEQUENCE without a message id
+        assert not rt.ldap_message(bytes.fromhex("300c040101600702010304008000"))
+    else:  # too short, a long length form that is too wide
+        assert not rt.ldap_message(b"\x30\x01") and not rt.ldap_message(bytes.fromhex("3085000000000c020101600700"))
+
+
+def test_mask_values(scenario):
+    if scenario == "happy":
+        streams = [bytearray(b"key=sk-12345 and sk-12345"), bytearray(b"none")]
+        assert rt.mask_values(streams, ["sk-12345"]) == 2 and streams[0] == bytearray(b"key=******** and ********")
+    elif scenario == "sad":  # values too short to mask are left
+        streams = [bytearray(b"abc")]
+        assert rt.mask_values(streams, ["abc", "", None]) == 0 and streams[0] == bytearray(b"abc")
+    else:  # no values
+        assert rt.mask_values([bytearray(b"x")], ()) == 0
+
+
+def test_redacted_block(scenario, monkeypatch):
+    capture = rt.TcpCapture(100, budget=None)
+    capture.outbound(b"password=hunter2hunter2 ")
+    block = capture.block(1)
+    if scenario == "happy":  # a pattern of redact_activity changes the turn
+        monkeypatch.setattr(rt, "record_text", lambda text: text.replace("hunter2hunter2", "[redacted]"))
+        changed, done = rt.redacted_block(block)
+        assert done and b"[redacted]" in changed and b"hunter2" not in changed
+    elif scenario == "sad":  # nothing to redact: the same block
+        monkeypatch.setattr(rt, "record_text", lambda text: text)
+        assert rt.redacted_block(block) == (block, False)
+    else:  # a block without turns
+        empty = rt.TcpCapture(100, budget=None).block(2)
+        assert rt.redacted_block(empty) == (empty, False)
+
+
+def test_open_capture_file(scenario, tmp_path):
+    if scenario == "happy":
+        fd = rt.open_capture_file({"capture": "capture-20261219-101010-run1.bin"}, tmp_path)
+        try:
+            assert fd is not None and (tmp_path / "capture-20261219-101010-run1.bin").exists()
+        finally:
+            os.close(fd)
+    elif scenario == "sad":  # a name that is none, a path
+        assert rt.open_capture_file({"capture": "../x.bin"}, tmp_path) is None
+        assert rt.open_capture_file({}, tmp_path) is None
+    else:  # no log directory
+        assert rt.open_capture_file({"capture": "capture-a.bin"}, tmp_path / "missing") is None
+
+
+def test_proxy_capture_file(scenario, tmp_path):
+    fd = os.open(tmp_path / "capture-a.bin", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        if scenario == "happy":
+            found = rt.proxy_capture_file({"capture_file": "capture-a.bin"}, {rt.CAPTURE_ENV: str(fd)})
+            assert found.name == "capture-a.bin" and found.fd == fd
+        elif scenario == "sad":  # no descriptor, or no name
+            assert rt.proxy_capture_file({"capture_file": "capture-a.bin"}, {}) is None
+            assert rt.proxy_capture_file({}, {rt.CAPTURE_ENV: str(fd)}) is None
+        else:  # the setting 0: no capture
+            assert rt.proxy_capture_file({"capture_file": "capture-a.bin", "capture_limit": 0},
+                                         {rt.CAPTURE_ENV: str(fd)}) is None
+    finally:
+        os.close(fd)
+
+
+def test_rotate_capture_files(scenario, tmp_path):
+    def made(name, size, age):
+        path = tmp_path / name
+        path.write_bytes(b"x" * size)
+        os.utime(path, (time.time() - age, time.time() - age))
+        return path
+    old = made("capture-20261001-100000-run1.bin", 60, 7200)
+    newer = made("capture-20261002-100000-run2.bin", 60, 7200)
+    if scenario == "happy":  # over the limit: the oldest run's goes
+        assert s.rotate_capture_files(tmp_path, limit=100) == [old.name] and newer.exists()
+    elif scenario == "sad":  # a live run's and one written within the hour stay
+        fresh = made("capture-20261003-100000-run3.bin", 60, 0)
+        assert s.rotate_capture_files(tmp_path, limit=10, live={"run1"}) == [newer.name]
+        assert old.exists() and fresh.exists()
+    else:  # under the limit, other files, a missing folder: nothing
+        made("connections-20261001-100000-run1.jsonl", 500, 7200)
+        assert s.rotate_capture_files(tmp_path, limit=1000) == []
+        assert s.rotate_capture_files(tmp_path / "missing") == []
+# --- the name follows its addresses (runtime_16, launcher_02; user 2026-12-19) -------------------------------------------
+
+def test_follow_refusal(scenario):
+    ip = ipaddress.ip_address
+    if scenario == "happy":  # public for any name; private for a name the human gave
+        assert rt.follow_refusal(ip("93.184.216.10"), False) is None
+        assert rt.follow_refusal(ip("10.20.0.6"), True) is None and rt.follow_refusal(ip("fd12::8"), True) is None
+    elif scenario == "sad":  # private for a name nobody gave by name, metadata and loopback for any
+        assert "DNS rebinding" in rt.follow_refusal(ip("10.20.0.6"), False)
+        assert "metadata" in rt.follow_refusal(ip("169.254.169.254"), True)
+        assert "never by name" in rt.follow_refusal(ip("127.0.0.1"), True)
+    else:  # the sandbox's own network, a mapped and a reserved address: never
+        own = [ipaddress.ip_network("10.88.0.0/24")]
+        assert "own network" in rt.follow_refusal(ip("10.88.0.1"), True, own)
+        assert "IPv4-mapped" in rt.follow_refusal(ip("::ffff:10.0.0.1"), True)
+        assert rt.follow_refusal(ip("240.0.0.1"), True) is not None
+
+
+def test_own_routes(scenario, tmp_path):
+    proc = tmp_path / "proc"
+    (proc / "net").mkdir(parents=True)
+    if scenario == "happy":  # an IPv6 address, the IPv4 gateway and the IPv4 address of the sandbox
+        (proc / "net/if_inet6").write_text("fd0000000000000000000000000000ab 02 40 00 00 eth0\n"
+                                           "00000000000000000000000000000001 01 80 10 80 lo\n")
+        (proc / "net/route").write_text("Iface Destination Gateway\neth0 00000000 0100580A 0003\n")
+        (proc / "net/fib_trie").write_text("Local:\n  +-- 10.88.0.0/24\n     |-- 10.88.0.5\n        /32 host LOCAL\n")
+        found = [str(net) for net in rt.own_routes(proc)]
+        assert found == ["10.88.0.1/32", "10.88.0.5/32", "fd00::ab/128"]
+    elif scenario == "sad":  # nothing to read
+        assert rt.own_routes(tmp_path / "none") == []
+    else:  # loopback alone, a route without gateway: nothing
+        (proc / "net/if_inet6").write_text("00000000000000000000000000000001 01 80 10 80 lo\n")
+        (proc / "net/route").write_text("Iface Destination Gateway\neth0 0000580A 00000000 0001\n")
+        assert rt.own_routes(proc) == []
+
+
+def test_follow_names(scenario):
+    if scenario == "happy":
+        assert rt.follow_names(["DB.Lab.Example.", "git.lab.example"]) == ["db.lab.example", "git.lab.example"]
+    elif scenario == "sad":  # an address or no list
+        with pytest.raises(ValueError):
+            rt.follow_names(["10.0.0.1"])
+        with pytest.raises(ValueError):
+            rt.follow_names("db.lab.example")
+    else:  # none given
+        assert rt.follow_names(None) == [] and rt.follow_names([]) == []
+
+
+def test_follow_ports(scenario):
+    if scenario == "happy":
+        assert rt.follow_ports({"DB.lab.example": [5432, 6432]}) == {"db.lab.example": {5432, 6432}}
+    elif scenario == "sad":  # a port out of range, a name that is none
+        with pytest.raises(ValueError):
+            rt.follow_ports({"db.lab.example": [70000]})
+        with pytest.raises(ValueError):
+            rt.follow_ports({"10.0.0.1": [22]})
+    else:
+        assert rt.follow_ports(None) == {} and rt.follow_ports({}) == {}
+
+
+def test_split_tcp_names(scenario):
+    import argparse
+    if scenario == "happy":
+        a = argparse.Namespace(allow_tcp=["Db.Lab.example:5432", "192.0.2.7:22"])
+        assert s.split_tcp_names(a) == [("db.lab.example", 5432)] and a.allow_tcp == ["192.0.2.7:22"]
+    elif scenario == "sad":  # localhost and a port out of range stay for tcp_targets to refuse
+        a = argparse.Namespace(allow_tcp=["localhost:22", "db.example:0"])
+        assert s.split_tcp_names(a) == [] and a.allow_tcp == ["localhost:22", "db.example:0"]
+    else:  # the same name and port twice: once; IPv6 stays
+        a = argparse.Namespace(allow_tcp=["db.example:22", "db.example.:22", "[2001:db8::1]:22"])
+        assert s.split_tcp_names(a) == [("db.example", 22)] and a.allow_tcp == ["[2001:db8::1]:22"]
+
+
+def test_follow_tcp_network(scenario):
+    a = s.parse_args(["claude", "--allow-tcp", "db.lab.example:5432"])
+    said = []
+    if scenario == "happy":
+        pins = s.follow_tcp_network(a, {}, lambda names: {n: ["10.20.0.5", "10.20.0.6"] for n in names}, said.append)
+        assert pins == {"db.lab.example": ["10.20.0.5", "10.20.0.6"]}
+        assert a.allow_tcp == ["10.20.0.5:5432", "10.20.0.6:5432"]
+    elif scenario == "sad":  # only loopback: refused
+        with pytest.raises(ValueError, match="never opened by name"):
+            s.follow_tcp_network(a, {}, lambda names: {n: ["127.0.0.1"] for n in names}, said.append)
+    else:  # resolved already (HOSTS): opened, not pinned again
+        assert s.follow_tcp_network(a, {"db.lab.example": ["10.20.0.5"]}, None, said.append) == {}
+        assert a.allow_tcp == ["10.20.0.5:5432"]
+
+
+def test_follow_config(scenario):
+    if scenario == "happy":
+        a = s.parse_args(["claude", "--allow-tcp", "db.lab.example:5432", "--allow-host", "git.lab.example"])
+        a.start_tokens = ["--allow-tcp", "db.lab.example:5432", "--allow-host", "git.lab.example"]
+        assert s.follow_config(a) == {"explicit": ["db.lab.example", "git.lab.example"],
+                                      "tcp": {"db.lab.example": [5432]}, "own": []}
+    elif scenario == "sad":  # a wildcard and a name no option of yours gave: not explicit
+        a = s.parse_args(["claude", "--allow-host", "*.lab.example,other.example"])
+        a.start_tokens = ["--allow-host", "*.lab.example"]
+        assert s.follow_config(a)["explicit"] == []
+    else:  # nothing given
+        a = s.parse_args(["claude"])
+        assert s.follow_config(a) == {"explicit": [], "tcp": {}, "own": []}

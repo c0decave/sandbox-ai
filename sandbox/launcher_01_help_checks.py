@@ -298,8 +298,10 @@ def build_parser(agent=None):
     for preset, hosts in PRESETS.items():
         p.add_argument(f"--allow-{preset}", action="append_const", const=preset, dest="presets", default=[],
                        help=f"Host set: allow {', '.join(hosts)} (TCP/443)")
-    p.add_argument("--allow-tcp", action=ListOption, default=[], metavar="IP:PORT",
-                   help=f"Allow one TCP port on one address, e.g. a local LLM server; IPv6 as [ADDR]:PORT; {LIST_HELP}")
+    p.add_argument("--allow-tcp", action=ListOption, default=[], metavar="HOST:PORT",
+                   help="Allow one TCP port on one address or name, e.g. a local LLM server; IPv6 as [ADDR]:PORT; a "
+                        "NAME:PORT opens every address the name points to, now and later (a private one too: you named "
+                        f"it; never loopback or link-local); {LIST_HELP}")
     p.add_argument("--allow-host-port", action=ListOption, default=[], metavar="PORT",
                    help="Podman: forward 127.0.0.1:PORT in the sandbox to the same TCP port on the host's loopback, "
                         f"e.g. a local Git server; {LIST_HELP}")
@@ -351,12 +353,14 @@ def build_parser(agent=None):
                         "high and paranoid hold every")
     p.add_argument("--address-by-name", choices=list(ADDRESS_BY_NAME), default=None,
                    help="A connection to an address nobody released, for a host name released for its port "
-                        "(--allow-host, a host set, a wildcard, the provider, a name allowed during the run): "
-                        "verified (the default: address_by_name of your defaults, else verified) lets it pass "
-                        "without a question once the name is proven - the server's certificate for that name and "
-                        "the same name as every request's Host, or, where TLS stays unopened, the host's own "
-                        "resolver giving the name that address; never a private address - ; ask asks about each "
-                        "such address")
+                        "(--allow-host, --allow-tcp NAME:PORT, a host set, a wildcard, the provider, a name allowed "
+                        "during the run): follow (the default: address_by_name of your defaults, else follow) opens "
+                        "every address the name points to - at the start, in the sandbox's DNS answers, in this "
+                        "host's lookups - on the ports it was allowed for (a private address only for a name you "
+                        "gave yourself), and else as verified; verified lets it pass without a question once the "
+                        "name is proven - the server's certificate for that name and the same name as every "
+                        "request's Host, or, where TLS stays unopened, the host's own resolver giving the name "
+                        "that address; never a private address - ; ask asks about each such address")
     p.add_argument("--no-proxy", action="store_true",
                    help="No connection proxy: connections are neither logged nor opened, Git pushes are checked "
                         "only by the agent's hooks. By default every TCP connection of the agent passes a proxy "

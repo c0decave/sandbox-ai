@@ -255,6 +255,35 @@ not through the sandbox (its first comment says so).
   far as kept, its length made to fit - both said in a comment.
 - The credentials the proxy put in stay stars; a comment names each header to
   fill in. A real secret never reaches the clipboard.
+- *Copy as hex dump* (`--as hex`): the request's bytes as offset, hex and ASCII.
+
+### Connections that are no HTTP
+
+Since 0.2.84 the proxy records what it relays without reading it as HTTP -
+databases (PostgreSQL, MySQL/MariaDB, MSSQL, Redis, MongoDB), LDAP, SMB, FTP,
+SMTP, POP3, IMAP, SSH, any TCP - plain, inside TLS it opened with the session
+CA, and what parse safety off relays raw. What is allowed does not change.
+
+- **Both directions, turn after turn**, with the time of each: the default view
+  (the app's Connections page, the web's *Requests and answers*, `sandbox-ai
+  logs DIR --connections`), text as it is, anything else as a hex dump.
+  *Parsed* (on request): a light reading - PostgreSQL, MySQL and MSSQL queries,
+  Redis commands, the lines of the mail and FTP protocols, MongoDB commands.
+- **Labelled** (`protocol`): by the first bytes, else the port (said so).
+  Filter: *protocol* in the app and the web, `--protocol postgres,redis`; the
+  search reads the captured bytes too.
+- **Copy as Python script** (a socket script that sends the client's bytes
+  again, TLS where the proxy opened it) or **hex dump**: right-click, the web's
+  buttons, `--as python|hex --id ID`.
+- **Kept**: the first 256 KiB each way per connection (`sandbox-ai defaults
+  set tcp_capture_limit KIB`, 0 to 65536; `0` records nothing; from the next
+  start), cut and said so beyond. The bytes are in `capture-TIME-RUN.bin` beside
+  the run's connection log (1 GiB per run, 1 GiB of such files per log folder;
+  `sandbox-ai gc` ages them out with their run).
+- What sandbox-ai put in itself (an `--llm` key, a Git login) is stars of the
+  same length there, always; with `redact_activity` on, its patterns too.
+- Not recorded: a connection passed through unopened (`--no-inspect`: only its
+  encrypted bytes went by).
 
 ### A start's own logs
 

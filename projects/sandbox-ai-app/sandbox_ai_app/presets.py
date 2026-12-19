@@ -65,6 +65,10 @@ class Placeholder:
     # sandbox-ai's value of kind choice: ((label, value), ...) offered as a choice, never typed; its value is one flag
     # without a value (--pentest-all) or "" for none; the board starts the option it stands for (choices_resolved)
     choices: tuple = ()
+    # and what a choice brings with its flag (sandbox-ai's choice "options": the pentest profile's --pentest-scope,
+    # --pentest-rate, --pentest-window, their values placeholders): ((value, (token, ...)), ...) - review of ARTEX r5:
+    # mode=all without them was --pentest-all for every host
+    choice_options: tuple = ()
 
     @property
     def kind(self):
@@ -733,12 +737,33 @@ def absent_defaults(preset, host, values):
 
 def choices_resolved(preset, values):
     """PRESET's options with each choice placeholder (Placeholder.choices) as the option the chosen one stands for
-    (VALUES, else its default; a value that is none of its choices: the default) - left out where it stands for none."""
+    (VALUES, else its default; a value that is none of its choices: the default) - left out where it stands for none -
+    followed by what the chosen one brings (Placeholder.choice_options: choice_tokens)."""
     chosen = {p.marker: (values or {}).get(p.marker, p.default) for p in preset.placeholders if p.choices}
     for placeholder in preset.placeholders:
         if placeholder.choices and chosen[placeholder.marker] not in [value for _, value in placeholder.choices]:
             chosen[placeholder.marker] = placeholder.default
-    return tuple(chosen.get(option, option) for option in preset.options if chosen.get(option, option) != "")
+    brings = {p.marker: dict(p.choice_options).get(chosen[p.marker], ()) for p in preset.placeholders if p.choices}
+    resolved = []
+    for option in preset.options:
+        if option in chosen:
+            resolved += [chosen[option], *choice_tokens(preset, brings[option], values)] if chosen[option] else []
+        elif option != "":
+            resolved.append(option)
+    return tuple(resolved)
+
+
+def choice_tokens(preset, tokens, values):
+    """The options a chosen choice brings (TOKENS: pairs of CHOICE_OPTIONS and a value), as sandbox-ai's --preset starts
+    them: a pair whose value holds an optional placeholder left empty (VALUES, else its default) left out, the
+    --pentest-scope values joined into one (the app's option holds one value)."""
+    empty = {p.marker for p in preset.placeholders
+             if p.optional and not str((values or {}).get(p.marker, p.default) or "").strip()}
+    pairs = [(tokens[i], tokens[i + 1]) for i in range(0, len(tokens) - 1, 2)]
+    pairs = [(flag, value) for flag, value in pairs if not any(marker in value for marker in empty)]
+    scope = [value for flag, value in pairs if flag == "--pentest-scope"]
+    return [*(["--pentest-scope", ",".join(scope)] if scope else []),
+            *[token for flag, value in pairs if flag != "--pentest-scope" for token in (flag, value)]]
 
 
 def build(sai, preset, directory=None, agent=None, values=None, grid=20, backend=None, host=None):
@@ -892,7 +917,9 @@ def to_document(preset):
                               "optional": p.optional, "follows": p.follows, **({"default": p.default} if p.default
                                                                                else {}),
                               **({"names": p.names} if p.names else {}),
-                              **({"choices": [list(choice) for choice in p.choices]} if p.choices else {})}
+                              **({"choices": [list(choice) for choice in p.choices]} if p.choices else {}),
+                              **({"choice_options": [[value, list(tokens)] for value, tokens in p.choice_options]}
+                                 if p.choice_options else {})}
                              for p in preset.placeholders],
             "notes": [preset.text(n) for n in preset.notes], "positions": dict(preset.positions)}
 
@@ -986,10 +1013,19 @@ def from_document(sai, document):
             and CHOICE_VALUE.fullmatch(c[1]) and c[1] not in REFUSED for c in choices)
             and (not choices or entry.get("default", "") in [c[1] for c in choices]),
             N_("A choice of a placeholder is a label and one option without a value (or none), not a refused one."))
+        brought = entry.get("choice_options", [])
+        _check(isinstance(brought, list) and len(brought) <= 8 and all(
+            isinstance(b, list) and len(b) == 2 and b[0] in [c[1] for c in choices] and b[0]
+            and isinstance(b[1], list) and 0 < len(b[1]) <= 12 and len(b[1]) % 2 == 0
+            and all(isinstance(t, str) for t in b[1])
+            and all(b[1][i] in CHOICE_OPTIONS and re.fullmatch(r"[^\s]{1,300}", b[1][i + 1])
+                    for i in range(0, len(b[1]), 2)) for b in brought),
+            N_("What a choice brings is pairs of --pentest-scope, --pentest-rate or --pentest-window and a value."))
         marks.append(Placeholder(entry["marker"], entry.get("label", "")[:120] or entry["marker"],
                                  entry.get("hint", "")[:200], entry.get("optional", False),
                                  entry.get("follows", "")[:40], entry.get("default", "")[:200],
-                                 entry.get("names", ""), tuple((c[0], c[1]) for c in choices)))
+                                 entry.get("names", ""), tuple((c[0], c[1]) for c in choices),
+                                 tuple((b[0], tuple(b[1])) for b in brought)))
     positions = document.get("positions") or {}
     _check(isinstance(positions, dict) and len(positions) <= 200 and all(
         isinstance(k, str) and re.fullmatch(r"[a-z]+#[0-9]{1,3}", k) and isinstance(v, list) and len(v) == 2
@@ -1153,6 +1189,7 @@ def floor_mode(options):
 
 
 CHOICE_VALUE = re.compile(r"(?:--[a-z][a-z0-9-]{1,40})?")  # what a choice stands for: one flag without a value, or none
+CHOICE_OPTIONS = ("--pentest-scope", "--pentest-rate", "--pentest-window")  # what it may bring (sandbox-ai's presets.py)
 MCP_ENTRY = re.compile(r"[a-z][a-z0-9-]{0,31}:[A-Za-z0-9_-]{1,32}")  # a catalog's entry: PREFIX:NAME
 
 
@@ -1172,12 +1209,15 @@ def from_sandbox_ai(sai, document, host="local"):
     images = {name for name in values if (values[name] or {}).get("kind") == "image" or any(
         re.search(r"(?:^|[:,])image=\{" + re.escape(name) + r"\}", str(option)) for option in document.get("options")
         or [])}
-    markers, choices = {}, {}
+    markers, choices, brought = {}, {}, {}
     for name, spec in values.items():
         if (spec or {}).get("kind") == "choice" and isinstance(spec.get("choices"), dict):
             # a simple choice in the form ((label, value) of each; its default: the default one's value)
             choices[name] = tuple((str((c or {}).get("label") or key)[:120], str((c or {}).get("value") or ""))
                                   for key, c in spec["choices"].items())
+            # what a chosen one brings with its flag (its "options": --pentest-scope {target} ...), filled below
+            brought[name] = [(str((c or {}).get("value") or ""), [str(t) for t in (c or {}).get("options") or []])
+                             for c in spec["choices"].values() if (c or {}).get("options")]
             values[name] = {**spec, "optional": True,
                             "default": str((spec["choices"].get(spec.get("default")) or {}).get("value") or "")}
         kind = SAI_KINDS.get((spec or {}).get("kind"), "text")
@@ -1214,7 +1254,9 @@ def from_sandbox_ai(sai, document, host="local"):
                                             if (spec or {}).get("default") not in (None, "") else {}),
                           **({"names": "secret"} if (spec or {}).get("kind") == "secret" else
                              {"names": "image"} if name in images else {}),
-                          **({"choices": [list(c) for c in choices[name]]} if name in choices else {})}
+                          **({"choices": [list(c) for c in choices[name]]} if name in choices else {}),
+                          **({"choice_options": [[value, [fill(t) for t in tokens]] for value, tokens in brought[name]]}
+                             if brought.get(name) else {})}
                          for name, spec in values.items()],
         "notes": [str(note)[:1000] for note in (document.get("notes") or []) + (document.get("needs") or [])]
                  + ([tr("From the preset folder {path}", path=str(folder)[:900])]

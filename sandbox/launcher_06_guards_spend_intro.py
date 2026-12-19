@@ -18,14 +18,19 @@ def redact_activity(a):
 
 def answer_settings(a):
     """The proxy's keys for the answers its connection log keeps, from your defaults (response_body_limit in KiB,
-    response_media, tls_debug): {"response_limit": bytes (RESPONSE_LIMIT, 512 KiB, without a valid one),
-    "response_media": bool, "tls_debug": bool}. A change applies from the next start."""
+    response_media, tls_debug, tcp_capture_limit in KiB): {"response_limit": bytes (RESPONSE_LIMIT, 512 KiB, without a
+    valid one), "response_media": bool, "tls_debug": bool, "capture_limit": bytes of each direction of a connection
+    that is no HTTP (runtime.CAPTURE_LIMIT, 256 KiB, without a valid one; 0: none)}. A change applies from the next
+    start."""
     given = getattr(a, "answer_defaults", None)
     given = given if isinstance(given, dict) else {}
     kib, (low, high) = given.get("response_body_limit"), RUNTIME.RESPONSE_LIMIT_RANGE
     valid = isinstance(kib, int) and not isinstance(kib, bool) and low <= kib <= high
+    capture, (least, most) = given.get("tcp_capture_limit"), RUNTIME.CAPTURE_LIMIT_RANGE
+    taken = isinstance(capture, int) and not isinstance(capture, bool) and least <= capture <= most
     return {"response_limit": kib << 10 if valid else RUNTIME.RESPONSE_LIMIT,
-            "response_media": given.get("response_media") is True, "tls_debug": given.get("tls_debug") is True}
+            "response_media": given.get("response_media") is True, "tls_debug": given.get("tls_debug") is True,
+            "capture_limit": capture << 10 if taken else RUNTIME.CAPTURE_LIMIT}
 
 
 def intro_on(a):
@@ -821,7 +826,7 @@ def proxy_enabled(a):
 
 def address_by_name(a):
     """Whether a connection to an address nobody released passes for a released name it proves (ADDRESS_BY_NAME):
-    --address-by-name (the project file's), else your default address_by_name, else verified."""
+    --address-by-name (the project file's), else your default address_by_name, else follow."""
     value = getattr(a, "address_by_name", None)
     return value if value in ADDRESS_BY_NAME else ADDRESS_BY_NAME[0]
 
@@ -1120,7 +1125,7 @@ def proxy_config(a, hosts, log_name):
     # --allow-tcp IP:PORT gives SSH to that port only; what was merely approved "always" gets none.
     approved_targets = set(tcp_targets(argparse.Namespace(allow_tcp=getattr(a, "approved_tcp", []))))
     explicit_tcp = [[addr, port] for addr, port in tcp_targets(a) if (addr, port) not in approved_targets]
-    return {"port": PROXY_PORT, "log": log_name, "body_limit": PROXY_BODY_LIMIT,
+    return with_pentest_targets({"port": PROXY_PORT, "log": log_name, "body_limit": PROXY_BODY_LIMIT,
             "ask_timeout": ask_timeout(a),  # a request waits this long for the supervisor's answer (and a little more)
             # the LLM traffic log (--llm-traffic): what it records (None: nothing), how much of one request
             "traffic": llm_traffic_config(a),
@@ -1137,7 +1142,7 @@ def proxy_config(a, hosts, log_name):
             "push_check": a.privacy_check != "off",
             # which writes the publish check asks about warnings in (runtime.publish_request): every, publish
             "privacy_writes": privacy_writes(a),
-            # an address released because its name is (runtime.NameRelease): verified or ask
+            # an address released because its name is (runtime.NameRelease): follow, verified or ask
             "address_by_name": address_by_name(a),
             # a new name on an address you opened is asked about (runtime.ProxyServer.name_gate) - not with --ask allow
             # (nothing is asked then: it is recorded) nor --ask off
@@ -1148,8 +1153,11 @@ def proxy_config(a, hosts, log_name):
             "debug": a.log_debug,
             # binary answers by their digest and first bytes (runtime.binary_answer, "text"), or "all": up to the limit
             "connection_bodies": getattr(a, "connection_bodies", None) or "all",
-            # the answers the log keeps: the size of a body, images and video or not, the TLS proxy's debug record
+            # the answers the log keeps: the size of a body, images and video or not, the TLS proxy's debug record, the
+            # bytes kept of a connection that is no HTTP (runtime_16_tcp_capture: written to its capture file)
             **answer_settings(a),
+            **({"capture_file": RUNTIME.capture_name(log_name)}
+               if answer_settings(a)["capture_limit"] and RUNTIME.capture_name(log_name) else {}),
             # the records redacted (runtime.record_text, record_headers, llm_redacted), or as the agent sent them
             "redact_activity": redact_activity(a),
             # The agent's own provider: never a source of untrusted content, never held by a rule for tainted runs.
@@ -1189,7 +1197,23 @@ def proxy_config(a, hosts, log_name):
             # The secret guard: the secrets this run is handed, in every form a request may carry them, the token
             # shapes, and what a finding on its way to another host does.
             **({"secrets": secret_guard_config(a)} if secret_guard(a) else {}),
-            **proxy_rules(a, hosts)}
+            **proxy_rules(a, hosts)}, a)
+
+
+def with_pentest_targets(config, a):
+    """CONFIG (proxy_config's) with "pentest_targets": the run's own targets (runtime.pentest_targets: --allow-tcp,
+    --allow-net, --allow-domain), not the model provider, an --llm server or a host the proxy holds a key or a login for
+    - the scope `approvals all RUN on` takes when none is given (review of ARTEX r5)."""
+    protected = [*config.get("providers", []),
+                 *[value for entry in config.get("llm") or [] for value in [entry.get("host"), *(entry.get("addresses") or [])]],
+                 *[entry.get("host") for entry in [*config.get("api_keys", []), *config.get("git_tokens", [])]],
+                 *[address for name, values in (getattr(a, "llm_pins", None) or {}).items()
+                   if name not in (getattr(a, "follow_pins", None) or {}) for address in values]]
+    # (--allow-tcp NAME:PORT: the name a target too, beside its addresses - pinned with --llm's, never protected)
+    return {**config, "pentest_targets": RUNTIME.pentest_targets(
+        [*tcp_targets(a), *(getattr(a, "allow_tcp_names", None) or [])], getattr(a, "allow", None) or [],
+        getattr(a, "allow_domain", None) or [],
+        [host for host in protected if isinstance(host, str)])}
 
 
 _packages_module = None

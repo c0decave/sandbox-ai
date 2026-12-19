@@ -1483,6 +1483,10 @@ class ApiChanges:
                 not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 65536):
             raise Refused(400, "response_body_limit is a number of KiB, 1 to 65536 (the answer body the connection log "
                                "keeps of each request; the default 512)")
+        if key == "tcp_capture_limit" and value is not None and (
+                not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 65536):
+            raise Refused(400, "tcp_capture_limit is a number of KiB, 0 to 65536 (what the proxy keeps of each direction "
+                               "of a connection that is no HTTP; 0: nothing; the default 256)")
         if key in ("response_media", "tls_debug") and value is not None and not isinstance(value, bool):
             raise Refused(400, f"{key} is true or false (response_media: true stores images, video and audio answers in "
                                "the connection log, false - the default - keeps only their type, size and SHA-256; "
@@ -1580,7 +1584,7 @@ class ApiChanges:
                                                            "hide_secrets", "agent_intro", "prune_caches",
                                                            "redact_activity", "usage_limits",
                                                            "response_body_limit", "response_media",
-                                                           "tls_debug", "pentest_profile", "instructions", "decide",
+                                                           "tls_debug", "tcp_capture_limit", "pentest_profile", "instructions", "decide",
                                                            "mcp_egress_default", "mcp_tls_check") \
                 and not key.startswith("storage_"):
             weakest = {"mode": MODE_ORDER[0]}.get(key)

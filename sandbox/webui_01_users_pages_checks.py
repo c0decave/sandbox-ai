@@ -707,11 +707,13 @@ NEWER = (
     (WIRE_VIEW_SINCE, "the requests and answers as they went over the wire (logs --connections --wire)",
      lambda a: a[:1] == ["logs"] and "--connections" in a and "--wire" in a),
     (WIRE_VIEW_SINCE, "the search and filters of the connection log (logs --connections --grep, --host, --method, "
-                      "--status, --outcome)",
+                      "--status, --outcome, --protocol)",
      lambda a: a[:1] == ["logs"] and "--connections" in a and any(
-         x.startswith(("--grep", "--host=", "--method=", "--status=", "--outcome=")) for x in a)),
-    (WIRE_VIEW_SINCE, "a request as a curl command, a Python or Ruby script (logs --connections --as)",
+         x.startswith(("--grep", "--host=", "--method=", "--status=", "--outcome=", "--protocol=")) for x in a)),
+    (WIRE_VIEW_SINCE, "a request as a curl command, a Python or Ruby script, a hex dump (logs --connections --as)",
      lambda a: a[:1] == ["logs"] and "--connections" in a and any(x.startswith("--as=") for x in a)),
+    (WIRE_VIEW_SINCE, "the default tcp_capture_limit (the capture of connections that are no HTTP)",
+     lambda a: a[:1] == ["defaults"] and a[1:3] in (["set", "tcp_capture_limit"], ["unset", "tcp_capture_limit"])),
     (RESPONSE_PANE_SINCE, "the answers of the connection log (logs --connections --response, --proxy)",
      lambda a: a[:1] == ["logs"] and "--connections" in a and ("--response" in a or "--proxy" in a)),
     (RESPONSE_PANE_SINCE, "the defaults response_body_limit, response_media and tls_debug",
@@ -1613,6 +1615,8 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 "usage_limits",
                 # the connection log's answers: the KiB of a body kept, media stored or not, the TLS proxy's debug record
                 "response_body_limit", "response_media", "tls_debug",
+                # the KiB of each direction of a connection that is no HTTP the proxy captures (0: none)
+                "tcp_capture_limit",
                 # the pentest profile every start without --pentest-profile applies (its name; approvals profiles list)
                 "pentest_profile",
                 # the instructions every start without --instructions is told (a prompt of the library, or a file)
@@ -1649,7 +1653,7 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
 # (and the update mode's, changed by /update-mode: it makes the timer too)
 FIX_QUESTIONS = ("all", "each")  # fixes.QUESTIONS: fix_questions' values
 PRIVACY_WRITES = ("every", "publish")  # agent_sandbox.PRIVACY_WRITES: privacy_writes' values, the default first
-ADDRESS_BY_NAME = ("verified", "ask")  # agent_sandbox.ADDRESS_BY_NAME: address_by_name's values, the default first
+ADDRESS_BY_NAME = ("follow", "verified", "ask")  # agent_sandbox.ADDRESS_BY_NAME: address_by_name's values, the default first
 MCP_EGRESS_DEFAULTS = ("session", "internet")  # agent_sandbox.MCP_EGRESS_DEFAULTS: mcp_egress_default's values
 PACKAGES_SYNC = ("daily", "off")  # agent_sandbox.PACKAGES_SYNC: packages_sync's values, the default first
 KEEP_AT_STOP = ("ask", "save", "off")  # agent_sandbox.KEEP_AT_STOP: keep_at_stop's values, the default first
@@ -1716,10 +1720,11 @@ CONNECTION_OUTCOMES = ("allowed", "refused", "asked", "pentest-all", "error")
 
 def connection_filters(body):
     """The search and filters of POST .../connections as sandbox-ai logs --connections takes them (conn_filter.py there):
-    grep (with regex, case), host, method, status, outcome; each one line, passed as --NAME=VALUE (never an option of
-    its own); what they say is checked there (a wrong one: its usage line, status 2)."""
+    grep (with regex, case), host, method, status, outcome, protocol; each one line, passed as --NAME=VALUE (never an
+    option of its own); what they say is checked there (a wrong one: its usage line, status 2)."""
     found = []
-    for key, limit in (("grep", 500), ("host", 253), ("method", 20), ("status", 100), ("outcome", 20)):
+    for key, limit in (("grep", 500), ("host", 253), ("method", 20), ("status", 100), ("outcome", 20),
+                       ("protocol", 100)):
         if body.get(key) not in (None, ""):
             value = one_line(body[key], key, limit)
             if key == "outcome" and value not in CONNECTION_OUTCOMES:

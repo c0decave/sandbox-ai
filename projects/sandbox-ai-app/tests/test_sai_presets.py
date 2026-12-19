@@ -171,6 +171,26 @@ def test_a_choice_of_a_pentest_preset_is_a_simple_choice_and_starts_what_it_name
     form.deleteLater()
 
 
+@pytest.mark.parametrize("ident", ["sai-artex-pentest", "sai-pentest-lab", "sai-cairn-pentest-board"])
+def test_a_choice_with_options_starts_them_too_never_an_unscoped_pentest_all(sai, tmp_path, ident):
+    """Review of ARTEX r5: the conversion kept a choice's flag but dropped its "options" - mode=all started --pentest-all
+    without --pentest-scope: every host, the model provider and the Git host too. Now the board starts the scope with it,
+    the optional domain only where it is given; kept and read back (to_document, from_document) as it is."""
+    from sandbox_ai_app import board as B
+    preset = {p.id: p for p in PR.sandbox_ai_presets(sai)[0]}[ident]
+    target = {"<text:target>": "192.0.2.10"}
+    argv = B.launcher_argv(sai, PR.build(sai, preset, str(tmp_path), agent="claude",
+                                         values={**target, "<text:mode>": "--pentest-all"}))
+    assert "--pentest-all" in argv and argv[argv.index("--pentest-scope") + 1] == "192.0.2.10", argv
+    fine = B.launcher_argv(sai, PR.build(sai, preset, str(tmp_path), agent="claude", values=target))
+    assert "--pentest-all" not in fine and "--pentest-scope" not in fine
+    if ident != "sai-pentest-lab":  # its optional domain: in the scope where it is given
+        domain = B.launcher_argv(sai, PR.build(sai, preset, str(tmp_path), agent="claude", values={
+            **target, "<text:domain>": "lab.example", "<text:mode>": "--pentest-all"}))
+        assert domain[domain.index("--pentest-scope") + 1] == "192.0.2.10,lab.example", domain
+    assert PR.from_document(sai, PR.to_document(preset)).placeholders == preset.placeholders
+
+
 def test_a_choice_that_names_a_refused_option_is_not_taken(sai):
     import copy
     preset = {p.id: p for p in PR.sandbox_ai_presets(sai)[0]}["sai-pentest-lab"]

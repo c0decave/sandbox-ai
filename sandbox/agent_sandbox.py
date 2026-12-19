@@ -190,6 +190,7 @@ CA_BUNDLE_VARIABLES = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", 
                        "CARGO_HTTP_CAINFO", "AWS_CA_BUNDLE", "DENO_CERT", "NIX_SSL_CERT_FILE", "CODEX_CA_CERTIFICATE")
 PROXY_BODY_LIMIT = 64 << 10
 CONNECTION_LOGS_LIMIT = 1 << 30   # bytes of connections-*.jsonl kept per log directory
+CAPTURE_FILES_LIMIT = 1 << 30    # bytes of capture-*.bin (the bytes of connections that are no HTTP) kept per log directory
 LLM_TRAFFIC_LOGS_LIMIT = 2 << 30  # bytes of llm-traffic-*.jsonl (and their rotated parts) kept per log directory
 LLM_TRAFFIC_LIMIT_MIB = (1, 64)   # --llm-traffic-limit: MiB of one record of the LLM traffic log
 PROVIDERS = {
@@ -588,9 +589,10 @@ PRIVACY_WRITES = ("every", "publish")  # privacy_writes' values, the default fir
 KEEP_AT_STOP = ("ask", "save", "off")  # keep_at_stop's values, the default first (keep.py: a test keeps them alike)
 PACKAGES_SYNC = ("daily", "off")  # packages_sync's values, the default first (packages.SYNC_SETTINGS: alike)
 AGAIN_AT_RESUME = ("ask", "yes", "off")  # again_at_resume's values, the default first (keep.AGAIN_SETTINGS: alike)
-# address_by_name's values, the default first (runtime.ADDRESS_BY_NAME: a test keeps them alike): verified - a
-# connection to an address nobody released passes when it names a released name and proves it -, ask - asked about.
-ADDRESS_BY_NAME = ("verified", "ask")
+# address_by_name's values, the default first (runtime.ADDRESS_BY_NAME: a test keeps them alike): follow - verified, and
+# a name you allowed opens every address it points to (runtime.NameFollow) -, verified - a connection to an address
+# nobody released passes when it names a released name and proves it -, ask - asked about.
+ADDRESS_BY_NAME = ("follow", "verified", "ask")
 # mcp_egress_default's values, the default first (mcp_egress.EGRESS_DEFAULTS: a test keeps them alike): session - an
 # egress-all MCP server reaches what its session's agent may reach and asks for the rest -, internet - the whole public
 # internet, as before 0.2.80. mcp_tls_check (true; false, the default) is the TLS name check of the session's servers.

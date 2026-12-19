@@ -36,8 +36,9 @@ PROFILES = [{"id": "web-app-standard", "name": "Web app standard", "description"
 class FakeSai:
     """host_run as the sandbox-ai of a host answers it: kinds, net show, profile, profiles."""
 
-    def __init__(self, held=None, old=False, applied=None, decide=None, down=0):
+    def __init__(self, held=None, old=False, applied=None, decide=None, down=0, scope=("192.0.2.10",)):
         self.asked, self.inputs, self.held, self.old = [], [], held or {}, old
+        self.scope = list(scope)  # (what `approvals all RUN on` derives: the run's scope, else its targets; none: refused)
         self.down = down  # the first DOWN listings of the profiles find the host not answering (ssh's 255)
         self.applied, self.decide, self.files = applied, dict(decide or {}), {}
         self.profiles = [dict(item) for item in PROFILES]
@@ -73,9 +74,14 @@ class FakeSai:
             return self.profile_command(args[3:], args[2:3])
         if args[:2] == ["approvals", "all"]:  # (--pentest-all: on applies "everything" with "all", off takes it off)
             if "on" in args:
+                if not self.scope:
+                    return 1, "", ("sandbox-ai approvals: pentest-all not turned on: no scope - the run has no target of "
+                                   "its own (--allow-tcp, --allow-net, --allow-domain) and no --pentest-scope; give one: "
+                                   "sandbox-ai approvals all RUN on --scope PATTERNS (--scope all: every host)")
                 held = "pentest-all" in self.held
-                self.applied = {**EVERYTHING, **({} if held else {"all": True})}
+                self.applied = {**EVERYTHING, "scope": list(self.scope), **({} if held else {"all": True})}
                 return 0, json.dumps({"run": RUN, "all": not held, "profile": EVERYTHING["name"],
+                                      **({} if held else {"scope": list(self.scope)}),
                                       **({"held": {"all": "pentest-all"}} if held else {})}), ""
             if not (self.applied or {}).get("all"):
                 return 1, "", f"pentest-all is not on in {RUN}"
@@ -435,6 +441,7 @@ def test_pentest_all_is_one_switch_beside_the_fine_grained_profiles(opened, wait
     settle(wait, window)
     assert sai.commands("approvals", "all")[-1] == ["approvals", "all", RUN, "on", "--json"]
     assert window.message.text().startswith("Done: no request filtering")
+    assert "for 192.0.2.10" in window.message.text()  # (review of ARTEX r5: the scope it took, said)
     assert wait(lambda: panel.status.text().startswith("Applied: Pentest: everything"), 20)
     assert box.isChecked() and "no request filtering" in panel.status.text()
     box.click()
@@ -442,6 +449,19 @@ def test_pentest_all_is_one_switch_beside_the_fine_grained_profiles(opened, wait
     settle(wait, window)
     assert sai.commands("approvals", "all")[-1] == ["approvals", "all", RUN, "off", "--json"]
     assert wait(lambda: not box.isChecked() and panel.status.text() == "No profile is applied to this run.", 20)
+
+
+def test_pentest_all_without_a_scope_shows_the_refusal_and_stays_off(opened, wait):
+    """Review of ARTEX r5: a run without a scope or a target of its own refuses `approvals all RUN on` (never every host
+    unasked); the app says why - the message names --scope - and the switch stays off."""
+    window, sai = opened(FakeSai(scope=()))
+    panel = window.profiles
+    panel.all_box.click()
+    assert wait(lambda: sai.commands("approvals", "all"), 20)
+    settle(wait, window)
+    assert wait(lambda: window.message.text().startswith("Not done:"), 20)
+    assert "no scope" in window.message.text() and "--scope PATTERNS" in window.message.text()
+    assert not panel.all_box.isChecked() and sai.applied is None
 
 
 def test_pentest_all_held_back_by_the_policy_says_so(opened, wait):

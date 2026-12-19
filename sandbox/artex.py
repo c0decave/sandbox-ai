@@ -171,6 +171,10 @@ def check(a, l=None):
         for port in (PORT, PROXY_PORT):
             if port in service.get("ports", []):
                 raise ValueError(f"--service {service['name']}: port {port} is ARTEX's (--artex)")
+        uid = str(service.get("user") or "").partition(":")[0]
+        if uid.isdigit() and int(uid) == int(USER.partition(":")[0]):  # (its connections are told apart by it)
+            raise ValueError(f"--service {service['name']}: user {int(uid)} is ARTEX's (--artex); choose another one "
+                             "(user=UID[:GID])")
     a.artex_container = {
         "name": NAME, "artex": True, "image": ROLE, "user": USER, "ports": [PORT, PROXY_PORT], "ready": PORT,
         "ready_timeout": READY_TIMEOUT, "env": [], "secrets": [], "data": [DATA], "keep": data == "session",
@@ -247,6 +251,18 @@ def loopback_refused(a, l=None):
     if not getattr(a, "browser", None) or not browser.agent_drives(a):
         return []
     return [(int(USER.split(":", 1)[0]), browser.CDP_PORT)]
+
+
+def loopback_allowed(a, l=None):
+    """[(uid, ports)]: the only ports of the pod's loopback the firewall lets ARTEX's user reach (launcher
+    firewall_rules' LOOPBACK_ONLY) - its own (its console, its recording proxy), the connection proxy's (its redirect
+    target) and the DNS stub's (53); what the proxy's NAT redirects there passes too. ARTEX shares the pod's loopback
+    with the agent: its agents reached every listener on it, a --service's, the agent's dev server (review r5-6). Its
+    PostgreSQL is a Unix socket. [] without ARTEX."""
+    if not getattr(a, "artex_container", None):
+        return []
+    proxy_port = int((l or launcher()).PROXY_PORT)
+    return [(int(USER.split(":", 1)[0]), tuple(sorted({53, PORT, PROXY_PORT, proxy_port})))]
 
 
 # ARTEX compacts as if a window were at least this many tokens (agent/provider.go minWindowK, 32 x 1000): below it

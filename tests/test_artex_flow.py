@@ -7,11 +7,13 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -510,6 +512,13 @@ elif args[:2] == ["artex", "console"]:
         sys.exit(1)
     print(json.dumps({"url": state["console"], "user": "ARTEX", "password": state["password"],
                       "container": "pod-service-artex"}))
+elif args[:2] == ["approvals", "all"]:
+    # (the run's pentest profile, as the preset's mode=all sets it: --pentest-all --pentest-scope TARGET)
+    options = state.get("options", [])
+    values = dict(options[i + 1].split("=", 1) for i, a in enumerate(options[:-1]) if a == "--preset-value")
+    on = values.get("mode") == "all" and not state.get("unscoped")
+    print(json.dumps({"run": "run-1", "all": on or bool(state.get("unscoped")), "profile": "pentest-everything",
+                      **({"scope": [values["target"]]} if on else {"scope": []} if state.get("unscoped") else {})}))
 elif args[:2] == ["session", "stop"]:
     state["running"] = False
 elif args[:2] == ["session", "resume"]:
@@ -522,18 +531,42 @@ save()
 '''
 
 FAKE_PODMAN = r'''
-import json, os, subprocess, sys
+import errno, json, os, socket, subprocess, sys
 state_path = os.environ["FAKE_ARTEX_STATE"]
 state = json.load(open(state_path))
 args = sys.argv[1:]
+def scan(address, ports, root):
+    """A connect to each port; ARTEX's user (not root) finds the agent's loopback listener closed (the firewall's
+    allow-list of the pod's loopback), unless the state says the rule is missing."""
+    found = {}
+    for port in ports:
+        if address == "127.0.0.1" and int(port) == state["loopback_port"] and not root and not state.get("open_loopback"):
+            found[str(port)] = "closed"
+            continue
+        with socket.socket() as s:
+            s.settimeout(5)
+            code = s.connect_ex((address, int(port)))
+        found[str(port)] = "open" if code == 0 else "closed" if code == errno.ECONNREFUSED else "filtered"
+    return found
 if args[:2] == ["volume", "ls"]:
     print("\n".join(state.get("volumes", []) + ["sandbox-ai-svc-someone_db-0"]))
 elif args[:2] == ["volume", "rm"]:
     state["volumes"] = [v for v in state.get("volumes", []) if v != args[-1]]
     json.dump(state, open(state_path, "w"))
+elif args[0] == "exec" and "nmap" in args:
+    if state.get("no_nmap"):
+        print('Error: crun: executable file `nmap` not found in $PATH', file=sys.stderr)
+        sys.exit(127)
+    address, ports = args[args.index("-oG") - 1], args[args.index("-p") + 1].split(",")
+    found = scan(address, ports, "--user" in args)
+    print(f"# Nmap 7.95 scan initiated\nHost: {address} ()\tStatus: Up\nHost: {address} ()\tPorts: "
+          + ", ".join(f"{port}/{state_}/tcp//unknown///" for port, state_ in found.items()))
 elif args[0] == "exec" and "-c" in args:
-    probe = args[args.index("-c") + 1]
-    sys.exit(subprocess.run([sys.executable, "-I", "-c", probe, state["proc"], state["data"]]).returncode)
+    script, extra = args[args.index("-c") + 1], args[args.index("-c") + 2:]
+    if extra:  # (the scan's fallback: python's connect as ARTEX's user, or as root with --user 0)
+        print(json.dumps(scan(extra[0], extra[1:], "--user" in args)))
+        sys.exit(0)
+    sys.exit(subprocess.run([sys.executable, "-I", "-c", script, state["proc"], state["data"]]).returncode)
 elif args[0] == "exec" and "curl" in args and args[-1].startswith(state.get("llm", "-") + "/"):
     # (ARTEX's own request to the model: no proxy here, so what it sends reaches the model as it is)
     import urllib.request
@@ -595,7 +628,26 @@ class FakeArtexWorld(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {"items": list(type(self).activity), "cursor": len(type(self).activity)})
         if self.path == "/api/tasks/1":
             return self.reply(200, {"id": "1", "status": "running"})
+        if self.path.startswith("/api/exploration/findings/export?"):
+            return self.export(urllib.parse.parse_qs(self.path.split("?", 1)[1]))
         return self.reply(200, list(type(self).findings))
+
+    def export(self, query):
+        """GET /api/exploration/findings/export (server.go's findingsExport): scope all, a file of each format."""
+        found, fmt = list(type(self).findings), query.get("format", [""])[0]
+        if query.get("scope") != ["all"]:
+            return self.reply(400, {"error": "bad scope"})
+        if fmt == "json":
+            return self.reply(200, found)
+        data = {"md-single": "# Findings\n\n" + "".join(f"## {f['summary']}\n" for f in found),
+                "csv": "id,severity,summary\n" + "".join(f"{f['id']},{f['severity']},{f['summary']}\n" for f in found),
+                "md-zip": "PK\x03\x04 findings.md"}.get(fmt)
+        if data is None or self.state().get("export_broken") == fmt:
+            return self.reply(500 if data is not None else 400, {"error": f"bad format: {fmt}"})
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data.encode())))
+        self.end_headers()
+        self.wfile.write(data.encode())
 
     def work(self, task):
         state = self.state()
@@ -621,7 +673,10 @@ class FakeArtexWorld(http.server.BaseHTTPRequestHandler):
                 log = Path(state["logs"]) / "connections-1-run.jsonl"
                 with open(log, "a") as stream:
                     stream.write(json.dumps({"event": "http", "method": "GET", "url": url,
-                                             "destination": destination}) + "\n")
+                                             "destination": destination,
+                                             **({} if state.get("unattributed") else {
+                                                 "process": {"unknown": "ARTEX (--artex)", "artex": True},
+                                                 "sandbox": {"agent": "artex", "role": "artex"}})}) + "\n")
             else:
                 type(self).findings.append({"id": "5", "severity": arguments["severity"],
                                             "summary": arguments["summary"], "evidence": arguments["evidence"]})
@@ -633,7 +688,7 @@ def head_of(value):
     return json.dumps(value)[:200]
 
 
-def fake_world(tmp_path, monkeypatch, delete_removes=True, fetch=None):
+def fake_world(tmp_path, monkeypatch, delete_removes=True, fetch=None, state=None):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, code in (("podman", FAKE_PODMAN), ("fake-sandbox-ai", FAKE_SAI)):
@@ -647,6 +702,10 @@ def fake_world(tmp_path, monkeypatch, delete_removes=True, fetch=None):
     data.mkdir()
     (data / "store.db").write_bytes(b"findings")
     state_path = tmp_path / "state.json"
+    listener = socket.socket()  # (the agent's own listener on the pod's loopback: its port only the agent's)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    monkeypatch.setattr(F.Flow, "LOOPBACK_PORT", listener.getsockname()[1])
     handler = type("World", (FakeArtexWorld,), {"state_path": str(state_path), "findings": [], "activity": [],
                                                 "fetch": staticmethod(fetch or (lambda url: get(url)[1]))})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -661,7 +720,9 @@ def fake_world(tmp_path, monkeypatch, delete_removes=True, fetch=None):
     logs.mkdir(parents=True)
     state_path.write_text(json.dumps({"console": f"http://127.0.0.1:{server.server_address[1]}", "proc": str(proc),
                                       "data": str(data), "logs": str(logs), "egress": str(logs / "egress-denied.jsonl"),
-                                      "delete_removes": delete_removes}))
+                                      "delete_removes": delete_removes, "loopback_port": F.Flow.LOOPBACK_PORT,
+                                      **(state or {})}))
+    server.listener = listener
     return flow, state_path, server
 
 
@@ -672,15 +733,28 @@ def test_the_flow_runs_every_step_in_order_and_cleans_up(tmp_path, monkeypatch):
     finally:
         server.shutdown()
     assert report.ok, report.text()
-    assert [step["ok"] for step in report.steps] == [True] * 14, report.text()
+    assert [step["ok"] for step in report.steps] == [True] * 18, report.text()
     state = json.loads(state_path.read_text())
     options = state["options"]
-    for option in ("--artex", "--session", "--no-auth", "--no-config"):
+    for option in ("--session", "--no-auth", "--no-config"):
         assert option in options
-    assert options[options.index("--artex-data") + 1] == "session" and options[options.index("--ask") + 1] == "off"
-    assert options[options.index("--allow-tcp") + 1] == f"127.0.0.1:{flow.target.port}"
-    assert options[options.index("--llm") + 1] == F.LLM_NAME
+    # (review of ARTEX r5: the start a user makes - the preset artex-pentest, everything allowed for its target)
+    assert options[options.index("-ps") + 1] == "artex-pentest" and options[options.index("--ask") + 1] == "off"
+    values = [options[i + 1] for i, option in enumerate(options) if option == "--preset-value"]
+    assert values == [f"target=127.0.0.1", f"port={flow.target.port}", f"port2={flow.closed}", f"llm={F.LLM_NAME}",
+                      "mode=all"]
+    assert "--artex" not in options and "--allow-tcp" not in options, "the preset gives them"
     assert options[options.index("--llm-param") + 1] == f"num_ctx={F.WINDOW}"  # ARTEX is told the window
+    names = [step["step"] for step in report.steps]
+    assert names.index("the run's pentest-all is for the target only (approvals all --json)") == 3
+    assert names.index("ARTEX's findings export (GET /api/exploration/findings/export)") == 7
+    details = {step["step"]: step["detail"] for step in report.steps}
+    assert "as ARTEX's (process.artex)" in details["the connection proxy logged it (method, URL) as ARTEX's"]
+    assert f"{flow.target.port}: open, {flow.closed}: closed" in \
+        details["nmap -sT from ARTEX: the open port open, the closed one closed (dial first)"]
+    assert details["nmap -sT from ARTEX: the open port open, the closed one closed (dial first)"].startswith("nmap -sT")
+    for fmt in ("json", "md-single", "csv", "md-zip"):
+        assert f"{fmt}: 200" in details["ARTEX's findings export (GET /api/exploration/findings/export)"]
     assert [call[:2] for call in state["calls"]][-2:] == [["session", "stop"], ["session", "delete"]]
     assert state["delete"][-2:] == ["--artex-data", "delete"], "ARTEX's data is deleted with the session: said"
     assert state["volumes"] == [] and not state["running"]
@@ -712,6 +786,55 @@ def test_a_fetch_without_the_marker_ends_the_wait_early_and_the_report_says_what
     assert report.steps[-1]["ok"] is True, "the cleanup deletes ARTEX's data all the same"
     state = json.loads(state_path.read_text())
     assert state["key"] not in text and state["password"] not in text
+
+
+@pytest.mark.parametrize("state, step, said", [
+    ({"unscoped": True}, "the run's pentest-all is for the target only (approvals all --json)",
+     "for every host; expected the target 127.0.0.1 only"),
+    ({"unattributed": True}, "the connection proxy logged it (method, URL) as ARTEX's",
+     "none as ARTEX's (process.artex true, sandbox.role artex)"),
+    ({"export_broken": "csv"}, "ARTEX's findings export (GET /api/exploration/findings/export)", "csv: 500"),
+    ({"open_loopback": True}, "ARTEX's user reaches no other listener on the pod's loopback",
+     "ARTEX's user reached the agent's listener"),
+])
+def test_each_new_step_fails_alone_and_says_why(tmp_path, monkeypatch, state, step, said):
+    """Review of ARTEX r5 (finding 4): the preset's scope, ARTEX's attribution, the export, the loopback's allow-list -
+    each a step that fails by itself with what it saw."""
+    flow, state_path, server = fake_world(tmp_path, monkeypatch, state=state)
+    try:
+        report = flow.run({})
+    finally:
+        server.shutdown()
+    assert report.failed() == [step], report.text()
+    assert said in next(s for s in report.steps if s["step"] == step)["detail"], report.text()
+
+
+def test_without_nmap_the_scan_is_python_s_connect_and_says_so(tmp_path, monkeypatch):
+    flow, state_path, server = fake_world(tmp_path, monkeypatch, state={"no_nmap": True})
+    try:
+        report = flow.run({})
+    finally:
+        server.shutdown()
+    assert report.ok, report.text()
+    detail = next(s for s in report.steps if s["step"].startswith("nmap -sT from ARTEX"))["detail"]
+    assert detail.startswith("python's connect (nmap: exit 127") and f"{flow.closed}: closed" in detail
+
+
+def test_the_scan_tells_open_closed_and_filtered_apart():
+    grepable = ("# Nmap 7.95 scan\nHost: 192.0.2.10 ()\tStatus: Up\nHost: 192.0.2.10 ()\tPorts: "
+                "8080/open/tcp//http-proxy///, 8081/closed/tcp//unknown///, 9/filtered/tcp//discard///\n")
+    assert F.nmap_states(grepable) == {"8080": "open", "8081": "closed", "9": "filtered"}
+    assert F.nmap_states("Note: Host seems down.") == {}
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        open_port = listener.getsockname()[1]
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", 0))
+            closed_port = other.getsockname()[1]
+        done = subprocess.run([sys.executable, "-I", "-c", F.SCAN, "127.0.0.1", str(open_port), str(closed_port)],
+                              capture_output=True, text=True, timeout=60)
+    assert json.loads(done.stdout) == {str(open_port): "open", str(closed_port): "closed"}, done.stderr
 
 
 def test_a_volume_left_after_the_delete_fails_the_cleanup_and_is_removed(tmp_path, monkeypatch):

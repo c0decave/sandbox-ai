@@ -1226,8 +1226,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     a.file_reads = user_defaults.get("file_reads") or "folders"  # the file log's reads (runtime.FileReads)
     a.connection_bodies = user_defaults.get("connection_bodies") or "all"  # runtime.binary_answer
     # the answers the connection log keeps (answer_settings): body size, media, the TLS debug record
-    a.answer_defaults = {key: user_defaults[key] for key in ("response_body_limit", "response_media", "tls_debug")
-                         if key in user_defaults}
+    a.answer_defaults = {key: user_defaults[key] for key in ("response_body_limit", "response_media", "tls_debug",
+                                                             "tcp_capture_limit") if key in user_defaults}
     # the workspace checkpoints (checkpoint_plan): after the options
     a.checkpoint_defaults = {key: user_defaults[key] for key in CHECKPOINT_KEYS if key in user_defaults}
     if getattr(a, "ask_timeout", None) is None:  # the option (also the project file's) first, then your default
@@ -1723,6 +1723,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
             for name in rotate_connection_logs(a.log_dir.expanduser(), live=running):
                 print(f"agent-sandbox: proxy: deleted the old connection log {name} (logs over "
                       f"{CONNECTION_LOGS_LIMIT >> 30} GiB)", file=sys.stderr)
+            for name in rotate_capture_files(a.log_dir.expanduser(), live=running):
+                print(f"agent-sandbox: proxy: deleted the old capture file {name} (capture files over "
+                      f"{CAPTURE_FILES_LIMIT >> 30} GiB)", file=sys.stderr)
             log_name = f"connections-{time.strftime('%Y%m%d-%H%M%S')}-{a.run_id}.jsonl"
             a.spend_log_name = "spend-" + log_name[len("connections-"):]
             if llm_traffic_config(a):
@@ -1820,7 +1823,10 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                # The agents --with in terminals of their own beside the agent's (runtime.tmux_command).
                "companion_tabs": companion_tabs(a),
                "proxy": {"log": log_name, **({"traffic": traffic_name} if traffic_name else {}),
-                         **({"spend": a.spend_log_name} if getattr(a, "spend_log_name", None) else {})}
+                         **({"spend": a.spend_log_name} if getattr(a, "spend_log_name", None) else {}),
+                         # the bytes of the connections that are no HTTP (runtime.open_capture_file): none with 0
+                         **({"capture": RUNTIME.capture_name(log_name)}
+                            if answer_settings(a)["capture_limit"] and RUNTIME.capture_name(log_name) else {})}
                if log_name else None,
                "ask": asking(a), "ask_quiet": list(ASK_QUIET), "ask_timeout": ask_timeout(a),
                # The firewall has the SYN gate (firewall_rules GATE): the supervisor keeps its chains and asks about the
@@ -1828,6 +1834,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                **({"gate": True, "dial_first": bool(syn_gate(a, log_name).get("dial_first"))}
                   if syn_gate(a, log_name) else {}),
                "address_by_name": address_by_name(a),  # (runtime.run_names: NameRelease)
+               # The names that follow their addresses (runtime NameFollow): which the human gave by name, the
+               # --allow-tcp NAME:PORT ports, the sandbox's own networks (never followed into).
+               "follow": follow_config(a),
                "ask_max_scope": getattr(a, "max_approval_scope", "always"),
                # A strict security mode, which the supervisor holds run-time changes to (modes.py).
                **({"mode": mode} if mode["refuses"] or mode["approval_scope"] != "always" else {}),
@@ -1887,7 +1896,10 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                                                 loopback_refused=load_artex_module().loopback_refused(
                                                     a, launcher_namespace())
                                                 if getattr(a, "artex_container", None) else (),
-                                                named=llm_named(a))}
+                                                named=llm_named(a),
+                                                loopback_only=load_artex_module().loopback_allowed(
+                                                    a, launcher_namespace())
+                                                if getattr(a, "artex_container", None) else ())}
         if gui_config(a):
             files["gui.json"] = json.dumps(gui_config(a))
         if getattr(a, "browser_container", None) and not a.probe:

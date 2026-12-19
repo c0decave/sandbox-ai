@@ -89,7 +89,7 @@ def test_one_list_is_the_options_one_by_one():
     (["--allow-host", "pypi.org, *.co.uk, example.org"], r"^--allow-host \*\.co\.uk: "),
     (["--allow-domain", "example.org co.uk"], r"^--allow-domain co\.uk: refused"),
     (["--allow-host", "pypi.org,a..example.org"], r"Invalid hostname: 'a\.\.example\.org'"),
-    (["--allow-tcp", "10.0.0.5:22,nonsense"], r"--allow-tcp expects IP:PORT or \[IPv6\]:PORT: 'nonsense'"),
+    (["--allow-tcp", "10.0.0.5:22,nonsense"], r"--allow-tcp expects IP:PORT, \[IPv6\]:PORT or NAME:PORT: 'nonsense'"),
     (["--allow-tcp", "10.0.0.5:22 [2001:db8::1]"], r"--allow-tcp expects .*'\[2001:db8::1\]'"),
     (["--allow", "10.0.0.0/8,example.org"], r"--allow takes an address .*'example\.org'"),
     (["--allow", "10.0.0.0/8 fe80::1%eth0"], r"--allow does not accept an IPv6 scope ID: 'fe80::1%eth0'"),
@@ -259,6 +259,17 @@ def test_e2e_a_start_takes_lists(host):
     for value in ("10.0.0.0/8", "192.168.1.0/24", "2001:db8::1", "10.0.0.5"):
         assert value in text, value
 
+
+def test_e2e_a_start_takes_a_name_with_a_port_and_it_follows(host):
+    """--allow-tcp NAME:PORT through the real entry point: taken apart from the addresses, in the reach as followed."""
+    result = host.run("claude", "--dry-run", "--no-tmux", "--allow-tcp", "db.lab.example:5432,10.0.0.5:22")
+    assert result.returncode == 0, result.stderr[-3000:]
+    plan = json.loads(result.stdout)
+    assert [e for e in plan["reach"] if e["kind"] == "tcp"] == [
+        {"kind": "tcp", "what": "db.lab.example:5432", "source": "option", "detail": "followed", "hosts": []},
+        {"kind": "tcp", "what": "10.0.0.5:22", "source": "option"}]
+    result = host.run("claude", "--dry-run", "--no-tmux", "--allow-tcp", "localhost:8080")
+    assert result.returncode != 0 and "--allow-host-port 8080" in result.stderr
 
 def test_e2e_a_start_refuses_a_list_with_one_bad_item(host):
     result = host.run("claude", "--dry-run", "--no-tmux", "--allow-host", "pypi.org,*.co.uk,example.org")

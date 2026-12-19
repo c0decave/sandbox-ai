@@ -278,6 +278,40 @@ es).
 - Die Zugangsdaten, die der Proxy einsetzte, bleiben Sternchen; ein Kommentar
   nennt jeden Header zum Ausfüllen. Ein echtes Geheimnis kommt nie in die
   Zwischenablage.
+- *Als Hex-Dump kopieren* (`--as hex`): die Bytes der Anfrage als Offset, Hex
+  und ASCII.
+
+### Verbindungen, die kein HTTP sind
+
+Seit 0.2.84 zeichnet der Proxy auf, was er weiterleitet, ohne es als HTTP zu
+lesen - Datenbanken (PostgreSQL, MySQL/MariaDB, MSSQL, Redis, MongoDB), LDAP,
+SMB, FTP, SMTP, POP3, IMAP, SSH, beliebiges TCP - einfach, in TLS, das er mit
+der Sitzungs-CA öffnete, und was bei ausgeschalteter Parse-Sicherheit roh
+durchgeht. Was erlaubt ist, ändert sich nicht.
+
+- **Beide Richtungen, Wechsel für Wechsel**, mit der Zeit jedes Wechsels: die
+  vorgegebene Ansicht (Seite Verbindungen der App, *Anfragen und Antworten* im
+  Web, `sandbox-ai logs VERZ --connections`), Text wie er ist, alles andere als
+  Hexdump. *Geparst* (auf Wunsch): ein leichtes Lesen - Abfragen von
+  PostgreSQL, MySQL und MSSQL, Redis-Befehle, die Zeilen der Mail- und
+  FTP-Protokolle, MongoDB-Befehle.
+- **Benannt** (`protocol`): an den ersten Bytes, sonst am Port (das wird
+  gesagt). Filter: *Protokoll* in App und Web, `--protocol postgres,redis`; die
+  Suche liest die aufgezeichneten Bytes mit.
+- **Als Python-Skript kopieren** (ein Socket-Skript, das die Bytes des Clients
+  noch einmal sendet, TLS, wo der Proxy es öffnete) oder **als Hex-Dump**:
+  Rechtsklick, die Knöpfe im Web, `--as python|hex --id ID`.
+- **Gehalten**: die ersten 256 KiB je Richtung und Verbindung (`sandbox-ai
+  defaults set tcp_capture_limit KIB`, 0 bis 65536; `0` zeichnet nichts auf; ab
+  dem nächsten Start), darüber gekürzt, und es wird gesagt. Die Bytes liegen in
+  `capture-ZEIT-RUN.bin` neben dem Verbindungslog des Laufs (1 GiB je Lauf,
+  1 GiB solcher Dateien je Log-Ordner; `sandbox-ai gc` entfernt sie mit ihrem
+  Lauf).
+- Was sandbox-ai selbst einsetzte (ein `--llm`-Schlüssel, ein Git-Login), ist
+  dort immer Sternchen gleicher Länge; mit `redact_activity` an auch seine
+  Muster.
+- Nicht aufgezeichnet: eine ungeöffnet durchgereichte Verbindung
+  (`--no-inspect`: nur ihre verschlüsselten Bytes gingen vorbei).
 
 ### Die eigenen Logs eines Starts
 

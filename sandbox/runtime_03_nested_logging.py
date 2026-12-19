@@ -473,6 +473,12 @@ def inner_bootstrap():
                             privacy_allowed=cfg.get("ask_privacy_allowed") or (),
                             push_allowed=cfg.get("ask_push_allowed") or ()) \
         if cfg.get("ask") and CONTROL_DIR.is_dir() else None
+    # The names that follow their addresses (NameFollow; this host's lookups only where the launcher watches: a run
+    # that asks), before the DNS stub answers its first lookup.
+    follow = NameFollow.from_config(cfg, network, mode=mode, lookup=HostLookups(CONTROL_DIR / "approvals")
+                                    if broker is not None else None)
+    with contextlib.suppress(RuntimeError):
+        threading.Thread(target=follow.watch, args=(threading.Event(),), name="follow", daemon=True).start()
     if broker is not None:  # who caps an answer's scope, for the safeguard record of a capped answer
         broker.capped_by = ("policy" if narrowest_scope(cfg.get("ask_max_scope", "always")) == scope else "mode",
                             (mode or {}).get("name"))
@@ -566,7 +572,8 @@ def inner_bootstrap():
                                if isinstance(cfg.get("mode_base"), dict) else None)
             decisions = RunDecisions(proxy_config.get("decide"), PROXY_RUN, broker, cfg.get("ask_max_scope", "always"),
                                      forbid=policy.get("forbid_decide", []),
-                                     profile=proxy_config.get("profile")) if cfg.get("proxy") else None
+                                     profile=proxy_config.get("profile"),
+                                     targets=proxy_config.get("pentest_targets")) if cfg.get("proxy") else None
             if run_mode is not None:
                 run_mode.decisions = decisions  # (a stricter mode takes back the run's own allows: forget_allows)
             if canaries is not None and decisions is not None:  # (a lookup with a token under canaries=report goes on)
@@ -1014,7 +1021,7 @@ def start_loggers(broker=None, quiet=(), who=None, canaries=None, network=None):
     blocklists = DnsBlocklists(cfg["dns_lists"]) if isinstance(cfg.get("dns_lists"), dict) else None
     hints = DnsHints()  # what the stub answers: the SYN gate's questions name it (a hint)
     dns = (set(cfg["pinned"]), 53, stop, broker, quiet, who, canaries, network.nameservers if network else None, 53,
-           wildcards, HostsPins(), lambda: pending_hosts, blocklists, hints)
+           wildcards, HostsPins(), lambda: pending_hosts, blocklists, hints, getattr(network, "follow", None))
 
     def syn_loop():
         SynWatch(network, broker, who, hints=hints).run(stop)
@@ -2496,7 +2503,9 @@ class HostsPins:
 
 
 def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, canaries=None, forward=None,
-               upstream_port=53, wildcards=None, pins=None, pending=None, blocklists=None, hints=None):
+               upstream_port=53, wildcards=None, pins=None, pending=None, blocklists=None, hints=None, follow=None):
+    # FOLLOW (NameFollow): a name that follows its addresses is answered with them too (all open already), and the
+    # addresses a forwarded answer gives such a name are opened before the answer goes out.
     # HINTS (DnsHints): told what the stub answers with addresses (a pinned name, one below a wildcard, a forwarded lookup),
     # for the question about a connection to such an address (SynWatch).
     # BLOCKLISTS (DnsBlocklists): a name on a list the human ticked (or below one) gets no address, whatever else
@@ -2530,6 +2539,8 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
             answered = forward_dns(query, servers, port=upstream_port, failed=failed)
             if answered and hints is not None:
                 hints.note(name, dns_answer_addresses(answered[0]))
+            if answered and follow is not None:
+                follow.learn(name, dns_answer_addresses(answered[0]), "stub")
             # Logged before the answer goes out: once a program has its address, the record of it exists.
             log_event("dns.jsonl", {"host": name, "forwarded": answered[1] if answered else None,
                                     **({} if answered else {"error": "no nameserver answered"}), **found})
@@ -2601,6 +2612,7 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
                 continue
             held_now = pins() if pins is not None else {}
             if name in held_now:  # pinned at the start or during the run: its addresses, nothing else
+                held_now = {name: follow.answer(name, held_now[name])} if follow is not None else held_now
                 if hints is not None:
                     hints.note(name, held_now[name])
                 sock.sendto(dns_pinned_reply(query, held_now[name], reply), peer)

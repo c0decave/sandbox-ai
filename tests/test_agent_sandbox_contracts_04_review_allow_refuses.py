@@ -63,13 +63,13 @@ def test_load_runtime(scenario):
 
 
 def test_address_by_name(scenario, tmp_path):
-    """--address-by-name, else your default (applied at the start), else verified; anything else counts as verified."""
+    """--address-by-name, else your default (applied at the start), else follow; anything else counts as follow."""
     if scenario == "happy":
         assert s.address_by_name(s.parse_args(["claude", "--address-by-name", "ask"])) == "ask"
     elif scenario == "sad":
-        assert s.address_by_name(argparse.Namespace(address_by_name="maybe")) == "verified"
+        assert s.address_by_name(argparse.Namespace(address_by_name="maybe")) == "follow"
     else:
-        assert s.address_by_name(argparse.Namespace()) == "verified"
+        assert s.address_by_name(argparse.Namespace()) == "follow"
 
 
 def test_dns_option(scenario):

@@ -132,6 +132,32 @@ def rotate_traffic_logs(directory, limit=LLM_TRAFFIC_LOGS_LIMIT, live=None):
     return removed
 
 
+def rotate_capture_files(directory, limit=CAPTURE_FILES_LIMIT, live=None):
+    """Delete the oldest runs' capture-*.bin (runtime.CaptureFile: the bytes of their connections that are no HTTP)
+    while they hold more than LIMIT bytes; never one of a run in LIVE, nor one written within the hour. The names
+    deleted."""
+    pattern = re.compile(r"capture-\d{8}-\d{6}-([A-Za-z0-9._-]{1,128}?)\.bin")
+    try:
+        files = sorted(p for p in Path(directory).glob("capture-*.bin") if pattern.fullmatch(p.name)
+                       and p.is_file() and not p.is_symlink()
+                       and not (live and pattern.fullmatch(p.name).group(1) in live))
+        sizes = {p: p.stat() for p in files}
+    except OSError:
+        return []
+    total, removed = sum(info.st_size for info in sizes.values()), []
+    recent = time.time() - 3600
+    for oldest in files:  # (by name: by the time its run started)
+        if total <= limit:
+            break
+        if sizes[oldest].st_mtime > recent:
+            continue
+        with contextlib.suppress(OSError):
+            oldest.unlink()
+            total -= sizes[oldest].st_size
+            removed.append(oldest.name)
+    return removed
+
+
 def rotate_connection_logs(directory, limit=CONNECTION_LOGS_LIMIT, live=None):
     """Delete the oldest connections-*.jsonl (with the older parts a run rotated, NAME.N.gz, and those sandbox-ai gc
     compressed, NAME.gz) while they hold more than LIMIT bytes - never those of a run in LIVE (the ids of the runs that

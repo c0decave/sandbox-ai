@@ -32,7 +32,7 @@ def host(tmp_path):
 
 
 def plan(host, *args):
-    done = host.run(*args, "--dry-run")
+    done = host.run(*args, *([] if "--dry-run" in args else ["--dry-run"]))
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout), done.stderr
 
@@ -415,3 +415,29 @@ def test_the_console_command_says_where_and_the_password(host):
     assert "http://127.0.0.1:8788" in done.stdout and "pw-1234567890" in done.stdout and "ARTEX" in done.stdout
     done = host.run("artex", "console", "other")
     assert done.returncode == 1 and "no running start with ARTEX's console named other" in done.stderr
+
+
+def test_the_live_flow_s_start_is_the_preset_s_mode_all_scoped_to_its_target(host, tmp_path):
+    """Review of ARTEX r5 (finding 4): the live flow (tests/devtools/artex_flow.py) starts as a user does - the preset
+    artex-pentest with mode=all; its own start line, dry run here: ARTEX, both ports of the target and nothing else,
+    pentest-all for the target only, ARTEX's model the flow's."""
+    spec = importlib.util.spec_from_file_location("artex_flow_for_e2e", Path(__file__).resolve().parent / "devtools" /
+                                                  "artex_flow.py")
+    flow_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(flow_module)
+    added = host.run("llm", "add", flow_module.LLM_NAME, "--kind", "openai-compatible", "--url",
+                     "http://127.0.0.1:18080", "--model", flow_module.MODEL)
+    assert added.returncode == 0, added.stderr
+    flow = flow_module.Flow.__new__(flow_module.Flow)
+    flow.name, flow.address, flow.llm, flow.closed = "artex-flow-e2e", "192.0.2.10", None, 18082
+    flow.target = type("Target", (), {"port": 18081})()
+    work = tmp_path / "flow-work"
+    work.mkdir()
+    args = [str(arg) for arg in flow.start_args(work)]
+    tail = args.index("--")  # (the agent's own arguments after it: the dry run goes before)
+    found, said = plan(host, *args[:tail], "--dry-run", *args[tail:])
+    assert found["artex"]["container"].endswith("-service-artex"), said
+    assert found["artex"]["llm"]["ARTEX_LLM_MODEL"] == flow_module.MODEL
+    assert sorted(found["allow_tcp"]) == ["192.0.2.10:18081", "192.0.2.10:18082"]
+    profile = found["pentest_profile"]["profile"]
+    assert profile["all"] is True and profile["scope"] == ["192.0.2.10"], found["pentest_profile"]

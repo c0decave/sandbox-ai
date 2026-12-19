@@ -74,6 +74,9 @@ MODELS = classes().cache_paths((classes().MODELS,))
 # monitor-*: the system monitor's series of a run (monitor.py: samples, minutes, hours; trimmed while it runs).
 PER_RUN = re.compile(r"(connections|llm-traffic|spend|monitor-1h|monitor-1m|monitor)-(\d{8}-\d{6})-([A-Za-z0-9._-]{1,128}?)"
                      r"\.jsonl(\.\d{1,3})?(\.gz)?")
+# A run's capture file (the bytes of its connections that are no HTTP, runtime_16_tcp_capture): never compressed (the
+# connection log's records name places in it), removed by age as its connection log is.
+CAPTURE_RUN = re.compile(r"capture-(\d{8}-\d{6})-([A-Za-z0-9._-]{1,128}?)\.bin")
 SHARED = ("activity.jsonl", "files.jsonl", "dns.jsonl", "egress-denied.jsonl", "processes.jsonl", "tools.jsonl",
           "mcp-calls.jsonl", "safeguards.jsonl", "canaries.jsonl", "devices.jsonl", "workspaces.jsonl", "vpn.jsonl",
           "memory.jsonl")
@@ -1608,9 +1611,10 @@ def old_logs(log_root=None, days=LOG_DAYS, live_runs=(), busy_dirs=(), now=None)
             continue
         for entry in entries:
             run = PER_RUN.fullmatch(entry.name)
+            captured = CAPTURE_RUN.fullmatch(entry.name)
             wanted = ARCHIVE.fullmatch(entry.name) or ARCHIVE_RAW.fullmatch(entry.name) or \
                 (run and (run.group(4) or run.group(5) or run.group(3) not in live)) or \
-                (entry.name in SHARED and not in_use)
+                (captured and captured.group(2) not in live) or (entry.name in SHARED and not in_use)
             if not wanted:
                 continue
             try:

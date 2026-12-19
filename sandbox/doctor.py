@@ -1039,7 +1039,7 @@ def check_privacy_rules(cwd=None):
 
 def check_address_by_name(cwd=None):
     """Whether a start in CWD lets an address nobody released pass for a released name it proves (--address-by-name of
-    the project file, your defaults' address_by_name, else verified)."""
+    the project file, your defaults' address_by_name, else follow)."""
     l = launcher()
     title = "Address by name"
     try:
@@ -1055,12 +1055,15 @@ def check_address_by_name(cwd=None):
         configured = l.load_user_defaults(a).get("address_by_name")
     except (OSError, ValueError) as exc:
         return "warn", title, l.printable(exc), "fix the file named"
-    value = given or configured or "verified"
+    value = given or configured or "follow"
     origin = "--address-by-name of the project file" if given else "defaults address_by_name" if configured else \
         "the default"
     if value == "ask":
         return ("ok", title, f"ask ({origin}): every address nobody released is asked about, also one of a released "
-                             "name", "sandbox-ai defaults set address_by_name verified")
+                             "name", "sandbox-ai defaults set address_by_name follow")
+    if value == "follow":
+        return ("ok", title, f"follow ({origin}): a name you allowed opens every address it points to, on its ports "
+                             "(a private one only for a name you gave yourself); others pass once proven", "")
     return ("ok", title, f"verified ({origin}): an address of a released name passes once the name is proven (its "
                          "certificate and Host, or the host's resolver); never a private address", "")
 
