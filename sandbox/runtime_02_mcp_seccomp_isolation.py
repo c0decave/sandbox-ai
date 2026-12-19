@@ -898,38 +898,173 @@ class McpSocket:
     """A running MCP server's socket in the place of a server process (mcp_serve's SPAWN): stdin and stdout
     are its two directions; closing stdin ends the requests, so the server's end finishes its answers. PATH is
     reached without following a link (connect_socket_file); DIR_FD: PATH is a name in that directory (a server
-    attached during the run, its directory handed over as a descriptor)."""
+    attached during the run, its directory handed over as a descriptor).
+
+    RENEW (McpRelay.renewal, set by the relay that made it: () -> (socket, generation)): the relay connects to the
+    server when the agent's connection is accepted, before the agent's first line. A switch (`sandbox-ai mcp change`)
+    that finds this connection before it carried anything of the agent's does not end it: it is made again for the
+    new instance (by the side that reads or writes it next), and the agent's first request reaches that one. Ending
+    it dropped that request without a word: nothing was open yet for the relay to answer, and the agent's bridge,
+    whose first connection had no initialize yet, ended for good (GitHub CI of 0.2.84, 3.11)."""
 
     class Input:
-        def __init__(self, sock):
-            self.sock, self.stream = sock, sock.makefile("wb")
+        def __init__(self, owner):
+            self.owner = owner
 
         def write(self, data):
-            return self.stream.write(data)
+            return self.owner.carrying().write(data)
 
         def flush(self):
-            self.stream.flush()
+            self.owner.writer.flush()
 
         def close(self):
+            owner = self.owner
+            with owner.lock:
+                owner.carried = True  # (the agent's end passed on: a switch ends this connection from now on)
+                owner.lock.notify_all()
+                writer, sock = owner.writer, owner.sock
             with contextlib.suppress(OSError):
-                self.stream.close()
-                self.sock.shutdown(socket.SHUT_WR)
+                writer.close()
+                sock.shutdown(socket.SHUT_WR)
+
+    class Output:
+        def __init__(self, owner):
+            self.owner = owner
+
+        def readline(self, size=-1):
+            while True:
+                reader = self.owner.reader
+                try:
+                    line = reader.readline(size)
+                except (OSError, ValueError):  # (closed by the side that made it again meanwhile)
+                    if not self.owner.renewed(reader):
+                        raise
+                    continue
+                if line or not self.owner.renewed(reader):
+                    return line
 
     def __init__(self, path, dir_fd=None):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            connect_socket_file(self.sock, str(path), dir_fd)
+            connect_socket_file(sock, str(path), dir_fd)
         except OSError:
-            self.sock.close()
+            sock.close()
             raise
-        self.stdin, self.stdout = self.Input(self.sock), self.sock.makefile("rb")
+        self.lock = threading.Condition(threading.Lock())
+        # GENERATION: the relay's switches before the instance this connection reaches; CARRIED: a byte of the agent's
+        # (or its end) went to it, so a switch ends it (the requests open on it are answered with ENDED_WHY); STALE: the
+        # WHY of a switch that found it carrying nothing, while it waits to be made again.
+        self.renew, self.generation, self.carried, self.stale, self.ended_why = None, 0, False, None, None
+        # UNREACHABLE: made again after a switch, the new instance could not be reached; SWITCHES: the switches seen;
+        # RENEWING: one side makes it again (the other waits for that: never two connections to the new instance).
+        self.unreachable, self.switches, self.renewing, self.closed = False, 0, False, False
+        self.sock, self.reader, self.writer = sock, sock.makefile("rb"), sock.makefile("wb")
+        self.stdin, self.stdout = self.Input(self), self.Output(self)
+
+    def switched(self, why, generation):
+        """McpRelay.switch to its GENERATION: a connection that carried something ends (WHY: what its open requests are
+        answered with); one that carried nothing is made again for the new instance when it is next read or written."""
+        with self.lock:
+            if self.generation >= generation:
+                return  # (made for that instance already)
+            self.switches += 1
+            self.lock.notify_all()
+            if self.carried or self.renew is None:
+                self.ended_why = why
+            else:
+                self.stale = why
+            with contextlib.suppress(OSError):
+                self.sock.shutdown(socket.SHUT_RDWR)
+
+    def carrying(self):
+        """The writer for the agent's next bytes - the new instance's when a switch found this connection unused. One a
+        switch ended (or whose new instance cannot be reached) ends the write with why (ConnectionAbortedError), not
+        with a broken pipe: the reading side answers the requests open on it with the same (McpConnection.server_ended)."""
+        while True:
+            with self.lock:
+                if self.stale is None or self.carried:
+                    self.carried = True
+                    self.lock.notify_all()
+                    if self.ended_why is not None:
+                        raise ConnectionAbortedError(errno.ECONNABORTED, self.ended_why)
+                    return self.writer
+                reader = self.reader
+            self.renewed(reader, reading=False)
+
+    def renewed(self, reader, reading=True):
+        """A read on READER ended (READING; else the agent's side is about to write): True when this connection
+        reaches another instance now (made again here, or by the other side meanwhile), False when it ends. Its new
+        instance unreachable, the reading side ends only once the agent's first bytes went (or its end): the request
+        they carry is open then, and answered with why (McpConnection.server_ended) instead of finding the connection
+        closed."""
+        while True:
+            with self.lock:
+                if self.reader is not reader:
+                    return True
+                if self.closed:
+                    return False
+                if self.stale is None or self.carried:
+                    if not reading or not self.unreachable or self.carried:
+                        return False
+                    self.lock.wait_for(lambda: self.carried or self.stale is not None or self.reader is not reader
+                                       or self.closed)
+                    continue
+                if self.renewing:  # (the other side makes it again: its connection is this side's too)
+                    self.lock.wait_for(lambda: not self.renewing or self.reader is not reader or self.closed)
+                    continue
+                why, switches, self.renewing = self.stale, self.switches, True
+            try:
+                sock, generation = self.renew()
+            except OSError as exc:
+                with self.lock:
+                    self.renewing = False
+                    self.lock.notify_all()
+                    if self.switches == switches and self.reader is reader and self.stale is not None:
+                        self.stale, self.unreachable = None, True
+                        self.ended_why = f"{why} (its new instance cannot be reached: {exc.strerror or exc})"
+                continue
+            except BaseException:
+                with self.lock:
+                    self.renewing = False
+                    self.lock.notify_all()
+                raise
+            old = None
+            with self.lock:
+                self.renewing = False
+                self.lock.notify_all()
+                # Only while no switch came since it was asked for: made across a second one, it reaches the instance
+                # that one replaced (its limits and folders, or one stopped meanwhile) - made again for the newest.
+                if (self.switches == switches and not self.closed and self.reader is reader
+                        and self.stale is not None and not self.carried and generation > self.generation):
+                    old = (self.sock, self.reader, self.writer)
+                    self.sock, self.reader, self.writer = sock, sock.makefile("rb"), sock.makefile("wb")
+                    self.generation, self.stale, self.unreachable, self.ended_why = generation, None, False, None
+            if old is None:  # switched again while it was made (or ended meanwhile): anew, for the newest instance
+                sock.close()
+                continue
+            with contextlib.suppress(OSError):
+                old[0].shutdown(socket.SHUT_RDWR)
+            for part in (old[1], old[2], old[0]):
+                with contextlib.suppress(OSError, ValueError):
+                    part.close()
+            return True
 
     def wait(self):
         return 0
 
     def close(self):
+        """Its descriptors closed now, not when the cycle collector finds them (its two directions refer to it): the
+        reader and writer made of the socket hold the socket's descriptor each until they are closed. Shut down
+        first, so that a read still waiting on it ends (closing a reader another thread reads from waits for that)."""
+        with self.lock:
+            self.closed = True
+            self.lock.notify_all()
+            parts = (self.reader, self.writer, self.sock)
         with contextlib.suppress(OSError):
-            self.sock.close()
+            parts[2].shutdown(socket.SHUT_RDWR)
+        for part in parts:
+            with contextlib.suppress(OSError, ValueError):
+                part.close()
 
 
 def start_hook_server(config, broker=None, taint=None, secret_values=(), path=None, log=None, stop=None):
@@ -1002,12 +1137,32 @@ class McpRelay:
                     os.close(fd)
             with self.lock:
                 if self.generation == generation:
+                    made.renew, made.generation = self.renewal, generation
                     self.upstreams.add(made)
                     return made
             # A switch came while it was made (it waits for the server): it is the old instance's, which a switch's
             # snapshot did not hold; made again for the new one.
             made.close()
         raise OSError(errno.ECONNREFUSED, "the MCP server was switched again and again while it was connected to")
+
+    def renewal(self):
+        """(socket, generation): a new connection to the instance the relay reaches now, for a connection a switch
+        found carrying nothing yet (McpSocket.renewed); made without the lock, as connect's."""
+        with self.lock:
+            if self.closed or (self.dir_fd is None and self.upstream is None):
+                raise OSError(errno.ECONNREFUSED, "the MCP server was detached from this sandbox")
+            fd = os.dup(self.dir_fd) if self.dir_fd is not None else None
+            generation, upstream = self.generation, self.upstream
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            connect_socket_file(sock, "server.sock" if fd is not None else str(upstream), fd)
+        except OSError:
+            sock.close()
+            raise
+        finally:
+            if fd is not None:
+                os.close(fd)
+        return sock, generation
 
     def switch(self, dir_fd, why):
         """`sandbox-ai mcp change`: from now on every connection reaches the server in the socket directory DIR_FD
@@ -1021,16 +1176,14 @@ class McpRelay:
                 return False
             old, self.dir_fd, self.upstream = self.dir_fd, dir_fd, None
             self.generation += 1
-            made = list(self.upstreams)
+            generation, made = self.generation, list(self.upstreams)
         if old is not None:
             with contextlib.suppress(OSError):
                 os.close(old)
         with self.gateway.lock:  # (the era the old instance showed is not the new one's: a legacy image updated to 2026-07-28)
             self.gateway.era = None
         for upstream in made:
-            upstream.ended_why = why
-            with contextlib.suppress(OSError):
-                upstream.sock.shutdown(socket.SHUT_RDWR)
+            upstream.switched(why, generation)
         return True
 
     def close(self):

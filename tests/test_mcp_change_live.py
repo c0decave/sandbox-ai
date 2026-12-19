@@ -1,10 +1,12 @@
 """sandbox-ai mcp change: an attached MCP server's limits and folders for a running start (mcp_change.py), the
 supervisor's relay switch (control op mcp-switch, runtime.McpRelay.switch)."""
+import gc
 import importlib.util
 import json
 import os
 from pathlib import Path
 import socket
+import sys
 import tempfile
 import threading
 import time
@@ -39,9 +41,10 @@ def isolated(tmp_path, monkeypatch):
     (tmp_path / "proc").mkdir()
 
 
-def fake_server(directory, answer=True):
+def fake_server(directory, answer=True, seen=None):
     """A running MCP server's socket in DIRECTORY: a request is answered with the directory's instance name (tools/list:
-    one tool), or never (ANSWER False: a call that stays open). (stop event, thread)."""
+    one tool), or never (ANSWER False: a call that stays open). SEEN: a list the methods it received are added to.
+    (stop event, thread)."""
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     listener = rt.listen_unix(str(directory / "server.sock"))
     listener.settimeout(0.2)
@@ -60,6 +63,8 @@ def fake_server(directory, answer=True):
                 with connection:
                     for line in connection.makefile("rb"):
                         request = json.loads(line)
+                        if seen is not None:
+                            seen.append(request.get("method"))
                         if "id" in request and answer:
                             result = ({"tools": [{"name": "echo", "inputSchema": {"type": "object"}}],
                                        "instance": directory.parent.name})
@@ -88,7 +93,8 @@ def test_a_switched_relay_keeps_its_socket_ends_the_open_call_with_why_and_reach
     stops = []
     try:
         old, new = short / "demo" / "sock", short / "demo.1a2b3c4d" / "sock"
-        stops += [fake_server(old, answer=False), fake_server(new)]
+        seen = []
+        stops += [fake_server(old, answer=False, seen=seen), fake_server(new)]
         relays = rt.McpRelays(run_dir=short / "relays", upstream_dir=short / "up", log=short / "calls.jsonl",
                               live=True)
         relays.open("demo", {"server": "demo", "rules": []}, os.open(old, os.O_PATH | os.O_DIRECTORY))
@@ -96,9 +102,12 @@ def test_a_switched_relay_keeps_its_socket_ends_the_open_call_with_why_and_reach
         answers = []
         waiting = threading.Thread(target=lambda: answers.append(ask(relay_socket, "ping", 9)), daemon=True)
         waiting.start()
+        # Open on the old instance once that has the call - not once the relay is connected to it (GitHub CI of
+        # 0.2.84: a switch before the relay passed the line on; such a call now reaches the new instance, see below).
         deadline = time.monotonic() + 5
-        while not relays.relays["demo"].upstreams and time.monotonic() < deadline:
+        while "ping" not in seen and time.monotonic() < deadline:
             time.sleep(0.02)
+        assert "ping" in seen, "the old instance has the call"
         assert relays.switch("demo", os.open(new, os.O_PATH | os.O_DIRECTORY)) is True
         waiting.join(10)
         error = answers[0]["error"]["message"]
@@ -115,6 +124,289 @@ def test_a_switched_relay_keeps_its_socket_ends_the_open_call_with_why_and_reach
             thread.join(5)
         import shutil
         shutil.rmtree(short, ignore_errors=True)
+
+
+def test_a_connection_that_carried_nothing_yet_when_switched_reaches_the_new_instance():
+    """GitHub CI of 0.2.84 (3.11): the relay connects to the server when the agent's connection is accepted, before
+    the agent's first line; a switch in between ended that connection with nothing open on it - the request then sent
+    was dropped without a word (the agent's bridge, whose first connection had no initialize yet, ended for good). A
+    connection that has carried nothing of the agent's is made again for the new instance instead."""
+    short = Path(tempfile.mkdtemp(prefix="sw-", dir="/tmp"))
+    stops = []
+    try:
+        old, new = short / "demo" / "sock", short / "demo.1a2b3c4d" / "sock"
+        stops += [fake_server(old), fake_server(new)]
+        relays = rt.McpRelays(run_dir=short / "relays", upstream_dir=short / "up", log=short / "calls.jsonl",
+                              live=True)
+        relays.open("demo", {"server": "demo", "rules": []}, os.open(old, os.O_PATH | os.O_DIRECTORY))
+        relay_socket = relays.run_dir / "demo" / "server.sock"
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(10)
+            client.connect(str(relay_socket))
+            deadline = time.monotonic() + 5
+            while not relays.relays["demo"].upstreams and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert relays.relays["demo"].upstreams, "the relay connected to the old instance"
+            assert relays.switch("demo", os.open(new, os.O_PATH | os.O_DIRECTORY)) is True
+            time.sleep(0.2)  # (the switch has ended what it ends)
+            lines = client.makefile("rb")
+            for ident in (9, 10):
+                client.sendall((json.dumps({"jsonrpc": "2.0", "id": ident, "method": "tools/list", "params": {}})
+                                + "\n").encode())
+                answer = json.loads(lines.readline() or b"null")
+                assert answer and answer["id"] == ident and answer["result"]["instance"] == "demo.1a2b3c4d", answer
+        relays.detach("demo")
+    finally:
+        for stop, thread in stops:
+            stop.set()
+            thread.join(5)
+        import shutil
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def test_a_call_the_relay_had_not_passed_on_yet_when_switched_reaches_the_new_instance(monkeypatch):
+    """The window of GitHub CI of 0.2.84 (3.11) held open: the agent's line is at the relay, which has connected to the
+    old instance but not yet passed the line on, when the switch comes. It ended the connection without an answer (the
+    agent's read found its end, no line); the call reaches the new instance now."""
+    short = Path(tempfile.mkdtemp(prefix="sw-", dir="/tmp"))
+    stops, held, release = [], threading.Event(), threading.Event()
+    line_of = rt.McpConnection.client_line
+
+    def slow(self, line):
+        held.set()
+        release.wait(10)
+        return line_of(self, line)
+    monkeypatch.setattr(rt.McpConnection, "client_line", slow)
+    try:
+        old, new = short / "demo" / "sock", short / "demo.1a2b3c4d" / "sock"
+        stops += [fake_server(old), fake_server(new)]
+        relays = rt.McpRelays(run_dir=short / "relays", upstream_dir=short / "up", log=short / "calls.jsonl",
+                              live=True)
+        relays.open("demo", {"server": "demo", "rules": []}, os.open(old, os.O_PATH | os.O_DIRECTORY))
+        relay_socket = relays.run_dir / "demo" / "server.sock"
+        answers = []
+        waiting = threading.Thread(target=lambda: answers.append(ask(relay_socket, "tools/list", 9)), daemon=True)
+        waiting.start()
+        assert held.wait(5), "the relay has the agent's line"
+        assert relays.relays["demo"].upstreams, "and its connection to the old instance"
+        assert relays.switch("demo", os.open(new, os.O_PATH | os.O_DIRECTORY)) is True
+        time.sleep(0.2)  # (the relay's read of the old instance ends: the switch reached it)
+        release.set()
+        waiting.join(10)
+        assert answers and answers[0] and answers[0]["id"] == 9, answers
+        assert answers[0]["result"]["instance"] == "demo.1a2b3c4d", answers
+        relays.detach("demo")
+    finally:
+        release.set()
+        for stop, thread in stops:
+            stop.set()
+            thread.join(5)
+        import shutil
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def test_an_unused_connection_whose_new_instance_cannot_be_reached_answers_the_call_with_why():
+    """The connection a switch found unused cannot be made again (the new instance is gone already): the agent's
+    request is answered with the switch and the reason, never with a closed connection."""
+    short = Path(tempfile.mkdtemp(prefix="sw-", dir="/tmp"))
+    stops = []
+    try:
+        old, gone = short / "demo" / "sock", short / "demo.1a2b3c4d" / "sock"
+        stops += [fake_server(old)]
+        gone.mkdir(parents=True)
+        relays = rt.McpRelays(run_dir=short / "relays", upstream_dir=short / "up", log=short / "calls.jsonl",
+                              live=True)
+        relays.open("demo", {"server": "demo", "rules": []}, os.open(old, os.O_PATH | os.O_DIRECTORY))
+        relay_socket = relays.run_dir / "demo" / "server.sock"
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(10)
+            client.connect(str(relay_socket))
+            deadline = time.monotonic() + 5
+            while not relays.relays["demo"].upstreams and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert relays.switch("demo", os.open(gone, os.O_PATH | os.O_DIRECTORY)) is True
+            time.sleep(0.2)  # (the relay found the new instance unreachable)
+            client.sendall(b'{"jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {}}\n')
+            answer = json.loads(client.makefile("rb").readline() or b"null")
+        assert answer and answer["id"] == 9, answer
+        error = answer["error"]["message"]
+        assert "sandbox-ai mcp change" in error and "its new instance cannot be reached" in error, error
+        relays.detach("demo")
+    finally:
+        for stop, thread in stops:
+            stop.set()
+            thread.join(5)
+        import shutil
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def relay_with(short, *instances):
+    """Fake servers for INSTANCES (directory names under SHORT) and a live relay "demo" reaching the first:
+    (relays, relay socket, {name: socket directory}, stops)."""
+    dirs = {name: short / name / "sock" for name in instances}
+    stops = [fake_server(directory) for directory in dirs.values()]
+    relays = rt.McpRelays(run_dir=short / "relays", upstream_dir=short / "up", log=short / "calls.jsonl", live=True)
+    relays.open("demo", {"server": "demo", "rules": []}, os.open(dirs[instances[0]], os.O_PATH | os.O_DIRECTORY))
+    return relays, relays.run_dir / "demo" / "server.sock", dirs, stops
+
+
+def connected(client, relays, relay_socket):
+    """CLIENT connected to the relay, and the relay to its server (nothing of the client's carried yet)."""
+    client.settimeout(10)
+    client.connect(str(relay_socket))
+    deadline = time.monotonic() + 5
+    while not relays.relays["demo"].upstreams and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert relays.relays["demo"].upstreams, "the relay connected to the old instance"
+
+
+def stopped(stops, short):
+    for stop, thread in stops:
+        stop.set()
+        thread.join(5)
+    import shutil
+    shutil.rmtree(short, ignore_errors=True)
+
+
+def test_a_second_switch_while_an_unused_connection_is_made_again_reaches_the_newest_instance(monkeypatch):
+    """Review of 3dcdbeec0: an unused connection is being made again for the instance of a first switch (its connect
+    held open here) when a second switch comes; the connection made for the first instance was kept and the switch
+    forgotten - the agent's calls reached the instance the human had just replaced (its limits, its folders), or a
+    stopped one. It is made again for the newest instance."""
+    module = rt.McpRelay.renewal.__globals__
+    real = module["connect_socket_file"]
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(sock, name, dir_fd=None, timeout=5):
+        real(sock, name, dir_fd, timeout)
+        entered.set()
+        release.wait(10)  # connected to the first switch's instance, not yet in the place of the old connection
+    short = Path(tempfile.mkdtemp(prefix="sw-", dir="/tmp"))
+    stops = []
+    try:
+        relays, relay_socket, dirs, stops = relay_with(short, "demo", "demo.mid", "demo.new")
+        with socket.socket(socket.AF_UNIX) as client:
+            connected(client, relays, relay_socket)
+            monkeypatch.setitem(module, "connect_socket_file", slow)
+            assert relays.switch("demo", os.open(dirs["demo.mid"], os.O_PATH | os.O_DIRECTORY)) is True
+            assert entered.wait(5), "the connection is being made again for demo.mid"
+            monkeypatch.setitem(module, "connect_socket_file", real)
+            assert relays.switch("demo", os.open(dirs["demo.new"], os.O_PATH | os.O_DIRECTORY)) is True
+            release.set()
+            client.sendall(b'{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}\n')
+            answer = json.loads(client.makefile("rb").readline() or b"null")
+        assert answer and answer["id"] == 1 and answer["result"]["instance"] == "demo.new", answer
+        relays.detach("demo")
+    finally:
+        release.set()
+        stopped(stops, short)
+
+
+def test_a_closed_mcp_socket_leaves_no_descriptor_open_without_the_garbage_collector():
+    """Review of 3dcdbeec0: its two directions refer to it (a cycle), and close() closed only the socket - the
+    reader made of it kept the descriptor until a run of the cycle collector: one descriptor per connection."""
+    short = Path(tempfile.mkdtemp(prefix="fd-", dir="/tmp"))
+    listener = rt.listen_unix(str(short / "server.sock"))
+    gc.disable()
+    try:
+        before = len(os.listdir("/proc/self/fd"))
+        for _ in range(50):
+            made = rt.McpSocket(short / "server.sock")
+            peer, _ = listener.accept()
+            peer.close()
+            made.stdin.close()
+            made.wait()
+            made.close()
+            del made
+        left = len(os.listdir("/proc/self/fd")) - before
+    finally:
+        gc.enable()
+        listener.close()
+        import shutil
+        shutil.rmtree(short, ignore_errors=True)
+    assert left <= 2, f"{left} descriptors left open by 50 closed connections"
+
+
+def waiting_in(function):
+    """A thread of this process waits on a condition inside FUNCTION."""
+    for frame in sys._current_frames().values():
+        names = []
+        while frame is not None:
+            names.append(frame.f_code.co_name)
+            frame = frame.f_back
+        if function in names and names[0] in ("wait", "wait_for"):
+            return True
+    return False
+
+
+def test_an_unused_connection_is_made_again_once_when_both_sides_find_it_switched(monkeypatch):
+    """Review of 3dcdbeec0: the side reading the server's answers finds the switch at once, the side writing the
+    agent's request when it comes - both made the connection again, and the loser's connection was closed after the
+    new instance had taken it (one more server process per connection). One side makes it, the other waits for it."""
+    renewal, calls = rt.McpRelay.renewal, []
+
+    def counted(self):
+        calls.append(threading.current_thread().name)
+        if len(calls) == 1:  # the first is held until the other side asked as well, or waits for this one
+            deadline = time.monotonic() + 10
+            while len(calls) < 2 and not waiting_in("carrying") and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return renewal(self)
+    monkeypatch.setattr(rt.McpRelay, "renewal", counted)
+    short = Path(tempfile.mkdtemp(prefix="sw-", dir="/tmp"))
+    stops = []
+    try:
+        relays, relay_socket, dirs, stops = relay_with(short, "demo", "demo.new")
+        with socket.socket(socket.AF_UNIX) as client:
+            connected(client, relays, relay_socket)
+            assert relays.switch("demo", os.open(dirs["demo.new"], os.O_PATH | os.O_DIRECTORY)) is True
+            deadline = time.monotonic() + 5
+            while not calls and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert calls, "the reading side makes the connection again"
+            client.sendall(b'{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}\n')
+            answer = json.loads(client.makefile("rb").readline() or b"null")
+        assert answer and answer["id"] == 1 and answer["result"]["instance"] == "demo.new", answer
+        assert len(calls) == 1, calls
+        relays.detach("demo")
+    finally:
+        stopped(stops, short)
+
+
+def test_an_unreachable_new_instance_answers_the_call_once_and_logs_why_not_a_broken_pipe():
+    """Review of 3dcdbeec0: the agent's request was written into the old, shut connection - the relay logged its end
+    as BrokenPipeError, and only the reading side's end answered the call. The write ends it with why: one answer,
+    naming the change and the reason, and the log says the same."""
+    short = Path(tempfile.mkdtemp(prefix="sw-", dir="/tmp"))
+    stops = []
+    try:
+        relays, relay_socket, dirs, stops = relay_with(short, "demo")
+        gone = short / "demo.1a2b3c4d" / "sock"
+        gone.mkdir(parents=True)
+        with socket.socket(socket.AF_UNIX) as client:
+            connected(client, relays, relay_socket)
+            upstream = next(iter(relays.relays["demo"].upstreams))
+            assert relays.switch("demo", os.open(gone, os.O_PATH | os.O_DIRECTORY)) is True
+            deadline = time.monotonic() + 5
+            while not upstream.unreachable and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert upstream.unreachable, "the reading side found the new instance unreachable"
+            client.sendall(b'{"jsonrpc": "2.0", "id": 9, "method": "tools/list", "params": {}}\n')
+            lines = client.makefile("rb")
+            answer = json.loads(lines.readline() or b"null")
+            rest = lines.read()
+        assert answer and answer["id"] == 9, answer
+        error = answer["error"]["message"]
+        assert "sandbox-ai mcp change" in error and "its new instance cannot be reached" in error, error
+        assert rest == b"", rest
+        relays.detach("demo")
+        records = [json.loads(line) for line in (short / "calls.jsonl").read_text().splitlines() if line.strip()]
+        ended = [record for record in records if record.get("event") == "connection-ended"]
+        assert not any("BrokenPipe" in str(record.get("why")) for record in ended), ended
+        assert all("its new instance cannot be reached" in str(record.get("why")) for record in ended), ended
+    finally:
+        stopped(stops, short)
+
 
 
 def test_a_starts_own_relay_reached_by_its_mount_is_switched_too(tmp_path):
