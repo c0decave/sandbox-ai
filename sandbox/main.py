@@ -82,7 +82,7 @@ HELP = (
     ("Management Commands", (
         ("agents", "More agents for a start, each in a terminal; swap its agent"),
         ("approvals", "Answer what running sandboxes ask"),
-        ("artex", "ARTEX's console (--artex): its address and password"),
+        ("artex", "ARTEX (--artex): its console's password and its kept data"),
         ("board", "A board or session as one file; take one in"),
         ("bridge", "Let one running session reach another"),
         ("browser", "The sandbox's own browser for a running start, now"),

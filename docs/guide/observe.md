@@ -201,12 +201,60 @@ login's value is `[redacted]` with redaction on). Three views:
 - **As forwarded upstream:** the body that went on, with the proxy's changes
   named (`proxy_changes`, `proxy_headers`).
 
-The app's Connections and LLM traffic pages have a *Show the request* box for
-them (the choice is kept for the next start); on the command line:
+The app's Connections (with *Parsed* on) and LLM traffic pages have a *Show the
+request* box for them (the choice is kept for the next start); on the command line:
 `sandbox-ai logs DIR --connections [--as-sent | --upstream | --response | --proxy] [-n N]`
 and `sandbox-ai llm traffic ... --as-sent | --upstream`. What the proxy adds is
 shown as it went out (masked only with redaction on); a record written before 0.2.76 keeps no changes, and its view says
 so.
+
+### The wire view, search and Copy as
+
+Since 0.2.84 each request and its answer are shown as they went over the wire
+by default - the app's Connections page, the web interface's *Requests and
+answers* and `sandbox-ai logs DIR --connections`:
+
+- The request line, the headers in the order and spelling the proxy wrote them
+  to the server (its own changes in), duplicates kept, the body as sent with
+  its chunk framing; the answer likewise, `100 Continue` heads first. *All*
+  (the default), *Headers* or *Body* (`--part all|headers|body`).
+- The credentials the proxy put in (`--api-key`, Git logins) are stars of the
+  same length in the wire record, whatever `redact_activity` says; with it on,
+  the secret headers read `[redacted]`.
+- Not byte for byte, and said so: a body cut at the log's limit, one the log
+  keeps decoded from gzip or deflate (shown decoded), text with bytes that are
+  no UTF-8, an answer the model relay rewrote, a record before 0.2.84 (rebuilt
+  from the parsed record: header order and spelling as parsed). Binary bodies
+  are a hex dump with their size.
+- *Parsed* (the app, the web; `--parsed`, `--as-sent`, `--upstream`): sandbox-ai's
+  own representation instead, kept as your choice. `--wire`: the wire view as
+  JSON lines.
+
+**Search and filters:** a text in the whole wire message of request and answer
+(case-insensitive; a regular expression and match case on request), marked in
+the panes with next, previous and a count, the table narrowed to the hits;
+filters by host (`*.example.org`), method, status (`404`, `4xx`, `none`,
+`refused`), outcome (allowed, refused, asked, passed by pentest-all, error),
+content type, size and time - combined, cleared with one button, kept.
+`sandbox-ai logs DIR --connections --grep TEXT [--regex] [--case] [--host H]
+[--method M] [--status S] [--outcome O]` (`-n` counts what passed).
+
+**Copy as curl command, Python script, Ruby script** (right-click, the request
+pane's *Copy as...*, the web's buttons, `sandbox-ai logs DIR --connections
+--as curl|python|ruby [--id ID]`; the id `CONNECTION.N` is on the `===` line):
+the request as it went over the wire, ready to run - straight to the target,
+not through the sandbox (its first comment says so).
+
+- curl: one line, every body byte kept (`printf` into `--data-binary @-`),
+  `--http1.1`, curl's own headers switched off, `--compressed` only where the
+  request asked for it, `--insecure` only where the proxy did not verify the
+  server either. Python: `http.client`, order, spelling and duplicates kept.
+  Ruby: the request's bytes written to the socket as they were (Net::HTTP would
+  change the names), the answer read with `Net::HTTPResponse`.
+- A chunked body is sent whole with its `Content-Length`; a cut body is sent as
+  far as kept, its length made to fit - both said in a comment.
+- The credentials the proxy put in stay stars; a comment names each header to
+  fill in. A real secret never reaches the clipboard.
 
 ### A start's own logs
 

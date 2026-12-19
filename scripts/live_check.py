@@ -12,7 +12,7 @@ Run it on the host, in a checkout (not inside a sandbox: there is no container e
     scripts/live_check.py --agents [NAME,...] [--build]
                                                  the agents and parts with a live test of their own (hermes,
                                                  qwen, dsh, goose, openhands, nanobot, letta, pi, omp, vibe, zcode, opencode2, cairn, artex,
-                                                 browser; default all), with Podman only: each against a scripted model on this host, one MCP
+                                                 artex-flow, browser; default all), with Podman only: each against a scripted model on this host, one MCP
                                                  tool, its switches' hosts, no telemetry (scripts/live_check_agents.sh
                                                  is the short form)
 
@@ -23,9 +23,9 @@ push check, network changes, devices, MCP, limits, approvals), tests/test_agent_
 tests/test_escape_live.py (namespaces, mounts, egress, an escape probe), without their tests that need a login.
 With --agents: tests/test_hermes_live.py, test_qwen_live.py, test_dsh_live.py, test_goose_live.py,
 test_nanobot_live.py, test_openhands_live.py, test_letta_live.py, test_opencode2_live.py, test_pi_live.py, test_omp_live.py, test_vibe_live.py, test_zcode_live.py, test_cairn_live.py,
-test_artex_live.py and test_browser_live.py
+test_artex_live.py, test_artex_flow_live.py and test_browser_live.py
 (tests/live_agents.py says what each checks); --build builds their images first (codex for
-the demo MCP server; claude before cairn and browser; codex before artex). The report adds what each agent reached and was
+the demo MCP server; claude before cairn and browser; codex before artex and artex-flow). The report adds what each agent reached and was
 refused (the hosts, the telemetry hosts, the tool it called) - the part to send back.
 
 The result: DIR/report.md and DIR/report.json (default ~/.local/state/sandbox-ai/live-check/DATE-TIME), one line
@@ -111,12 +111,14 @@ AGENT_SUITES = {"hermes": "tests/test_hermes_live.py", "qwen": "tests/test_qwen_
                 "vibe": "tests/test_vibe_live.py",
                 "zcode": "tests/test_zcode_live.py",
                 "cairn": "tests/test_cairn_live.py", "artex": "tests/test_artex_live.py",
+                # ARTEX's pentest flow end to end (scripts/live_check_artex.sh is the same with a report of its own)
+                "artex-flow": "tests/test_artex_flow_live.py",
                 "browser": "tests/test_browser_live.py",
                 # Tor Browser behind a real Tor: check.torproject.org through the Tor container (the Tor network)
                 "torbrowser-live": "tests/test_torbrowser_live.py"}
 AGENT_BUILDS = {"hermes": ["codex", "hermes"], "qwen": ["codex", "qwen"], "dsh": ["codex", "dsh"],
                 "goose": ["codex", "goose"], "openhands": ["codex", "openhands"], "nanobot": ["codex", "nanobot"],
-                "letta": ["codex", "letta"], "pi": ["codex", "pi"], "omp": ["codex", "omp"], "vibe": ["codex", "vibe"], "zcode": ["codex", "zcode"], "opencode2": ["codex", "opencode2"], "cairn": ["claude", "cairn", "browser"], "artex": ["codex", "artex"], "browser": ["claude", "browser"],
+                "letta": ["codex", "letta"], "pi": ["codex", "pi"], "omp": ["codex", "omp"], "vibe": ["codex", "vibe"], "zcode": ["codex", "zcode"], "opencode2": ["codex", "opencode2"], "cairn": ["claude", "cairn", "browser"], "artex": ["codex", "artex"], "artex-flow": ["codex", "artex"], "browser": ["claude", "browser"],
                 "torbrowser-live": ["claude", "tor", "torbrowser"]}
 
 

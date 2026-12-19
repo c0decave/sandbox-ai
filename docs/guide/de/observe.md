@@ -217,12 +217,67 @@ Zeiten, ...). Er hält auch den kleinsten Unterschied, den der Proxy anwendete -
 - **Wie nach oben weitergeleitet:** der Body, der weiterging, mit den
   Änderungen des Proxys benannt (`proxy_changes`, `proxy_headers`).
 
-Die Seiten Verbindungen und LLM-Verkehr der App haben dafür das Feld *Anfrage
-zeigen* (die Wahl bleibt für den nächsten Start); auf der Kommandozeile:
+Die Seiten Verbindungen (mit *Geparst* an) und LLM-Verkehr der App haben dafür das
+Feld *Anfrage zeigen* (die Wahl bleibt für den nächsten Start); auf der Kommandozeile:
 `sandbox-ai logs VERZ --connections [--as-sent | --upstream | --response | --proxy] [-n N]`
 und `sandbox-ai llm traffic ... --as-sent | --upstream`. Was der Proxy
 einsetzt, wird gezeigt, wie es hinausging (maskiert nur mit Schwärzung); ein Eintrag aus der Zeit vor 0.2.76 hält keine
 Änderungen, und seine Ansicht sagt es.
+
+### Die Ansicht wie auf der Leitung, Suche und Kopieren als
+
+Seit 0.2.84 werden jede Anfrage und ihre Antwort standardmäßig so gezeigt, wie
+sie über die Leitung gingen - auf der Seite Verbindungen der App, unter *Anfragen
+und Antworten* der Weboberfläche und mit `sandbox-ai logs VERZ --connections`:
+
+- Die Anfragezeile, die Header in der Reihenfolge und Schreibweise, in der der
+  Proxy sie an den Server schrieb (mit seinen eigenen Änderungen), Doppelte
+  erhalten, der Inhalt wie gesendet mit seiner Chunk-Rahmung; die Antwort
+  ebenso, `100 Continue`-Köpfe zuerst. *Alles* (vorgegeben), *Header* oder
+  *Inhalt* (`--part all|headers|body`).
+- Die Zugangsdaten, die der Proxy einsetzt (`--api-key`, Git-Logins), sind im
+  Leitungseintrag Sternchen gleicher Länge, was auch immer `redact_activity`
+  sagt; mit ihm an lesen die geheimen Header `[redacted]`.
+- Nicht Byte für Byte, und es wird gesagt: ein am Limit des Logs gekürzter
+  Inhalt, einer, den das Log aus gzip oder deflate entpackt hält (entpackt
+  gezeigt), Text mit Bytes, die kein UTF-8 sind, eine Antwort, die das
+  Modell-Relay umschrieb, ein Eintrag vor 0.2.84 (aus dem geparsten Eintrag
+  nachgebaut: Reihenfolge und Schreibweise wie geparst). Binärer Inhalt ist ein
+  Hexdump mit seiner Größe.
+- *Geparst* (App, Web; `--parsed`, `--as-sent`, `--upstream`): stattdessen die
+  eigene Darstellung von sandbox-ai, als Ihre Wahl gemerkt. `--wire`: die
+  Leitungsansicht als JSON-Zeilen.
+
+**Suche und Filter:** ein Text in der ganzen Nachricht von Anfrage und Antwort
+(ohne Groß-/Kleinschreibung; auf Wunsch regulärer Ausdruck und mit
+Groß-/Kleinschreibung), in den Fenstern markiert mit Weiter, Zurück und einer
+Zahl, die Tabelle auf die Treffer eingeengt; Filter nach Host
+(`*.example.org`), Methode, Status (`404`, `4xx`, `none`, `refused`), Ergebnis
+(erlaubt, abgewiesen, gefragt, durch pentest-all durchgelassen, Fehler),
+Inhaltstyp, Größe und Zeit - kombinierbar, mit einem Knopf geleert, gemerkt.
+`sandbox-ai logs VERZ --connections --grep TEXT [--regex] [--case] [--host H]
+[--method M] [--status S] [--outcome O]` (`-n` zählt, was durchkam).
+
+**Als curl-Befehl, Python-Skript, Ruby-Skript kopieren** (Rechtsklick, *Kopieren
+als...* im Anfrage-Fenster, die Knöpfe im Web, `sandbox-ai logs VERZ
+--connections --as curl|python|ruby [--id ID]`; die Id `VERBINDUNG.N` steht in
+der `===`-Zeile): die Anfrage, wie sie über die Leitung ging, fertig zum
+Ausführen - direkt ans Ziel, nicht durch die Sandbox (der erste Kommentar sagt
+es).
+
+- curl: eine Zeile, jedes Byte des Inhalts erhalten (`printf` in
+  `--data-binary @-`), `--http1.1`, die eigenen Header von curl abgeschaltet,
+  `--compressed` nur, wo die Anfrage es verlangte, `--insecure` nur, wo auch
+  der Proxy den Server nicht prüfte. Python: `http.client`, Reihenfolge,
+  Schreibweise und Doppelte erhalten. Ruby: die Bytes der Anfrage, wie sie
+  waren, auf den Socket geschrieben (Net::HTTP würde die Namen ändern), die
+  Antwort mit `Net::HTTPResponse` gelesen.
+- Ein gechunkter Inhalt wird am Stück mit seiner `Content-Length` gesendet; ein
+  gekürzter so weit, wie er gehalten ist, seine Länge passend gemacht - beides
+  in einem Kommentar gesagt.
+- Die Zugangsdaten, die der Proxy einsetzte, bleiben Sternchen; ein Kommentar
+  nennt jeden Header zum Ausfüllen. Ein echtes Geheimnis kommt nie in die
+  Zwischenablage.
 
 ### Die eigenen Logs eines Starts
 

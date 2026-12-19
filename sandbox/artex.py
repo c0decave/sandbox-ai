@@ -5,8 +5,9 @@ beside the agent (--artex), built by sandbox-ai from the reviewed source with sa
 
   --artex                       ARTEX in its own container beside the agent; its console on this computer's loopback
                                 (its image once: sandbox-ai build artex)
-  --artex-data fresh|session    its data (PostgreSQL, its stores, its skills): fresh (the default: new at every start,
-                                in memory) or kept with the session (a Podman volume, removed with the session)
+  --artex-data session|fresh    its data (PostgreSQL with its findings, its stores, its skills): kept with the session
+                                (the default wherever the start is kept: a Podman volume; its delete asks about it) or
+                                fresh (new at every start, in memory; the default of a start that keeps nothing)
   --artex-port PORT             the port of this computer's loopback the console is forwarded to (default: 8787, or the
                                 next free one of the 20 after it)
 
@@ -20,7 +21,9 @@ agent's firewall, allow-list, connection proxy, approvals, kill switch, VPN or T
 (1000) without capabilities on a read-only root, and holds no file of the project, no login and no key: the only
 folders of this computer in it are read-only files (its runtime, its init pid1.py, its configuration, the sandbox's
 resolver and hosts file, the run's CA certificate). Its PID 1 is sandbox-ai's own init (pid1.py), not Podman's --init:
-that would be the host's catatonit, which a host need not have. Its data is a tmpfs, or a Podman volume with --artex-data session.
+that would be the host's catatonit, which a host need not have. Its data is the session's Podman volume
+(sandbox-ai-svc-KEY_artex-0: kept across resumes and restarts; deleting the session asks whether it goes too, sandbox-ai
+artex data lists and removes those kept; `podman volume export` backs it up), or a tmpfs with --artex-data fresh and in a start that keeps nothing (--no-keep).
 
 ARTEX listens on the pod's loopback only (127.0.0.1:8787, its recording proxy 127.0.0.1:8788; sandbox-ai's build
 refuses any other address). Its admin password is chosen by sandbox-ai at every start and set before ARTEX listens
@@ -66,7 +69,7 @@ SERVER = f"http://127.0.0.1:{PORT}"
 HOST_PORT = 8787  # the console on this computer's loopback (--artex-port; else this or one of the next HOST_TRIES)
 HOST_TRIES = 20
 LIMITS = {"memory": "4g", "cpus": "2", "pids": 2048}
-DATA_SIZE = "2g"  # its tmpfs (--artex-data fresh)
+DATA_SIZE = "2g"  # its tmpfs (--artex-data fresh, or a start that keeps nothing)
 READY_TIMEOUT = 240  # PostgreSQL's first cluster, then ARTEX's own start
 MOUNT = "/sandbox-artex"  # in its container: the runtime, its configuration, the run's CA
 DATA = "/var/lib/artex"
@@ -79,6 +82,7 @@ CONSOLE_FILE = "console.json"  # in the run's ARTEX folder (console_dir): the co
 PRESET = "artex-pentest"
 OPTIONS = {"--artex-data": "artex_data", "--artex-port": "artex_port"}
 DATAS = ("fresh", "session")
+BACKUP = "podman volume export {volume} --output artex-data.tar"  # what the start and the console say
 TELEMETRY_OFF = ("NORMA_RIPGREP_NO_INSTALL", "NEXT_TELEMETRY_DISABLED", "DO_NOT_TRACK")  # artex_runtime.FIXED
 HERE = Path(__file__).resolve().parent
 
@@ -124,13 +128,19 @@ def check(a, l=None):
                          "it there (sandbox-ai hosts run HOST -- ...)")
     if getattr(a, "mcp_socket_dir", None) or getattr(a, "helper_of", None):
         raise ValueError("--artex is for an agent's start; an MCP server's or helper's sandbox has none")
-    data = getattr(a, "artex_data", None) or "fresh"
-    if data not in DATAS:
-        raise ValueError(f"--artex-data is fresh or session: {data!r}")
+    asked = getattr(a, "artex_data", None)
+    if asked not in (None, *DATAS):
+        raise ValueError(f"--artex-data is fresh or session: {asked!r}")
     services = l.load_services_module()
-    if data == "session" and services.volume_key(a) is None:
+    kept = services.volume_key(a) is not None
+    if asked == "session" and not kept:
         raise ValueError("--artex-data session keeps ARTEX's data with the session, but this start keeps none (its "
-                         "HOME is discarded): use fresh, or start a session that is kept")
+                         "HOME is discarded: --no-keep, the administrator's forbid_keep): add --artex-data fresh, or "
+                         "start a session that is kept")
+    # Kept with the session wherever there is one to keep it with (0.2.84: "wir brauchen artex mit persistenten
+    # sessions"); fresh on request, and in a start that keeps nothing.
+    data = asked or ("session" if kept else "fresh")
+    a.artex_data_kind = data
     a.artex_port = parse_port(a.artex_port) if getattr(a, "artex_port", None) not in (None, "") else None
     for port in (PORT, PROXY_PORT):
         if port in l.host_ports(a):
@@ -147,6 +157,23 @@ def check(a, l=None):
         "ready_timeout": READY_TIMEOUT, "env": [], "secrets": [], "data": [DATA], "keep": data == "session",
         "read_only": True, "board": data, **LIMITS, "record": {"image": IMAGE, "id": None, "kind": "sandbox-ai"}}
     return a.artex_container
+
+
+def data_kind(a):
+    """This start's ARTEX data: "session" (the session's Podman volume) or "fresh" (a tmpfs), as check decided it."""
+    container = getattr(a, "artex_container", None)
+    if container and container.get("board") in DATAS:
+        return container["board"]
+    return getattr(a, "artex_data_kind", None) or getattr(a, "artex_data", None) or "fresh"
+
+
+def volume(a, l=None):
+    """The Podman volume ARTEX's data is kept in (the session's), or None (fresh: a tmpfs)."""
+    container = getattr(a, "artex_container", None)
+    if not container or data_kind(a) != "session":
+        return None
+    (_, kind, name), = (l or launcher()).load_services_module().data_mounts(a, container)
+    return name if kind == "volume" else None
 
 
 def llm_environment(a, l=None):
@@ -184,8 +211,15 @@ def notes(a):
     else:
         found.append("artex: no --llm: configure ARTEX's model in its console; its provider is reached only if the "
                      "allow-list opens it, and a key you type there is stored in ARTEX's database")
-    if (getattr(a, "artex_data", None) or "fresh") == "session":
-        found.append("artex: its data is kept with the session (a Podman volume, removed with the session)")
+    kept = volume(a)
+    if kept:
+        found.append(f"artex: its data (PostgreSQL with its findings, its skills) is kept with the session in the "
+                     f"Podman volume {kept} (deleting the session asks whether it goes too); back it up with: "
+                     f"{BACKUP.format(volume=kept)}")
+    else:
+        found.append("artex: ARTEX's data is new at every start (a tmpfs, gone with the run)"
+                     + ("" if getattr(a, "artex_data", None) == "fresh" else
+                        ": this start keeps nothing; a kept session keeps it"))
     return found
 
 
@@ -331,9 +365,8 @@ def plan(a, l=None):
         return None
     l = l or launcher()
     pod = l.pod_name(a, getattr(a, "run_id", None))
-    data = getattr(a, "artex_data", None) or "fresh"
-    services = l.load_services_module()
-    (_, kind, volume), = services.data_mounts(a, a.artex_container)
+    data = data_kind(a)
+    kept = volume(a, l)
     return {"container": f"{pod}-service-{NAME}", "image": IMAGE, "build": BUILD, "source": REPOSITORY,
             "commit": COMMIT, "tree": TREE, "version": VERSION, "licence": LICENSE, "user": USER,
             "listens": [f"127.0.0.1:{PORT} (console and API)", f"127.0.0.1:{PROXY_PORT} (its recording proxy)"],
@@ -348,8 +381,8 @@ def plan(a, l=None):
             "llm": {key: value for key, value in llm_environment(a, l).items()} or
             "none from sandbox-ai: configure it in ARTEX's console (only what the allow-list opens is reached)",
             "capabilities": "none (--cap-drop=ALL, no-new-privileges)", "read_only": True, "limits": dict(LIMITS),
-            "data": {"kind": data, "where": f"the Podman volume {volume}, removed with the session"
-                     if kind == "volume" else "a tmpfs in its container: new at every start, gone with the run"},
+            "data": {"kind": data, "volume": kept, "where": f"the Podman volume {kept}, kept with the session (its delete asks about it)"
+                     if kept else "a tmpfs in its container: new at every start, gone with the run"},
             "host_files": [target for _, target, _ in mounts(a, Path("SESSION"),
                                                              Path("SESSION") / CA_FOLDER
                                                              if l.proxy_enabled(a) else None)],
@@ -361,7 +394,7 @@ def record(a, pod):
     if not getattr(a, "artex_container", None):
         return None
     return {"server": SERVER, "container": f"{pod}-service-{NAME}", "console": "sandbox-ai artex console",
-            "data": getattr(a, "artex_data", None) or "fresh"}
+            "data": data_kind(a), "volume": volume(a)}
 
 
 def agent_environment(a):
@@ -502,8 +535,9 @@ def forward(a, pod, alive, l=None, popen=subprocess.Popen, sleep=time.sleep, out
 # -- sandbox-ai artex console --
 
 def consoles(runs=None):
-    """[{"run", "name", "url", "user", "password", "container"}] of the running starts with ARTEX's console
-    forwarded (their run.json and their ARTEX folder's console.json)."""
+    """[{"run", "name", "url", "user", "password", "container", "data", "volume"}] of the running starts with ARTEX's
+    console forwarded (their run.json and their ARTEX folder's console.json): "data" session or fresh, "volume" the
+    Podman volume its data is kept in (None: fresh)."""
     runs = Path(runs) if runs is not None else launcher().runs_dir()
     found = []
     for record_path in sorted(runs.glob("*/run.json")):
@@ -515,20 +549,119 @@ def consoles(runs=None):
             continue
         if not isinstance(record, dict) or not record.get("artex") or not isinstance(entry, dict):
             continue
+        artex = record["artex"] if isinstance(record["artex"], dict) else {}
+        kept = artex.get("volume") if isinstance(artex.get("volume"), str) else None
         found.append({"run": record_path.parent.name, "name": record.get("name") or record_path.parent.name,
-                      **{key: entry.get(key) for key in ("url", "user", "password", "container")}})
+                      **{key: entry.get(key) for key in ("url", "user", "password", "container")},
+                      "data": artex.get("data") if artex.get("data") in DATAS else "session" if kept else "fresh",
+                      "volume": kept})
     return found
+
+
+# -- sandbox-ai artex data: ARTEX's data kept in Podman volumes --
+
+def data_volumes(l=None, run=None):
+    """[{"volume", "key", "session", "state", "deleted"}] of the volumes of ARTEX's data on this machine: "session"
+    the name of the session it belongs to (None: none is there), "state" "in use" (its session is there) or "kept"
+    (its session was deleted, ARTEX's data kept: "deleted" says when, "session" its name then) or "left" (no record
+    of its session)."""
+    l = l or launcher()
+    sessions = l.load_sessions_module()
+    kept = sessions.artex_kept()
+    found = []
+    for entry in l.load_services_module().artex_volumes(run=run):
+        key, record = entry["key"], kept.get(entry["volume"]) or {}
+        try:
+            directory = sessions.session_dir(key)
+            data = sessions.load(key) if (directory / "session.json").exists() else None
+        except (OSError, ValueError):
+            data = None
+        if data is not None:
+            found.append({"volume": entry["volume"], "key": key, "session": sessions.display(key, data),
+                          "state": "in use", "deleted": None})
+        else:
+            found.append({"volume": entry["volume"], "key": key, "session": record.get("name"),
+                          "state": "kept" if record else "left", "deleted": record.get("deleted")})
+    return found
+
+
+def data_command(args, out=print, l=None, run=None, ask=None):
+    """sandbox-ai artex data list [--json] | delete VOLUME... [--yes]: the volumes of ARTEX's data (its findings)
+    and their sessions; one kept after its session was deleted removed (never one whose session is there: that goes
+    with sandbox-ai delete SESSION --artex-data delete)."""
+    l = l or launcher()
+    found = data_volumes(l, run)
+    if args.action == "list":
+        if args.json:
+            out(json.dumps(found, indent=2))
+            return 0
+        if not found:
+            out("no volume of ARTEX's data on this machine")
+            return 0
+        for entry in found:
+            whose = {"in use": f"of the session {entry['session']}",
+                     "kept": f"kept after the session {entry['session']} was deleted ({entry['deleted']})",
+                     "left": "its session is gone"}[entry["state"]]
+            out(f"{entry['volume']}  {whose}")
+        if any(entry["state"] != "in use" for entry in found):
+            out(f"back one up: {BACKUP.format(volume='VOLUME')}; remove one: sandbox-ai artex data delete VOLUME")
+        return 0
+    by_name = {entry["volume"]: entry for entry in found}
+    for volume in args.volume:
+        entry = by_name.get(volume)
+        if entry is None:
+            raise ValueError(f"{volume} is no volume of ARTEX's data here (sandbox-ai artex data list)")
+        if entry["state"] == "in use":
+            raise ValueError(f"{volume} is the data of the session {entry['session']}: it goes with the session "
+                             f"(sandbox-ai delete {entry['session']} --yes --artex-data delete)")
+    if not args.yes:
+        if ask is None and not (sys.stdin.isatty() and sys.stderr.isatty()):
+            raise ValueError(f"Deleting removes ARTEX's data (its findings) in {', '.join(args.volume)} for good; "
+                             "repeat with --yes")
+        if ask is None:
+            def ask(text):
+                print(text, end="", file=sys.stderr, flush=True)
+                return sys.stdin.readline()
+        answer = ask(f"Delete ARTEX's data (its findings) in {', '.join(args.volume)} for good? Back it up first: "
+                     f"{BACKUP.format(volume=args.volume[0])}\n[y/N] ")
+        if str(answer or "").strip().lower() not in ("y", "yes", "j", "ja"):
+            out("nothing deleted")
+            return 1
+    services, failed = l.load_services_module(), 0
+    for volume in args.volume:
+        removed, said = services.remove_volume(volume, run=run)
+        if removed:
+            l.load_sessions_module().forget_artex_record([volume])
+            out(f"removed ARTEX's data: {volume}")
+        else:
+            failed += 1
+            print(f"sandbox-ai artex: {volume} not removed: {said or 'Podman refused it'}", file=sys.stderr)
+    return 1 if failed else 0
 
 
 def console_command(argv, out=print, runs=None):
     import argparse
     parser = argparse.ArgumentParser(prog="sandbox-ai artex", description="ARTEX beside an agent (--artex): its "
-                                     "console's address, user and password")
+                                     "console's address, user and password; its kept data")
     commands = parser.add_subparsers(dest="command", required=True)
     show = commands.add_parser("console", help="The console of a running ARTEX: its address, user and password")
     show.add_argument("run", nargs="?", metavar="RUN", help="the start (its name or run); default: the only one")
     show.add_argument("--json", action="store_true", help="as JSON")
+    data = commands.add_parser("data", help="ARTEX's kept data (findings): list its volumes, remove one of a "
+                                            "deleted session")
+    actions = data.add_subparsers(dest="action", required=True)
+    listing = actions.add_parser("list", help="every volume of ARTEX's data and its session")
+    listing.add_argument("--json", action="store_true", help="as JSON")
+    removing = actions.add_parser("delete", help="remove volumes of ARTEX's data whose session was deleted")
+    removing.add_argument("volume", nargs="+", metavar="VOLUME", help="a volume, as sandbox-ai artex data list names it")
+    removing.add_argument("-y", "--yes", action="store_true", help="without asking")
     args = parser.parse_args(argv)
+    if args.command == "data":
+        try:
+            return data_command(args, out)
+        except ValueError as exc:
+            print(f"sandbox-ai artex: {exc}", file=sys.stderr)
+            return 2
     found = consoles(runs)
     if args.run:
         found = [entry for entry in found if args.run in (entry["run"], entry["name"])]
@@ -544,7 +677,12 @@ def console_command(argv, out=print, runs=None):
         out(json.dumps(found if len(found) > 1 or not args.run else found[0], indent=2))
         return 0
     entry = found[0]
-    out(f"{entry['name']}: {entry['url']}\n  user:     {entry['user']}\n  password: {entry['password']}")
+    data = (f"kept with the session in the Podman volume {entry['volume']} (back it up: "
+            f"{BACKUP.format(volume=entry['volume'])})" if entry["volume"] else
+            "kept with the session (its Podman volume)" if entry["data"] == "session" else
+            "new at every start (gone with the run)")
+    out(f"{entry['name']}: {entry['url']}\n  user:     {entry['user']}\n  password: {entry['password']}\n"
+        f"  data:     {data}")
     return 0
 
 

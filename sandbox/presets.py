@@ -93,7 +93,12 @@ LIMIT = 256 << 10
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 VALUE_NAME = LazyRegex(r"[a-z][a-z0-9_]{0,31}")
 PLACEHOLDER = LazyRegex(r"\{([a-z][a-z0-9_]{0,31})\}")
-KINDS = ("text", "folder", "file", "port", "device", "host", "secret", "llm", "vpn", "number", "session")
+KINDS = ("text", "folder", "file", "port", "device", "host", "secret", "llm", "vpn", "number", "session", "choice")
+# A value of kind "choice" (0.2.84): one of a few named "choices" ({ID: {"label", "value"}}), its "default" one of them;
+# "{NAME}" stands as a token of its own in the options and becomes the chosen one's value - one flag without a value
+# (--pentest-all), or "" for none (the token is left out). The pentest presets: --preset-value mode=all.
+CHOICE_ID = LazyRegex(r"[a-z][a-z0-9-]{0,31}")
+CHOICE_VALUE = LazyRegex(r"(?:--[a-z][a-z0-9-]{1,40})?")
 # A preset's "bridge" (optional): a session bridge it PROPOSES between its start and another running session, the
 # value of kind session the human picks (never fixed in the file). Made only once the preset's own start runs, after
 # the human confirmed it on a terminal with what `bridge add --dry-run` warns about (propose_bridge), by bridge add's
@@ -408,7 +413,8 @@ def problems(document, where="preset", origin=None):
     for name, spec in values.items():
         if not VALUE_NAME.fullmatch(name) or not isinstance(spec, dict) or spec.get("kind", "text") not in KINDS \
                 or not isinstance(spec.get("label", ""), str) or set(spec) - {"label", "kind", "default", "optional",
-                                                                             "hint", "vpn_type", "empty", "create"} \
+                                                                             "hint", "vpn_type", "empty", "create",
+                                                                             "choices"} \
                 or not isinstance(spec.get("empty", ""), str) or ("empty" in spec and not spec.get("optional")):
             found.append(f"{where}: value {name!r} needs a label, a kind ({', '.join(KINDS)}) and may have a "
                          "default, optional, hint, (kind vpn) vpn_type, (an optional one) empty: what is lost "
@@ -417,6 +423,12 @@ def problems(document, where="preset", origin=None):
                                    or not own_default_folder(spec.get("default"))):
             found.append(f"{where}: value {name!r}: create (true: the default folder is made when it is not there) is "
                          f"for a value of kind folder whose default is a folder below {DEFAULT_FOLDERS}/")
+        elif ("choices" in spec or spec.get("kind") == "choice") and choice_problem(spec, origin):
+            found.append(f"{where}: value {name!r}: {choice_problem(spec, origin)}")
+        elif spec.get("kind") == "choice" and any(
+                f"{{{name}}}" in option and option != f"{{{name}}}" for option in document.get("options", [])
+                if isinstance(option, str)):
+            found.append(f"{where}: value {name!r}: a choice stands as a token of its own in the options (\"{{{name}}}\")")
         elif "vpn_type" in spec and (spec.get("kind") != "vpn" or not isinstance(spec["vpn_type"], str)
                                      or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", spec["vpn_type"])):
             found.append(f"{where}: value {name!r}: vpn_type (the type its VPN profile must have, e.g. tor) is for a "
@@ -949,6 +961,26 @@ def absent_default(spec, value):
     return value == os.path.expanduser(str(default)) and not os.path.lexists(value)
 
 
+def choice_problem(spec, origin=None):
+    """What is wrong with a value of kind choice SPEC (or "choices" on another kind), or None."""
+    choices = spec.get("choices")
+    if spec.get("kind") != "choice":
+        return "choices are for a value of kind choice"
+    if not isinstance(choices, dict) or not 2 <= len(choices) <= 8 or not all(
+            isinstance(key, str) and CHOICE_ID.fullmatch(key) and isinstance(choice, dict)
+            and set(choice) == {"label", "value"} and isinstance(choice["label"], str) and 0 < len(choice["label"]) <= 120
+            and isinstance(choice["value"], str) and CHOICE_VALUE.fullmatch(choice["value"])
+            for key, choice in choices.items()):
+        return ("choices are 2 to 8 {ID: {\"label\": TEXT, \"value\": \"--flag\" or \"\"}} (ID: a-z, 0-9, -; one flag "
+                "without a value, or none)")
+    refused = sorted({choice["value"] for choice in choices.values() if choice["value"] in refused_flags(origin)})
+    if refused:
+        return f"{', '.join(refused)} is not allowed in a preset"
+    if spec.get("default") not in choices:
+        return f"its default is one of the choices ({', '.join(choices)})"
+    return None
+
+
 def checked_values(preset, given, notes=None):
     """({name: value} for every placeholder: given, else its default; [what is missing]); ValueError for a value
     that is wrong (an unknown name, a malformed port or path). A folder, file or device that is the value's default
@@ -971,6 +1003,13 @@ def checked_values(preset, given, notes=None):
             continue
         value = str(value)
         kind = spec.get("kind", "text")
+        if kind == "choice":  # (the chosen one's value: a flag, or none - its token is left out)
+            if value not in (spec.get("choices") or {}):
+                raise ValueError(f"preset {preset['id']}: {name} is one of: {', '.join(spec.get('choices') or {})} "
+                                 f"(not {value!r})")
+            if spec["choices"][value]["value"]:
+                values[name] = spec["choices"][value]["value"]
+            continue
         if kind in CHECKS and not CHECKS[kind].fullmatch(value):
             raise ValueError(f"preset {preset['id']}: {name} must be a {kind}: {value!r}")
         if kind == "port" and not 1 <= int(value) <= 65535:
@@ -1044,7 +1083,9 @@ def expand(preset, given=None, extras=True):
         names = PLACEHOLDER.findall(option)
         if names and any(name not in values for name in names):
             # an optional value left empty: drop this token, and the flag before it when it takes it as its value
-            if result and result[-1].startswith("--") and not option.startswith("--"):
+            # (a choice of none stands alone: only its token goes)
+            alone = all(preset.get("values", {}).get(name, {}).get("kind") == "choice" for name in names)
+            if result and result[-1].startswith("--") and not option.startswith("--") and not alone:
                 result.pop()
             index += 1
             continue
@@ -1640,6 +1681,10 @@ def describe(preset, out=print):
         default = f" (default {spec['default']})" if spec.get("default") not in (None, "") else ""
         optional = " (optional)" if spec.get("optional") else ""
         hint = f"; {spec['hint']}" if spec.get("hint") else ""
+        if spec.get("kind") == "choice":
+            choices = " | ".join(f"{key} (default)" if key == spec.get("default") else key for key in spec.get("choices", {}))
+            out(f"  value {name}: {spec.get('label', name)} [choice: {choices}]{hint}")
+            continue
         out(f"  value {name}: {spec.get('label', name)} [{spec.get('kind', 'text')}]{default}{optional}{hint}")
     bridge = preset.get("bridge")
     if isinstance(bridge, dict):

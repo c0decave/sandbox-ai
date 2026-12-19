@@ -6,6 +6,7 @@ the launcher refuses is said.
 
 The user: "check if we can integrate artex ... but check for backdoors of it. if none we add it." and "they claim they
 have removed the backdoors spreaded with other versions, we still have to be careful"."""
+import hashlib
 import json
 from pathlib import Path
 import time
@@ -41,7 +42,8 @@ def test_the_dry_run_shows_artex_beside_the_agent_on_the_loopback(host):
     assert artex["console"]["host"] == "http://127.0.0.1:8787" and artex["console"]["user"] == "ARTEX"
     assert "no port of the pod is published" in artex["console"]["how"]
     assert artex["read_only"] and "none" in artex["capabilities"] and "removed at the build" in artex["self_update"]
-    assert artex["data"]["kind"] == "fresh" and "tmpfs" in artex["data"]["where"]
+    # (a start is kept by default: ARTEX's data with it, in its volume - see the tests of its data below)
+    assert artex["data"]["kind"] == "session" and artex["data"]["volume"].startswith("sandbox-ai-svc-")
     # Section 9.6: no host folder beyond its data: only read-only files of sandbox-ai's.
     assert set(artex["host_files"]) <= {"/etc/resolv.conf", "/etc/hosts", "/sandbox-artex/artex_runtime.py",
                                         "/sandbox-artex/pid1.py", "/sandbox-artex/config.json", "/sandbox-artex/ca"}
@@ -76,8 +78,9 @@ def test_kept_data_works_in_a_session_run_in_tmux_and_in_a_kept_named_start(host
     home.mkdir()
     found, said = plan(host, "claude", "--artex", "--artex-data", "session", "--tmux-socket-dir",
                        str(tmp_path / "tmux"), "--start-id", "lab", "--state-dir", str(home))
-    assert found["artex"]["data"] == {"kind": "session",
-                                      "where": "the Podman volume sandbox-ai-svc-lab_artex-0, removed with the session"}
+    assert found["artex"]["data"] == {"kind": "session", "volume": "sandbox-ai-svc-lab_artex-0",
+                                      "where": "the Podman volume sandbox-ai-svc-lab_artex-0, kept with the session (its delete asks "
+                                               "about it)"}
     assert "kept with the session" in said
     found, _ = plan(host, "claude", "--artex", "--artex-data", "session", "--name", "lab2", "--keep")
     assert "sandbox-ai-svc-lab2_artex-0" in found["artex"]["data"]["where"]
@@ -87,6 +90,164 @@ def test_kept_data_works_in_a_session_run_in_tmux_and_in_a_kept_named_start(host
     # Not kept: still refused, and said.
     done = host.run("claude", "--artex", "--artex-data", "session", "--no-keep", "--dry-run")
     assert done.returncode != 0 and "keeps none" in done.stderr, done.stderr
+
+
+def test_its_data_is_kept_with_the_session_by_default(host, tmp_path):
+    """The human (0.2.84): "wir brauchen artex mit persistenten sessions" - ARTEX's database, findings and skills
+    survive with the session unless fresh is asked for: every start a terminal or the app makes (a session's run in
+    tmux), a session (--session), a kept named start (-N NAME); a start that keeps nothing has fresh data, and says
+    so; the start says where the data lives and how to back it up."""
+    found, said = plan(host, "claude", "--artex", "--session", "lab")
+    assert found["artex"]["data"]["kind"] == "session" and found["artex"]["data"]["volume"] == "sandbox-ai-svc-lab_artex-0"
+    assert "the Podman volume sandbox-ai-svc-lab_artex-0" in said and "podman volume export" in said
+    home = tmp_path / "kept-home"
+    home.mkdir()
+    found, _ = plan(host, "claude", "--artex", "--tmux-socket-dir", str(tmp_path / "tmux"), "--start-id", "lab",
+                    "--state-dir", str(home))
+    assert found["artex"]["data"]["volume"] == "sandbox-ai-svc-lab_artex-0", "the session's run: the same volume"
+    found, _ = plan(host, "claude", "--artex", "--name", "lab2")
+    assert found["artex"]["data"]["volume"] == "sandbox-ai-svc-lab2_artex-0"
+    found, said = plan(host, "claude", "--artex", "--no-keep")
+    assert found["artex"]["data"] == {"kind": "fresh", "volume": None,
+                                      "where": "a tmpfs in its container: new at every start, gone with the run"}
+    assert "ARTEX's data is new at every start" in said
+    found, _ = plan(host, "claude", "--artex", "--artex-data", "fresh", "--session", "lab")
+    assert found["artex"]["data"]["kind"] == "fresh", "fresh on request"
+
+
+def test_the_preset_keeps_its_data_and_the_command_line_wins(host):
+    found, _ = plan(host, "claude", "--preset", "artex-pentest", "--preset-value", "target=10.10.10.5", "--session",
+                    "pentest")
+    assert found["artex"]["data"]["volume"] == "sandbox-ai-svc-pentest_artex-0"
+    found, _ = plan(host, "claude", "--preset", "artex-pentest", "--preset-value", "target=10.10.10.5",
+                    "--artex-data", "fresh")
+    assert found["artex"]["data"]["kind"] == "fresh"
+    done = host.run("claude", "--preset", "artex-pentest", "--preset-value", "target=10.10.10.5", "--no-keep",
+                    "--dry-run")
+    assert done.returncode != 0 and "--artex-data fresh" in done.stderr, done.stderr
+
+
+VOLUME_LABEL = "sandbox-ai.service-volume"
+STATE_LABEL = "sandbox-ai.service-volume-state"
+
+
+def volumes(host, *rows):
+    host.store.mkdir(parents=True, exist_ok=True)
+    (host.store / "fake-volumes.json").write_text(json.dumps(list(rows)))
+
+
+def volume_names(host):
+    return [row if isinstance(row, str) else row["Name"]
+            for row in json.loads((host.store / "fake-volumes.json").read_text())]
+
+
+def test_a_session_whose_first_start_failed_takes_its_artex_volume_along(host):
+    """The session is removed again when its first start fails (sessions.discard_unready): its ARTEX volume - made
+    by its supervisor's run - goes with it, and only its: a later session of that name starts with fresh data."""
+    volumes(host, {"Name": "sandbox-ai-svc-lab3_artex-0", "Labels": {VOLUME_LABEL: "lab3"}},
+            {"Name": "sandbox-ai-svc-other_artex-0", "Labels": {VOLUME_LABEL: "other"}}, "my-data")
+    done = host.run("claude", "--artex", "--session", "lab3", "--tmux")
+    assert "its first start failed" in done.stderr, done.stderr
+    assert volume_names(host) == ["sandbox-ai-svc-other_artex-0", "my-data"]
+
+
+def test_gc_keeps_artex_s_data_whose_session_is_gone_and_names_it(host):
+    """What a delete could not remove (Podman did not answer then) of a --service's keep=yes data: `sandbox-ai gc` (and
+    its daily pass) removes it - only volumes of this user's sandbox-ai state whose session is gone. ARTEX's data (its
+    findings) is never removed by gc: the human keeps or removes it (sandbox-ai artex data), gc names it."""
+    sessions = host.home / ".local/state/sandbox-ai/sessions"
+    (sessions / "lab").mkdir(parents=True)
+    state = {STATE_LABEL: hashlib.sha256(str(sessions).encode()).hexdigest()[:16]}
+    volumes(host, {"Name": "sandbox-ai-svc-gone_db-0", "Labels": {VOLUME_LABEL: "gone", **state}},
+            {"Name": "sandbox-ai-svc-gone_artex-0", "Labels": {VOLUME_LABEL: "gone", **state}},
+            {"Name": "sandbox-ai-svc-lab_artex-0", "Labels": {VOLUME_LABEL: "lab", **state}}, "my-data")
+    dry = host.run("gc", "--dry-run", "--json")
+    assert dry.returncode == 0, dry.stderr[-2000:]
+    result = json.loads(dry.stdout)
+    assert result["service_volumes"] == ["sandbox-ai-svc-gone_db-0"]
+    assert result["artex_data_kept"] == ["sandbox-ai-svc-gone_artex-0"]
+    assert len(volume_names(host)) == 4, "a dry run removes nothing"
+    done = host.run("gc")
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert "removed 1 data volume(s) of starts that are gone: sandbox-ai-svc-gone_db-0" in done.stdout, done.stdout
+    assert "left alone: 1 volume(s) of ARTEX's data (findings) whose session was deleted: " \
+        "sandbox-ai-svc-gone_artex-0; see them: sandbox-ai artex data list" in done.stdout, done.stdout
+    assert volume_names(host) == ["sandbox-ai-svc-gone_artex-0", "sandbox-ai-svc-lab_artex-0", "my-data"]
+
+
+def stopped_session(host, key):
+    folder = host.home / ".local/state/sandbox-ai/sessions" / key
+    (folder / "home").mkdir(parents=True)
+    (folder / "session.json").write_text(json.dumps({
+        "name": key, "agent": "claude", "options": ["--artex"], "agent_args": [], "backend": "podman",
+        "workspace": str(host.workspace), "cwd": "/", "created": "2026-12-18T10:00:00Z", "pod": f"agent-session-{key}"}))
+    return folder
+
+
+def test_deleting_a_session_keeps_artex_s_data_unless_told_and_says_so(host):
+    """The human (0.2.84): a session's delete never removes ARTEX's data silently. Without a terminal and without an
+    answer it stays - said, with the volume, how to back it up and how to remove it -, and sandbox-ai list marks the
+    session as one with ARTEX (the app and the web page ask then); --artex-data delete takes it along."""
+    stopped_session(host, "lab")
+    stopped_session(host, "lab2")
+    volumes(host, {"Name": "sandbox-ai-svc-lab_artex-0", "Labels": {VOLUME_LABEL: "lab"}},
+            {"Name": "sandbox-ai-svc-lab_db-0", "Labels": {VOLUME_LABEL: "lab"}},
+            {"Name": "sandbox-ai-svc-lab2_artex-0", "Labels": {VOLUME_LABEL: "lab2"}}, "my-data")
+    listed = host.run("list", "--json", "-a")
+    assert listed.returncode == 0, listed.stderr[-2000:]
+    rows = json.loads(listed.stdout)
+    rows = rows.get("starts", rows) if isinstance(rows, dict) else rows
+    assert {row["name"]: row.get("artex") for row in rows if row["name"] in ("lab", "lab2")} == \
+        {"lab": True, "lab2": True}
+    asked = host.run("delete", "lab")
+    assert asked.returncode != 0 and "is kept unless you add --artex-data delete" in asked.stderr, asked.stderr
+    done = host.run("delete", "lab", "--yes")
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert "kept ARTEX's data of lab (its findings): the Podman volume sandbox-ai-svc-lab_artex-0" in done.stderr
+    assert "podman volume export sandbox-ai-svc-lab_artex-0" in done.stderr
+    assert volume_names(host) == ["sandbox-ai-svc-lab_artex-0", "sandbox-ai-svc-lab2_artex-0", "my-data"]
+    done = host.run("session", "delete", "lab2", "--yes", "--artex-data", "delete")
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert volume_names(host) == ["sandbox-ai-svc-lab_artex-0", "my-data"]
+    # A new session called lab never takes over the kept volume.
+    found, _ = plan(host, "claude", "--artex", "--session", "lab")
+    assert found["artex"]["data"]["volume"].startswith("sandbox-ai-svc-lab-") and \
+        found["artex"]["data"]["volume"] != "sandbox-ai-svc-lab_artex-0"
+
+
+def test_artex_data_lists_the_kept_volumes_and_removes_one_only_when_its_session_is_gone(host):
+    """`sandbox-ai artex data list` names every volume of ARTEX's data with its session - in use, kept after its
+    session was deleted (when, and its name then), or left without a record; `delete VOLUME` removes a kept one (asked
+    first: --yes without a terminal), never one whose session is there (that goes with its delete)."""
+    state = host.home / ".local/state/sandbox-ai"
+    (state / "sessions" / "lab").mkdir(parents=True)
+    (state / "sessions" / "lab" / "session.json").write_text(json.dumps({"name": "lab", "agent": "claude",
+                                                                         "options": []}))
+    (state / "artex-kept.json").write_text(json.dumps({"sandbox-ai-svc-old_artex-0": {
+        "key": "old", "name": "pentest-old", "deleted": "2026-12-18T10:00:00Z"}}))
+    volumes(host, {"Name": "sandbox-ai-svc-old_artex-0", "Labels": {VOLUME_LABEL: "old"}},
+            {"Name": "sandbox-ai-svc-lab_artex-0", "Labels": {VOLUME_LABEL: "lab"}},
+            {"Name": "sandbox-ai-svc-stray_artex-0", "Labels": {VOLUME_LABEL: "stray"}},
+            {"Name": "sandbox-ai-svc-lab_db-0", "Labels": {VOLUME_LABEL: "lab"}}, "my-data")
+    listed = host.run("artex", "data", "list", "--json")
+    assert listed.returncode == 0, listed.stderr
+    found = {entry["volume"]: entry for entry in json.loads(listed.stdout)}
+    assert set(found) == {"sandbox-ai-svc-old_artex-0", "sandbox-ai-svc-lab_artex-0", "sandbox-ai-svc-stray_artex-0"}
+    assert found["sandbox-ai-svc-lab_artex-0"]["state"] == "in use" and found["sandbox-ai-svc-lab_artex-0"]["session"] == "lab"
+    assert found["sandbox-ai-svc-old_artex-0"] == {"volume": "sandbox-ai-svc-old_artex-0", "key": "old",
+                                                   "session": "pentest-old", "state": "kept",
+                                                   "deleted": "2026-12-18T10:00:00Z"}
+    assert found["sandbox-ai-svc-stray_artex-0"]["state"] == "left"
+    plain = host.run("artex", "data", "list")
+    assert "kept after the session pentest-old was deleted" in plain.stdout and "podman volume export" in plain.stdout
+    refused = host.run("artex", "data", "delete", "sandbox-ai-svc-lab_artex-0", "--yes")
+    assert refused.returncode != 0 and "sandbox-ai delete lab --yes --artex-data delete" in refused.stderr
+    unasked = host.run("artex", "data", "delete", "sandbox-ai-svc-old_artex-0")
+    assert unasked.returncode != 0 and "repeat with --yes" in unasked.stderr
+    done = host.run("artex", "data", "delete", "sandbox-ai-svc-old_artex-0", "--yes")
+    assert done.returncode == 0 and "removed ARTEX's data: sandbox-ai-svc-old_artex-0" in done.stdout, done.stderr
+    assert "sandbox-ai-svc-old_artex-0" not in volume_names(host)
+    assert json.loads((state / "artex-kept.json").read_text()) == {}
 
 
 def test_the_start_makes_artex_s_files_its_folder_and_its_container_line(host, tmp_path):

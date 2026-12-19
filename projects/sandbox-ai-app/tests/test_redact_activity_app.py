@@ -110,7 +110,8 @@ def test_the_connections_page_shows_the_request_as_chosen_and_remembers_it(qapp,
     sent = page.viewed(record(), "sent")
     assert "stream_options" not in json.dumps(sent) and "rule" not in sent and sent["request"]["body"]["text"]
     assert "proxy_changes" in page.viewed(record(), "upstream")
-    # the chosen record is laid out as the box says
+    # the chosen record is laid out as the box says (the parsed record: Parsed on; the wire is the default)
+    page.parsed.setChecked(True)
     page.records, page.base = [record()], 0
     page.show_records()
     page.table.selectRow(0)

@@ -2,6 +2,7 @@
 
 TEXTS = {
     # == app-07 ==
+    "Show sandbox-ai's own representation of the request and its answer (the record as parsed: headers as a list, the body decoded and indented, sandbox-ai's own fields) instead of the bytes as they went over the wire": 'Näytä sandbox-ain oma esitys pyynnöstä ja sen vastauksesta (merkintä jäsennettynä: otsakkeet luettelona, sisältö purettuna ja sisennettynä, sandbox-ain omat kentät) tavujen sijaan sellaisina kuin ne kulkivat verkossa',
     'Built on this computer from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes (the software is downloaded from its publisher); its output is in a terminal tab.': 'Rakennettu tällä koneella lähteestä {repository}, commit {commit}, {path} (lähdearkiston SHA-256 {sha256}); ALLEKIRJOITTAMATON: kukaan ei ole allekirjoittanut täällä rakennettua levykuvaa. Rakennus kestää minuutteja (ohjelmisto ladataan sen julkaisijalta); sen tuloste on päätevälilehdellä.',
     '{entry} has no signed image in its catalog yet. Build it on this computer from its reviewed source and add it UNSIGNED?': 'Luettelossa ei ole vielä allekirjoitettua levykuvaa kohteelle {entry}. Rakennetaanko se tällä koneella sen tarkastetusta lähteestä ja lisätäänkö ALLEKIRJOITTAMATTOMANA?',
     'Built on {host} from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes and downloads the software from its publisher.': 'Rakennettu isännällä {host} lähteestä {repository}, commit {commit}, {path} (lähdearkiston SHA-256 {sha256}); ALLEKIRJOITTAMATON: kukaan ei ole allekirjoittanut täällä rakennettua levykuvaa. Rakennus kestää minuutteja ja lataa ohjelmiston sen julkaisijalta.',
@@ -896,6 +897,7 @@ TEXTS = {
     'Sections': 'Osiot',
     'Board: Expert view': 'Board: Asiantuntijanäkymä',
     # == app-09 ==
+    'Regular expression': 'Säännöllinen lauseke',
     'No image of {name} is published (its license forbids it): Add builds it on this computer from its source after you accept the {terms} ({url}). That takes minutes and several GB of disk; its output is in a terminal tab.': 'Kohteelle {name} ei julkaista levykuvaa (sen lisenssi kieltää sen): Lisää rakentaa sen tällä koneella sen lähteestä, kun olet hyväksynyt ehdot {terms} ({url}). Se kestää minuutteja ja vie useita Gt levytilaa; sen tuloste on päätevälilehdellä.',
     'What building {name} would build could not be read: {error}': 'Sitä, mitä kohteen {name} rakentaminen rakentaisi, ei voitu lukea: {error}',
     'License': 'Lisenssi',
@@ -1360,6 +1362,8 @@ TEXTS = {
     'API': 'API',
     'credits used up': 'saldo loppu',
     # == app-10 ==
+    'passed by pentest-all': 'päästetty pentest-allin takia',
+    'Upper and lower case differ': 'Isot ja pienet kirjaimet erotellaan',
     'The MCP server {name}': 'MCP-palvelin {name}',
     '[… {what} skipped: written faster than they are read …]': '[… ohitettu {what}: kirjoitetaan nopeammin kuin luetaan …]',
     "This is Tor Browser, yours alone: it goes straight to Tor's SocksPort, past the connection proxy - what passes it is not inspected and not seen by the privacy check of uploads; approvals, canaries, the allow-list, the DNS blocklists and the secret guard do not apply. sandbox-ai net cut still stops it.": 'Tämä on Tor Browser, vain sinun: se menee suoraan Torin SocksPortiin yhteyksien välityspalvelimen ohi - mitä sen kautta kulkee, ei tarkasteta eikä lähetysten tietosuojatarkistus näe sitä; hyväksynnät, canaryt, sallittujen luettelo, DNS-estolistat ja salaisuusvahti eivät päde. sandbox-ai net cut pysäyttää sen silti.',
@@ -1815,6 +1819,10 @@ TEXTS = {
     'no chat': 'ei chattia',
     'Greyed (they take no chat, no agent can use them): {count}': 'Harmaana (ei chattia, mikään agentti ei voi käyttää niitä): {count}',
     # == app-11 ==
+    'not a regular expression': 'ei säännöllinen lauseke',
+    'to': 'asti',
+    'host': 'isäntä',
+    "The body is as the proxy passed it on to the agent (the model relay rewrote or replaced the server's).": 'Sisältö on sellainen kuin välityspalvelin välitti sen agentille (mallin välitys kirjoitti palvelimen sisällön uudelleen tai korvasi sen).',
     'build here': 'rakenna tässä',
     '{agent} is waiting for you': '{agent} odottaa sinua',
     'What the ticked items cost, and the free room': 'Valittujen hinta ja vapaa tila',
@@ -2354,6 +2362,9 @@ TEXTS = {
     'English': 'englanti',
     "{provider}: the credits are used up (the provider answered HTTP {status}; the agent was told so and the request was not repeated). Add credits or raise the key's limit at the provider, then go on.": '{provider}: saldo on loppu (palveluntarjoaja vastasi HTTP {status}; agentille kerrottiin siitä, eikä pyyntöä toistettu). Lisää saldoa tai nosta avaimen rajaa palveluntarjoajalla ja jatka sitten.',
     # == app-12 ==
+    'The search is a regular expression': 'Haku on säännöllinen lauseke',
+    'message|All': 'Kaikki',
+    'Parsed': 'Jäsennetty',
     'Built on {host} from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes (the software is downloaded from its publisher); its output is in a terminal tab.': 'Rakennettu isännällä {host} lähteestä {repository}, commit {commit}, {path} (lähdearkiston SHA-256 {sha256}); ALLEKIRJOITTAMATON: kukaan ei ole allekirjoittanut täällä rakennettua levykuvaa. Rakennus kestää minuutteja (ohjelmisto ladataan sen julkaisijalta); sen tuloste on päätevälilehdellä.',
     'It does not run: Resume starts it.': 'Se ei ole käynnissä: Jatka käynnistää sen.',
     'Its session does not run: Resume starts it again': 'Sen istunto ei ole käynnissä: Jatka käynnistää sen uudelleen',

@@ -245,7 +245,7 @@ def test_logs_connections_shows_the_records_in_the_chosen_view(tmp_path, capsys)
     directory.mkdir()
     (directory / "connections-20261210-100000-run-1.jsonl").write_text(
         json.dumps(connection_record()) + "\n" + json.dumps({"event": "denied", "url": "https://x/", "reason": "no"}) + "\n")
-    for option, expected in (("--as-sent", "sent"), ("--upstream", "upstream"), (None, None)):
+    for option, expected in (("--as-sent", "sent"), ("--upstream", "upstream"), ("--parsed", None)):
         capsys.readouterr()
         assert logs.cli([str(directory), "--connections", *([option] if option else [])]) == 0
         lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
@@ -254,7 +254,7 @@ def test_logs_connections_shows_the_records_in_the_chosen_view(tmp_path, capsys)
     with pytest.raises(SystemExit):
         logs.cli([str(directory), "--as-sent"])  # (only with --connections)
     capsys.readouterr()
-    assert logs.cli([str(tmp_path / "logs"), "--connections", "-n", "1"]) == 0
+    assert logs.cli([str(tmp_path / "logs"), "--connections", "--parsed", "-n", "1"]) == 0
     assert len(capsys.readouterr().out.splitlines()) == 1
 
 

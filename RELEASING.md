@@ -36,6 +36,64 @@ public release (0.1.94: `tests/golden/release-0.1.94`) to the next one.
 The file names carry no version where they need not, so `https://github.com/c0decave/sandbox-ai/releases/latest/download/NAME`
 always names the newest (the README's install commands use that).
 
+## One command: `scripts/release.py X.Y.Z`
+
+The steps below, end to end, to Gitea **and** GitHub with every file. Run it again after any stop: every stage first
+checks the real world (tags, the snapshot on GitHub, CI, the releases' files, PyPI) and skips what is done.
+
+```bash
+scripts/release.py X.Y.Z               # run or continue (the work branch: --from-branch, default work/X.Y.Z)
+scripts/release.py X.Y.Z --status      # read-only audit, also of a release published before
+scripts/release.py X.Y.Z --dry-run     # the plan: done / would run
+scripts/release.py X.Y.Z --retag       # after a red CI and the fixes merged on main (refused once PyPI has X.Y.Z)
+```
+
+- **prepare:** on the work branch's worktree (clean, the right branch): `bump_version.py --set X.Y.Z`, commit
+  `Release X.Y.Z` (the version files only), `gen_skills.py --check`, `docs/releases/vX.Y.Z.md`, `release_notes.py`.
+- **merge, tag, gitea-push:** the main checkout (clean tracked files, on `main`; untracked files are never touched)
+  merges the branch, tags `vX.Y.Z` (annotated), pushes main and the tag to the Gitea remote.
+- **github-push:** a snapshot commit of the tag's tree on top of GitHub's main (public identity, never the private
+  history), checked by `sandbox-ai privacy-check` first (a scratch repository whose only unpushed commit is the
+  snapshot: any blocking finding, or a refused check, stops it), pushed as GitHub's main and tag.
+- **ci:** waits for `release.yml` (the tag) and `ci.yml` (main); a red job is named with its failing tests (the
+  job's annotation, else its log), then: fix, merge into main, `--retag`.
+- **artifacts:** `gh run download` (dist, AppImages, disk images), `make_dist.py --sums-only --videos --sign`,
+  every file of `sandbox/release_assets.py` by name, `release_check.py --dir`.
+- **github-draft, github-osv, github-publish:** `publish_release.py --draft`, `publish_osv.py`, `release_check.py
+  --source` of the draft, `--publish`.
+- **gitea-osv, gitea-release:** the same on Gitea, with a temporary API token made from the credentials file and
+  always deleted at the end (also on an error or Ctrl-C).
+- **pypi, verify:** release.yml's job `pypi` and PyPI's page of X.Y.Z; `release_check.py` of both sources and a
+  table of every file × Gitea/GitHub, osv-malicious, PyPI and CI. Exit 0 only when all of it is there.
+- **Guardrails:** GitHub only on Saturday and Sunday (`--any-day` with the human's go: exit 3 until then, Gitea is
+  done meanwhile); refuses a dirty tree, the wrong branch, a missing token, credentials file, key, videos or file,
+  red CI, a privacy finding; never `--no-verify`, no force push except the tags `--retag` moves.
+- **State and log:** `~/.local/state/sandbox-ai-release/X.Y.Z.json` and `.log` (hints only; secrets masked).
+
+The configuration lives outside the repository: `~/.config/sandbox-ai/release.json` (or `--config FILE`,
+`$SANDBOX_AI_RELEASE_CONFIG`; every key also as `SANDBOX_AI_RELEASE_<KEY>`). Tokens are read into the child
+processes' environment only, never printed; `gh` runs with an empty configuration folder of its own.
+
+```json
+{
+  "github_token_file": "~/.config/sandbox-ai/github-release-token",
+  "gitea_url": "https://git.example.org",
+  "gitea_repo": "OWNER/sandbox-ai",
+  "gitea_cred_file": "~/.config/sandbox-ai/gitea-credentials",
+  "gitea_remote": "origin",
+  "signing_key": "~/.config/sandbox-ai/release-key",
+  "videos_dir": "~/videos-{version}",
+  "public_name": "PUBLIC NAME",
+  "public_email": "PUBLIC-EMAIL@example.org",
+  "temp_root": "/tmp",
+  "privacy_rules_dir": "~/.config/sandbox-ai/privacy"
+}
+```
+
+Further keys (defaults in `scripts/release.py`): `github_repo`, `github_url`, `main_checkout`, `privacy_check`,
+`privacy_project`, `gh`, `ci_timeout_minutes`, `ci_poll_seconds`, `min_free_gb`, `osv_max_age_hours`. The
+credentials file is git's store format (`http://USER:PASS@HOST`, its first line); its host must be `gitea_url`'s.
+
 ## Steps
 
 ```bash

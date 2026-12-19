@@ -138,6 +138,34 @@ class ProxyServer(ProxyServerExchange):
         """The run's pentest profile where it applies to HOST now (its scope covers it and its window is open), else None."""
         return profile_active(self.run_profile(), host)[0]
 
+    def everything(self, *hosts):
+        """The name of the run's pentest profile where it lifts every restriction of the proxy for one of HOSTS now ("all":
+        --pentest-all), else None. Never which targets the run reaches: only what the proxy judges a request by."""
+        found = []
+        for host in hosts:  # (a name, an address, either with its port; [v6]:port)
+            text = str(host or "").strip().lower()
+            text = text[1:].split("]", 1)[0] if text.startswith("[") else \
+                text.rsplit(":", 1)[0] if text.count(":") == 1 else text
+            found.append(text.rstrip("."))
+        return profile_everything(self.run_profile(), *found)
+
+    def raw_or_denied(self, client, upstream, origin, record, reason, started):
+        """A client that sent no HTTP the proxy reads where only that goes (REASON): refused, or relayed raw where parse
+        safety is off for ORIGIN (the pentest profiles "everything": the other protocol is the test)."""
+        decided = self.parse_safety_off(origin)
+        if decided is None:
+            self.log({**record, "event": "denied", "reason": reason})
+            return
+        self.raw_relay(client, upstream, record, reason, decided, started)
+
+    def rule_lifted(self, verdict, origin):
+        """The pentest profile that lifts the rule VERDICT (a deny or an ask) of a request to ORIGIN, or None: a rule of what
+        the request holds (Ruleset.content_rule) under "all" - never the administrator's policy, never the agents'
+        telemetry (a rule of hosts: the run's scope)."""
+        if verdict.get("decision") not in ("deny", "ask") or verdict.get("ruleset") in ALL_KEEPS_RULESETS:
+            return None
+        return self.everything(origin) if self.rules.content_rule(verdict) else None
+
     def profile_gate(self, entry, origin, scheme, port, path, target, headers):
         """The rate limit and the window of the run's pentest profile for a request to ORIGIN: a request to a host of the
         profile's scope inside its window waits where the host got more than the profile's rate a second (the wait is in
@@ -1136,9 +1164,10 @@ class ProxyServer(ProxyServerExchange):
                 return
             upstream.settimeout(IDLE_TIMEOUT)
             client.settimeout(IDLE_TIMEOUT)
+            plain = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
             if first and first_bytes_state(first) == "more":
-                self.log({**record, "event": "denied", "reason": "an incomplete TLS ClientHello, HTTP request "
-                          "line or SSH banner"})
+                self.raw_or_denied(client, upstream, plain, record, "an incomplete TLS ClientHello, HTTP request line or "
+                                   "SSH banner", started)
                 return
             if kind == "tls":
                 record["host"] = name
@@ -1155,13 +1184,13 @@ class ProxyServer(ProxyServerExchange):
                 origin = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
                 self.exchange(Stream(client), client, upstream, "http", origin, record)
             elif LEADING_CRLF.sub(b"", first).startswith(b"PRI * HTTP/2"):
-                self.log({**record, "event": "denied", "reason": "HTTP/2 without TLS is not supported"})
+                self.raw_or_denied(client, upstream, plain, record, "HTTP/2 without TLS is not supported", started)
             elif server_first and not first and (port in HTTP_PORTS or self.has_http_rules(address)):
                 # (relayed unread, the request after it passed the checks: now as parse safety for the server says)
                 self.spoke_first(Stream(client), upstream, f"[{address}]:{port}" if ":" in address else f"{address}:{port}",
                                  record, port, started=started)
             elif first and (port in HTTP_PORTS or self.has_http_rules(address)):
-                self.log({**record, "event": "denied", "reason": f"neither HTTP nor TLS on port {port}"})
+                self.raw_or_denied(client, upstream, plain, record, f"neither HTTP nor TLS on port {port}", started)
             else:
                 self.observe(Ruleset.request(f"[{address}]:{port}" if ":" in address else f"{address}:{port}", "GET",
                                              "/", [], address), any_path=True)

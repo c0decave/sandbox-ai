@@ -827,6 +827,7 @@ Every TCP connection of the agent passes a proxy that sandbox-ai starts with the
   - The agent trusts it through the system bundle and `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PIP_CERT`, `CARGO_HTTP_CAINFO`, `NODE_EXTRA_CA_CERTS` and similar.
   - The proxy checks the real server against the system's CAs. Only HTTP/1.1 is offered; WebSockets work; QUIC/HTTP3 (UDP) is not proxied.
 - **Logged:** every HTTP request (method, full URL, status, headers, bodies: the request's first 64 KiB, the answer's first 512 KiB, gzip/deflate unpacked), every other connection (destination, bytes, duration) and everything refused.
+  - **On the wire:** each request's head exactly as the proxy wrote it to the server and each answer's head as it came, with their bodies' chunk framing: the default view (app, web, `sandbox-ai logs DIR --connections`), searchable and filterable, and *Copy as curl / Python / Ruby*. The credentials the proxy put in are stars there ([the wire view](observe.md#the-wire-view-search-and-copy-as)).
   - A body the log already holds (a model request repeats its system prompt and tools) is a reference (`"same_as"`: connection, time, digest). A binary answer (a download) is logged up to the same limit; images, video and audio only by type, size and SHA-256 unless `response_media` is true; `connection_bodies text` keeps downloads by their size, digest and first 64 bytes only. What was sent (a binary upload) is logged up to 64 KiB.
   - Redacted with `redact_activity` on (off by default: the records keep exactly what was sent and received, logins, the proxy's own keys and the start's secrets included - the logs then hold credentials in clear text, in files the sandbox cannot reach, [see](observe.md#redaction-of-the-records)): the keys and tokens the proxy adds, the start's secrets, the canary tokens, headers named like keys, tokens or secrets, token-like query parameters and JSON fields, known token formats.
   - File: `connections-TIME-RUN.jsonl` in `--log-dir`, else `~/.local/state/sandbox-ai/logs/PROJECT-HASH`; one per run, the oldest deleted beyond 1 GiB. After the run sandbox-ai prints a summary.
@@ -1347,6 +1348,19 @@ run goes.
   only goes on byte for byte: `parse-safety=off`; a canary token leaving is reported: `canaries=report`). *Everything* is one
   option: no extra confirmation, no scope required, no lab-only rule - only the administrator's `forbid_decide` holds something
   back, and the answer says exactly that.
+- **Fine-grained vs everything (`--pentest-all`):**
+  - *Fine-grained* (the default, and what the pentest presets set): a decision per kind - what the proxy holds, asks
+    about or lets pass.
+  - *Everything* - `--pentest-all` (`-pa`), `pentest-everything` and `lab-everything`, the presets' `--preset-value
+    mode=all`, `sandbox-ai approvals all RUN on|off`, the app's **Pentest: no request filtering (everything allowed)**: no
+    restriction of the connection proxy - no rule of what a request holds (methods, paths, bodies), no question about a
+    request, your own `--decide` of a kind overruled, the secret guard and the canaries report only, a target's
+    certificate the system does not trust is taken, what the proxy cannot read goes on byte for byte (raw).
+  - **Still through the proxy and logged:** each request with method, URL, headers and body (`"pentest_all"` in its record);
+    a raw relay with its bytes, duration and first bytes each way.
+  - **Which targets stays:** the allow-list, the questions for a new destination, a rule of hosts alone, the agents'
+    telemetry, the privacy check of pushes and writes, a known-malicious package, the kill switch and the
+    administrator's policy (`forbid_decide: ["pentest-all"]` holds it back).
 - **Scope:** names (`example.org`: it and the names below it), `*.example.org` (the names below it), addresses, networks
   (`192.0.2.0/24`, `2001:db8::/32`) and address ranges (`192.0.2.5-192.0.2.9`); empty: every host.
   - A scope given by **name** does not match a plain-HTTP request (its origin is the address): add the address.
@@ -1360,7 +1374,7 @@ run goes.
   Before and after it the profile's decisions are off and requests to its scope are recorded (`pentest_profile.inactive`); the app
   and `approvals profile RUN` show where the window stands.
 - **Under your own decisions:** a `--decide`, an `approvals kinds RUN KIND@HOST=...` or a row of the app for a kind or host is
-  more specific and wins over the profile. Applying a profile to a running sandbox *replaces* the run's own decisions for the
+  more specific and wins over the profile (not under `--pentest-all`: there the profile wins). Applying a profile to a running sandbox *replaces* the run's own decisions for the
   kinds it sets (the diff lists them as "dropped"); changing only scope, rate or window leaves them.
 - **Kept per user** in `~/.config/sandbox-ai/pentest-profiles/` (mode `0600`), all projects; **applied to a project** by `--keep`
   (writes `--pentest-profile NAME` and its scope, rate and window into the project file); **export and import** as a JSON file
@@ -1373,6 +1387,8 @@ sandbox-ai approvals profile RUN web-app-aggressive --dry-run        # what appl
 sandbox-ai approvals profile RUN pentest-everything                  # apply it, now
 sandbox-ai approvals profile RUN --rate 2 --window 2026-12-12T09:00:00+01:00,   # adjust it while it runs
 sandbox-ai approvals profile RUN --off                               # take it off (your own decisions stay)
+sandbox-ai claude --preset pentest-lab --preset-value target=192.0.2.10 --preset-value mode=all   # no request filtering
+sandbox-ai approvals all RUN on                                      # the same during the run (off: takes it off)
 sandbox-ai approvals profiles save "Shop test" --from-run RUN        # keep what the run holds as your own profile
 sandbox-ai approvals profiles save "Shop test" --from web-app-standard --set xss=allow --unset sqli   # edit its decisions (KIND=VALUE; --set and --unset repeat)
 sandbox-ai approvals profiles export shop-test shop-test.json && sandbox-ai approvals profiles import shop-test.json

@@ -342,12 +342,17 @@ def transfer_running(name):
     return False
 
 
-def delete(name, yes=False):
+def delete(name, yes=False, artex_data=None, ask=None):
+    """Remove the stopped session NAME with its HOME (YES: confirmed). ARTEX's data of it (its findings: the
+    session's ARTEX volume) goes only when the human says so: ARTEX_DATA "delete" or "keep" (--artex-data), else
+    asked on a terminal (ASK(text) -> answer, for tests), else kept - and said, with how to remove it later."""
+    if artex_data not in (None, "keep", "delete"):
+        raise ValueError(f"--artex-data is keep or delete: {artex_data!r}")
     with session_lock(name):
-        return delete_locked(name, yes)
+        return delete_locked(name, yes, artex_data, ask)
 
 
-def delete_locked(name, yes):
+def delete_locked(name, yes, artex_data=None, ask=None):
     data = load(name)
     shown = launcher().printable(display(name, data))
     if status(name, data) != "stopped":
@@ -358,31 +363,118 @@ def delete_locked(name, yes):
     if transfer_running(name):
         raise ValueError(f"A copy, move or duplicate of {shown} runs and reads its HOME: wait for it (or cancel it) "
                          "before deleting it")
+    artex = [entry["volume"] for entry in artex_volumes_of(name)]
     if not yes:
         raise ValueError(f"Deleting removes {session_dir(name)}"
                          + (f", but not its HOME: that is your own folder ({launcher().printable(own_home(data))})"
-                            if own_home(data) else " including its HOME") + "; repeat with --yes")
+                            if own_home(data) else " including its HOME") + "; repeat with --yes"
+                         + (f" (ARTEX's data, its findings in the Podman volume {', '.join(artex)}, is kept unless "
+                            "you add --artex-data delete)" if artex else ""))
+    decision = artex_data
+    if artex and decision is None:
+        decision = ask_artex_data(shown, artex, ask)
     home = home_dir(name, data)
     remove_session_dir(name)
     if not own_home(data):
         forget_canaries(home)  # (your own folder stays as it is, its canaries' record with it)
     forget_own_memory(data)
-    forget_service_volumes(name)
+    kept = artex if decision != "delete" else []
+    forget_service_volumes(name, keep=kept) if kept else forget_service_volumes(name)
+    if kept:
+        keep_artex_record(name, display(name, data), kept)
+        for volume in kept:
+            print(f"agent-sandbox: kept ARTEX's data of {shown} (its findings): the Podman volume {volume}; back it "
+                  f"up: podman volume export {volume} --output artex-data.tar; remove it: sandbox-ai artex data "
+                  f"delete {volume} (all kept: sandbox-ai artex data list)", file=sys.stderr)
     starts().end_unused_servers()  # (the servers that were started for it and that nobody else uses)
     starts().record(display(name, data), "delete", name)
     print(f"agent-sandbox: session {shown} deleted", file=sys.stderr)
     return 0
 
 
-def forget_service_volumes(key):
-    """The data a start's services kept (--service ...,keep=yes: Podman volumes labelled with its key) goes with it."""
+def services_module():
+    spec = importlib.util.spec_from_file_location("sandbox_services_for_sessions", HERE / "services.py")
+    services = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(services)
+    return services
+
+
+def artex_volumes_of(key):
+    """[{"volume", "key", "state"}] of the ARTEX data volumes of the start KEY ([] without Podman)."""
     if not shutil.which("podman"):
         return []
     try:
-        spec = importlib.util.spec_from_file_location("sandbox_services_for_sessions", HERE / "services.py")
-        services = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(services)
-        removed = services.forget_volumes(key)
+        return services_module().artex_volumes(key)
+    except Exception:  # noqa: BLE001 - none to ask about; a delete never fails for it
+        return []
+
+
+def ask_artex_data(shown, volumes, ask=None):
+    """keep or delete ARTEX's data VOLUMES of the session SHOWN that is deleted: asked on a terminal (ASK: for
+    tests), kept without one - the safe answer (its findings)."""
+    if ask is None:
+        if not (sys.stdin.isatty() and sys.stderr.isatty()):
+            return "keep"
+
+        def ask(text):
+            print(text, end="", file=sys.stderr, flush=True)
+            return sys.stdin.readline()
+    listed = ", ".join(volumes)
+    text = (f"ARTEX's data of {shown} (its findings, database and skills) is in the Podman volume {listed}; back it "
+            f"up first with: podman volume export {volumes[0]} --output artex-data.tar\n"
+            "Delete ARTEX's data too? [y/N] ")
+    try:
+        answer = ask(text)
+    except (EOFError, KeyboardInterrupt, OSError):
+        return "keep"
+    return "delete" if str(answer or "").strip().lower() in ("y", "yes", "j", "ja") else "keep"
+
+
+def artex_kept_path():
+    """Beside the sessions' folder: {volume: {"key", "name", "deleted"}} of ARTEX's data kept after its session was
+    deleted (sandbox-ai artex data list names their sessions; new_key never gives a new session such a key, so that
+    no new session takes over an old one's findings)."""
+    return root().parent / "artex-kept.json"
+
+
+def artex_kept():
+    try:
+        found = json.loads(artex_kept_path().read_text())
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return {volume: entry for volume, entry in found.items() if isinstance(entry, dict)} \
+        if isinstance(found, dict) else {}
+
+
+def write_artex_kept(found):
+    path = artex_kept_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_text(json.dumps(found, indent=2) + "\n")
+    os.replace(temporary, path)
+
+
+def keep_artex_record(key, name, volumes):
+    found = artex_kept()
+    found.update({volume: {"key": key, "name": name, "deleted": now()} for volume in volumes})
+    with contextlib.suppress(OSError):
+        write_artex_kept(found)
+
+
+def forget_artex_record(volumes):
+    found = artex_kept()
+    if any(volume in found for volume in volumes):
+        with contextlib.suppress(OSError):
+            write_artex_kept({volume: entry for volume, entry in found.items() if volume not in volumes})
+
+
+def forget_service_volumes(key, keep=()):
+    """The data a start's services kept (--service ...,keep=yes: Podman volumes labelled with its key; ARTEX's) goes
+    with it - but the volumes named in KEEP (ARTEX's data the human keeps)."""
+    if not shutil.which("podman"):
+        return []
+    try:
+        removed = services_module().forget_volumes(key, keep=tuple(keep))
     except Exception:  # noqa: BLE001 - the start is deleted in any case; a volume left is podman volume rm's
         return []
     for volume in removed:
@@ -956,6 +1048,9 @@ def cli(argv):
         sub.add_argument("name")
         if command == "delete":
             sub.add_argument("-y", "--yes", action="store_true", help="Confirm removal of the session's HOME")
+            sub.add_argument("--artex-data", choices=("keep", "delete"),
+                             help="ARTEX's data of the session (its findings, a Podman volume): keep it or delete it "
+                                  "too, without asking (default: asked on a terminal, else kept)")
         if command == "resume":
             add_again_options(sub)
             add_kept_options(sub)
@@ -1054,7 +1149,7 @@ def cli(argv):
                                         via_file=a.via_file, progress=session_state().progress_of(a))
     key = resolve(a.name)
     if a.command == "delete":
-        return delete(key, a.yes)
+        return delete(key, a.yes, a.artex_data)
     if a.command == "stop":  # what it got during its run, into its project file: asked or as your keep_at_stop says
         keep_module().at_stop(key)
     if a.command == "resume":

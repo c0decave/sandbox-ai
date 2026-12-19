@@ -882,6 +882,103 @@ def test_a_service_cannot_take_its_name_or_ports():
         s.check_artex(a)
 
 
+# -- its data kept with the session by default (0.2.84) --
+# The human: "wir brauchen artex mit persistenten sessions" - ARTEX's findings, its database and its skills survive
+# with the session unless fresh is asked for.
+
+def test_a_kept_start_keeps_artex_s_data_with_it_by_default(config):
+    a = checked("--artex", "--session", "brisk-otter-lantern", keep=True)
+    assert a.artex_container["keep"] is True and artex.data_kind(a) == "session"
+    a.artex_password = "p" * 32
+    a.artex_container["record"]["id"] = IMAGE_ID
+    argv, _ = artex.create_command(a, "pod", a.artex_container, config / "session", s.launcher_namespace(),
+                                   limits=set())
+    assert argv[argv.index("--volume") + 1] == \
+        "sandbox-ai-svc-brisk-otter-lantern_artex-0:/var/lib/artex:rw,nosuid,nodev,U"
+    assert "--tmpfs" not in [word for i, word in enumerate(argv) if argv[i + 1:i + 2] and
+                             argv[i + 1].startswith("/var/lib/artex")]
+    record = artex.record(a, "pod")
+    assert record["data"] == "session" and record["volume"] == "sandbox-ai-svc-brisk-otter-lantern_artex-0"
+
+
+def test_a_renamed_session_started_again_names_the_volume_its_run_uses(config):
+    """--session lab of the session made as brisk-1 and renamed lab since: its run's volume is named by its key
+    (sessions.resolve), and so is the one the start names - the backup command it says must hit the real one."""
+    folder = config / "state" / "sandbox-ai" / "sessions" / "brisk-1"
+    folder.mkdir(parents=True)
+    (folder / "session.json").write_text(json.dumps({"name": "lab", "agent": "claude"}))
+    a = checked("--artex", "--session", "lab", keep=True)
+    assert artex.volume(a) == "sandbox-ai-svc-brisk-1_artex-0"
+    assert artex.volume(checked("--artex", "--session", "new-one", keep=True)) == "sandbox-ai-svc-new-one_artex-0"
+
+
+def test_a_session_s_own_run_under_tmux_keeps_it_by_default(config):
+    """The run a session's supervisor makes (every start from a terminal or the app): its key is the session's."""
+    home = config / "kept-home"
+    home.mkdir()
+    a = checked("--artex", "--tmux-socket-dir", str(config / "tmux"), "--start-id", "lab", "--state-dir", str(home))
+    assert artex.data_kind(a) == "session"
+    assert artex.record(a, "pod")["volume"] == "sandbox-ai-svc-lab_artex-0"
+
+
+def test_a_start_that_keeps_nothing_has_fresh_data_and_fresh_stays_on_request(config):
+    a = checked("--artex", "--no-keep")
+    assert artex.data_kind(a) == "fresh" and a.artex_container["keep"] is False
+    assert artex.record(a, "pod")["volume"] is None
+    asked = checked("--artex", "--artex-data", "fresh", "--session", "lab", keep=True)
+    assert artex.data_kind(asked) == "fresh" and asked.artex_container["keep"] is False
+    with pytest.raises(ValueError, match="--artex-data fresh"):  # (asked for, and impossible: said, with the fix)
+        checked("--artex", "--artex-data", "session", "--no-keep")
+
+
+def test_the_start_says_where_artex_s_data_lives(config):
+    kept = " ".join(artex.notes(checked("--artex", "--session", "lab", keep=True)))
+    assert "the Podman volume sandbox-ai-svc-lab_artex-0" in kept and "podman volume export" in kept
+    assert "deleting the session asks whether it goes too" in kept
+    fresh = " ".join(artex.notes(checked("--artex", "--no-keep")))
+    assert "new at every start" in fresh and "podman volume" not in fresh
+
+
+def test_the_preset_keeps_artex_s_data_with_the_session():
+    """Explicitly, so that it holds whatever a project file says; the command line still wins (it comes after)."""
+    options = PRESET["options"]
+    assert options[options.index("--artex-data") + 1] == "session"
+    assert any("--artex-data fresh" in note for note in PRESET["notes"])
+
+
+def test_the_admin_password_of_a_new_start_replaces_the_kept_one():
+    """A kept database has the admin password of an earlier start: SetAdminPassword stores the new one over it
+    (ARTEX's SetSetting: insert or update), never insert-if-absent, which would keep the old password and lock the
+    human out of the console with the new one."""
+    patch = PATCHES["0002-server-admin-password-same-origin.patch"]
+    body = "\n".join(added(patch))
+    function = body[body.index("func SetAdminPassword"):]
+    function = function[:function.index("\n}") + 2]
+    assert "m.pg.SetSetting(authPassKey, string(hash))" in function
+    assert "InsertSettingIfAbsent" not in function
+
+
+def test_the_console_command_names_the_data_volume_and_its_backup(config):
+    runs = config / "runs"
+    (runs / "r1").mkdir(parents=True)
+    (runs / "r1" / "run.json").write_text(json.dumps({"name": "lab", "artex": {
+        "server": "x", "data": "session", "volume": "sandbox-ai-svc-lab_artex-0"}}))
+    (runs / "r1.artex").mkdir()
+    (runs / "r1.artex" / "console.json").write_text(json.dumps({"url": "http://127.0.0.1:8787", "user": "ARTEX",
+                                                                "password": "pw", "container": "c"}))
+    shown = []
+    assert artex.console_command(["console", "lab", "--json"], out=shown.append, runs=runs) == 0
+    found = json.loads(shown[-1])
+    assert found["data"] == "session" and found["volume"] == "sandbox-ai-svc-lab_artex-0"
+    assert artex.console_command(["console"], out=shown.append, runs=runs) == 0
+    assert "sandbox-ai-svc-lab_artex-0" in shown[-1] and "podman volume export sandbox-ai-svc-lab_artex-0" in shown[-1]
+    (runs / "r1" / "run.json").write_text(json.dumps({"name": "lab", "artex": {"server": "x", "data": "fresh"}}))
+    assert artex.console_command(["console"], out=shown.append, runs=runs) == 0
+    assert "new at every start" in shown[-1]
+    assert artex.console_command(["console", "--json"], out=shown.append, runs=runs) == 0
+    assert json.loads(shown[-1])[0]["volume"] is None
+
+
 def test_the_mode_paranoid_refuses_it_and_it_weakens():
     """ARTEX's own agents act without asking: the mode paranoid refuses --artex, and it counts as weakening."""
     assert "--artex" in modes.WEAKENING_OPTIONS

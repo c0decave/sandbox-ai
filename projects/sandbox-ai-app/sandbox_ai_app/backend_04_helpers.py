@@ -770,6 +770,9 @@ APP_NEEDS_CONFIRM = {
     # (the operator window's Files pane closed while its file manager copies: the copy is cancelled)
     "files-copy-stop": "stopping a copy that still runs removes what it has created so far",
     "board-remove-part": "the part and its connections go from the board (Undo brings them back)",
+    # the Sessions page's delete of a session with ARTEX (sandbox-ai delete S --artex-data delete): its findings go too
+    "artex-data-delete": "deleting ARTEX's data removes its findings (the session's Podman volume) for good: back it "
+                         "up first with podman volume export",
     "notes-delete": "deleting a note removes its file on this machine (a copy sent into a workspace stays there)",
     # sandbox-ai agents remove START AGENT [--helper] (the Board's agent parts; the web's route asks nothing)
     "agents-remove": "removing an agent from a running start ends it there: a companion's terminal, a helper's "

@@ -107,7 +107,7 @@ GROUPS = {
                 "--frontier", "--no-provider-defaults", "--dns", "--nameserver", "--egress-all-allow", "--offline",
                 "--network", "--ip", "--ip6", "--subnet", "--subnet6", "--vpn", "--vpn-check", "--vpn-bypass-host-ports", "--vpn-bypass-tcp", "--llm", "--llm-via", "--llm-translate", "--use-case", "--llm-models", "--llm-param", "--llm-tools", "--no-llm-profile", "--llm-for", "--llm-traffic", "--llm-traffic-limit"],
     "Proxy & privacy": ["--mode", "--mode-at-least", "--no-proxy", "--no-inspect", "--upstream-ca", "--rules", "--privacy-check", "--privacy-rules",
-                        "--privacy-writes", "--address-by-name", "--canaries", "--no-canaries", "--allow-package", "--no-package-guard", "--decide", "--pentest-profile", "--pentest-scope", "--pentest-rate", "--pentest-window", "--dns-lists", "--no-dns-lists",
+                        "--privacy-writes", "--address-by-name", "--canaries", "--no-canaries", "--allow-package", "--no-package-guard", "--decide", "--pentest-profile", "--pentest-all", "--pentest-scope", "--pentest-rate", "--pentest-window", "--dns-lists", "--no-dns-lists",
                         "--allow-send",
                         "--telemetry", "--redact-activity", "--no-redact-activity",
                         "--log-dir", "--log-debug", "--budget"],

@@ -456,8 +456,8 @@ def test_a_connection_refused_for_want_of_a_place_says_why_in_the_log(server):
         for _ in range(3):
             with pytest.raises((ConnectionError, ssl.SSLError, http.client.HTTPException, OSError)):
                 https(server, "GET", "/")
-        deadline = time.monotonic() + 10
-        while not refused_events() and time.monotonic() < deadline:
+        deadline = time.monotonic() + 10  # (its thread writes the audit log first, then the output line)
+        while not (refused_events() and said) and time.monotonic() < deadline:
             time.sleep(0.05)
         (event,) = refused_events()
         assert event["address"] == "127.0.0.1" and event["refused_since_last"] == 1, event

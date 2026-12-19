@@ -137,3 +137,53 @@ def test_its_words_in_every_language(language):
         assert "pw-0123456789abcdef" in text and "ssh -L 8788:127.0.0.1:8788" in text, (language, text)
     finally:
         i18n.set_language("en")
+
+
+@pytest.mark.parametrize("language", ["en", "de", "pl", "fi"])
+def test_the_window_says_where_its_data_is_kept_and_how_to_back_it_up(language):
+    """ARTEX's results stay with the session by default (0.2.84: "wir brauchen artex mit persistenten sessions"): the
+    window names the session's volume and the command that backs it up, or says the data is new at every start; an
+    older sandbox-ai's answer (no "data") says nothing of it."""
+    i18n.set_language(language)
+    try:
+        kept = SC.artex_console_text({**CONSOLE, "data": "session", "volume": "sandbox-ai-svc-lab_artex-0"})
+        assert "sandbox-ai-svc-lab_artex-0" in kept, kept
+        assert "podman volume export sandbox-ai-svc-lab_artex-0 --output artex-data.tar" in kept, kept
+        fresh = SC.artex_console_text({**CONSOLE, "data": "fresh", "volume": None})
+        assert "podman volume" not in fresh and fresh != SC.artex_console_text(CONSOLE), fresh
+        if language != "en":
+            assert i18n.tr("Its data is new at every start (gone with the run).") != \
+                "Its data is new at every start (gone with the run)."
+    finally:
+        i18n.set_language("en")
+
+
+def test_a_session_s_delete_asks_whether_artex_s_data_goes_too(monkeypatch):
+    """The human (0.2.84): deleting a session never removes ARTEX's data (its findings) silently. For a session with
+    ARTEX (sandbox-ai list: "artex") the app asks after the delete's own question - keep is the default button -, and
+    only a yes adds --artex-data delete to the delete (else the host keeps it: sandbox-ai artex data lists it)."""
+    from sandbox_ai_app import ui_sessions_actions as UA
+    asked = []
+
+    from sandbox_ai_app import ui
+
+    def ask_first(parent, action, title, text, accept, reject=None, **kwargs):
+        asked.append((action, title, text, accept, reject))
+        return answer[0]
+    monkeypatch.setattr(ui, "ask_first", ask_first)
+    answer = [False]
+    assert UA.ask_artex_data(None, ["lab"]) == []
+    action, title, text, accept, reject = asked[-1]
+    assert action == "artex-data-delete" and reject == "Keep ARTEX's data" and accept == "Delete ARTEX's data too"
+    assert backend.needs_confirm("artex-data-delete"), "always asked (Cancel - keep - the default), whatever is set"
+    assert "lab" in text and "sandbox-ai artex data" in text and "podman volume export" in text
+    answer[0] = True
+    assert UA.ask_artex_data(None, ["lab"]) == ["--artex-data", "delete"]
+    Instance = backend.Instance
+    assert UA.has_artex(Instance("session", "lab", "lab", record={"artex": True}))
+    assert not UA.has_artex(Instance("session", "x", "x", record={})), "an older host's listing: not asked"
+    i18n.set_language("de")
+    try:
+        assert i18n.tr("Keep ARTEX's data") != "Keep ARTEX's data"
+    finally:
+        i18n.set_language("en")

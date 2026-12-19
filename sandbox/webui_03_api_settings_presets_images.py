@@ -1151,14 +1151,19 @@ class ApiSettings:
         return self.json_of(params["host"], args, 60)
 
     def connections_of(self, params, body):
-        """sandbox-ai logs [--project PROJECT | DIRECTORY] --connections --response|--proxy -n COUNT: the newest requests of
-        the proxy's newest log there with the server's answer (show "response") or the TLS proxy's debug record (show
-        "proxy"; written only with the default tls_debug): {"records": [...], "note": why there are none, or None}."""
+        """sandbox-ai logs [--project PROJECT | DIRECTORY] --connections --wire|--response|--proxy -n COUNT: the newest
+        requests of the proxy's newest log there as they went over the wire with their answers (show "wire", the
+        default), with the server's answer as parsed (show "response") or the TLS proxy's debug record (show "proxy";
+        written only with the default tls_debug): {"records": [...], "note": why there are none, or None}."""
         if all(body.get(key) in (None, "") for key in ("project", "directory")):
             raise Refused(400, "which logs? Name the log directory or the project")
-        shown = body.get("show", "response")
-        if shown not in ("response", "proxy"):
-            raise Refused(400, "show is response or proxy")
+        export = body.get("export")
+        if export is not None and (export not in ("curl", "python", "ruby") or not isinstance(body.get("id"), str)
+                                   or not re.fullmatch(r"\d{1,12}\.\d{1,9}", body["id"])):
+            raise Refused(400, "export is curl, python or ruby, with the request's id (CONNECTION.N)")
+        shown = body.get("show", "wire")
+        if shown not in ("wire", "response", "proxy"):
+            raise Refused(400, "show is wire, response or proxy")
         count = body.get("count", 20)
         if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 200:
             raise Refused(400, "count is a number from 1 to 200")
@@ -1167,7 +1172,13 @@ class ApiSettings:
             args.append(f"--project={clean_path(body['project'], 'project')}")
         if body.get("directory") not in (None, ""):
             args.append(clean_path(body["directory"], "directory"))
-        args += ["--connections", f"--{shown}", "-n", str(count)]
+        if export is not None:  # (Copy as curl / Python / Ruby: replay_export.py there; the proxy's credentials stars)
+            args += ["--connections", f"--as={export}", f"--id={body['id']}"]
+            status, out, err = self.run(params["host"], args, 60)
+            if status != 0:
+                raise self.failed(params["host"], args, status, out, err)
+            return {"export": out, "note": printable(err.strip())[:500] if err.strip() else None}
+        args += ["--connections", f"--{shown}", *connection_filters(body), "-n", str(count)]
         status, out, err = self.run(params["host"], args, 60)
         if status != 0:
             raise self.failed(params["host"], args, status, out, err)

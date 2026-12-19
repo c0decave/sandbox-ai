@@ -443,6 +443,15 @@ def build_parser(agent=None):
                         "under your own --decide (those are more specific and win). Everything stays adjustable while it "
                         "runs: sandbox-ai approvals profile RUN, the app's Security test allowances. Also in a project "
                         "file, a preset and your defaults (pentest_profile)")
+    p.add_argument("--pentest-all", action="store_true",
+                   help="Pentest: everything allowed, no request filtering - the pentest profile pentest-everything "
+                        "(every decision allowed) with every restriction of the connection proxy lifted: its rules for "
+                        "what a request holds, the secret guard (it reports, never holds), its questions about a request, "
+                        "a protocol it cannot read on 80/443 (relayed raw). Which targets the run reaches stays as it is "
+                        "(the allow-list, the questions for a new destination). Everything still goes through the proxy "
+                        "and its log, each pass recorded (pentest_all). On and off while it runs: sandbox-ai approvals all "
+                        "RUN on|off, the app's Security test allowances. Only the administrator's policy holds it back "
+                        "(forbid_decide pentest-all)")
     p.add_argument("--pentest-scope", metavar="PATTERNS", default=None, type=pentest_option("scope"),
                    help="The hosts the --pentest-profile applies to, instead of its own: names (example.org: it and the "
                         "names below it), *.example.org (the names below it), addresses, networks (192.0.2.0/24, "
@@ -801,7 +810,9 @@ def build_parser(agent=None):
                         "forwarded to this computer's 127.0.0.1 (sandbox-ai artex console: address and password). "
                         "Build its image once: sandbox-ai build artex")
     p.add_argument("--artex-data", choices=("fresh", "session"),
-                   help="ARTEX's data: fresh (the default: new at every start) or session (kept with the session)")
+                   help="ARTEX's data (its findings, database, skills): session (the default: kept with the session "
+                        "in its Podman volume; deleting the session asks whether it goes too) or fresh (new at every start; the default of a start "
+                        "that keeps nothing)")
     p.add_argument("--artex-port", metavar="PORT",
                    help="The port of this computer's 127.0.0.1 that --artex's console is forwarded to (default: 8787, "
                         "or the next free one after it)")
@@ -1052,7 +1063,8 @@ def logical_cwd():
 BACKENDS = ("podman", "bwrap")
 POLICY_FILE = CONFIGIO.POLICY_FILE
 DECIDE_FORBIDDABLE = ("proxy-requests", "embedded-urls", "relays", "exfil", "untrusted-certs", "revocation",
-                      "address-names", "parse-safety", "canaries", *RUNTIME.ATTACK_CATEGORIES, "test-actions")  # policy forbid_decide
+                      "address-names", "parse-safety", "canaries", *RUNTIME.ATTACK_CATEGORIES, "test-actions",
+                      RUNTIME.PENTEST_ALL)  # policy forbid_decide (pentest-all: --pentest-all, a profile's "all")
 POLICY_KEYS = {"version", "forbid", "backends", "max_approval_scope", "allow_within", "allow_hosts", "mcp_network",
                "subnet", "subnet6", "subnet_within", "require_vpn", "require_signed_updates", "message", "rules",
                "min_mode", "require_canaries", "forbid_keep", "lsm", "forbid_shared_wildcards", "mcp_auto_update",
@@ -1236,6 +1248,10 @@ def check_policy(a, policy, path=None):
             raise ValueError(f"--decide {key}={value} is not allowed by the administrator's policy ({where}){note}: "
                              f"forbid_decide holds back loosening {held} (a stricter value is still yours)")
     profile = getattr(a, "pentest_profile_doc", None)  # a pentest profile that loosens what the policy holds
+    if profile and profile.get("all") and RUNTIME.PENTEST_ALL in policy.get("forbid_decide", []):
+        raise ValueError(f"--pentest-profile {profile['name']} (--pentest-all) lifts every restriction of the connection "
+                         f"proxy, which the administrator's policy forbids ({where}){note}: forbid_decide holds back "
+                         "pentest-all (a profile without it is still yours: web-app-aggressive, your own)")
     for key, value in (profile["decide"] if profile else {}).items():
         held = RUNTIME.decide_forbidden(policy.get("forbid_decide", []), key, value)
         if held:

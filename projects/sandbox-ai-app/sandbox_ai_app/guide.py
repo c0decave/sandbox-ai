@@ -380,9 +380,9 @@ NODE_QUESTIONS = {
         Question("--artex", N_("ARTEX"), N_("ARTEX beside the agent (its image: sandbox-ai build artex); its console "
                                             "on this computer's 127.0.0.1, its password: sandbox-ai artex console."),
                  "flag", needed=True),
-        Question("--artex-data", N_("ARTEX's data"), N_("Its database and findings: new at every start, or kept with "
-                                                        "the session."),
-                 "choice", (("", N_("new at every start")), ("session", N_("kept with the session")))),
+        Question("--artex-data", N_("ARTEX's data"), N_("Its database and findings: kept with the session (the "
+                                                        "default), or new at every start."),
+                 "choice", (("", N_("kept with the session")), ("fresh", N_("new at every start")))),
         Question("--artex-port", N_("Console port"), N_("The port of this computer's 127.0.0.1 for its console. "
                                                         "Empty: 8787, or the next free one."), "text",
                  placeholder="8787"),

@@ -65,7 +65,9 @@ def discard_unready(key):
     """A new session whose first start failed before it ever ran (its supervisor ended before the terminal was
     ready): removed again, so that the same start can simply be repeated - with other options too - instead of a
     stopped session of that name that `--session NAME` or `resume` would start again with the options that failed
-    (its history stays). A session that ran once, or still runs, stays."""
+    (its history stays). A session that ran once, or still runs, stays. The data volumes its supervisor's run made
+    (ARTEX's, kept with the session by default; a --service's keep=yes) go with it: its key is free again, and the
+    next session that gets it must not find them."""
     try:
         data = load(key)
     except (OSError, ValueError):
@@ -74,6 +76,7 @@ def discard_unready(key):
         return False
     LOG.info("session", f"{display(key, data)}: not kept, its first start failed")
     remove_session_dir(key)
+    forget_service_volumes(key)
     print(f"agent-sandbox: {launcher().printable(display(key, data))} was not kept: its first start failed (repeat "
           "the start once the reason is fixed)", file=sys.stderr)
     return True

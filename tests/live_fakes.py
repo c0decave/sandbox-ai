@@ -50,7 +50,7 @@
           `images search`'s package index (a run named sandbox-ai-package-index-*) prints the file
           FAKE_PODMAN_PACKAGE_INDEX; FAKE_PODMAN_PACKAGE_INDEX_STATUS=3: it fails as without network.
           `volume ls` lists the names of GraphRoot/fake-volumes.json (a JSON list of names, or of {"Name", "Labels"};
-          `volume ls --format json`: rows of both), `volume rm NAME` removes one -
+          `volume ls --format json`: rows of both; --filter label=KEY[=VALUE] as Podman), `volume rm NAME` removes one -
           except one named in FAKE_PODMAN_VOLUME_IN_USE (comma-separated): "volume is being used", exit status 2.
           FAKE_PODMAN_IMAGES=FILE: a JSON list of image rows as `podman images --format json` gives them (Id,
           ParentId, Names, Labels, Size, Containers; "UniqueSize" for `system df -v`) answers `images` (--filter
@@ -515,6 +515,11 @@ if args[:2] in (["volume", "ls"], ["volume", "rm"]):
         volumes = []
     rows = [{"Name": v, "Labels": {}} if isinstance(v, str) else v for v in volumes]  # (a name, or Name and Labels)
     if args[1] == "ls":
+        for wanted in [args[i + 1] for i, word in enumerate(args[:-1]) if word == "--filter"]:
+            if wanted.startswith("label="):  # label=KEY or label=KEY=VALUE, as podman filters them
+                key, _, value = wanted[len("label="):].partition("=")
+                rows = [row for row in rows if key in (row.get("Labels") or {})
+                        and (not value or (row.get("Labels") or {})[key] == value)]
         if "json" in (option("--format") or ""):
             print(json.dumps([{"Name": row["Name"], "Labels": row.get("Labels") or None} for row in rows]))
         else:

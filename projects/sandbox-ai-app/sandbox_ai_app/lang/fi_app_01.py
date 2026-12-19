@@ -7,6 +7,9 @@ TEXTS = {
     'internet (the whole internet, not your LAN)': 'internet (koko internet, ei LAN-verkkosi)',
     'MCP server connection': 'MCP-palvelimen yhteys',
     # == app-01 ==
+    'Copy as…': 'Kopioi muodossa…',
+    'only matching': 'vain osumat',
+    'min. size': 'väh. koko',
     'Licence terms of {what}': 'Lisenssiehdot: {what}',
     'Restart {name} now? Its sandbox starts again and everything in it is set up anew - network, proxy, privacy check, MCP servers, services; what runs in it ends. Its state is kept and the agent continues its conversation.': 'Käynnistetäänkö {name} nyt uudelleen? Sen hiekkalaatikko käynnistyy uudelleen ja kaikki siinä pystytetään alusta - verkko, välityspalvelin, tietosuojatarkistus, MCP-palvelimet, palvelut; siinä käynnissä oleva päättyy. Sen tila säilyy ja agentti jatkaa keskusteluaan.',
     'I accept': 'Hyväksyn',
@@ -531,6 +534,9 @@ TEXTS = {
     'it does not offer the API {agent} speaks': 'se ei tarjoa rajapintaa, jota {agent} käyttää',
     'Credits used up': 'Saldo loppu',
     # == app-02 ==
+    'Show every request again: all filters emptied': 'Näytä taas jokainen pyyntö: kaikki suodattimet tyhjennetään',
+    'Rebuilt from the parsed record, not byte for byte: header order and spelling as parsed, HTTP/1.1 assumed (a record of a sandbox-ai before 0.2.84).': 'Rakennettu uudelleen jäsennetystä merkinnästä, ei tavu tavulta: otsakkeiden järjestys ja kirjoitusasu jäsennetyn mukaan, HTTP/1.1 oletettu (sandbox-ain versiota 0.2.84 vanhemman merkintä).',
+    'Part of the request': 'Pyynnön osa',
     '{entry} has no signed image in its catalog yet. Build it on {host} from its reviewed source and add it UNSIGNED?': 'Luettelossa ei ole vielä allekirjoitettua levykuvaa kohteelle {entry}. Rakennetaanko se isännällä {host} sen tarkastetusta lähteestä ja lisätäänkö ALLEKIRJOITTAMATTOMANA?',
     'CA file': 'CA-tiedosto',
     'A server whose certificate the system does not trust (self-signed, expired, a private CA) is not reset. Deny: a program that checks fails as on the server itself, curl -k works. Allow: it is shown a certificate of the session CA and works without -k. Not for the model provider or an --llm server.': 'Palvelinta, jonka varmenteeseen järjestelmä ei luota (itse allekirjoitettu, vanhentunut, yksityinen CA), ei nollata. Estä: ohjelma, joka tarkistaa, epäonnistuu kuten itse palvelimella, curl -k toimii. Salli: se saa istunnon CA:n varmenteen ja toimii ilman -k:ta. Ei mallin tarjoajalle eikä --llm-palvelimelle.',
@@ -1024,6 +1030,9 @@ TEXTS = {
     'Stop and close': 'Pysäytä ja sulje',
     'Responses': 'Responses',
     # == app-03 ==
+    'search in requests and answers': 'hae pyynnöistä ja vastauksista',
+    'Only requests from this time on: 10:15, 2026-12-19, 2026-12-19T10:15': 'Vain pyynnöt tästä ajasta alkaen: 10:15, 2026-12-19, 2026-12-19T10:15',
+    'Only requests the proxy let through, refused, asked a human about, let through because of pentest-all, or that ended in an error': 'Vain pyynnöt, jotka välityspalvelin päästi läpi, hylkäsi, joista se kysyi ihmiseltä, jotka se päästi läpi pentest-allin takia tai jotka päättyivät virheeseen',
     '{what} is under the {name}.\n\n{summary}\n\nThe full text: {full}\n\n{building}Accept these terms? Your acceptance is kept once for your user in {where} (not per start); with it the server is built on this machine and given the variable {variable}={value}. Cancel builds and adds nothing.': '{what} on lisenssillä {name}.\n\n{summary}\n\nKokonainen teksti: {full}\n\n{building}Hyväksytäänkö nämä ehdot? Hyväksyntäsi tallennetaan kerran käyttäjällesi kohteeseen {where} (ei käynnistyskohtaisesti); sen jälkeen palvelin rakennetaan tällä koneella ja se saa muuttujan {variable}={value}. Peruuta ei rakenna eikä lisää mitään.',
     'These are under a license you have not accepted yet. Installing them says that you accept it - read it first (the address is given):\n\n{list}': 'Nämä ovat lisenssin alaisia, jota et ole vielä hyväksynyt. Asentamalla hyväksyt sen - lue se ensin (osoite on annettu):\n\n{list}',
     'The installation is still running. Cancel it and close? The step that runs is ended with what it started; what is installed stays, and Install… does the rest later.': 'Asennus on yhä käynnissä. Perutaanko se ja suljetaan? Käynnissä oleva vaihe lopetetaan käynnistämänsä kanssa; asennettu säilyy, ja Asenna… tekee lopun myöhemmin.',
@@ -1455,6 +1464,9 @@ TEXTS = {
     'No tool calling: the agents work through tool calls, so this model does little in them.': 'Ei työkalukutsuja: agentit toimivat työkalukutsujen kautta, joten tämä malli saa niissä vähän aikaan.',
     'Messages': 'Messages',
     # == app-04 ==
+    '.*': '.*',
+    'Outcome': 'Lopputulos',
+    'The chunk framing is not shown: the body as logged is not the bytes it framed.': 'Lohkokehystystä ei näytetä: lokiin kirjattu sisältö ei ole niitä tavuja, joita se kehysti.',
     'Follow skipped {what}: the log grows faster than it is read.': 'Seuranta ohitti {what}: loki kasvaa nopeammin kuin sitä luetaan.',
     'In a terminal…': 'Päätteessä…',
     'Revocation checks by host': 'Peruutustarkistukset isännittäin',
@@ -1899,6 +1911,11 @@ TEXTS = {
     'Remove from {start} now…': 'Ota pois käynnistyksestä {start} nyt…',
     'works|ok': 'ok',
     # == app-05 ==
+    'Choose one request.': 'Valitse yksi pyyntö.',
+    'from': 'alkaen',
+    'content type': 'sisältötyyppi',
+    'Only answers of this status: 404, a class like 4xx, none (no answer) or refused; several with commas': 'Vain tämän tilan vastaukset: 404, luokka kuten 4xx, none (ei vastausta) tai refused; useita pilkuin eroteltuna',
+    'Not sent to the target: the proxy refused it. Shown as the agent sent it, rebuilt from the parsed record.': 'Ei lähetetty kohteeseen: välityspalvelin hylkäsi sen. Näytetään sellaisena kuin agentti sen lähetti, rakennettuna uudelleen jäsennetystä merkinnästä.',
     '{count} lines': {'one': '{count} rivi', 'other': '{count} riviä'},
     'Tick what to install. Each item runs its own command (build, mcp add, toolchain add) with its checks, in the background or in a terminal tab; only signed entries are offered. What is installed stays when you cancel: Install… again does the rest.': 'Valitse asennettavat. Jokainen kohde ajaa oman komentonsa (build, mcp add, toolchain add) tarkistuksineen taustalla tai päätteen välilehdellä; tarjolla on vain allekirjoitettuja. Asennettu säilyy peruutettaessa: uusi Asenna… tekee loput.',
     'The checklist with everything ticked that is signed and not installed yet (sandbox-ai install --all): what it downloads and takes on disk is shown below; look, untick, then Install…': 'Tarkistuslista, jossa on valittuna kaikki allekirjoitettu, mitä ei ole vielä asennettu (sandbox-ai install --all): kuinka paljon se lataa ja vie levytilaa, näkyy alla; katso, poista valintoja, sitten Asenna…',
@@ -2316,6 +2333,8 @@ TEXTS = {
     'not a list of providers': 'ei ole luettelo palveluntarjoajista',
     'no tool calling': 'ei työkalukutsuja',
     # == app-06 ==
+    'Copy as Python script': 'Kopioi Python-skriptinä',
+    'Aa': 'Aa',
     '{name} was not built: its license terms were not accepted.': '{name} ei rakennettu: sen lisenssiehtoja ei hyväksytty.',
     '[sandbox-ai: {how}; {name} runs on: right-click the tab › Attach again]': '[sandbox-ai: {how}; {name} jatkaa käynnissä: napsauta välilehteä hiiren kakkospainikkeella › Liitä uudelleen]',
     'Install these on {host}, one after the other, in the background? The progress is shown here; Cancel ends it, and what is installed stays.\n\n{list}': 'Asennetaanko nämä isännälle {host} yksi kerrallaan taustalla? Edistyminen näkyy tässä; Peruuta lopettaa sen, ja jo asennettu säilyy.\n\n{list}',

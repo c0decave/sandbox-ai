@@ -277,8 +277,14 @@ def test_ci_builds_what_each_live_suite_starts():
     box, 2026-12-17); Cairn's beside claude, with the browser its board opens in."""
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
     job = ci[ci.index("\n  agents-live:"):ci.index("\n  package:")]
-    assert '{name: artex, builds: "codex artex", suite: tests/test_artex_live.py}' in job
+    # (the proof of a pentest flow through ARTEX, tests/test_artex_flow_live.py, in the same job: same images)
+    assert '{name: artex, builds: "codex artex", suite: "tests/test_artex_live.py tests/test_artex_flow_live.py"}' \
+        in job
     assert '{name: cairn, builds: "claude cairn browser", suite: tests/test_cairn_live.py}' in job
     artex = (ROOT / "tests/test_artex_live.py").read_text()
     assert 'AGENT_IMAGE = "localhost/codex-sandbox:latest"' in artex and 'live.spawn("codex", ["--artex"' in artex
     assert lc.AGENT_SUITES["artex"] == "tests/test_artex_live.py" and lc.AGENT_BUILDS["artex"] == ["codex", "artex"]
+    assert lc.AGENT_SUITES["artex-flow"] == "tests/test_artex_flow_live.py" and \
+        lc.AGENT_BUILDS["artex-flow"] == ["codex", "artex"]
+    flow = (ROOT / "tests/test_artex_flow_live.py").read_text()
+    assert "F.IMAGE, F.AGENT_IMAGE" in flow and "mcp=False" in flow

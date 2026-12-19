@@ -1515,9 +1515,16 @@ function startRow(s, starts, main, all) {
   if (s.state === "paused" && !mcp) actions.append(act(t("Resume"), "resume", { title: t("thaw it (sandbox-ai resume)") }), stop);
   if (s.state === "stopped" && s.keep) {
     const resume = iconRowButton("resume", t("Resume"), s.name, host, { title: t("start it again with its kept HOME (sandbox-ai resume)"), onclick: () => reviewThenResume(main, s, resume) });
-    const remove = iconRowButton("delete", t("Delete"), s.name, host, { class: "danger", title: t("remove it with its kept HOME; asked first (sandbox-ai delete)"), onclick: () => confirmIn(actions, t("Delete {name} on {host} with its kept HOME? What is in that HOME is gone for good.", { name: s.name, host }),
+    const remove = iconRowButton("delete", t("Delete"), s.name, host, { class: "danger", title: t("remove it with its kept HOME; asked first (sandbox-ai delete)"), onclick: () => confirmIn(actions, t("Delete {name} on {host} with its kept HOME? What is in that HOME is gone for good.", { name: s.name, host })
+      + (s.artex ? " " + t("ARTEX's data (its findings) is kept: sandbox-ai artex data lists it.") : ""),
       t("Yes, delete it"), () => run(remove, "delete", { confirm: true }), { trigger: remove }) });
     actions.append(resume, remove);
+    // ARTEX's data of it (its findings) goes only when asked for: a button of its own, asked first too.
+    if (s.artex) {
+      const purge = rowButton(t("Delete with ARTEX's data…"), s.name, host, { class: "danger", title: t("remove it with its kept HOME and ARTEX's data (its findings); asked first (sandbox-ai delete --artex-data delete)"), onclick: () => confirmIn(actions, t("Delete {name} on {host} with its kept HOME and ARTEX's data (its findings)? Both are gone for good.", { name: s.name, host }),
+        t("Yes, delete both"), () => run(purge, "delete", { confirm: true, artex_data: "delete" }), { trigger: purge }) });
+      actions.append(purge);
+    }
   }
   if (mcp) actions.append(...attachControls(s, starts, main));
   if (!mcp && s.state !== "damaged") {
@@ -3361,6 +3368,11 @@ async function drawStartForm(card, heading, host) {
           : torValue(key, spec) ? t("no Tor profile on {host} yet: add one on the page VPN profiles", { host }) : t("no VPN profile on {host} yet: add one on the page VPN profiles", { host })));
       };
       f.redraw();
+    } else if (kind === "choice") {  // one of a few (the pentest presets' mode: fine-grained or all), never typed
+      input = el("select", { id });
+      const choices = spec.choices && typeof spec.choices === "object" ? spec.choices : {};
+      for (const [name, choice] of Object.entries(choices)) input.append(el("option", { value: name }, String((choice && choice.label) || name)));
+      input.value = String(spec.default || "");
     } else if (kind === "port" || kind === "number") {
       input = el("input", { id, type: "number", min: kind === "port" ? 1 : 0, max: kind === "port" ? 65535 : null, placeholder: spec.default !== undefined ? String(spec.default) : "" });
     } else {
@@ -6184,39 +6196,138 @@ function answerBody(body) {
   if (body.kind === "reference") return t("The body is the same as an earlier record's, logged once; it is not in what was read.");
   return String(body.text || "");
 }
+// The wire view's notes (wire_view.py) in the page's words; any other kind by its English text.
+const WIRE_NOTES = {
+  ...ANSWER_NOTES,
+  decoded: (n) => t("Decoded from {encoding}; {size} bytes came over the wire.", { encoding: n.encoding, size: n.size }),
+  rebuilt: () => t("Rebuilt from the parsed record, not byte for byte: header order and spelling as parsed, HTTP/1.1 assumed (a record of a sandbox-ai before 0.2.84)."),
+  "not-sent": () => t("Not sent to the target: the proxy refused it. Shown as the agent sent it, rebuilt from the parsed record."),
+  masked: (n) => t("The credentials the proxy put in are stars of the same length: {headers}.", { headers: (n.headers || []).join(", ") }),
+  rewritten: () => t("The body is as the proxy passed it on to the agent (the model relay rewrote or replaced the server's)."),
+  framing: () => t("The chunk framing is not shown: the body as logged is not the bytes it framed."),
+  binary: (n) => t("Binary, {size} bytes: shown as a hex dump.", { size: n.size }),
+};
+const WIRE_PARTS = [["all", N_("message|All")], ["headers", N_("Headers")], ["body", N_("Body")]];
+const PARSED_STORE = "sandbox-ai-connections-parsed", PART_STORE = "sandbox-ai-connections-part";
+function stored(key, fallback) { try { return localStorage.getItem(key) ?? fallback; } catch (e) { return fallback; } }
+function store(key, value) { try { localStorage.setItem(key, value); } catch (e) { /* this page only */ } }
+// One side (request or response) of a record of `logs --connections --wire`: the part chosen, as it went over the wire.
+function wireText(view, part) {
+  if (!view || view.source === "none") return "";
+  const body = String((view.body || {}).text || "");
+  return part === "headers" ? String(view.head || "") : part === "body" ? body : String(view.text || "");
+}
+// TEXT as nodes with the matches of the search marked (<mark>): NEEDLE as it is or a regular expression (REGEX),
+// case-insensitive unless CASE; at most 2000 marks. A wrong expression marks nothing.
+function marked(text, needle, regex, cased) {
+  if (!needle) return [text];
+  let pattern;
+  try { pattern = new RegExp(regex ? needle : needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), cased ? "gm" : "gim"); }
+  catch (e) { return [text]; }
+  const nodes = [];
+  let done = 0, count = 0, m;
+  while ((m = pattern.exec(text)) && count < 2000) {
+    if (!m[0].length) { pattern.lastIndex++; continue; }
+    nodes.push(text.slice(done, m.index), el("mark", {}, m[0]));
+    done = m.index + m[0].length;
+    count++;
+  }
+  nodes.push(text.slice(done));
+  return nodes;
+}
+// Copy as curl / Python / Ruby: the host's sandbox-ai logs --connections --as KIND --id ID (replay_export.py there) - the
+// request as it went over the wire, straight to the target; the credentials the proxy put in stay stars.
+const REQUEST_EXPORTS = [["curl", N_("Copy as curl command")], ["python", N_("Copy as Python script")], ["ruby", N_("Copy as Ruby script")]];
+const REQUEST_OUTCOMES = [["", N_("any outcome")], ["allowed", N_("allowed")], ["refused", N_("refused")], ["asked", N_("asked")], ["pentest-all", N_("passed by pentest-all")], ["error", N_("error")]];
+const FILTER_STORE = "sandbox-ai-connections-filters";
 function requestsCard(host, where, live) {
+  // The wire (default): each request and its answer as they went over the wire; Parsed: sandbox-ai's own representation
+  // - the answers as parsed, or the TLS proxy's debug records. Both choices are remembered in this browser.
+  const parsed = el("input", { id: "requests-parsed", type: "checkbox" });
+  parsed.checked = stored(PARSED_STORE, "") === "1";
   const show = el("select", { id: "requests-show" }, [["response", N_("Answers of the servers")], ["proxy", N_("Debug records of the TLS proxy")]].map(([v, label]) => el("option", { value: v }, t(label))));
+  const part = el("select", { id: "requests-part" }, WIRE_PARTS.map(([v, label]) => el("option", { value: v }, t(label))));
+  part.value = WIRE_PARTS.some(([v]) => v === stored(PART_STORE, "all")) ? stored(PART_STORE, "all") : "all";
   const count = el("input", { id: "requests-count", type: "number", min: 1, max: 200, value: 20 });
-  const search = el("input", { id: "requests-search", placeholder: t("search in the bodies") });
+  const search = el("input", { id: "requests-search", placeholder: t("search in requests and answers") });
+  const regex = el("input", { id: "requests-regex", type: "checkbox" }), cased = el("input", { id: "requests-case", type: "checkbox" });
+  const fHost = el("input", { id: "requests-host", class: "mono", placeholder: t("host, *.example.org") });
+  const fMethod = el("input", { id: "requests-method", class: "mono", placeholder: t("GET, POST") });
+  const fStatus = el("input", { id: "requests-status", class: "mono", placeholder: t("200, 4xx, none, refused") });
+  const fOutcome = el("select", { id: "requests-outcome" }, REQUEST_OUTCOMES.map(([v, label]) => el("option", { value: v }, t(label))));
+  const filterFields = { grep: search, host: fHost, method: fMethod, status: fStatus };
+  let kept = {};
+  try { kept = JSON.parse(stored(FILTER_STORE, "{}")) || {}; } catch (e) { kept = {}; }
+  for (const [key, input] of Object.entries(filterFields)) input.value = typeof kept[key] === "string" ? kept[key] : "";
+  fOutcome.value = REQUEST_OUTCOMES.some(([v]) => v === kept.outcome) ? kept.outcome : "";
+  regex.checked = kept.regex === true; cased.checked = kept.case === true;
+  const keep = () => store(FILTER_STORE, JSON.stringify({ ...Object.fromEntries(Object.entries(filterFields).map(([k, i]) => [k, i.value])), outcome: fOutcome.value, regex: regex.checked, case: cased.checked }));
+  const clearFilters = el("button", { onclick: () => { for (const input of Object.values(filterFields)) input.value = ""; fOutcome.value = ""; regex.checked = cased.checked = false; keep(); draw(); } }, t("Clear filters"));
   const list = el("div"), result = el("div");
-  let found = [];
+  const showLabel = el("label", { for: "requests-show" }, t("Show")), partLabel = el("label", { for: "requests-part" }, t("Part"));
+  let found = [], foundWire = false;
+  const sync = () => { show.hidden = showLabel.hidden = !parsed.checked; part.hidden = partLabel.hidden = parsed.checked; };
+  const notes = (view) => (view.notes || []).map(n => el("p", { class: "hint" }, (WIRE_NOTES[n.kind] || (() => n.text))(n)));
   const draw = () => {
-    const needle = search.value.trim().toLowerCase();
-    const rows = found.filter(x => !needle || JSON.stringify(x).toLowerCase().includes(needle));
+    const needle = search.value;
+    const rows = found;
     clear(list).append(...(rows.length ? rows.slice().reverse().map(x => {
-      const answer = x.response, debug = x.tls_proxy;
       const head = `${String(x.time || "").replace("T", " ").replace("Z", "")}  ${x.method || ""} ${x.url || ""}  ${x.status ?? ""}`;
-      const parts = answer ? [
-        el("pre", { class: "mono" }, [answer.status_line || "", ...answer.headers.map(([k, v]) => `${k}: ${v}`)].join("\n")),
-        ...(answer.body.notes || []).map(n => el("p", { class: "hint" }, (ANSWER_NOTES[n.kind] || (() => n.text))(n))),
-        el("pre", { class: "mono" }, answerBody(answer.body))] : [el("pre", { class: "mono" }, JSON.stringify(debug, null, 2))];
+      let parts;
+      if (foundWire) {
+        parts = [];
+        for (const [side, label] of [["request", N_("Request")], ["response", N_("Response")]]) {
+          const view = x[side];
+          if (!view || view.source === "none") continue;
+          parts.push(el("h4", {}, t(label)), ...notes(view), el("pre", { class: "mono" }, ...marked(wireText(view, part.value), needle, regex.checked, cased.checked)));
+          if (side === "request" && typeof x.id === "string" && /^\d+\.\d+$/.test(x.id)) parts.push(el("div", { class: "actions" }, ...REQUEST_EXPORTS.map(([kind, title]) =>
+            el("button", { class: "secondary", onclick: (event) => busy(event.target, () => copyExport(x.id, kind)) }, t(title)))));
+        }
+      } else {
+        const answer = x.response, debug = x.tls_proxy;
+        parts = answer ? [
+          el("pre", { class: "mono" }, [answer.status_line || "", ...answer.headers.map(([k, v]) => `${k}: ${v}`)].join("\n")),
+          ...(answer.body.notes || []).map(n => el("p", { class: "hint" }, (ANSWER_NOTES[n.kind] || (() => n.text))(n))),
+          el("pre", { class: "mono" }, answerBody(answer.body))] : [el("pre", { class: "mono" }, JSON.stringify(debug, null, 2))];
+      }
       return el("details", {}, el("summary", { class: "mono" }, head), ...parts);
     }) : [el("p", { class: "hint" }, t("Nothing found."))]));
   };
+  const copyExport = async (id, kind) => {
+    let r;
+    try { r = await api("POST", hostPath("/connections", host), { directory: where.directory, project: where.project, export: kind, id }); }
+    catch (e) { failed(t("Could not copy"))(e); return; }
+    try { await navigator.clipboard.writeText(String(r.export || "")); toast("success", t("Copied"), t("The request as it went over the wire; the credentials sandbox-ai put in are stars.")); }
+    catch (e) { failed(t("Could not copy"))(e); }
+  };
   const load = async () => {
     clear(result);
+    const wire = !parsed.checked;
     let r;
-    try { r = await api("POST", hostPath("/connections", host), { directory: where.directory, project: where.project, show: show.value, count: Number(count.value) || 20 }); }
+    const filters = {};
+    for (const [key, input] of Object.entries(filterFields)) if (input.value.trim()) filters[key] = input.value.trim();
+    if (fOutcome.value) filters.outcome = fOutcome.value;
+    if (filters.grep) { filters.regex = regex.checked; filters.case = cased.checked; }
+    keep();
+    try { r = await api("POST", hostPath("/connections", host), { directory: where.directory, project: where.project, show: wire ? "wire" : show.value, count: Number(count.value) || 20, ...filters }); }
     catch (e) { if (live()) clear(result).append(errorNotice(e)); return; }
     if (!live()) return;
     found = Array.isArray(r.records) ? r.records : [];
+    foundWire = wire;
     if (r.note) result.append(el("p", { class: "hint" }, String(r.note)));
     draw();
   };
-  search.addEventListener("input", draw);
+  part.addEventListener("change", () => { store(PART_STORE, part.value); draw(); });
+  parsed.addEventListener("change", () => { store(PARSED_STORE, parsed.checked ? "1" : ""); sync(); if (found.length) load(); });
+  sync();
   return el("div", {}, el("h2", {}, t("Requests and answers")), el("div", { class: "card" }, el("div", { class: "form" },
-    el("label", { for: "requests-show" }, t("Show")), show, el("label", { for: "requests-count" }, t("Newest requests")), count,
-    el("label", { for: "requests-search" }, t("Search")), search,
+    el("label", { for: "requests-parsed" }, t("Parsed")), el("span", {}, parsed, el("span", { class: "hint" }, t("sandbox-ai's own representation instead of the bytes as they went over the wire"))),
+    showLabel, show, partLabel, part,
+    el("label", { for: "requests-count" }, t("Newest requests")), count,
+    el("label", { for: "requests-search" }, t("Search")), el("span", {}, search, " ", regex, el("label", { for: "requests-regex" }, t("regular expression")), " ", cased, el("label", { for: "requests-case" }, t("match case"))),
+    el("label", { for: "requests-host" }, t("Host")), fHost, el("label", { for: "requests-method" }, t("Method")), fMethod,
+    el("label", { for: "requests-status" }, t("Status")), fStatus, el("label", { for: "requests-outcome" }, t("Outcome")), fOutcome,
+    el("span"), clearFilters,
     el("span"), el("button", { class: "primary", onclick: (event) => busy(event.target, load) }, t("Show"))), result), list);
 }
 

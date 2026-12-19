@@ -587,6 +587,28 @@ def leftover_cairn_volumes(result, dry_run):
     result["cairn_volumes"] = liveness.leftover_cairn_volumes(alive, remove=not dry_run)
 
 
+def leftover_service_volumes(result, dry_run):
+    """The kept data volumes (ARTEX's, kept with the session by default; a --service's keep=yes) of starts that are
+    gone into RESULT["service_volumes"] - the volumes' names - removed unless DRY_RUN (services.leftover_volumes).
+    A start is there while its directory is (sessions.root()); a root that cannot be read removes nothing."""
+    import shutil
+    if not shutil.which("podman"):
+        return
+    try:
+        root = module("sessions").root()
+        keys = {entry.name for entry in root.iterdir()} if root.is_dir() else None
+    except (OSError, ValueError) as exc:
+        result["skipped"].append({"name": "data volumes", "reason": str(exc)})
+        return
+    services = module("services")
+    result["service_volumes"] = services.leftover_volumes(keys, remove=not dry_run, state=services.state_id(root))
+    # ARTEX's data whose session is gone stays (its findings: the human removes it), but it is said, so that the
+    # disk does not fill unnoticed: sandbox-ai artex data list | delete.
+    if keys is not None:
+        result["artex_data_kept"] = [entry["volume"] for entry in services.artex_volumes()
+                                     if entry["key"] not in keys and entry.get("state") == services.state_id(root)]
+
+
 def leftover_remote_mounts(result, dry_run):
     """The remote folders (sshfs://) that runs which ended left mounted on this host (a killed launcher) into
     RESULT["remote_mounts"] ([{"run", "source", "point", "left"}]), unmounted unless DRY_RUN (remotefs.stale: only
@@ -640,6 +662,13 @@ def show_gc(result, out=print, as_json=False):
     if result.get("cairn_volumes"):
         out(f"{verb} the Cairn relay volume of {len(result['cairn_volumes'])} ended run(s): "
             f"{', '.join(map(printable, result['cairn_volumes']))}")
+    if result.get("artex_data_kept"):
+        out(f"left alone: {len(result['artex_data_kept'])} volume(s) of ARTEX's data (findings) whose session was "
+            f"deleted: {', '.join(map(printable, result['artex_data_kept']))}; see them: sandbox-ai artex data list; "
+            "remove one: sandbox-ai artex data delete VOLUME")
+    if result.get("service_volumes"):
+        out(f"{verb} {len(result['service_volumes'])} data volume(s) of starts that are gone: "
+            f"{', '.join(map(printable, result['service_volumes']))}")
     for item in result.get("remote_mounts") or []:
         if item.get("left"):
             out(f"left alone: the remote folder {printable(item.get('source') or item['point'])} of the ended run "
@@ -735,7 +764,8 @@ def show_gc(result, out=print, as_json=False):
         out(f"left alone: {printable(directory)} is damaged (no readable session.json); remove it by hand")
     if not (result["leftovers"] or result["removed"] or result["histories"] or result.get("pods")
             or result.get("pruned")
-            or result.get("lends") or result.get("servers") or result.get("cairn_volumes") or result.get("caches")
+            or result.get("lends") or result.get("servers") or result.get("cairn_volumes") or result.get("service_volumes")
+            or result.get("caches")
             or result.get("images")
             or result.get("home_items") or result.get("transcripts") or result.get("project_logs")
             or (result.get("rules") or {}).get("actions")
@@ -1962,6 +1992,10 @@ def parser():
                                   "root's own sandbox-ai copy (sandbox-ai list --all-users shows them)")
         if command == "delete":
             sub.add_argument("-y", "--yes", action="store_true", help="confirm the removal of its HOME")
+            sub.add_argument("--artex-data", choices=("keep", "delete"),
+                             help="ARTEX's data of the start (its findings, a Podman volume): keep it or delete it "
+                                  "too, without asking (default: asked on a terminal, else kept; sandbox-ai artex "
+                                  "data lists those kept)")
         if command == "attach":
             sub.add_argument("--agent", metavar="AGENT",
                              help="the terminal of an agent beside its own: one --with at its start or added while it "
@@ -2322,7 +2356,8 @@ def main(argv, out=print, ask=None, err=None):
                        dropped=getattr(args, "drop_option", []), restore=restore, paths=getattr(args, "path", []),
                        again=module("sessions").again_choice(args) if args.command == "resume" else None,
                        **({"last_config": True} if getattr(args, "last_config", False) else {}),
-                       **({"take_kept": kept_choice} if kept_choice is not None else {}))
+                       **({"take_kept": kept_choice} if kept_choice is not None else {}),
+                       **({"artex_data": args.artex_data} if getattr(args, "artex_data", None) else {}))
         if args.folders:
             if args.history or args.flat or args.all or args.stopped or args.mcp or args.all_users or \
                     args.user is not None:

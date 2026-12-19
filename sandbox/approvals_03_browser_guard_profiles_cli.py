@@ -1352,9 +1352,42 @@ def profile_summary(profile, now=None):
              f"  scope:  {shown(', '.join(profile['scope']) or 'every host', 400)}",
              f"  rate:   {'none' if not profile.get('rate') else format(profile['rate'], 'g') + ' requests a second per target host'}",
              f"  window: {shown(text, 300)}"]
+    if profile.get("all"):
+        lines.append("  all:    yes - every restriction of the connection proxy is lifted (--pentest-all); which targets "
+                     "the run reaches stays as it is")
     width = max([len(kind) for kind in profile["decide"]] or [0])
     lines += [f"  {kind:<{width}}  {value}" for kind, value in profile["decide"].items()]
     return lines
+
+
+ALL_PROFILE = "pentest-everything"  # what `approvals all RUN on` and --pentest-all apply
+
+
+def all_change(record, state=None, out=print, as_json=False):
+    """`approvals all [RUN] [on|off]`: --pentest-all in a running sandbox - on applies the pentest profile "everything"
+    (profile_change), off takes a profile with "all" off (the run's own decisions stay), nothing shows it. ValueError says
+    why not."""
+    if state == "on":
+        result = profile_change(record, ALL_PROFILE, out=(lambda _line: None) if as_json else out, as_json=False)
+    else:
+        current = (net().ask(record["directory"], {"op": "pentest-profile", "action": "list"}) or {}).get("profile")
+        if state == "off":
+            if not (current or {}).get("all"):
+                raise ValueError(f"pentest-all is not on in {shown(record.get('run') or '?', 80)} (sandbox-ai approvals "
+                                 "profile RUN shows its profile)")
+            result = profile_change(record, off=True, out=(lambda _line: None) if as_json else out)
+        else:
+            result = {"profile": current, "run": record.get("run")}
+    profile = result.get("profile")
+    on = bool((profile or {}).get("all")) and profile_state(profile) == "active"
+    if as_json:
+        out(json.dumps({"run": record.get("run"), "all": on, "profile": (profile or {}).get("name"),
+                        **({"held": result["held"]} if result.get("held") else {})}, indent=2))
+    else:
+        out(f"{shown(record.get('run') or '?', 80)}: pentest-all: " + (
+            f"on (the pentest profile {shown(profile['name'], 80)}: no restriction of the connection proxy; which targets "
+            "the run reaches stays as it is)" if on else "off"))
+    return result
 
 
 def profile_diff_lines(plan):
@@ -1747,6 +1780,16 @@ def main(argv, out=print):
     pentest.add_argument("--keep", action="store_true",
                          help="also write it into this run's project file as --pentest-profile (trusted as written)")
     pentest.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
+    everything = commands.add_parser(
+        "all", help="Turn --pentest-all on or off in a running sandbox, or show it",
+        description="Turn --pentest-all on or off in a running sandbox, no restart: on applies the pentest profile pentest-everything "
+                    "(every decision allowed, and every restriction of the connection proxy lifted - its rules for what "
+                    "a request holds, the secret guard, its questions about a request, a protocol it cannot read; each "
+                    "pass is in the connection log); off takes it off (the run's own decisions stay). Which targets the "
+                    "run reaches stays as it is: the allow-list and the questions for a new destination. The same as "
+                    "approvals profile RUN pentest-everything and approvals profile RUN --off.")
+    everything.add_argument("words", nargs="*", metavar="[RUN] [on|off]", help="the running sandbox and on or off")
+    everything.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     stored = commands.add_parser(
         "profiles", help="the pentest profiles: built-in, your own, import and export",
         description="The pentest profiles of this user (all projects): the built-in templates (read-only: save one under "
@@ -1804,6 +1847,15 @@ def main(argv, out=print):
             return 0
         if args.command == "profiles":
             return profiles_command(args, out)
+        if args.command == "all":
+            words, state = list(args.words), None
+            if words and words[-1] in ("on", "off"):
+                state = words.pop()
+            if len(words) > 1:
+                raise ValueError("approvals all [RUN] [on|off]")
+            record = net().choose(net().running(), words[0] if words else None, command="approvals all")
+            all_change(record, state, out=out, as_json=args.json)
+            return 0
         if args.command == "profile":
             runs = net().running()
             words = list(args.words)

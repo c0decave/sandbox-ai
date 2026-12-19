@@ -478,6 +478,7 @@ REDACT_ACTIVITY_SINCE = (0, 2, 76)  # (the release the default redact_activity a
 USAGE_LIMITS_SINCE = (0, 2, 77)  # (the release the default usage_limits and sandbox-ai llm limits came with)
 USAGE_SHOW_SINCE = (0, 2, 83)  # (the release usage_limits "show" came with: what is left, or the share used)
 PENTEST_PROFILES_SINCE = (0, 2, 77)  # (the release the pentest profiles and the default pentest_profile came with)
+WIRE_VIEW_SINCE = (0, 2, 84)  # (logs --connections --wire: the requests and answers as they went over the wire)
 RESPONSE_PANE_SINCE = (0, 2, 77)  # (the release the defaults response_body_limit, response_media and tls_debug came with)
 PACKAGES_SYNC_SINCE = (0, 2, 76)  # (the release packages update and the default packages_sync came with)
 # The release a resume offers what the last run released for the run with (keep --last-run, resume --again ...,
@@ -703,6 +704,14 @@ NEWER = (
      lambda a: a[:3] == ["defaults", "set", "usage_limits"] and len(a) > 3 and '"show"' in a[3]),
     (USAGE_LIMITS_SINCE, "the default usage_limits", lambda a: a[:1] == ["defaults"] and a[1:3] in (
         ["set", "usage_limits"], ["unset", "usage_limits"])),
+    (WIRE_VIEW_SINCE, "the requests and answers as they went over the wire (logs --connections --wire)",
+     lambda a: a[:1] == ["logs"] and "--connections" in a and "--wire" in a),
+    (WIRE_VIEW_SINCE, "the search and filters of the connection log (logs --connections --grep, --host, --method, "
+                      "--status, --outcome)",
+     lambda a: a[:1] == ["logs"] and "--connections" in a and any(
+         x.startswith(("--grep", "--host=", "--method=", "--status=", "--outcome=")) for x in a)),
+    (WIRE_VIEW_SINCE, "a request as a curl command, a Python or Ruby script (logs --connections --as)",
+     lambda a: a[:1] == ["logs"] and "--connections" in a and any(x.startswith("--as=") for x in a)),
     (RESPONSE_PANE_SINCE, "the answers of the connection log (logs --connections --response, --proxy)",
      lambda a: a[:1] == ["logs"] and "--connections" in a and ("--response" in a or "--proxy" in a)),
     (RESPONSE_PANE_SINCE, "the defaults response_body_limit, response_media and tls_debug",
@@ -1700,6 +1709,28 @@ def confirmed(body, action, detail=None, code="confirm-needed", params=None):
         why = f"{detail}: {NEEDS_CONFIRM[action]}" if detail else NEEDS_CONFIRM[action]
         raise Refused(400, f"{why}: send {{\"{key}\": true}}", confirm=action, code=code,
                       params=params if params is not None else {"action": action, "detail": detail or ""})
+
+
+CONNECTION_OUTCOMES = ("allowed", "refused", "asked", "pentest-all", "error")
+
+
+def connection_filters(body):
+    """The search and filters of POST .../connections as sandbox-ai logs --connections takes them (conn_filter.py there):
+    grep (with regex, case), host, method, status, outcome; each one line, passed as --NAME=VALUE (never an option of
+    its own); what they say is checked there (a wrong one: its usage line, status 2)."""
+    found = []
+    for key, limit in (("grep", 500), ("host", 253), ("method", 20), ("status", 100), ("outcome", 20)):
+        if body.get(key) not in (None, ""):
+            value = one_line(body[key], key, limit)
+            if key == "outcome" and value not in CONNECTION_OUTCOMES:
+                raise Refused(400, f"outcome is one of {', '.join(CONNECTION_OUTCOMES)}")
+            found.append(f"--{key}={value}")
+    for key in ("regex", "case"):
+        if flag(body, key):
+            if not any(item.startswith("--grep=") for item in found):
+                raise Refused(400, f"{key} goes with grep")
+            found.append(f"--{key}")
+    return found
 
 
 def one_line(value, what, limit=1024):

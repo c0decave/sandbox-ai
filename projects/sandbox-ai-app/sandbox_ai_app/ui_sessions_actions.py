@@ -21,6 +21,23 @@ from .ui_sessions_data import (
 from .ui_hooks import ask_first, background, confirm, inform, short_notice
 
 
+
+def has_artex(instance):
+    """Whether the start INSTANCE runs ARTEX beside it (sandbox-ai list: "artex"): its delete asks about ARTEX's data."""
+    record = getattr(instance, "record", None)
+    return isinstance(record, dict) and record.get("artex") is True
+
+
+def ask_artex_data(parent, names):
+    """Whether ARTEX's data (its findings) of the sessions NAMES that are deleted goes too: the human's choice, kept
+    by default (the safe answer is the default button) - sandbox-ai artex data lists what is kept. The words of the
+    delete: ["--artex-data", "delete"] or [] (the host keeps it)."""
+    text = several(tr("ARTEX's data (its findings) of these sessions is kept unless you delete it too. Kept, "
+                      "sandbox-ai artex data lists it; back it up with: podman volume export VOLUME --output "
+                      "artex-data.tar"), names)
+    return ["--artex-data", "delete"] if ask_first(parent, "artex-data-delete", tr("ARTEX's data"), text,
+                                                   tr("Delete ARTEX's data too"), reject=tr("Keep ARTEX's data")) else []
+
 class SessionActionsMixin:
     """The Sessions page's search, bulk actions, network cut, groups, buttons and menus."""
 
@@ -264,6 +281,8 @@ class SessionActionsMixin:
             asked = confirm(self, title, text, title)
         if not asked:
             return
+        artex_words = ask_artex_data(self, [self.bulk_name(i) for i in able if has_artex(i)]) \
+            if action == "delete" and any(has_artex(i) for i in able) else []
         if action == "resume" and kept:
             taken = stop_keep.ask_kept(self, kept)
             if taken is None:
@@ -279,8 +298,9 @@ class SessionActionsMixin:
             if action == "stop" and instance.kind != "mcp":  # what to save first (stop_keep), then the stop
                 stop_keep.save_first(self.sai, asked, found, (host, instance.name))
             words = stop_keep.again_words(released, (host, instance.name)) if action == "resume" else []
+            artex = artex_words if action == "delete" and has_artex(instance) else []
             if host != LOCAL:
-                args = [action, *words, instance.name] + (["--yes"] if action == "delete" else [])
+                args = [action, *words, instance.name] + (["--yes", *artex] if action == "delete" else [])
                 if action == "stop" and wait != STOP_WAIT:
                     args = backend.stop_args(instance.name, wait)
                 return self.sai.host_run(host, *args, timeout=180 + wait)
@@ -294,7 +314,7 @@ class SessionActionsMixin:
             if instance.kind == "run":
                 return self.sai.call(action, instance.name, timeout=150)
             return self.sai.call("session", action, *words, instance.session or instance.name,
-                                 *(["--yes"] if action == "delete" else []), timeout=150)
+                                 *(["--yes", *artex] if action == "delete" else []), timeout=150)
 
         def done(outcomes):
             report_each(self, title, outcomes, self.bulk_name)
@@ -637,7 +657,8 @@ class SessionActionsMixin:
                 instance.host, instance.name, lambda: self.remote_action(instance, action, wait, keep, again)):
             return
         args = [action, *(again if action == "resume" else ()), instance.name] + (
-            ["--yes"] if action == "delete" else [])
+            ["--yes", *(ask_artex_data(self, [instance.name]) if has_artex(instance) else [])]
+            if action == "delete" else [])
         if action == "stop" and wait not in (None, STOP_WAIT):
             args = backend.stop_args(instance.name, wait)
         title = tr("{action} on {host}", action=tr(ACTION_TITLES.get(action, action)), host=printable(instance.host))

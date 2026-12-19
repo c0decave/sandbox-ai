@@ -1038,6 +1038,10 @@ MASKED_DATA = ("/", "/proc", "/sys", "/dev", "/etc", "/etc/resolv.conf", "/etc/h
                "/sbin", "/lib", "/lib64")
 SERVICE_LABEL = "sandbox-ai.service"
 VOLUME_LABEL = "sandbox-ai.service-volume"
+# Whose sandbox-ai state a kept volume belongs to (state_id: its sessions' folder): `sandbox-ai gc` removes only the
+# volumes of its own state whose start is gone - never those of another XDG_STATE_HOME (a test's, another setup's),
+# whose starts it cannot see.
+STATE_LABEL = "sandbox-ai.service-volume-state"
 
 
 def default_service(name):
@@ -1431,15 +1435,39 @@ def volume_key(a):
     A session's own run under its supervisor (tmux: --tmux-socket-dir, --start-id) has keep_home False - the
     supervisor holds its HOME -, yet it is kept when it is given its kept HOME (--state-dir): its key is the
     session's (--start-id), which sandbox-ai delete removes the volumes by. The plan of a kept start that has no key
-    yet (a dry run, or a session handed to tmux) names them by its name (sessions.new_key's first choice)."""
+    yet (a dry run, or a session handed to tmux) names them by its name (sessions.new_key's first choice) - that of
+    an existing session (--session NAME again, renamed since it was made) by its key (sessions.resolve), so that the
+    volume the start names is the one its run uses."""
     if getattr(a, "tmux_socket_dir", None) and not getattr(a, "mcp_socket_dir", None):
         key = getattr(a, "start_id", None) if getattr(a, "state_dir", None) else None
     elif not getattr(a, "keep_home", False):
         return None
     else:
-        key = getattr(a, "start_key", None) or getattr(a, "start_id", None) or getattr(a, "session", None) or \
-            getattr(a, "start_name", None)
+        key = getattr(a, "start_key", None) or getattr(a, "start_id", None) or session_key(a)
     return re.sub(r"[^A-Za-z0-9_.-]", "-", str(key))[:64] if key else None
+
+
+def session_key(a):
+    """The key of the start being planned (no key yet): the session --session names - an existing one's
+    (sessions.resolve) -, else the key a new session of its name (--session, or the start's name) gets
+    (sessions.new_key: its name, unless that is taken or ARTEX's data of a deleted one kept it)."""
+    name = getattr(a, "session", None) or getattr(a, "start_name", None)
+    if not name:
+        return None
+    found = getattr(a, "session_key_found", None)  # (asked once per start: it reads every session's record)
+    if isinstance(found, tuple) and found[0] == name:
+        return found[1]
+    key = name
+    try:
+        sessions = launcher().load_sessions_module()
+        try:
+            key = sessions.resolve(name) if getattr(a, "session", None) else sessions.new_key(name)
+        except ValueError:
+            key = sessions.new_key(name)
+    except Exception:  # noqa: BLE001 - its folder unreadable: its name, as the start would take it
+        key = name
+    a.session_key_found = (name, key)
+    return key
 
 
 def volume_name(key, service, index):
@@ -1882,9 +1910,8 @@ def prepare_member(a, pod, service, session, l, run, limits, readlink=None):
     for path, kind, volume in data_mounts(a, service):
         if kind == "volume" and run(l.podman_command(a, "volume", "exists", volume), stdin=subprocess.DEVNULL,
                                     capture_output=True, timeout=60).returncode != 0:
-            made = run(l.podman_command(a, "volume", "create", "--label", f"{VOLUME_LABEL}={volume_key(a)}",
-                                        volume), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                       timeout=60)
+            made = run(volume_create_command(a, volume, l), stdin=subprocess.DEVNULL, capture_output=True,
+                       text=True, timeout=60)
             if made.returncode != 0:
                 raise ValueError(f"the volume {volume} for {path}: {(made.stderr or '').strip()[-300:]}")
     # Created, initialised (its namespaces made, nothing of the image run: podman init), proven, and only then
@@ -2053,8 +2080,43 @@ def collect_logs(a, pod, l=None, run=None):
     return written
 
 
-def forget_volumes(key, podman=None, run=None):
-    """Remove the kept data volumes of the start KEY (sandbox-ai delete). The names of those removed."""
+ARTEX_VOLUME = re.compile(r"sandbox-ai-svc-(?P<key>[A-Za-z0-9_.-]{1,64})_artex-[0-9]+")  # (artex.NAME's data)
+
+
+def artex_volumes(key=None, podman=None, run=None):
+    """[{"volume", "key", "state"}] of the kept volumes of ARTEX's data (volume_name of the service artex) - of the
+    start KEY, or of every start - as Podman lists them; [] when it does not answer. A delete asks before it removes
+    one (its findings), and `sandbox-ai artex data` lists and removes those kept after their session went."""
+    podman = podman or images_module().podman()
+    label = VOLUME_LABEL if key is None else f"{VOLUME_LABEL}={re.sub(r'[^A-Za-z0-9_.-]', '-', str(key))[:64]}"
+    try:
+        listed = run_podman([*podman, "volume", "ls", "--format", "json", "--filter", f"label={label}"], run,
+                            timeout=60)
+        rows = json.loads(listed.stdout or "[]") if listed.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        return []
+    found = []
+    for row in rows if isinstance(rows, list) else []:
+        name = row.get("Name") if isinstance(row, dict) else None
+        labels = row.get("Labels") if isinstance(row, dict) and isinstance(row.get("Labels"), dict) else {}
+        if isinstance(name, str) and ARTEX_VOLUME.fullmatch(name) and isinstance(labels.get(VOLUME_LABEL), str):
+            found.append({"volume": name, "key": labels[VOLUME_LABEL], "state": labels.get(STATE_LABEL)})
+    return found
+
+
+def remove_volume(name, podman=None, run=None):
+    """podman volume rm NAME (never --force: one a container uses stays): (removed, Podman's words)."""
+    podman = podman or images_module().podman()
+    try:
+        done = run_podman([*podman, "volume", "rm", name], run, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    return done.returncode == 0, (done.stderr or done.stdout or "").strip()[-300:]
+
+
+def forget_volumes(key, podman=None, run=None, keep=()):
+    """Remove the kept data volumes of the start KEY (sandbox-ai delete) but those named in KEEP (ARTEX's data the
+    human keeps). The names of those removed."""
     podman = podman or images_module().podman()
     key = re.sub(r"[^A-Za-z0-9_.-]", "-", str(key))[:64]
     try:
@@ -2066,10 +2128,62 @@ def forget_volumes(key, podman=None, run=None):
         if listed.returncode == 0 else []
     removed = []
     for name in names:
+        if name in keep:
+            continue
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             if run_podman([*podman, "volume", "rm", name], run, timeout=60).returncode == 0:
                 removed.append(name)
     return removed
+
+
+def state_id(folder):
+    """STATE_LABEL's value: a short hash of the sessions' folder (sessions.root()) the volume's start lives in."""
+    return hashlib.sha256(str(Path(folder)).encode()).hexdigest()[:16]
+
+
+def volume_create_command(a, volume, l):
+    """podman volume create of the kept volume VOLUME of the start A: labelled with its key (VOLUME_LABEL: what
+    sandbox-ai delete removes it by) and its sandbox-ai state (STATE_LABEL: what gc judges it by)."""
+    return l.podman_command(a, "volume", "create", "--label", f"{VOLUME_LABEL}={volume_key(a)}", "--label",
+                            f"{STATE_LABEL}={state_id(l.load_sessions_module().root())}", volume)
+
+
+def leftover_volumes(keys, podman=None, run=None, remove=True, state=None):
+    """`sandbox-ai gc`: the kept data volumes (VOLUME_LABEL: a --service's keep=yes; never ARTEX's, whose findings
+    the human keeps or removes: artex_volumes, sandbox-ai artex data) whose start is gone - its key, as volume_key
+    makes it, is none of KEYS (the starts there are) - removed unless REMOVE is False, never with --force (one a container uses stays for a later gc). A delete
+    removes a start's volumes (forget_volumes); these are what one could not (Podman did not answer then) and what a
+    session whose first start failed left before 0.2.84. Only those of the sandbox-ai state STATE (state_id of the
+    sessions' folder KEYS were read from: STATE_LABEL), never one of another state's, nor one without that label
+    (made before 0.2.84: its state is not known). Their names. KEYS or STATE None (which starts there are is not
+    known), or Podman that does not answer: nothing."""
+    if keys is None or not state:
+        return []
+    podman = podman or images_module().podman()
+    known = {re.sub(r"[^A-Za-z0-9_.-]", "-", str(key))[:64] for key in keys}
+    try:
+        listed = run_podman([*podman, "volume", "ls", "--format", "json", "--filter", f"label={VOLUME_LABEL}"], run,
+                            timeout=60)
+        rows = json.loads(listed.stdout or "[]") if listed.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        return []
+    found = []
+    for row in rows if isinstance(rows, list) else []:
+        labels = row.get("Labels") if isinstance(row, dict) else None
+        name = row.get("Name") if isinstance(row, dict) else None
+        key = labels.get(VOLUME_LABEL) if isinstance(labels, dict) else None
+        if not isinstance(name, str) or not isinstance(key, str) or not key or key in known or \
+                not name.startswith("sandbox-ai-svc-") or labels.get(STATE_LABEL) != state or \
+                ARTEX_VOLUME.fullmatch(name):
+            continue  # (ARTEX's data - its findings - goes only when the human says so: sandbox-ai artex data)
+        if remove:
+            try:
+                if run_podman([*podman, "volume", "rm", name], run, timeout=60).returncode != 0:
+                    continue  # (a container uses it: a later gc)
+            except (OSError, subprocess.SubprocessError):
+                continue
+        found.append(name)
+    return found
 
 
 # -- the command (sandbox-ai images pull|build-image|list; remove: images.py) --

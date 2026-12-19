@@ -2277,10 +2277,184 @@ TEXTS = {
     'Password: {password}': {
         'en': 'Password: {password}',
         'de': 'Passwort: {password}'},
+    "ARTEX's data (its findings) of these sessions is kept unless you delete it too. Kept, sandbox-ai artex data lists it; back it up with: podman volume export VOLUME --output artex-data.tar": {
+        'en': "ARTEX's data (its findings) of these sessions is kept unless you delete it too. Kept, sandbox-ai artex data lists it; back it up with: podman volume export VOLUME --output artex-data.tar",
+        'de': 'Die Daten von ARTEX (seine Funde) dieser Sitzungen bleiben, wenn Sie sie nicht mitlöschen. Behalten listet sie sandbox-ai artex data; sichern Sie sie mit: podman volume export VOLUME --output artex-data.tar'},
+    "Delete ARTEX's data too": {
+        'en': "Delete ARTEX's data too",
+        'de': 'Daten von ARTEX mitlöschen'},
+    "Keep ARTEX's data": {
+        'en': "Keep ARTEX's data",
+        'de': 'Daten von ARTEX behalten'},
+    'Its data (findings, database, skills) is kept with the session in the Podman volume {volume}. Back it up: {command}': {
+        'en': 'Its data (findings, database, skills) is kept with the session in the Podman volume {volume}. Back it up: {command}',
+        'de': 'Seine Daten (Funde, Datenbank, Skills) bleiben mit der Sitzung im Podman-Volume {volume}. Sichern: {command}'},
+    'Its data is new at every start (gone with the run).': {
+        'en': 'Its data is new at every start (gone with the run).',
+        'de': 'Seine Daten sind bei jedem Start neu (mit dem Lauf fort).'},
     'It opens in your browser: log in with this user and password. The password is new at every start of ARTEX.': {
         'en': 'It opens in your browser: log in with this user and password. The password is new at every start of ARTEX.',
         'de': 'Sie öffnet sich in Ihrem Browser: Melden Sie sich mit diesem Benutzer und Passwort an. Das Passwort ist bei jedem Start von ARTEX neu.'},
     "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.": {
         'en': "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.",
         'de': 'Dieser Start läuft auf {host}: Die Konsole ist auf 127.0.0.1 von {host}. Von hier erreichen Sie sie über einen SSH-Tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS); öffnen Sie dann die Adresse oben.'},
+    'Parsed': {
+        'en': 'Parsed',
+        'de': 'Geparst'},
+    "Show sandbox-ai's own representation of the request and its answer (the record as parsed: headers as a list, the body decoded and indented, sandbox-ai's own fields) instead of the bytes as they went over the wire": {
+        'en': "Show sandbox-ai's own representation of the request and its answer (the record as parsed: headers as a list, the body decoded and indented, sandbox-ai's own fields) instead of the bytes as they went over the wire",
+        'de': 'sandbox-ais eigene Darstellung von Anfrage und Antwort zeigen (der Eintrag wie geparst: Header als Liste, der Inhalt entpackt und eingerückt, sandbox-ais eigene Felder) statt der Bytes, wie sie über die Leitung gingen'},
+    'message|All': {
+        'en': 'message|All',
+        'de': 'Alles'},
+    'Part of the request': {
+        'en': 'Part of the request',
+        'de': 'Teil der Anfrage'},
+    'Whole response': {
+        'en': 'Whole response',
+        'de': 'Ganze Antwort'},
+    'Rebuilt from the parsed record, not byte for byte: header order and spelling as parsed, HTTP/1.1 assumed (a record of a sandbox-ai before 0.2.84).': {
+        'en': 'Rebuilt from the parsed record, not byte for byte: header order and spelling as parsed, HTTP/1.1 assumed (a record of a sandbox-ai before 0.2.84).',
+        'de': 'Aus dem geparsten Eintrag nachgebaut, nicht Byte für Byte: Reihenfolge und Schreibweise der Header wie geparst, HTTP/1.1 angenommen (ein Eintrag eines sandbox-ai vor 0.2.84).'},
+    'Not sent to the target: the proxy refused it. Shown as the agent sent it, rebuilt from the parsed record.': {
+        'en': 'Not sent to the target: the proxy refused it. Shown as the agent sent it, rebuilt from the parsed record.',
+        'de': 'Nicht an das Ziel gesendet: Der Proxy hat sie abgelehnt. Gezeigt, wie der Agent sie gesendet hat, aus dem geparsten Eintrag nachgebaut.'},
+    'The credentials the proxy put in are stars of the same length: {headers}.': {
+        'en': 'The credentials the proxy put in are stars of the same length: {headers}.',
+        'de': 'Die Zugangsdaten, die der Proxy eingesetzt hat, sind Sterne derselben Länge: {headers}.'},
+    "The body is as the proxy passed it on to the agent (the model relay rewrote or replaced the server's).": {
+        'en': "The body is as the proxy passed it on to the agent (the model relay rewrote or replaced the server's).",
+        'de': 'Der Inhalt ist so, wie der Proxy ihn an den Agenten weitergab (das Modell-Relay hat den des Servers umgeschrieben oder ersetzt).'},
+    'The chunk framing is not shown: the body as logged is not the bytes it framed.': {
+        'en': 'The chunk framing is not shown: the body as logged is not the bytes it framed.',
+        'de': 'Die Chunk-Rahmung wird nicht gezeigt: Der protokollierte Inhalt sind nicht die Bytes, die sie gerahmt hat.'},
+    'Binary, {size} bytes: shown as a hex dump.': {
+        'en': 'Binary, {size} bytes: shown as a hex dump.',
+        'de': 'Binär, {size} Bytes: als Hex-Dump gezeigt.'},
+    'host': {
+        'en': 'host',
+        'de': 'Host'},
+    'Only requests to this host; *.example.org: it and every name below it': {
+        'en': 'Only requests to this host; *.example.org: it and every name below it',
+        'de': 'Nur Anfragen an diesen Host; *.example.org: er und jeder Name darunter'},
+    'method': {
+        'en': 'method',
+        'de': 'Methode'},
+    'Only requests of this method': {
+        'en': 'Only requests of this method',
+        'de': 'Nur Anfragen mit dieser Methode'},
+    'status': {
+        'en': 'status',
+        'de': 'Status'},
+    'Only answers of this status: 404, a class like 4xx, none (no answer) or refused; several with commas': {
+        'en': 'Only answers of this status: 404, a class like 4xx, none (no answer) or refused; several with commas',
+        'de': 'Nur Antworten mit diesem Status: 404, eine Klasse wie 4xx, none (keine Antwort) oder refused; mehrere mit Kommas'},
+    'Outcome': {
+        'en': 'Outcome',
+        'de': 'Ergebnis'},
+    'Only requests the proxy let through, refused, asked a human about, let through because of pentest-all, or that ended in an error': {
+        'en': 'Only requests the proxy let through, refused, asked a human about, let through because of pentest-all, or that ended in an error',
+        'de': 'Nur Anfragen, die der Proxy durchließ, ablehnte, bei denen er einen Menschen fragte, die er wegen pentest-all durchließ oder die mit einem Fehler endeten'},
+    'content type': {
+        'en': 'content type',
+        'de': 'Inhaltstyp'},
+    'Only answers whose media type holds this (image, json …)': {
+        'en': 'Only answers whose media type holds this (image, json …)',
+        'de': 'Nur Antworten, deren Medientyp dies enthält (image, json …)'},
+    'min. size': {
+        'en': 'min. size',
+        'de': 'min. Größe'},
+    'Only requests of at least this many bytes in and out (10k, 2M)': {
+        'en': 'Only requests of at least this many bytes in and out (10k, 2M)',
+        'de': 'Nur Anfragen mit mindestens so vielen Bytes hin und zurück (10k, 2M)'},
+    'max. size': {
+        'en': 'max. size',
+        'de': 'max. Größe'},
+    'Only requests of at most this many bytes in and out (10k, 2M)': {
+        'en': 'Only requests of at most this many bytes in and out (10k, 2M)',
+        'de': 'Nur Anfragen mit höchstens so vielen Bytes hin und zurück (10k, 2M)'},
+    'from': {
+        'en': 'from',
+        'de': 'von'},
+    'Only requests from this time on: 10:15, 2026-12-19, 2026-12-19T10:15': {
+        'en': 'Only requests from this time on: 10:15, 2026-12-19, 2026-12-19T10:15',
+        'de': 'Nur Anfragen ab dieser Zeit: 10:15, 2026-12-19, 2026-12-19T10:15'},
+    'to': {
+        'en': 'to',
+        'de': 'bis'},
+    'Only requests up to this time: 10:15, 2026-12-19, 2026-12-19T10:15': {
+        'en': 'Only requests up to this time: 10:15, 2026-12-19, 2026-12-19T10:15',
+        'de': 'Nur Anfragen bis zu dieser Zeit: 10:15, 2026-12-19, 2026-12-19T10:15'},
+    'Clear filters': {
+        'en': 'Clear filters',
+        'de': 'Filter leeren'},
+    'Show every request again: all filters emptied': {
+        'en': 'Show every request again: all filters emptied',
+        'de': 'Wieder jede Anfrage zeigen: alle Filter geleert'},
+    'search in requests and answers': {
+        'en': 'search in requests and answers',
+        'de': 'in Anfragen und Antworten suchen'},
+    'Search in requests and answers': {
+        'en': 'Search in requests and answers',
+        'de': 'In Anfragen und Antworten suchen'},
+    'Search the whole message of each request and its answer as it went over the wire: the request line, the headers, the bodies as logged': {
+        'en': 'Search the whole message of each request and its answer as it went over the wire: the request line, the headers, the bodies as logged',
+        'de': 'Die ganze Nachricht jeder Anfrage und ihrer Antwort durchsuchen, wie sie über die Leitung ging: die Anfragezeile, die Header, die Inhalte wie protokolliert'},
+    'Aa': {
+        'en': 'Aa',
+        'de': 'Aa'},
+    'Upper and lower case differ': {
+        'en': 'Upper and lower case differ',
+        'de': 'Groß- und Kleinschreibung unterscheiden'},
+    'The search is a regular expression': {
+        'en': 'The search is a regular expression',
+        'de': 'Die Suche ist ein regulärer Ausdruck'},
+    'Regular expression': {
+        'en': 'Regular expression',
+        'de': 'Regulärer Ausdruck'},
+    'only matching': {
+        'en': 'only matching',
+        'de': 'nur Treffer'},
+    'Show only the requests whose request or answer holds the search': {
+        'en': 'Show only the requests whose request or answer holds the search',
+        'de': 'Nur die Anfragen zeigen, deren Anfrage oder Antwort die Suche enthält'},
+    'not a regular expression': {
+        'en': 'not a regular expression',
+        'de': 'kein regulärer Ausdruck'},
+    '{at} of {count}': {
+        'en': '{at} of {count}',
+        'de': '{at} von {count}'},
+    'any outcome': {
+        'en': 'any outcome',
+        'de': 'jedes Ergebnis'},
+    'asked': {
+        'en': 'asked',
+        'de': 'gefragt'},
+    'passed by pentest-all': {
+        'en': 'passed by pentest-all',
+        'de': 'durch pentest-all durchgelassen'},
+    '.*': {
+        'en': '.*',
+        'de': '.*'},
+    'Copy as…': {
+        'en': 'Copy as…',
+        'de': 'Kopieren als…'},
+    'Copy as curl command': {
+        'en': 'Copy as curl command',
+        'de': 'Als curl-Befehl kopieren'},
+    'Copy as Python script': {
+        'en': 'Copy as Python script',
+        'de': 'Als Python-Skript kopieren'},
+    'Copy as Ruby script': {
+        'en': 'Copy as Ruby script',
+        'de': 'Als Ruby-Skript kopieren'},
+    'Choose one request.': {
+        'en': 'Choose one request.',
+        'de': 'Eine Anfrage auswählen.'},
+    'This record holds no HTTP request.': {
+        'en': 'This record holds no HTTP request.',
+        'de': 'Dieser Eintrag enthält keine HTTP-Anfrage.'},
+    'This sandbox-ai cannot do it yet: update it.': {
+        'en': 'This sandbox-ai cannot do it yet: update it.',
+        'de': 'Dieses sandbox-ai kann das noch nicht: bitte aktualisieren.'},
 }

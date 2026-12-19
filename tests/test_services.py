@@ -819,6 +819,69 @@ def test_kept_data_volumes_of_two_starts_never_share_a_name(config):
         assert len(name) <= 255 and __import__("re").fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name)
 
 
+def test_gc_removes_the_kept_data_volumes_of_starts_that_are_gone(config):
+    """ARTEX's data is kept with the session by default (0.2.84): a volume whose start is gone - its first start
+    failed (sessions.discard_unready), Podman did not answer at the delete - fills the disk for good and, worse, a new
+    session that gets the same key would find (podman volume exists) and use the old one's findings. `sandbox-ai gc`
+    removes those (never --force: one a container uses stays), never one of a start that is there (its key's label,
+    as volume_key makes it: up to 64 characters), never a volume of someone else's, and nothing at all when it cannot
+    tell which starts there are. Only volumes of its own sandbox-ai state (their STATE_LABEL: the sessions' folder
+    they were made for) - never those of another XDG_STATE_HOME's (a test's, whose starts it cannot see), never one
+    made before the label was (its state unknown)."""
+    long_key, state = "k" * 70, sv.state_id(config / "state" / "sandbox-ai" / "sessions")
+    own = lambda key: {sv.VOLUME_LABEL: key, sv.STATE_LABEL: state}  # noqa: E731
+    rows = [{"Name": "sandbox-ai-svc-gone_db-0", "Labels": own("gone")},
+            {"Name": "sandbox-ai-svc-lab_db-0", "Labels": own("lab")},
+            {"Name": f"sandbox-ai-svc-{long_key[:64]}_db-0", "Labels": own(long_key[:64])},
+            {"Name": "sandbox-ai-svc-busy_db-0", "Labels": own("busy")},
+            {"Name": "sandbox-ai-svc-other_db-0", "Labels": {sv.VOLUME_LABEL: "other", sv.STATE_LABEL: "f" * 16}},
+            {"Name": "sandbox-ai-svc-old_db-0", "Labels": {sv.VOLUME_LABEL: "old"}},
+            # ARTEX's data (its findings) whose session was deleted: the human keeps or removes it, never gc
+            {"Name": "sandbox-ai-svc-kept_artex-0", "Labels": own("kept")},
+            {"Name": "my-data", "Labels": None}, {"Name": "sandbox-ai-svc-x_db-0", "Labels": {}}]
+    calls = []
+
+    def podman(argv, **kwargs):
+        calls.append(argv)
+        if argv[1:3] == ["volume", "ls"]:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(rows), "")
+        if argv[1:3] == ["volume", "rm"]:
+            return subprocess.CompletedProcess(argv, 2 if argv[-1].endswith("busy_db-0") else 0, "", "in use")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+    keys = {"lab", long_key}
+    assert sv.leftover_volumes(keys, ["podman"], podman, state=state) == ["sandbox-ai-svc-gone_db-0"]
+    removed = [argv[-1] for argv in calls if argv[1:3] == ["volume", "rm"]]
+    assert removed == ["sandbox-ai-svc-gone_db-0", "sandbox-ai-svc-busy_db-0"]
+    assert not any("--force" in argv or "-f" in argv for argv in calls)
+    calls.clear()
+    assert sv.leftover_volumes(keys, ["podman"], podman, remove=False, state=state) == [
+        "sandbox-ai-svc-gone_db-0", "sandbox-ai-svc-busy_db-0"]
+    assert not [argv for argv in calls if argv[1:3] == ["volume", "rm"]], "a dry run removes nothing"
+    assert sv.leftover_volumes(None, ["podman"], podman, state=state) == [], "the starts unknown: nothing"
+    assert sv.leftover_volumes(keys, ["podman"], podman) == [], "its state unknown: nothing"
+
+    def silent(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 60)
+    assert sv.leftover_volumes(keys, ["podman"], silent, state=state) == []
+    # ARTEX's data volumes, as a delete and sandbox-ai artex data see them.
+    assert sv.artex_volumes(None, ["podman"], podman) == [{"volume": "sandbox-ai-svc-kept_artex-0", "key": "kept",
+                                                          "state": state}]
+    # A delete removes the start's volumes but those the human keeps.
+    calls.clear()
+
+    def two(argv, **kwargs):
+        calls.append(argv)
+        out = "sandbox-ai-svc-lab_db-0\nsandbox-ai-svc-lab_artex-0\n" if argv[1:3] == ["volume", "ls"] else ""
+        return subprocess.CompletedProcess(argv, 0, out, "")
+    assert sv.forget_volumes("lab", ["podman"], two, keep=("sandbox-ai-svc-lab_artex-0",)) == ["sandbox-ai-svc-lab_db-0"]
+    # The volume a start makes carries both labels.
+    a = start("--service", "db:image=redis,data=/data,keep=yes")
+    a.keep_home, a.start_key = True, "lab"
+    argv = sv.volume_create_command(a, "sandbox-ai-svc-lab_db-0", s.launcher_namespace())
+    assert argv[-7:] == ["volume", "create", "--label", f"{sv.VOLUME_LABEL}=lab", "--label",
+                         f"{sv.STATE_LABEL}={state}", "sandbox-ai-svc-lab_db-0"]
+
+
 # -- the handshake with the supervisor --
 
 INFRA_ID = "9" * 64

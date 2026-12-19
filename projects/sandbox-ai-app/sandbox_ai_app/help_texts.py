@@ -626,17 +626,22 @@ AREA_TIPS = (
           "was nicht durchgelassen wurde oder scheiterte."),
          None, "", "page-connections"),
     _tip("connections.table", ("Connections", "Verbindungen"),
-         ("Every connection the proxy saw: allowed, asked or refused, with method, status, target and size.",
+         ("Every connection the proxy saw: allowed, asked or refused, with method, status, target and size. Search "
+          "and the filters above narrow it.",
           "Jede Verbindung, die der Proxy sah: erlaubt, gefragt oder abgewiesen, mit Methode, Status, Ziel und "
-          "Größe."),
-         ("Select a row to see the request in detail below.", "Wählen Sie eine Zeile, um die Anfrage unten im "
-          "Detail zu sehen."),
+          "Größe. Suche und Filter darüber engen sie ein."),
+         ("Select a row to see the request and its answer below as they went over the wire; right-click: Copy as "
+          "curl command, Python or Ruby script.",
+          "Wählen Sie eine Zeile, um Anfrage und Antwort unten zu sehen, wie sie über die Leitung gingen; "
+          "Rechtsklick: als curl-Befehl, Python- oder Ruby-Skript kopieren."),
          "", "proxy"),
     _tip("connections.detail", ("One request", "Eine Anfrage"),
-         ("Method, URL, headers and bodies (credentials redacted), the rule that decided and the option that "
-          "would allow a refused one.",
-          "Methode, URL, Header und Bodies (Zugangsdaten geschwärzt), die Regel, die entschied, und die Option, die "
-          "eine abgelehnte erlauben würde."),
+         ("The request as it went over the wire - request line, headers in their order, the body as sent; the "
+          "credentials the proxy put in are stars. Parsed: sandbox-ai's own record, the rule that decided and the "
+          "option that would allow a refused one.",
+          "Die Anfrage, wie sie über die Leitung ging - Anfragezeile, Header in ihrer Reihenfolge, der Inhalt wie "
+          "gesendet; die Zugangsdaten, die der Proxy einsetzte, sind Sternchen. Geparst: der eigene Eintrag von "
+          "sandbox-ai, die Regel, die entschied, und die Option, die eine abgelehnte erlauben würde."),
          None, "--allow-host, --allow-http", "network"),
     # Activity
     _tip("activity.source", ("Which run", "Welcher Lauf"),

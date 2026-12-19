@@ -61,6 +61,7 @@ def test_the_connections_page_shows_the_body_a_reference_names(qapp, wait, monke
     sai = backend.SandboxAI()
     monkeypatch.setattr(sai, "log_directories", lambda: [logs])
     page = ui.ConnectionsPage(sai)
+    page.parsed.setChecked(True)  # (the record as kept: its note says where the body was logged)
     page.show()
     assert wait(lambda: page.table.rowCount() > 0)
     assert all(record.get("connection") != 1 for record in page.records)

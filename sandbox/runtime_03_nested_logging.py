@@ -564,7 +564,8 @@ def inner_bootstrap():
             if run_mode is not None:
                 run_mode.decisions = decisions  # (a stricter mode takes back the run's own allows: forget_allows)
             if canaries is not None and decisions is not None:  # (a lookup with a token under canaries=report goes on)
-                canaries.reported = lambda name: decisions.canaries_reported(name, rules.canary_held())
+                canaries.reported = lambda name: decisions.canaries_reported(name, rules.canary_held(),
+                                                                             rules.canary_held_by())
             threading.Thread(target=control_server, daemon=True,
                              args=((VM_CONTROL_DIR if machine else CONTROL_DIR) / "control.sock", network, control,
                                    policy.get("forbid", []), mode, taint, relays, True, rules),

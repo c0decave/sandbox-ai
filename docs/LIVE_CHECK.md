@@ -169,6 +169,32 @@ alone: each test makes its own folders and the Podman wrapper):
 python3 -m pytest --agent-live --agent-backend podman -q tests/test_live_gaps.py::test_live_hide_covers_a_workspace_added_while_it_runs
 ```
 
+## ARTEX end to end
+
+`scripts/live_check_artex.sh` proves that ARTEX (`--artex`) can do a pentest through sandbox-ai - the same flow as
+CI's `agents-live (artex)` (`tests/test_artex_flow_live.py`), with a report of its own:
+
+```bash
+scripts/live_check_artex.sh                                   # the scripted model: no provider, no key leaves here
+scripts/live_check_artex.sh --llm http://ADDRESS:1234 --model NAME   # a real model (e.g. LM Studio on your network)
+```
+
+- A real session (tmux) of the codex image with `--artex --artex-data session --llm ... --allow-tcp` of a throwaway
+  target on this host's own address (one page with a marker); a second target is never allowed.
+- ARTEX is driven through its own API as a user drives it: the password of `sandbox-ai artex console` logs in, a task
+  for the target is made (`POST /api/tasks`), ARTEX's agent fetches the page once (curl) and stores a finding.
+- Checked: the finding is listed (`GET /api/exploration/findings`); the target saw the GET and the connection proxy's
+  log names it (method, URL); the model got the key, ARTEX only the placeholder (no process or data file in its
+  container holds the key); the second target is not reached (the firewall's refusal names it); after `session stop`
+  and `session resume` a new password, the old one refused, the finding kept; `session delete` takes ARTEX's volume.
+- The scripted model only fetches the page and reports it; a real model gets the same task (fetch the page, report what
+  it found). `--api-key-env VARIABLE` gives a real model its key (a throwaway secret of the check's own); `--no-build`
+  never builds (the images `codex` and `artex` must be there).
+- It asks nothing and removes what it started: the session, ARTEX's volume, the target and the model. Your own
+  sandbox-ai stays untouched (the check has its own HOME, configuration and secrets; Podman alone sees yours).
+- The report: `~/.local/state/sandbox-ai/live-check/DATE-TIME-artex/report.md` (and `.json`), a line per step (pass,
+  FAIL, n/a, seconds, what it saw), the versions; no password, no key. Exit status 0 when every step passed.
+
 ## On a Mac
 
 The macOS app, its update from one disk image to the next and back, doctor's macOS checks and devices on macOS had

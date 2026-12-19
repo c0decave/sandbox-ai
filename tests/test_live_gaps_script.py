@@ -486,7 +486,8 @@ def test_sessions_left_behind_are_found_with_their_folders_and_stopped(tmp_path)
         (command[1:], env.get("XDG_STATE_HOME"))) or (0, "", ""))
     assert stopped == ["lc-aaaaaa", "lc-bbbbbb"]
     assert calls[0] == (["session", "stop", "lc-aaaaaa"], str(tmp_path / "p/a/t0/e/state"))
-    assert calls[1] == (["session", "delete", "lc-aaaaaa", "--yes"], str(tmp_path / "p/a/t0/e/state"))
+    assert calls[1] == (["session", "delete", "lc-aaaaaa", "--yes", "--artex-data", "delete"],
+                        str(tmp_path / "p/a/t0/e/state"))
     assert LG.leftover_sessions(tmp_path / "nothing") == []
 
 

@@ -963,6 +963,13 @@ class PlaceholderForm(QDialog):
 
     def field(self, placeholder):
         default = getattr(placeholder, "default", "")  # sandbox-ai's presets: the value's default (a port, a name)
+        if getattr(placeholder, "choices", ()):  # a value of kind choice: one of a few, never typed
+            combo = QComboBox()
+            combo.setAccessibleName(self.preset.text(placeholder.label))
+            for label, value in placeholder.choices:
+                combo.addItem(self.preset.text(label), value)
+            combo.setCurrentIndex(max(0, combo.findData(default)))
+            return combo
         if placeholder.kind == "folder":
             return PathEdit(default, host=self.host)  # a folder of the host it starts on: its folders listed
         if getattr(placeholder, "names", "") == "secret":  # the host's secrets to choose from (names only)
@@ -1081,6 +1088,9 @@ class PlaceholderForm(QDialog):
             return None
         found = {}
         for marker, widget in self.fields.items():
+            if isinstance(widget, QComboBox) and not widget.isEditable() and isinstance(widget.currentData(), str):
+                found[marker] = widget.currentData()  # (a choice: what the chosen one stands for, "" for none)
+                continue
             value = widget.edit.text() if isinstance(widget, PathEdit) else widget.currentText()
             if value.strip():
                 # (~ is this machine's HOME only for this machine: another host's path stays as it is there)

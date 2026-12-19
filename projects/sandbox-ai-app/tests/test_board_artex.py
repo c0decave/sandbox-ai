@@ -57,7 +57,10 @@ def test_the_guide_asks_for_its_data_and_its_port_in_both_languages():
     asked = {q.key: q for q in guide.questions("artex")}
     assert list(asked) == ["--artex", "--artex-data", "--artex-port"]
     assert asked["--artex"].needed and "sandbox-ai artex console" in asked["--artex"].help
-    assert [v for v, _ in asked["--artex-data"].choices] == ["", "session"]
+    # Kept with the session by default (0.2.84: "wir brauchen artex mit persistenten sessions"); fresh on request.
+    assert [v for v, _ in asked["--artex-data"].choices] == ["", "fresh"]
+    assert [label for _, label in asked["--artex-data"].choices] == ["kept with the session", "new at every start"]
+    assert "kept with the session (the default)" in asked["--artex-data"].help
     set_language("de")
     assert tr(asked["--artex-data"].label) == "ARTEX' Daten" and tr(asked["--artex-port"].label) == "Konsolen-Port"
     assert tr(B.KINDS["artex"].help).startswith("ARTEX, eine KI-Plattform")

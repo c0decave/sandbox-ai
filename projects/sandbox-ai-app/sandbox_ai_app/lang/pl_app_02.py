@@ -2,6 +2,7 @@
 
 TEXTS = {
     # == app-07 ==
+    "Show sandbox-ai's own representation of the request and its answer (the record as parsed: headers as a list, the body decoded and indented, sandbox-ai's own fields) instead of the bytes as they went over the wire": 'Pokaż własną reprezentację sandbox-ai żądania i odpowiedzi (wpis po przetworzeniu: nagłówki jako lista, treść rozpakowana i wcięta, własne pola sandbox-ai) zamiast bajtów, tak jak przeszły przez sieć',
     'Built on this computer from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes (the software is downloaded from its publisher); its output is in a terminal tab.': 'Zbudowano na tym komputerze z {repository}, commit {commit}, {path} (SHA-256 archiwum źródłowego {sha256}); NIEPODPISANY: nikt nie podpisał obrazu zbudowanego tutaj. Budowanie trwa minuty (oprogramowanie jest pobierane od jego wydawcy); jego wyjście jest w karcie terminala.',
     '{entry} has no signed image in its catalog yet. Build it on this computer from its reviewed source and add it UNSIGNED?': 'Katalog nie ma jeszcze podpisanego obrazu dla {entry}. Zbudować go na tym komputerze z jego sprawdzonego źródła i dodać NIEPODPISANY?',
     'Built on {host} from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes and downloads the software from its publisher.': 'Zbudowano na {host} z {repository}, commit {commit}, {path} (SHA-256 archiwum źródłowego {sha256}); NIEPODPISANY: nikt nie podpisał obrazu zbudowanego tutaj. Budowanie trwa minuty i pobiera oprogramowanie od jego wydawcy.',
@@ -896,6 +897,7 @@ TEXTS = {
     'Sections': 'Sekcje',
     'Board: Expert view': 'Board: widok Ekspert',
     # == app-09 ==
+    'Regular expression': 'Wyrażenie regularne',
     'No image of {name} is published (its license forbids it): Add builds it on this computer from its source after you accept the {terms} ({url}). That takes minutes and several GB of disk; its output is in a terminal tab.': 'Obraz {name} nie jest publikowany (zabrania tego jego licencja): Dodaj buduje go na tym komputerze z jego źródła po zaakceptowaniu {terms} ({url}). To trwa minuty i zajmuje kilka GB dysku; jego wyjście jest w karcie terminala.',
     'What building {name} would build could not be read: {error}': 'Nie udało się odczytać, co zbudowałoby budowanie {name}: {error}',
     'License': 'Licencja',
@@ -1360,6 +1362,8 @@ TEXTS = {
     'API': 'API',
     'credits used up': 'kredyty wyczerpane',
     # == app-10 ==
+    'passed by pentest-all': 'przepuszczone przez pentest-all',
+    'Upper and lower case differ': 'Rozróżniaj wielkie i małe litery',
     'The MCP server {name}': 'Serwer MCP {name}',
     '[… {what} skipped: written faster than they are read …]': '[… pominięto {what}: zapisywane szybciej, niż są czytane …]',
     "This is Tor Browser, yours alone: it goes straight to Tor's SocksPort, past the connection proxy - what passes it is not inspected and not seen by the privacy check of uploads; approvals, canaries, the allow-list, the DNS blocklists and the secret guard do not apply. sandbox-ai net cut still stops it.": 'To jest Tor Browser, tylko Twój: idzie prosto do SocksPort Tora, z pominięciem proxy połączeń - to, co przez niego przechodzi, nie jest kontrolowane ani widziane przez kontrolę prywatności uploadów; zatwierdzenia, canary, lista dozwolonych, listy blokad DNS i strażnik sekretów nie obowiązują. sandbox-ai net cut nadal go zatrzymuje.',
@@ -1815,6 +1819,10 @@ TEXTS = {
     'no chat': 'brak czatu',
     'Greyed (they take no chat, no agent can use them): {count}': 'Wyszarzone (bez czatu, żaden agent nie może ich użyć): {count}',
     # == app-11 ==
+    'not a regular expression': 'to nie wyrażenie regularne',
+    'to': 'do',
+    'host': 'host',
+    "The body is as the proxy passed it on to the agent (the model relay rewrote or replaced the server's).": 'Treść jest taka, jaką serwer pośredniczący przekazał agentowi (przekaźnik modelu przepisał lub zastąpił treść serwera).',
     'build here': 'zbuduj tutaj',
     '{agent} is waiting for you': '{agent} czeka na Ciebie',
     'What the ticked items cost, and the free room': 'Ile kosztuje zaznaczone i ile jest wolnego miejsca',
@@ -2354,6 +2362,9 @@ TEXTS = {
     'English': 'angielski',
     "{provider}: the credits are used up (the provider answered HTTP {status}; the agent was told so and the request was not repeated). Add credits or raise the key's limit at the provider, then go on.": '{provider}: kredyty się skończyły (dostawca odpowiedział HTTP {status}; agent został o tym poinformowany, a żądanie nie zostało powtórzone). Doładuj kredyty lub podnieś limit klucza u dostawcy, a potem kontynuuj.',
     # == app-12 ==
+    'The search is a regular expression': 'Wyszukiwanie jest wyrażeniem regularnym',
+    'message|All': 'Całość',
+    'Parsed': 'Przetworzone',
     'Built on {host} from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes (the software is downloaded from its publisher); its output is in a terminal tab.': 'Zbudowano na {host} z {repository}, commit {commit}, {path} (SHA-256 archiwum źródłowego {sha256}); NIEPODPISANY: nikt nie podpisał obrazu zbudowanego tutaj. Budowanie trwa minuty (oprogramowanie jest pobierane od jego wydawcy); jego wyjście jest w karcie terminala.',
     'It does not run: Resume starts it.': 'Nie działa: Wznów uruchamia ją.',
     'Its session does not run: Resume starts it again': 'Jej sesja nie działa: Wznów uruchamia ją ponownie',

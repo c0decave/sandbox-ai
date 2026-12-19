@@ -859,7 +859,10 @@ class Api(ApiChanges, ApiSettings):
         name, action = start_name(params["name"]), params["action"]
         if action == "delete":
             confirmed(body, "start-delete")
-            return self.done(params["host"], ["delete", name, "--yes"])
+            # {"artex_data": "delete"}: ARTEX's data of it (its findings) goes too - the page's own button for it;
+            # else the host keeps it (sandbox-ai artex data lists it). Nothing else is passed on.
+            artex = ["--artex-data", "delete"] if body.get("artex_data") == "delete" else []
+            return self.done(params["host"], ["delete", name, "--yes", *artex])
         if action == "stop":
             confirmed(body, "start-stop")
             # {"keep": [ids]}: the page asked with the list (GET .../keep): the ticked items are saved into the

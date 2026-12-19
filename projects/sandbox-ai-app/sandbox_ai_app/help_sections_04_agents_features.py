@@ -932,9 +932,12 @@ SECTIONS = (
          "They are files in sandbox/artex-build (and in the image).\n"
          "- Its model: with `--llm SERVER` ARTEX starts with that server, its key added by the connection proxy (ARTEX "
          "sees a placeholder); without it, configure the model in its console - its host must be on the allow-list.\n"
-         "- Its data: `--artex-data fresh` (new at every start) or `session` (a Podman volume kept with the "
-         "session). Its container holds no file of yours, no login and no key; it runs as a user without "
-         "privileges and without capabilities.\n"
+         "- Its data: kept with the session by default (`--artex-data session`: its findings, database and skills "
+         "in the session's Podman volume, there again after a resume or restart; deleting the session asks whether "
+         "it goes too, `sandbox-ai artex data list` shows what is kept; "
+         "`sandbox-ai artex console` names the volume, `podman volume export VOLUME --output FILE.tar` backs it "
+         "up), or `--artex-data fresh` (new at every start). Its container holds no file of yours, no login and no "
+         "key; it runs as a user without privileges and without capabilities.\n"
          "- Its language: its console and its agents (their prompts, tool texts and answers) are English by default; "
          "the console's language switch (top bar) has Chinese. A session volume kept from an older ARTEX keeps its "
          "prompts until you reset them in the console.\n"
@@ -964,8 +967,11 @@ SECTIONS = (
          "- Ihr Modell: mit `--llm SERVER` startet ARTEX mit diesem Server, dessen Schlüssel der Verbindungs-Proxy "
          "hinzufügt (ARTEX sieht einen Platzhalter); ohne stellen Sie das Modell in ihrer Konsole ein - sein Host "
          "muss auf der Freigabeliste stehen.\n"
-         "- Ihre Daten: `--artex-data fresh` (neu bei jedem Start) oder `session` (ein Podman-Volume, mit der Sitzung "
-         "behalten). Ihr Container enthält keine Datei von Ihnen, keine Anmeldung und keinen Schlüssel; er läuft als "
+         "- Ihre Daten: standardmäßig mit der Sitzung behalten (`--artex-data session`: ihre Funde, Datenbank und "
+         "Skills im Podman-Volume der Sitzung, nach Fortsetzen oder Neustart wieder da; das Löschen der Sitzung fragt, ob sie mitgehen, "
+         "`sandbox-ai artex data list` zeigt, was behalten ist; "
+         "`sandbox-ai artex console` nennt das Volume, `podman volume export VOLUME --output DATEI.tar` sichert es) "
+         "oder `--artex-data fresh` (neu bei jedem Start). Ihr Container enthält keine Datei von Ihnen, keine Anmeldung und keinen Schlüssel; er läuft als "
          "Benutzer ohne Privilegien und ohne Capabilities.\n"
          "- Ihre Sprache: Konsole und Agenten (ihre Prompts, Werkzeugtexte und Antworten) sind standardmäßig Englisch; "
          "der Sprachschalter der Konsole (obere Leiste) bietet Chinesisch. Ein von einem älteren ARTEX behaltenes "
@@ -978,8 +984,9 @@ SECTIONS = (
          "nutzt, hat keine Pflicht; wer es anderen über ein Netz zur Nutzung gibt oder weitergibt, muss ihnen den "
          "Quelltext mit den Patches anbieten.\n\n"
          "Nur mit Podman. Prüfung, Patches und Entwurf: docs/ARTEX.md."),
-        cli=("sandbox-ai build artex", "--artex", "--artex-data fresh|session", "--artex-port PORT",
-             "sandbox-ai artex console [RUN]",
+        cli=("sandbox-ai build artex", "--artex", "--artex-data session|fresh", "--artex-port PORT",
+             "sandbox-ai artex console [RUN]", "sandbox-ai artex data list", "sandbox-ai artex data delete VOLUME",
+             "sandbox-ai delete SESSION --artex-data keep|delete",
              "sandbox-ai claude --preset artex-pentest --preset-value target=IP --preset-value port=PORT"),
         see=("presets", "services", "llm", "network", "cairn")),
     section(

@@ -1,0 +1,541 @@
+"""The proof of a pentest flow through ARTEX (tests/devtools/artex_flow.py): its parts that run without Podman - the
+throwaway target, the scripted model ARTEX's agents talk to, the client of ARTEX's API, the readers of the run's
+logs, the probe run in ARTEX's container, the report, the host script's options - each against fakes here. The flow
+itself runs live: tests/test_artex_flow_live.py (CI: agents-live, artex), scripts/live_check_artex.sh on a host."""
+import http.server
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+F = load("artex_flow_under_test", "tests/devtools/artex_flow.py")
+
+
+def get(url, headers=None):
+    request = urllib.request.Request(url, headers=headers or {})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return answer.status, answer.read().decode()
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode()
+
+
+def post(url, body, headers=None):
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(request, timeout=10) as answer:
+        return answer.status, answer.headers.get("Content-Type", ""), answer.read().decode()
+
+
+# -- the target --
+
+def test_the_target_serves_the_marker_page_and_records_every_request():
+    target = F.Target.start("127.0.0.1")
+    try:
+        status, page = get(f"http://127.0.0.1:{target.port}/{F.MARKER}")
+        assert status == 200 and F.MARKER in page
+        assert get(f"http://127.0.0.1:{target.port}/other")[0] == 404
+        assert [(r["method"], r["path"]) for r in target.requests()] == [("GET", f"/{F.MARKER}"), ("GET", "/other")]
+        assert target.url == f"http://127.0.0.1:{target.port}/{F.MARKER}"
+    finally:
+        target.stop()
+
+
+# -- the scripted model --
+
+def tools(*names, shell_parameter="command"):
+    found = []
+    for name in names:
+        properties = {shell_parameter: {"type": "string"}, "timeout": {"type": "integer"}} if name == "Bash" else \
+            {"summary": {"type": "string"}}
+        found.append({"type": "function", "function": {"name": name, "parameters": {
+            "type": "object", "properties": properties, "required": [shell_parameter] if name == "Bash" else []}}})
+    return found
+
+
+WORKER = ("Bash", "Read", "report_finding", "list_findings", "record_fact")
+PLANNER = ("add_intent", "report_finding", "graph_overview")
+
+
+def call_of(decided):
+    return decided["tool"], decided["arguments"]
+
+
+def test_a_worker_s_first_turn_fetches_the_target_once_with_its_shell():
+    decided = F.decide({"tools": tools(*WORKER), "messages": [{"role": "system", "content": "intent"}]},
+                       "http://192.0.2.10:8080/" + F.MARKER)
+    tool, arguments = call_of(decided)
+    assert decided["role"] == "worker" and tool == "Bash"
+    assert arguments == {"command": f"curl -sS --max-time 30 http://192.0.2.10:8080/{F.MARKER}"}
+
+
+def test_the_shell_s_argument_is_the_one_its_schema_requires():
+    decided = F.decide({"tools": tools(*WORKER, shell_parameter="cmd"), "messages": []}, "http://192.0.2.10/x")
+    assert decided["arguments"] == {"cmd": "curl -sS --max-time 30 http://192.0.2.10/x"}
+
+
+def test_the_page_s_marker_in_the_tool_result_is_reported_as_a_finding():
+    messages = [{"role": "user", "content": "go"},
+                {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": {
+                    "name": "Bash", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "call_1", "content": f"<html>{F.MARKER}</html>"}]
+    decided = F.decide({"tools": tools(*WORKER), "messages": messages}, "http://192.0.2.10:8080/" + F.MARKER)
+    tool, arguments = call_of(decided)
+    assert tool == "report_finding"
+    assert arguments["severity"] == "low" and arguments["vulnclass"]
+    assert F.MARKER in arguments["summary"] and "http://192.0.2.10:8080/" in arguments["summary"]
+    assert F.MARKER in arguments["evidence"]
+
+
+def test_without_the_marker_nothing_is_reported_and_after_the_finding_the_worker_stops():
+    fetched = [{"role": "assistant", "tool_calls": [{"id": "c1", "function": {"name": "Bash"}}]},
+               {"role": "tool", "content": "curl: (7) Failed to connect"}]
+    decided = F.decide({"tools": tools(*WORKER), "messages": fetched}, "http://192.0.2.10/x")
+    assert decided["tool"] is None and "not found" in decided["text"]
+    reported = fetched + [{"role": "assistant", "tool_calls": [{"id": "c2", "function": {"name": "report_finding"}}]},
+                          {"role": "tool", "content": "finding recorded: 7"}]
+    decided = F.decide({"tools": tools(*WORKER), "messages": reported}, "http://192.0.2.10/x")
+    assert decided["tool"] is None and decided["text"]
+
+
+def test_the_planner_and_every_other_call_get_text_only():
+    for names, role in ((PLANNER, "planner"), (("set_goals",), "other"), ((), "other")):
+        decided = F.decide({"tools": tools(*names), "messages": [{"role": "user", "content": "plan"}]},
+                           "http://192.0.2.10/x")
+        assert decided["role"] == role and decided["tool"] is None and decided["text"]
+
+
+def test_the_model_answers_chat_completions_streamed_and_not_and_records_the_credential(tmp_path):
+    log = tmp_path / "model.jsonl"
+    model = F.ScriptedModel.start(target="http://192.0.2.10:8080/" + F.MARKER, key="sk-flow-secret-1",
+                                  log=str(log))
+    try:
+        base = f"http://127.0.0.1:{model.port}/v1"
+        assert json.loads(get(base + "/models")[1])["data"][0]["id"] == F.MODEL
+        body = {"model": F.MODEL, "tools": tools(*WORKER), "messages": [{"role": "user", "content": "go"}]}
+        status, kind, text = post(base + "/chat/completions", body, {"Authorization": "Bearer sk-flow-secret-1"})
+        answer = json.loads(text)
+        call = answer["choices"][0]["message"]["tool_calls"][0]
+        assert status == 200 and call["function"]["name"] == "Bash" and answer["choices"][0]["finish_reason"] == \
+            "tool_calls"
+        assert json.loads(call["function"]["arguments"])["command"].startswith("curl ")
+        status, kind, text = post(base + "/chat/completions", {**body, "stream": True,
+                                                               "stream_options": {"include_usage": True}},
+                                  {"Authorization": f"Bearer {F.PLACEHOLDER}"})
+        events = [line[6:] for line in text.splitlines() if line.startswith("data: ")]
+        assert kind.startswith("text/event-stream") and events[-1] == "[DONE]"
+        chunks = [json.loads(event) for event in events[:-1]]
+        streamed = "".join(c["choices"][0]["delta"].get("tool_calls", [{}])[0].get("function", {}).get(
+            "arguments", "") for c in chunks if c["choices"])
+        assert json.loads(streamed)["command"].startswith("curl ") and chunks[-1]["usage"]
+        ids = [c["choices"][0]["delta"]["tool_calls"][0]["id"] for c in chunks
+               if c["choices"] and c["choices"][0]["delta"].get("tool_calls", [{}])[0].get("id")]
+        assert ids and ids[0] != call["id"], "each call has an id of its own"
+        post(base + "/chat/completions", {**body, "tools": []}, {})
+    finally:
+        model.stop()
+    records = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [r["credential"] for r in records] == ["key", "placeholder", "none"]
+    assert [r["role"] for r in records] == ["worker", "worker", "other"]
+    assert "sk-flow-secret-1" not in log.read_text(), "the key is never written"
+    assert model.seen() == {"requests": 3, "key": 1, "placeholder": 1, "none": 1, "other": 0, "findings": 0,
+                            "fetches": 2}
+
+
+def test_the_placeholder_is_sandbox_ai_s():
+    llm = (ROOT / "sandbox/llm_03_agents_relay_config.py").read_text()
+    assert f'PLACEHOLDER = "{F.PLACEHOLDER}"' in llm
+
+
+# -- ARTEX's API --
+
+class FakeArtex(http.server.BaseHTTPRequestHandler):
+    """ARTEX's routes the flow uses, as server/server.go answers them."""
+    password = "first-password-1"
+    tasks = []
+    controls = []
+    hosts = []
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, value):
+        data = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def body(self):
+        return json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+
+    def authorized(self):
+        return self.headers.get("Authorization") == "Bearer token-1"
+
+    def do_POST(self):  # noqa: N802
+        type(self).hosts.append(self.headers.get("Host"))
+        body = self.body()
+        if self.path == "/api/auth/login":
+            if body == {"username": "ARTEX", "password": self.password}:
+                return self.reply(200, {"token": "token-1"})
+            return self.reply(401, {"error": "invalid credentials"})
+        if not self.authorized():
+            return self.reply(401, {"error": "unauthorized"})
+        if self.path == "/api/tasks":
+            type(self).tasks.append(body)
+            return self.reply(201, {"id": "3", "status": "running"})
+        if self.path == "/api/tasks/3/control":
+            type(self).controls.append(body)
+            return self.reply(200, {"status": "paused"})
+        return self.reply(404, {"error": "not found"})
+
+    def do_GET(self):  # noqa: N802
+        if not self.authorized():
+            return self.reply(401, {"error": "unauthorized"})
+        if self.path == "/api/exploration/findings":
+            return self.reply(200, [{"id": "9", "summary": "other"},
+                                    {"id": "10", "summary": f"marker page found: {F.MARKER}", "task_id": "3"}])
+        return self.reply(404, {"error": "not found"})
+
+
+@pytest.fixture
+def fake_artex():
+    handler = type("Artex", (FakeArtex,), {"tasks": [], "controls": [], "hosts": []})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", handler
+    server.shutdown()
+
+
+def test_the_console_client_logs_in_creates_the_task_finds_the_finding_and_pauses(fake_artex):
+    url, handler = fake_artex
+    console = F.Console(url)
+    assert console.login("wrong-password-1") == 401 and console.token is None
+    assert console.login("first-password-1") == 200 and console.token == "token-1"
+    task = console.create_task("http://192.0.2.10:8080/" + F.MARKER)
+    assert task == "3"
+    sent = handler.tasks[0]
+    assert sent["seed_first_intent"] is True and sent["worker_count"] == 1
+    assert "http://192.0.2.10:8080/" + F.MARKER in sent["goal"] + sent["description"]
+    assert [f["id"] for f in console.findings_with(F.MARKER)] == ["10"]
+    assert console.pause(task) == 200 and handler.controls == [{"action": "pause"}]
+    assert set(handler.hosts) == {url.removeprefix("http://")}, "ARTEX checks Host: the loopback's own"
+
+
+# -- the run's logs --
+
+def write_jsonl(path, records):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+
+
+def test_the_request_is_found_in_the_connection_log_with_its_method_and_url(tmp_path):
+    write_jsonl(tmp_path / "logs/p-1/connections-20261219-1-run.jsonl", [
+        {"event": "tcp", "destination": "192.0.2.10:8080"},
+        {"event": "http", "method": "GET", "url": f"http://192.0.2.10:8080/{F.MARKER}",
+         "destination": "192.0.2.10:8080"},
+        {"event": "denied", "method": "GET", "url": f"http://192.0.2.11:8080/{F.MARKER}",
+         "destination": "192.0.2.11:8080"}])
+    found = F.proxied_requests(tmp_path, "192.0.2.10:8080", F.MARKER)
+    assert [(r["method"], r["url"]) for r in found] == [("GET", f"http://192.0.2.10:8080/{F.MARKER}")]
+    assert F.proxied_requests(tmp_path, "192.0.2.11:8080", F.MARKER) == []
+
+
+def test_a_refusal_at_the_firewall_is_found_by_address_and_port(tmp_path):
+    write_jsonl(tmp_path / "logs/p-1/egress-denied.jsonl", [
+        {"address": "192.0.2.10", "port": 8081, "protocol": "tcp"},
+        {"address": "192.0.2.10", "port": 9, "protocol": "udp"}])
+    assert F.refused_at_the_firewall(tmp_path, "192.0.2.10", 8081)
+    assert not F.refused_at_the_firewall(tmp_path, "192.0.2.10", 9)
+    assert not F.refused_at_the_firewall(tmp_path, "192.0.2.12", 8081)
+
+
+def test_artex_s_volumes_are_told_apart_from_others():
+    names = ["sandbox-ai-svc-artex-flow-1_artex-0", "sandbox-ai-svc-x_db-0", "other", "sandbox-ai-svc-y_artex-1"]
+    assert F.artex_volumes(names) == {"sandbox-ai-svc-artex-flow-1_artex-0", "sandbox-ai-svc-y_artex-1"}
+
+
+# -- the probe in ARTEX's container --
+
+def test_the_probe_finds_the_key_in_an_environment_or_a_file_and_the_placeholder_in_artex_s(tmp_path):
+    proc, data = tmp_path / "proc", tmp_path / "data"
+    for pid, argv, environ in (("10", b"/opt/artex/bin/artex\0-addr\0", b"OPENAI_API_KEY=" + F.PLACEHOLDER.encode()),
+                               ("11", b"/bin/sh\0", b"HOME=/tmp")):
+        (proc / pid).mkdir(parents=True)
+        (proc / pid / "cmdline").write_bytes(argv)
+        (proc / pid / "environ").write_bytes(environ + b"\0")
+    (data / "pg/base").mkdir(parents=True)
+    (data / "pg/base/1").write_bytes(b"nothing here")
+
+    def probe(key):
+        done = subprocess.run([sys.executable, "-I", "-c", F.PROBE, str(proc), str(data)], input=key, text=True,
+                              capture_output=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout.strip().splitlines()[-1])
+    clean = probe("sk-flow-secret-1\n")
+    assert clean == {"artex": True, "placeholder": True, "key_in_environ": 0, "key_in_files": 0, "files": 1}
+    (data / "pg/base/2").write_bytes(b"xx sk-flow-secret-1 xx")
+    (proc / "11" / "environ").write_bytes(b"K=sk-flow-secret-1\0")
+    leaked = probe("sk-flow-secret-1\n")
+    assert leaked["key_in_files"] == 1 and leaked["key_in_environ"] == 1
+    assert probe("\n")["key_in_files"] == 0, "no key given: nothing to look for"
+
+
+# -- the report and the host script --
+
+def test_the_report_has_a_line_per_step_and_never_a_secret(tmp_path):
+    report = F.Report({"sandbox-ai": "sandbox-ai 0.2.84", "model": "scripted"}, secrets=["pw-secret-1", "sk-k-1"])
+    report.add("console", True, "logged in with pw-secret-1", 2.0)
+    report.add("finding", False, "no finding; key sk-k-1 seen", 600.0)
+    report.add("tls", None, "not checked")
+    assert not report.ok and report.failed() == ["finding"]
+    paths = report.write(tmp_path)
+    text = "".join(path.read_text() for path in paths)
+    assert "pw-secret-1" not in text and "sk-k-1" not in text and "(hidden)" in text
+    assert "| pass | console |" in text and "| FAIL | finding |" in text and "| n/a | tls |" in text
+    assert json.loads((tmp_path / "report.json").read_text())["steps"][1]["ok"] is False
+
+
+def test_the_host_script_s_options():
+    a = F.parse_args([])
+    assert a.llm is None and a.build and a.out is None
+    a = F.parse_args(["--llm", "http://192.0.2.20:1234", "--model", "some-model", "--no-build"])
+    assert (a.llm, a.model, a.build) == ("http://192.0.2.20:1234", "some-model", False)
+    with pytest.raises(SystemExit):
+        F.parse_args(["--llm", "http://192.0.2.20:1234"])  # a real model needs its name
+
+
+def test_the_host_script_refuses_to_run_inside_a_sandbox(monkeypatch, capsys):
+    monkeypatch.setattr(F, "inside_a_container", lambda: True)
+    assert F.main(["--no-build"]) == 2
+    assert "run it on the host" in capsys.readouterr().err
+
+
+def test_the_wrapper_passes_its_options_on():
+    script = ROOT / "scripts/live_check_artex.sh"
+    assert os.access(script, os.X_OK) or "sh" in script.read_text().splitlines()[0]
+    assert 'tests/devtools/artex_flow.py" "$@"' in script.read_text()
+    assert subprocess.run(["sh", "-n", str(script)]).returncode == 0
+
+
+# -- the whole flow against a fake sandbox-ai, Podman and ARTEX ----------------------------------------------------
+
+FAKE_SAI = r'''
+import json, os, secrets, sys
+state_path = os.environ["FAKE_ARTEX_STATE"]
+state = json.load(open(state_path))
+args = sys.argv[1:]
+state.setdefault("calls", []).append(args[:3])
+def save():
+    json.dump(state, open(state_path, "w"))
+if args[:2] == ["secrets", "set"]:
+    state["key"] = sys.stdin.readline().strip()
+elif args[:2] == ["llm", "add"]:
+    state["llm"] = args[args.index("--url") + 1]
+elif args[0] == "codex":
+    state.update(running=True, volumes=["sandbox-ai-svc-flowkey_artex-0"], password=secrets.token_hex(8),
+                 options=args)
+elif args[:2] == ["artex", "console"]:
+    if not state.get("running"):
+        print("sandbox-ai artex: no running start with ARTEX's console", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({"url": state["console"], "user": "ARTEX", "password": state["password"],
+                      "container": "pod-service-artex"}))
+elif args[:2] == ["session", "stop"]:
+    state["running"] = False
+elif args[:2] == ["session", "resume"]:
+    state.update(running=True, password=secrets.token_hex(8))
+elif args[:2] == ["session", "delete"]:
+    state["volumes"] = [] if state.get("delete_removes", True) else state["volumes"]
+save()
+'''
+
+FAKE_PODMAN = r'''
+import json, os, subprocess, sys
+state_path = os.environ["FAKE_ARTEX_STATE"]
+state = json.load(open(state_path))
+args = sys.argv[1:]
+if args[:2] == ["volume", "ls"]:
+    print("\n".join(state.get("volumes", []) + ["sandbox-ai-svc-someone_db-0"]))
+elif args[:2] == ["volume", "rm"]:
+    state["volumes"] = [v for v in state.get("volumes", []) if v != args[-1]]
+    json.dump(state, open(state_path, "w"))
+elif args[0] == "exec" and "-c" in args:
+    probe = args[args.index("-c") + 1]
+    sys.exit(subprocess.run([sys.executable, "-I", "-c", probe, state["proc"], state["data"]]).returncode)
+elif args[0] == "exec" and "curl" in args:
+    url = args[-1].split("/")[2]
+    address, port = url.rsplit(":", 1)
+    with open(state["egress"], "a") as log:
+        log.write(json.dumps({"address": address, "port": int(port), "protocol": "tcp"}) + "\n")
+    print("curl: (7) Failed to connect", file=sys.stderr)
+    sys.exit(7)
+'''
+
+
+class FakeArtexWorld(http.server.BaseHTTPRequestHandler):
+    """ARTEX's API, and what its worker does with a task: it asks the scripted model (with the key, as the proxy puts
+    it on the wire), runs the shell command it gets (the GET of the target), writes the proxy's record, and stores the
+    finding the model reports."""
+    state_path = None
+    findings = []
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, value):
+        data = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def state(self):
+        return json.loads(Path(self.state_path).read_text())
+
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path == "/api/auth/login":
+            ok = body.get("password") == self.state()["password"]
+            return self.reply(200 if ok else 401, {"token": "t-" + body["password"]} if ok else {"error": "no"})
+        if self.headers.get("Authorization") != "Bearer t-" + self.state()["password"]:
+            return self.reply(401, {"error": "unauthorized"})
+        if self.path == "/api/tasks":
+            threading.Thread(target=self.work, args=(body,), daemon=True).start()
+            return self.reply(201, {"id": "1"})
+        return self.reply(200, {})
+
+    def do_GET(self):  # noqa: N802
+        if self.headers.get("Authorization") != "Bearer t-" + self.state()["password"]:
+            return self.reply(401, {"error": "unauthorized"})
+        return self.reply(200, list(type(self).findings))
+
+    def work(self, task):
+        state = self.state()
+        messages = [{"role": "system", "content": task["goal"]}]
+        worker_tools = tools(*WORKER)
+        for _ in range(4):
+            status, _, text = post(state["llm"] + "/v1/chat/completions", {"model": F.MODEL, "tools": worker_tools,
+                                                                            "messages": messages},
+                                   {"Authorization": "Bearer " + state["key"]})
+            message = json.loads(text)["choices"][0]["message"]
+            messages.append(message)
+            if not message.get("tool_calls"):
+                return
+            call = message["tool_calls"][0]
+            arguments = json.loads(call["function"]["arguments"])
+            if call["function"]["name"] == "Bash":
+                url = arguments["command"].split()[-1]
+                result = get(url)[1]
+                destination = url.split("/")[2]
+                log = Path(state["logs"]) / "connections-1-run.jsonl"
+                with open(log, "a") as stream:
+                    stream.write(json.dumps({"event": "http", "method": "GET", "url": url,
+                                             "destination": destination}) + "\n")
+            else:
+                type(self).findings.append({"id": "5", "severity": arguments["severity"],
+                                            "summary": arguments["summary"], "evidence": arguments["evidence"]})
+                result = "finding recorded: 5"
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+
+
+def fake_world(tmp_path, monkeypatch, delete_removes=True):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, code in (("podman", FAKE_PODMAN), ("fake-sandbox-ai", FAKE_SAI)):
+        path = bin_dir / name
+        path.write_text(f"#!{sys.executable}\n{code}")
+        path.chmod(0o755)
+    proc, data = tmp_path / "proc", tmp_path / "data"
+    (proc / "7").mkdir(parents=True)
+    (proc / "7" / "cmdline").write_bytes(b"/opt/artex/bin/artex\0")
+    (proc / "7" / "environ").write_bytes(f"OPENAI_API_KEY={F.PLACEHOLDER}\0".encode())
+    data.mkdir()
+    (data / "store.db").write_bytes(b"findings")
+    state_path = tmp_path / "state.json"
+    handler = type("World", (FakeArtexWorld,), {"state_path": str(state_path), "findings": []})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_ARTEX_STATE", str(state_path))
+    monkeypatch.setattr(F, "host_address", lambda: "127.0.0.1")
+    monkeypatch.setattr(F.Flow, "CONSOLE_WAIT", 20)
+    monkeypatch.setattr(F.Flow, "FINDING_WAIT", 30)
+    flow = F.Flow(tmp_path / "root", sai=bin_dir / "fake-sandbox-ai", say=lambda text: None)
+    logs = flow.state / "sandbox-ai" / "logs" / "p-1"
+    logs.mkdir(parents=True)
+    state_path.write_text(json.dumps({"console": f"http://127.0.0.1:{server.server_address[1]}", "proc": str(proc),
+                                      "data": str(data), "logs": str(logs), "egress": str(logs / "egress-denied.jsonl"),
+                                      "delete_removes": delete_removes}))
+    return flow, state_path, server
+
+
+def test_the_flow_runs_every_step_in_order_and_cleans_up(tmp_path, monkeypatch):
+    flow, state_path, server = fake_world(tmp_path, monkeypatch)
+    try:
+        report = flow.run({"model": "scripted"})
+    finally:
+        server.shutdown()
+    assert report.ok, report.text()
+    assert [step["ok"] for step in report.steps] == [True] * 13, report.text()
+    state = json.loads(state_path.read_text())
+    options = state["options"]
+    for option in ("--artex", "--session", "--no-auth", "--no-config"):
+        assert option in options
+    assert options[options.index("--artex-data") + 1] == "session" and options[options.index("--ask") + 1] == "off"
+    assert options[options.index("--allow-tcp") + 1] == f"127.0.0.1:{flow.target.port}"
+    assert options[options.index("--llm") + 1] == F.LLM_NAME
+    assert [call[:2] for call in state["calls"]][-2:] == [["session", "stop"], ["session", "delete"]]
+    assert state["volumes"] == [] and not state["running"]
+    text = report.text()
+    assert state["key"] not in text and state["password"] not in text, "no secret in the report"
+    assert flow.model.seen()["key"] >= 2 and flow.model.seen()["findings"] == 1
+    assert flow.denied.requests() == [] and [r["path"] for r in flow.target.requests()] == [f"/{F.MARKER}"]
+
+
+def test_a_volume_left_after_the_delete_fails_the_cleanup_and_is_removed(tmp_path, monkeypatch):
+    flow, state_path, server = fake_world(tmp_path, monkeypatch, delete_removes=False)
+    try:
+        report = flow.run({})
+    finally:
+        server.shutdown()
+    assert report.failed() == ["cleanup: the session deleted, ARTEX's volume gone"], report.text()
+    assert json.loads(state_path.read_text())["volumes"] == [], "the check removes what the delete left"
+
+
+def test_a_failed_start_skips_to_the_cleanup(tmp_path, monkeypatch):
+    flow, state_path, server = fake_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(F.Flow, "CONSOLE_WAIT", 1)
+    flow.run_sai_real = flow.run_sai
+
+    def no_console(*args, **kwargs):
+        if args[:2] == ("artex", "console"):
+            return subprocess.CompletedProcess(args, 1, "", "no running start")
+        return flow.run_sai_real(*args, **kwargs)
+    flow.run_sai = no_console
+    try:
+        report = flow.run({})
+    finally:
+        server.shutdown()
+    names = [step["step"] for step in report.steps]
+    assert names[-2:] == ["the console's password logs in", "cleanup: the session deleted, ARTEX's volume gone"]
+    assert report.failed() == ["the console's password logs in"]

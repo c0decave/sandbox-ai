@@ -623,6 +623,8 @@ def start_entries(prune=True):
                       "expired": bool(expires and state == "stopped" and expires < now()),
                       "workspace": text(data.get("workspace")), "project": text(data.get("project")),
                       "mcp": mcp_names(data["options"]), "llm": llm_choice(data["options"]),
+                      # ARTEX beside it (--artex, or its preset's): its delete asks about ARTEX's data (the app, the web)
+                      "artex": artex_in(data["options"]),
                       # the browser the session predefines (its --browser, or the kind chosen at a browser start):
                       # None - the app and the web ask which browser opens now
                       "browser_preset": browser_preset(data),
@@ -638,6 +640,23 @@ def browser_preset(data):
         return module("browser").preset(data.get("options"), data.get("browser_chosen"))
     except Exception:  # (a listing never fails for it)
         return None
+
+
+def artex_in(options):
+    """Whether a start's saved OPTIONS run ARTEX beside it: --artex (-ax), or a --preset whose options have it."""
+    options = options if isinstance(options, list) else []
+    for index, token in enumerate(options):
+        if token in ("--artex", "-ax"):
+            return True
+        name = options[index + 1] if token == "--preset" and index + 1 < len(options) else \
+            token.partition("=")[2] if isinstance(token, str) and token.startswith("--preset=") else None
+        if isinstance(name, str) and name:
+            try:
+                if "--artex" in (module("presets").load(name).get("options") or []):
+                    return True
+            except Exception:  # noqa: BLE001 - a preset that is gone or damaged: not said (a listing never fails)
+                pass
+    return False
 
 
 # llm.parse_models: NAME[:MODEL[,MODEL...]]
@@ -1237,7 +1256,7 @@ def rename(old, new=None, out=print):
 
 def act(command, name, out=print, wait=None, yes=False, review=False, as_json=False, workspaces=(), mounts=(),
         restart=False, mcp=(), options=(), dropped=(), restore=False, paths=(), again=None, last_config=False,
-        take_kept=None):
+        take_kept=None, artex_data=None):
     """attach, pause, resume, stop or delete the start NAME, whatever kind it is. REVIEW (resume): show what
     changed in its kept HOME instead, AS_JSON for programs; RESTORE: put back what the HOME's manifest kept of the
     changed files (PATHS: only these; YES: without asking). WORKSPACES, MOUNTS, MCP servers (resume): added at its
@@ -1276,8 +1295,8 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
     if entry.get("directory"):  # a session: its start directory
         sessions = module("sessions")
         key = entry["id"]
-        if command == "delete":
-            return sessions.delete(key, yes)
+        if command == "delete":  # (ARTEX_DATA: keep or delete its ARTEX data; else asked on a terminal, else kept)
+            return sessions.delete(key, yes, artex_data) if artex_data else sessions.delete(key, yes)
         if review:
             return sessions.review(key, as_json, out)
         if restore:
@@ -1587,7 +1606,8 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
     cutoff = time.time() - days * 86400 if days is not None else None
     sessions = module("sessions")
     result = {"days": days, "dry_run": dry_run, "removed": [], "leftovers": [], "histories": [], "damaged": [],
-              "skipped": [], "pods": [], "orphaned_pods": [], "lends": [], "cairn_volumes": [], "servers": [],
+              "skipped": [], "pods": [], "orphaned_pods": [], "lends": [], "cairn_volumes": [], "service_volumes": [], "artex_data_kept": [],
+              "servers": [],
               "compacted": None,
               "caches": [], "images": [], "images_kept": {}, "log_folders": [], "expiring": [], "rootfs": [],
               "mcp_logs": None, "expiry": {"days": days, "origin": origin}, "home_items": [], "log_days": None,
@@ -1609,6 +1629,7 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
         leftover_lends(result, dry_run)
         leftover_servers(result, dry_run)
         leftover_cairn_volumes(result, dry_run)
+        leftover_service_volumes(result, dry_run)
         leftover_remote_mounts(result, dry_run)
     for entry in found:
         if cutoff is None or entry["kind"] == "mcp" or entry["state"] != "stopped" or not entry.get("keep"):
@@ -1618,7 +1639,7 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
             continue
         if not dry_run:
             try:
-                sessions.delete(entry["id"], yes=True)
+                sessions.delete(entry["id"], yes=True, artex_data="keep")
             except (OSError, ValueError) as exc:  # busy (another command holds it), or gone meanwhile
                 result["skipped"].append({"name": entry["name"], "reason": str(exc)})
                 continue
@@ -1865,7 +1886,7 @@ def apply_default_expiry(found, result, dry_run=False, when=None, shown=True):
             continue
         if not dry_run:
             try:
-                module("sessions").delete(entry["id"], yes=True)
+                module("sessions").delete(entry["id"], yes=True, artex_data="keep")
             except (OSError, ValueError) as exc:  # busy (another command holds it), or gone meanwhile
                 result.setdefault("skipped", []).append({"name": entry["name"], "reason": str(exc)})
                 continue
@@ -2193,7 +2214,7 @@ def prune_projects(found, keep, min_age_days=KEEP_MIN_AGE_DAYS, dry_run=False, s
             item["bytes"] = scan.size(sessions.session_dir(entry["id"]))
         if not dry_run:
             try:
-                sessions.delete(entry["id"], yes=True)
+                sessions.delete(entry["id"], yes=True, artex_data="keep")
             except (OSError, ValueError) as exc:  # busy (another command holds it), or gone meanwhile
                 if skipped is not None:
                     skipped.append({"name": entry["name"], "reason": str(exc)})

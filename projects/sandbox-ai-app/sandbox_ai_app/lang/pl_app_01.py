@@ -7,6 +7,9 @@ TEXTS = {
     'internet (the whole internet, not your LAN)': 'internet (cały internet, nie twoja sieć LAN)',
     'MCP server connection': 'Połączenie serwera MCP',
     # == app-01 ==
+    'Copy as…': 'Kopiuj jako…',
+    'only matching': 'tylko pasujące',
+    'min. size': 'min. rozmiar',
     'Licence terms of {what}': 'Warunki licencji {what}',
     'Restart {name} now? Its sandbox starts again and everything in it is set up anew - network, proxy, privacy check, MCP servers, services; what runs in it ends. Its state is kept and the agent continues its conversation.': 'Uruchomić ponownie {name} teraz? Jej piaskownica startuje od nowa i wszystko w niej jest konfigurowane na nowo - sieć, proxy, kontrola prywatności, serwery MCP, usługi; to, co w niej działa, się kończy. Jej stan zostaje, a agent kontynuuje rozmowę.',
     'I accept': 'Akceptuję',
@@ -531,6 +534,9 @@ TEXTS = {
     'it does not offer the API {agent} speaks': 'nie oferuje API, którym posługuje się {agent}',
     'Credits used up': 'Kredyty wyczerpane',
     # == app-02 ==
+    'Show every request again: all filters emptied': 'Pokaż znowu każde żądanie: wszystkie filtry wyczyszczone',
+    'Rebuilt from the parsed record, not byte for byte: header order and spelling as parsed, HTTP/1.1 assumed (a record of a sandbox-ai before 0.2.84).': 'Odtworzone z przetworzonego wpisu, nie bajt w bajt: kolejność i pisownia nagłówków jak po przetworzeniu, przyjęto HTTP/1.1 (wpis sandbox-ai starszego niż 0.2.84).',
+    'Part of the request': 'Część żądania',
     '{entry} has no signed image in its catalog yet. Build it on {host} from its reviewed source and add it UNSIGNED?': 'Katalog nie ma jeszcze podpisanego obrazu dla {entry}. Zbudować go na {host} z jego sprawdzonego źródła i dodać NIEPODPISANY?',
     'CA file': 'Plik CA',
     'A server whose certificate the system does not trust (self-signed, expired, a private CA) is not reset. Deny: a program that checks fails as on the server itself, curl -k works. Allow: it is shown a certificate of the session CA and works without -k. Not for the model provider or an --llm server.': 'Serwer, któremu system nie ufa w sprawie certyfikatu (samopodpisany, wygasły, prywatne CA), nie jest resetowany. Odmów: program, który sprawdza, kończy się błędem jak na samym serwerze, curl -k działa. Zezwól: dostaje certyfikat CA sesji i działa bez -k. Nie dotyczy dostawcy modelu ani serwera --llm.',
@@ -1024,6 +1030,9 @@ TEXTS = {
     'Stop and close': 'Zatrzymaj i zamknij',
     'Responses': 'Responses',
     # == app-03 ==
+    'search in requests and answers': 'szukaj w żądaniach i odpowiedziach',
+    'Only requests from this time on: 10:15, 2026-12-19, 2026-12-19T10:15': 'Tylko żądania od tego czasu: 10:15, 2026-12-19, 2026-12-19T10:15',
+    'Only requests the proxy let through, refused, asked a human about, let through because of pentest-all, or that ended in an error': 'Tylko żądania, które serwer pośredniczący przepuścił, odrzucił, o które zapytał człowieka, przepuścił z powodu pentest-all lub które zakończyły się błędem',
     '{what} is under the {name}.\n\n{summary}\n\nThe full text: {full}\n\n{building}Accept these terms? Your acceptance is kept once for your user in {where} (not per start); with it the server is built on this machine and given the variable {variable}={value}. Cancel builds and adds nothing.': '{what} podlega {name}.\n\n{summary}\n\nPełny tekst: {full}\n\n{building}Zaakceptować te warunki? Twoja zgoda jest zapisywana jednorazowo dla Twojego użytkownika w {where} (nie przy każdym uruchomieniu); dzięki niej serwer jest budowany na tym komputerze i dostaje zmienną {variable}={value}. Anuluj nie buduje i nie dodaje niczego.',
     'These are under a license you have not accepted yet. Installing them says that you accept it - read it first (the address is given):\n\n{list}': 'Te pozycje podlegają licencji, której jeszcze nie zaakceptowano. Instalując je, akceptujesz ją - przeczytaj ją najpierw (podano adres):\n\n{list}',
     'The installation is still running. Cancel it and close? The step that runs is ended with what it started; what is installed stays, and Install… does the rest later.': 'Instalacja nadal trwa. Anulować ją i zamknąć? Trwający krok jest kończony wraz z tym, co uruchomił; co zainstalowano, zostaje, a Zainstaluj… zrobi resztę później.',
@@ -1455,6 +1464,9 @@ TEXTS = {
     'No tool calling: the agents work through tool calls, so this model does little in them.': 'Brak wywoływania narzędzi: agenci pracują przez wywołania narzędzi, więc ten model niewiele w nich zrobi.',
     'Messages': 'Messages',
     # == app-04 ==
+    '.*': '.*',
+    'Outcome': 'Wynik',
+    'The chunk framing is not shown: the body as logged is not the bytes it framed.': 'Ramowanie fragmentów nie jest pokazane: zapisana treść to nie te bajty, które ramowało.',
     'Follow skipped {what}: the log grows faster than it is read.': 'Śledzenie pominęło {what}: log rośnie szybciej, niż jest czytany.',
     'In a terminal…': 'W terminalu…',
     'Revocation checks by host': 'Sprawdzanie unieważnień według hosta',
@@ -1899,6 +1911,11 @@ TEXTS = {
     'Remove from {start} now…': 'Usuń z {start} teraz…',
     'works|ok': 'ok',
     # == app-05 ==
+    'Choose one request.': 'Wybierz jedno żądanie.',
+    'from': 'od',
+    'content type': 'typ treści',
+    'Only answers of this status: 404, a class like 4xx, none (no answer) or refused; several with commas': 'Tylko odpowiedzi o tym statusie: 404, klasa jak 4xx, none (brak odpowiedzi) lub refused; kilka po przecinkach',
+    'Not sent to the target: the proxy refused it. Shown as the agent sent it, rebuilt from the parsed record.': 'Nie wysłane do celu: serwer pośredniczący je odrzucił. Pokazane tak, jak wysłał je agent, odtworzone z przetworzonego wpisu.',
     '{count} lines': {'one': '{count} linia', 'few': '{count} linie', 'many': '{count} linii', 'other': '{count} linii'},
     'Tick what to install. Each item runs its own command (build, mcp add, toolchain add) with its checks, in the background or in a terminal tab; only signed entries are offered. What is installed stays when you cancel: Install… again does the rest.': 'Zaznacz, co zainstalować. Każda pozycja uruchamia własne polecenie (build, mcp add, toolchain add) z jego kontrolami, w tle lub w karcie terminala; oferowane są tylko podpisane wpisy. Co zainstalowano, zostaje po anulowaniu: ponowne Zainstaluj… zrobi resztę.',
     'The checklist with everything ticked that is signed and not installed yet (sandbox-ai install --all): what it downloads and takes on disk is shown below; look, untick, then Install…': 'Lista kontrolna z zaznaczonym wszystkim, co jest podpisane i jeszcze niezainstalowane (sandbox-ai install --all): ile to pobiera i zajmuje na dysku, widać poniżej; obejrzyj, odznacz, potem Zainstaluj…',
@@ -2316,6 +2333,8 @@ TEXTS = {
     'not a list of providers': 'to nie jest lista dostawców',
     'no tool calling': 'brak wywoływania narzędzi',
     # == app-06 ==
+    'Copy as Python script': 'Kopiuj jako skrypt Python',
+    'Aa': 'Aa',
     '{name} was not built: its license terms were not accepted.': '{name} nie został zbudowany: jego warunki licencji nie zostały zaakceptowane.',
     '[sandbox-ai: {how}; {name} runs on: right-click the tab › Attach again]': '[sandbox-ai: {how}; {name} działa dalej: kliknij kartę prawym przyciskiem › Podłącz ponownie]',
     'Install these on {host}, one after the other, in the background? The progress is shown here; Cancel ends it, and what is installed stays.\n\n{list}': 'Zainstalować to na {host}, po kolei, w tle? Postęp jest pokazywany tutaj; Anuluj kończy instalację, a to, co już zainstalowano, zostaje.\n\n{list}',

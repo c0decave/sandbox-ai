@@ -2,6 +2,11 @@
 
 TEXTS = {
     # == app-19 ==
+    'Copy as Ruby script': 'Kopioi Ruby-skriptinä',
+    'Search in requests and answers': 'Hae pyynnöistä ja vastauksista',
+    'Only answers whose media type holds this (image, json …)': 'Vain vastaukset, joiden mediatyyppi sisältää tämän (image, json …)',
+    'The credentials the proxy put in are stars of the same length: {headers}.': 'Välityspalvelimen lisäämät tunnistetiedot näkyvät saman pituisina tähtinä: {headers}.',
+    'Whole response': 'Koko vastaus',
     'Built on this computer from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes and downloads the software from its publisher.': 'Rakennettu tällä koneella lähteestä {repository}, commit {commit}, {path} (lähdearkiston SHA-256 {sha256}); ALLEKIRJOITTAMATON: kukaan ei ole allekirjoittanut täällä rakennettua levykuvaa. Rakennus kestää minuutteja ja lataa ohjelmiston sen julkaisijalta.',
     '{state}, leftover: no start uses it': '{state}, jäänne: mikään käynnistys ei käytä sitä',
     'Several items would be copied under the same name: {names}. Nothing was copied; copy them one at a time.': 'Useita kohteita kopioitaisiin samalla nimellä: {names}. Mitään ei kopioitu; kopioi ne yksi kerrallaan.',
@@ -447,6 +452,7 @@ TEXTS = {
     'Quit': 'Lopeta',
     'USD per M tokens (in / out)': 'USD / milj. tokenia (sisään / ulos)',
     # == app-20 ==
+    'Show only the requests whose request or answer holds the search': 'Näytä vain pyynnöt, joiden pyyntö tai vastaus sisältää haun',
     'Building {name}: its output is in the terminal tab; the list is read again when it ends.': 'Rakennetaan {name}: sen tuloste on päätevälilehdellä; luettelo luetaan uudelleen, kun se päättyy.',
     '{count} chosen; installed in a terminal tab': '{count} valittu; asennetaan päätteen välilehdellä',
     'Not enough room in {place} ({path}): {free} free, about {need} needed. It goes on all the same; a step that runs out of room fails and is listed.': 'Tilaa ei ole tarpeeksi ({place}, {path}): vapaana {free}, tarvitaan noin {need}. Se jatkuu silti; vaihe, jolta tila loppuu, epäonnistuu ja luetellaan.',
@@ -2011,6 +2017,11 @@ TEXTS = {
     'Address: {url}': 'Osoite: {url}',
     'User: {user}': 'Käyttäjä: {user}',
     'Password: {password}': 'Salasana: {password}',
+    "ARTEX's data (its findings) of these sessions is kept unless you delete it too. Kept, sandbox-ai artex data lists it; back it up with: podman volume export VOLUME --output artex-data.tar": 'Näiden istuntojen ARTEX-data (sen löydökset) säilyy, ellet poista sitäkin. Säilytetyn listaa sandbox-ai artex data; varmuuskopioi se komennolla: podman volume export VOLUME --output artex-data.tar',
+    "Delete ARTEX's data too": 'Poista myös ARTEXin data',
+    "Keep ARTEX's data": 'Säilytä ARTEXin data',
+    'Its data (findings, database, skills) is kept with the session in the Podman volume {volume}. Back it up: {command}': 'Sen data (löydökset, tietokanta, skillit) säilytetään istunnon mukana Podman-taltiossa {volume}. Varmuuskopioi se: {command}',
+    'Its data is new at every start (gone with the run).': 'Sen data on uusi jokaisessa käynnistyksessä (katoaa ajon mukana).',
     'It opens in your browser: log in with this user and password. The password is new at every start of ARTEX.': 'Se avautuu selaimeesi: kirjaudu tällä käyttäjällä ja salasanalla. Salasana on uusi ARTEXin jokaisella käynnistyksellä.',
     "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.": 'Tämä käynnistys toimii koneella {host}: konsoli on koneen {host} osoitteessa 127.0.0.1. Tavoita se täältä SSH-tunnelin kautta (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS) ja avaa sitten yllä oleva osoite.',
     "Shells, file managers and panes of {name}: a shell in the sandbox (under the agent's rules) or on the host (outside it, with all your rights), the file manager at /work or HOME ({keys}: this menu; {switch}: the agent and its shells, one after the other)": 'Komentotulkit, tiedostonhallinta ja ruudut: {name}: komentotulkki hiekkalaatikossa (agentin sääntöjen alla) tai isännällä (sen ulkopuolella, kaikilla oikeuksillasi), tiedostonhallinta kansiossa /work tai HOME ({keys}: tämä valikko; {switch}: agentti ja sen komentotulkit yksi kerrallaan)',
@@ -2037,4 +2048,11 @@ TEXTS = {
     'The command in this pane still runs. End it?': 'Tämän ruudun komento on vielä käynnissä. Päätetäänkö se?',
     'This terminal has no other panes: close the tab': 'Tässä päätteessä ei ole muita ruutuja: sulje välilehti',
     "The session's own terminal: close the tab, or the panes beside it": 'Session oma pääte: sulje välilehti tai sen vieressä olevat ruudut',
+    'No request filtering (--pentest-all)': 'Ei pyyntöjen suodatusta (--pentest-all)',
+    'Pentest: no request filtering (everything allowed)': 'Pentest: ei pyyntöjen suodatusta (kaikki sallittu)',
+    'One switch, no question: every restriction of the connection proxy is lifted; each request still goes through it and is logged. Which targets the run reaches stays as it is. The same as --pentest-all; off takes the profile off, your own choices stay.': 'Yksi kytkin, ei kysymystä: jokainen yhteysvälityspalvelimen rajoitus poistetaan; jokainen pyyntö kulkee yhä sen kautta ja kirjataan lokiin. Se, mihin kohteisiin ajo pääsee, pysyy ennallaan. Sama kuin --pentest-all; pois päältä poistaa profiilin, omat valintasi säilyvät.',
+    'A choice of a placeholder is a label and one option without a value (or none), not a refused one.': 'Paikkamerkin valinta on nimiö ja yksi valitsin ilman arvoa (tai ei mitään), ei hylätty valitsin.',
+    'With it: no request filtering (--pentest-all).': 'Lisäksi: ei pyyntöjen suodatusta (--pentest-all).',
+    "The profile is applied without lifting the proxy's restrictions.": 'Profiili on otettu käyttöön poistamatta välityspalvelimen rajoituksia.',
+    'Done: no request filtering - every restriction of the connection proxy is lifted; each request is logged. Which targets the run reaches stays as it is.': 'Valmis: ei pyyntöjen suodatusta - jokainen yhteysvälityspalvelimen rajoitus on poistettu; jokainen pyyntö kirjataan lokiin. Se, mihin kohteisiin ajo pääsee, pysyy ennallaan.',
 }

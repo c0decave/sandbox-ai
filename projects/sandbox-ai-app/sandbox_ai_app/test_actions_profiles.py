@@ -30,7 +30,7 @@ FILE_LIMIT = 256 << 10  # bytes of a profile file the app sends to a host (sandb
 PREVIEW_MS = 450        # how long after the last change the diff is asked for
 # What a line of the diff is about, in words (a kind is its own name: the rows' titles are the window's).
 DIFF_WHAT = {"profile": N_("Profile"), "scope": N_("Hosts it applies to"), "rate": N_("Rate limit"), "window": N_("Window"),
-             "dropped": N_("Your own decisions replaced")}
+             "dropped": N_("Your own decisions replaced"), "all": N_("No request filtering (--pentest-all)")}
 KIND_WORDS = {"embedded-urls": N_("URLs in requests (SSRF)"), "proxy-requests": N_("Proxy requests"),
               "relays": N_("Relay services"), "exfil": N_("Exfiltration and tunnel services"),
               "xss": N_("Cross-site scripting payloads"), "sqli": N_("SQL injection payloads"),
@@ -86,6 +86,13 @@ class ProfilePanel(QWidget):
             "A pentest profile is a named set of choices for the test actions, with the hosts it applies to, a rate limit "
             "per target host and a time window. Outside its hosts the strict defaults stay; outside the window its "
             "allowances are off. Your own choices for a kind or a host win over it.")))
+        # --pentest-all: the one switch beside the fine-grained profiles (sandbox-ai approvals all RUN on|off)
+        self.all_box = QCheckBox(tr("Pentest: no request filtering (everything allowed)"))
+        self.all_box.setToolTip(tr(
+            "One switch, no question: every restriction of the connection proxy is lifted; each request still goes through "
+            "it and is logged. Which targets the run reaches stays as it is. The same as --pentest-all; off takes the "
+            "profile off, your own choices stay."))
+        layout.addWidget(self.all_box)
         # the chooser and what it does
         row = QHBoxLayout()
         self.chooser = QComboBox()
@@ -184,6 +191,7 @@ class ProfilePanel(QWidget):
         self.chooser.currentIndexChanged.connect(lambda _=0: self.chosen())
         for field in (self.scope, self.rate, self.since, self.until):
             field.textEdited.connect(lambda _="": self.fields_edited())
+        self.all_box.clicked.connect(lambda on=False: self.switch_all(on))
         self.apply_button.clicked.connect(lambda _=False: self.apply())
         self.change_button.clicked.connect(lambda _=False: self.change())
         self.off_button.clicked.connect(lambda _=False: self.off())
@@ -287,7 +295,11 @@ class ProfilePanel(QWidget):
                                    name=printable(profile.get("name")),
                                    scope=printable(", ".join(profile.get("scope") or [])) or tr("every host"),
                                    rate=rate_text(profile.get("rate")), window=window_text(profile.get("window")),
-                                   state=tr(STATE_WORDS.get(self.state, STATE_WORDS["active"]))))
+                                   state=tr(STATE_WORDS.get(self.state, STATE_WORDS["active"])))
+                                + (" " + tr("With it: no request filtering (--pentest-all).") if profile.get("all") is True
+                                   else ""))
+        if not self.busy:
+            self.all_box.setChecked(bool((profile or {}).get("all") is True))
             if not self.edited and self.owner.profile_fields_follow:
                 self.fill(profile)
         decide = {str(k): str(v) for k, v in (document.get("decide") or {}).items()}
@@ -369,6 +381,7 @@ class ProfilePanel(QWidget):
         ended, entry = self.owner.ended, self.entry()
         why = tr("The run has ended.") if ended else self.blocked() or (tr("Working…") if self.busy else None)
         set_enabled(self.apply_button, why is None and entry is not None, why or tr("Choose a profile."))
+        set_enabled(self.all_box, why is None, why)
         applied = self.now is not None
         for button in (self.change_button, self.off_button):
             set_enabled(button, why is None and applied, why or tr("No profile is applied to this run: apply one first."))
@@ -431,6 +444,30 @@ class ProfilePanel(QWidget):
         self.send(["approvals", "profile", self.owner.run_name, entry["id"], "--scope", scope, "--rate", rate, "--window",
                    window, *(["--keep"] if keep else []), "--json"],
                   lambda out: self.applied(out, keep))
+
+    def switch_all(self, on):
+        """--pentest-all on or off in the running sandbox: `approvals all RUN on|off`."""
+        self.all_box.setChecked(not on)  # (the run's answer sets it: show_state)
+        self.send(["approvals", "all", self.owner.run_name, "on" if on else "off", "--json"],
+                  lambda out: self.all_switched(out, on))
+
+    def all_switched(self, out, on):
+        try:
+            said = json.loads(out)
+        except (ValueError, RecursionError):
+            said = {}
+        held = said.get("held") if isinstance(said, dict) else None
+        if on and held:
+            self.owner.say(tr("Held back by the administrator's policy: {kinds}.", kinds=", ".join(
+                printable(k) for k in sorted(held))) + " " + tr("The profile is applied without lifting the proxy's "
+                                                                 "restrictions."))
+        elif on:
+            self.owner.say(tr("Done: no request filtering - every restriction of the connection proxy is lifted; each "
+                              "request is logged. Which targets the run reaches stays as it is."))
+        else:
+            self.owner.say(tr("Done: the profile is off; your own choices stay."))
+        self.owner.profile_fields_follow = True
+        self.owner.read()
 
     def applied(self, out, keep):
         self.edited = False

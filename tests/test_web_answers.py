@@ -20,6 +20,9 @@ def test_the_endpoint_runs_the_hosts_logs_command(logged_in):
     assert out["records"] and out["note"] is None
     status, out = logged_in("POST", path, {"directory": "/srv/logs/web", "show": "proxy"})
     assert status == 200 and runner.calls[-1][1] == ["logs", "/srv/logs/web", "--connections", "--proxy", "-n", "20"]
+    # (since 0.2.84 the default: the requests and answers as they went over the wire)
+    status, out = logged_in("POST", path, {"directory": "/srv/logs/web"})
+    assert status == 200 and runner.calls[-1][1] == ["logs", "/srv/logs/web", "--connections", "--wire", "-n", "20"]
 
 
 @pytest.mark.parametrize("data", [
@@ -48,6 +51,20 @@ def test_an_older_host_is_told_to_update(logged_in):
     assert not any(test(["logs", "/d", "--connections", "--as-sent"]) and "answers" in what for _, what, test in w.NEWER)
     assert any(test(["defaults", "set", "tls_debug", "true"]) for _, _, test in w.NEWER)
     assert w.RESPONSE_PANE_SINCE == (0, 2, 77)
+    assert any(test(["logs", "/d", "--connections", "--wire", "-n", "5"]) and "wire" in what
+               for _, what, test in w.NEWER) and w.WIRE_VIEW_SINCE == (0, 2, 84)
+
+
+def test_the_card_shows_the_wire_by_default_and_the_parsed_view_behind_its_toggle():
+    """0.2.84: request and answer as they went over the wire, All (head and body) first, Headers and Body selectable;
+    the parsed answers and the debug records only with Parsed, remembered in the browser as the part is."""
+    script = (WEB / "app.js").read_text()
+    card = script[script.index("function requestsCard("):script.index("// What a privacy check found")]
+    for needle in ('show: wire ? "wire" : show.value', 'id: "requests-parsed", type: "checkbox"', "PARSED_STORE",
+                   'const WIRE_PARTS = [["all", N_("message|All")], ["headers", N_("Headers")], ["body", N_("Body")]]',
+                   'part.value = WIRE_PARTS.some', 'stored(PART_STORE, "all")', "wireText(view, part.value)"):
+        assert needle in script, needle
+    assert 'stored(PARSED_STORE, "") === "1"' in card  # (off unless the human turned it on)
 
 
 @pytest.mark.parametrize("key, good, bad", [
@@ -88,3 +105,48 @@ def test_the_pentest_profile_default_is_a_name_checked_before_a_host_and_needs_n
     status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "pentest_profile", "value": None})
     assert status == 200 and logged_in.runner.calls[-1] == ("ct1", ["defaults", "unset", "pentest_profile"])
     assert any(test(["defaults", "set", "pentest_profile", "\"x\""]) for _, _, test in w.NEWER)
+
+
+def test_the_search_and_the_filters_go_to_the_hosts_logs_command(logged_in):
+    """0.2.84: the Requests and answers card's search (grep, regular expression, case) and its filters (host, method,
+    status, outcome) are sandbox-ai logs --connections' own (conn_filter.py there), each one --NAME=VALUE."""
+    path = "/api/hosts/ct1/connections"
+    status, out = logged_in("POST", path, {"project": "/p", "grep": "-v secret", "regex": True, "case": True,
+                                           "host": "*.example.org", "method": "POST", "status": "4xx",
+                                           "outcome": "pentest-all", "count": 5})
+    assert status == 200 and logged_in.runner.calls[-1][1] == [
+        "logs", "--project=/p", "--connections", "--wire", "--grep=-v secret", "--host=*.example.org",
+        "--method=POST", "--status=4xx", "--outcome=pentest-all", "--regex", "--case", "-n", "5"]
+    for bad in ({"regex": True}, {"outcome": "maybe"}, {"host": "a\nb"}, {"grep": "x" * 501}, {"case": "yes", "grep": "x"}):
+        status, out = logged_in("POST", path, {"project": "/p", **bad})
+        assert status == 400, bad
+    assert any(test(["logs", "/d", "--connections", "--wire", "--grep=x"]) and "search" in what for _, what, test in w.NEWER)
+
+
+def test_the_card_has_the_search_and_the_filters():
+    script = (WEB / "app.js").read_text()
+    for needle in ('id: "requests-host"', 'id: "requests-method"', 'id: "requests-status"', 'id: "requests-outcome"',
+                   'id: "requests-regex"', 'id: "requests-case"', 't("Clear filters")', "FILTER_STORE",
+                   "...marked(wireText(view, part.value), needle, regex.checked, cased.checked)"):
+        assert needle in script, needle
+
+
+def test_copy_as_asks_the_hosts_logs_command_for_one_request(logged_in):
+    """0.2.84: Copy as curl command / Python script / Ruby script of a request - sandbox-ai logs --connections --as KIND
+    --id ID there (replay_export.py: as it went over the wire, the proxy's credentials stars)."""
+    path = "/api/hosts/ct1/connections"
+    logged_in.runner.answers[("logs",)] = (0, "# Sends the request again\ncurl --http1.1 'https://example.org/'\n", "")
+    status, out = logged_in("POST", path, {"project": "/p", "export": "curl", "id": "12.3"})
+    assert status == 200 and logged_in.runner.calls[-1][1] == ["logs", "--project=/p", "--connections", "--as=curl",
+                                                               "--id=12.3"]
+    assert out["export"].startswith("# Sends the request again")
+    for bad in ({"export": "perl", "id": "1.1"}, {"export": "curl"}, {"export": "curl", "id": "1"},
+                {"export": "ruby", "id": "--json"}, {"export": "python", "id": 3}):
+        status, out = logged_in("POST", path, {"project": "/p", **bad})
+        assert status == 400, bad
+    assert any(test(["logs", "/d", "--connections", "--as=ruby", "--id=1.1"]) and "curl" in what
+               for _, what, test in w.NEWER)
+    script = (WEB / "app.js").read_text()
+    for needle in ("REQUEST_EXPORTS", 'N_("Copy as curl command")', 'N_("Copy as Python script")',
+                   'N_("Copy as Ruby script")', "copyExport(x.id, kind)", "export: kind, id"):
+        assert needle in script, needle

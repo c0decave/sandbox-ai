@@ -359,7 +359,9 @@ jobs:
   # sandbox-ai's demo MCP server called through the bridge (it runs in the codex image), no telemetry host reached
   # (the run's logs; the refused hosts listed in the job's summary), each --AGENT-enable switch opening exactly its
   # hosts; Cairn: its server on the sandbox's loopback and one task of its dispatcher in local mode; ARTEX: its image
-  # as built, then a start beside codex as a user's first (the console on the runner's 127.0.0.1, its password). The same as
+  # as built, then a start beside codex as a user's first (the console on the runner's 127.0.0.1, its password), then
+  # the proof of a pentest flow (tests/test_artex_flow_live.py: a session, a task through ARTEX's API against a
+  # throwaway target on the runner, the finding stored, the proxy's log, the key kept out, a resume). The same as
   # scripts/live_check_agents.sh on a machine of yours. Fails if a test was skipped.
   agents-live:
     runs-on: ubuntu-24.04
@@ -378,7 +380,7 @@ jobs:
           - {name: opencode2, builds: "codex opencode2", suite: tests/test_opencode2_live.py}
           - {name: pi, builds: "codex pi", suite: tests/test_pi_live.py}
           - {name: cairn, builds: "claude cairn browser", suite: tests/test_cairn_live.py}
-          - {name: artex, builds: "codex artex", suite: tests/test_artex_live.py}
+          - {name: artex, builds: "codex artex", suite: "tests/test_artex_live.py tests/test_artex_flow_live.py"}
     name: agents-live (${{ matrix.name }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, published 2026-07-20

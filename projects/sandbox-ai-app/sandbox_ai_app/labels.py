@@ -165,6 +165,8 @@ OPTION_LABELS = {
     "--no-package-guard": ("Without the package guard", "Ohne den Paketwächter"),
     "--decide": ("Decisions per kind of question", "Entscheidungen je Art von Frage"),
     "--pentest-profile": ("Pentest profile", "Pentest-Profil"),
+    "--pentest-all": ("Pentest: no request filtering (everything allowed)",
+                      "Pentest: keine Anfragefilterung (alles erlaubt)"),
     "--pentest-scope": ("Hosts the pentest profile applies to", "Hosts, für die das Pentest-Profil gilt"),
     "--pentest-rate": ("Requests a second to each target host", "Anfragen pro Sekunde an jeden Ziel-Host"),
     "--pentest-window": ("Engagement window of the pentest profile", "Einsatzzeitraum des Pentest-Profils"),

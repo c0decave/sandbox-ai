@@ -1167,13 +1167,16 @@ class SessionLiveMixin:
                 self, "start-delete", tr("Delete"), tr("Delete session {name} and its HOME on this machine? This "
                                                        "cannot be undone.", name=printable(name)), tr("Delete")):
             return
+        from .ui_sessions_actions import ask_artex_data, has_artex
+        artex = ask_artex_data(self, [printable(name)]) if action == "delete" and has_artex(instance) else []
         title = tr(ACTION_TITLES.get(action, action))
 
         def go(again=()):
             if action == "resume" and instance.state == "stopped" and self.secrets_first(
                     LOCAL, name, lambda: go(again)):
                 return  # (the secrets its saved options name that are not kept here: asked about first)
-            background(self.sai.call, "session", action, *again, name, *(["--yes"] if action == "delete" else []),
+            background(self.sai.call, "session", action, *again, name,
+                       *(["--yes", *artex] if action == "delete" else []),
                        owner=self, work=True, source=[self.stop_button, *self.session_buttons.values()], timeout=150,
                        done=lambda result, error: self.command_done(title, result, error))
         if action == "resume" and instance.state == "stopped":

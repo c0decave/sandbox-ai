@@ -2,6 +2,11 @@
 
 TEXTS = {
     # == app-19 ==
+    'Copy as Ruby script': 'Kopiuj jako skrypt Ruby',
+    'Search in requests and answers': 'Szukaj w żądaniach i odpowiedziach',
+    'Only answers whose media type holds this (image, json …)': 'Tylko odpowiedzi, których typ nośnika zawiera to (image, json …)',
+    'The credentials the proxy put in are stars of the same length: {headers}.': 'Dane logowania wstawione przez serwer pośredniczący są gwiazdkami tej samej długości: {headers}.',
+    'Whole response': 'Cała odpowiedź',
     'Built on this computer from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes and downloads the software from its publisher.': 'Zbudowano na tym komputerze z {repository}, commit {commit}, {path} (SHA-256 archiwum źródłowego {sha256}); NIEPODPISANY: nikt nie podpisał obrazu zbudowanego tutaj. Budowanie trwa minuty i pobiera oprogramowanie od jego wydawcy.',
     '{state}, leftover: no start uses it': '{state}, pozostałość: żadne uruchomienie go nie używa',
     'Several items would be copied under the same name: {names}. Nothing was copied; copy them one at a time.': 'Kilka elementów zostałoby skopiowanych pod tą samą nazwą: {names}. Nic nie skopiowano; kopiuj je pojedynczo.',
@@ -447,6 +452,7 @@ TEXTS = {
     'Quit': 'Zakończ',
     'USD per M tokens (in / out)': 'USD za mln tokenów (wej. / wyj.)',
     # == app-20 ==
+    'Show only the requests whose request or answer holds the search': 'Pokaż tylko żądania, których żądanie lub odpowiedź zawiera wyszukiwany tekst',
     'Building {name}: its output is in the terminal tab; the list is read again when it ends.': 'Budowanie {name}: jego wyjście jest w karcie terminala; lista jest odczytywana ponownie po zakończeniu.',
     '{count} chosen; installed in a terminal tab': 'Wybrano: {count}; instalacja w karcie terminala',
     'Not enough room in {place} ({path}): {free} free, about {need} needed. It goes on all the same; a step that runs out of room fails and is listed.': 'Za mało miejsca ({place}, {path}): wolne {free}, potrzeba około {need}. Mimo to działa dalej; krok, któremu zabraknie miejsca, kończy się błędem i trafia na listę.',
@@ -2011,6 +2017,11 @@ TEXTS = {
     'Address: {url}': 'Adres: {url}',
     'User: {user}': 'Użytkownik: {user}',
     'Password: {password}': 'Hasło: {password}',
+    "ARTEX's data (its findings) of these sessions is kept unless you delete it too. Kept, sandbox-ai artex data lists it; back it up with: podman volume export VOLUME --output artex-data.tar": 'Dane ARTEX (jego znaleziska) tych sesji zostają, chyba że usuniesz je również. Zachowane wyświetla sandbox-ai artex data; kopię zapasową zrobisz poleceniem: podman volume export VOLUME --output artex-data.tar',
+    "Delete ARTEX's data too": 'Usuń również dane ARTEX',
+    "Keep ARTEX's data": 'Zachowaj dane ARTEX',
+    'Its data (findings, database, skills) is kept with the session in the Podman volume {volume}. Back it up: {command}': 'Jego dane (znaleziska, baza danych, skille) są zachowywane z sesją w wolumenie Podman {volume}. Kopia zapasowa: {command}',
+    'Its data is new at every start (gone with the run).': 'Jego dane są nowe przy każdym uruchomieniu (znikają wraz z uruchomieniem).',
     'It opens in your browser: log in with this user and password. The password is new at every start of ARTEX.': 'Otwiera się w twojej przeglądarce: zaloguj się tym użytkownikiem i hasłem. Hasło jest nowe przy każdym uruchomieniu ARTEX.',
     "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.": 'To uruchomienie działa na {host}: konsola jest na 127.0.0.1 hosta {host}. Dotrzesz do niej stąd przez tunel SSH (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), a potem otwórz powyższy adres.',
     "Shells, file managers and panes of {name}: a shell in the sandbox (under the agent's rules) or on the host (outside it, with all your rights), the file manager at /work or HOME ({keys}: this menu; {switch}: the agent and its shells, one after the other)": 'Powłoki, menedżer plików i panele sesji {name}: powłoka w piaskownicy (pod regułami agenta) lub na hoście (poza nią, ze wszystkimi Twoimi uprawnieniami), menedżer plików w /work lub HOME ({keys}: to menu; {switch}: agent i jego powłoki, jedna po drugiej)',
@@ -2037,4 +2048,11 @@ TEXTS = {
     'The command in this pane still runs. End it?': 'Polecenie w tym panelu nadal działa. Zakończyć je?',
     'This terminal has no other panes: close the tab': 'Ten terminal nie ma innych paneli: zamknij kartę',
     "The session's own terminal: close the tab, or the panes beside it": 'Własny terminal sesji: zamknij kartę albo panele obok niego',
+    'No request filtering (--pentest-all)': 'Bez filtrowania żądań (--pentest-all)',
+    'Pentest: no request filtering (everything allowed)': 'Pentest: bez filtrowania żądań (wszystko dozwolone)',
+    'One switch, no question: every restriction of the connection proxy is lifted; each request still goes through it and is logged. Which targets the run reaches stays as it is. The same as --pentest-all; off takes the profile off, your own choices stay.': 'Jeden przełącznik, bez pytań: każde ograniczenie proxy połączeń jest zniesione; każde żądanie nadal przez nie przechodzi i jest zapisywane w logu. To, do których celów przebieg może dotrzeć, pozostaje bez zmian. To samo co --pentest-all; wyłączenie zdejmuje profil, Twoje własne decyzje zostają.',
+    'A choice of a placeholder is a label and one option without a value (or none), not a refused one.': 'Wybór symbolu zastępczego to etykieta i jedna opcja bez wartości (albo żadna), nie odrzucona.',
+    'With it: no request filtering (--pentest-all).': 'Do tego: bez filtrowania żądań (--pentest-all).',
+    "The profile is applied without lifting the proxy's restrictions.": 'Profil jest zastosowany bez znoszenia ograniczeń proxy.',
+    'Done: no request filtering - every restriction of the connection proxy is lifted; each request is logged. Which targets the run reaches stays as it is.': 'Gotowe: bez filtrowania żądań - każde ograniczenie proxy połączeń jest zniesione; każde żądanie jest zapisywane w logu. To, do których celów przebieg może dotrzeć, pozostaje bez zmian.',
 }

@@ -1674,7 +1674,10 @@ def guard_scope(decided, category, host=None, profile=None):
     """(KEY, VALUE) of the URL guard's CATEGORY for HOST under DECIDED: the more specific wins - a host over the run, and
     within each the kind's own over test-actions (CATEGORY@HOST, test-actions@HOST, CATEGORY, test-actions), then the
     run's pentest PROFILE (profile_active: the one that applies to HOST now; its KEY is "profile:NAME"), else the
-    kind's default (GUARD_DEFAULTS). The KEY is the setting that decided (what a refusal names)."""
+    kind's default (GUARD_DEFAULTS). The KEY is the setting that decided (what a refusal names). A PROFILE with "all"
+    (--pentest-all) wins over the run's own decisions: what holds then is a deliberate exclusion, not a decision."""
+    if profile is not None and profile.get("all") and category in profile["decide"]:
+        return PROFILE_KEY + profile["name"], profile["decide"][category]
     for hosted in (True, False):
         for kind in (category, "test-actions"):
             if hosted:
@@ -1704,7 +1707,16 @@ def guard_scope(decided, category, host=None, profile=None):
 PROFILE_FORMAT = "sandbox-ai pentest profile"
 PROFILE_VERSION = 1
 PROFILE_KEY = "profile:"          # the beginning of the "decided" setting a profile's decision names in a record
-PROFILE_KEYS = frozenset({"format", "version", "name", "description", "decide", "scope", "rate", "window"})
+PROFILE_KEYS = frozenset({"format", "version", "name", "description", "decide", "scope", "rate", "window", "all"})
+# "all" (--pentest-all, the profiles "everything"): every restriction of the connection proxy itself is lifted for the
+# profile's scope - what it judges a request by (rules for its content, the secret guard, its questions, what it cannot
+# read) passes, recorded "pentest_all" -, never which targets the run reaches (the allow-list, the questions for a new
+# destination, the telemetry hosts, SSH): that is scope, not a filter (the human, 2026-12-19). Everything still goes through
+# the proxy and its log.
+PENTEST_ALL = "pentest-all"
+PENTEST_ALL_REASON = "allowed without a question: pentest-all"
+RAW_FIRST = 32  # bytes of each direction a raw relay's record shows (hex): what went through, for the report
+ALL_KEEPS_RULESETS = ("policy", "telemetry")  # the administrator's rules and the agents' telemetry: never lifted by "all"
 PROFILE_KINDS = tuple(kind for kind in GUARD_VALUES if kind != "revocation")  # the kinds a profile sets: the URL guard's and the attack patterns (never a push, never how a certificate is checked)
 PROFILE_NAME = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9 ._:()+-]{0,59}")
 PROFILE_TIME = LazyRegex(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?\s*(Z|[+-]\d\d(?::?\d\d)?)", re.I)
@@ -1895,9 +1907,20 @@ def profile_check(document):
     rate = document.get("rate")
     if rate is not None and (type(rate) not in (int, float) or not 0 < rate <= PROFILE_RATE_MAX):
         raise ValueError(f'"rate" is requests a second per target host, above 0 and at most {PROFILE_RATE_MAX}, or null')
+    if type(document.get("all", False)) is not bool:
+        raise ValueError('"all" is true (every restriction of the connection proxy lifted: --pentest-all) or false')
     return {"format": PROFILE_FORMAT, "version": PROFILE_VERSION, "name": name,
             **({"description": description} if description else {}), "decide": dict(decide),
-            "scope": scope_patterns(scope), "rate": rate, "window": profile_window(document.get("window"))}
+            "scope": scope_patterns(scope), "rate": rate, "window": profile_window(document.get("window")),
+            **({"all": True} if document.get("all") else {})}
+
+
+def profile_everything(profile, *hosts):
+    """The name of the run's PROFILE where it lifts every restriction of the proxy ("all") for one of HOSTS now - its scope
+    covers it and its window is open -, else None."""
+    if not profile or not profile.get("all"):
+        return None
+    return profile["name"] if any(profile_active(profile, host)[0] for host in hosts if host) else None
 
 
 def profile_active(profile, host, now=None):
@@ -1937,6 +1960,10 @@ def profile_plan(decide, old, new, forbid=(), max_scope="always", adjust=False):
     (MAX_SCOPE) cannot loosen is HELD: left out, said by its reason (the kind the policy names, or "max_approval_scope"); a
     stricter value is never held."""
     held, applied = {}, {}
+    if new is not None and new.get("all"):  # (the administrator's forbid_decide "pentest-all", an approval scope below run)
+        if PENTEST_ALL in forbid or SCOPES.index("run") > SCOPES.index(max_scope):
+            held["all"] = PENTEST_ALL if PENTEST_ALL in forbid else "max_approval_scope"
+            new = {key: value for key, value in new.items() if key != "all"}
     for kind, value in (new["decide"] if new is not None else {}).items():
         reason = decide_forbidden(forbid, kind, value)
         if reason:
@@ -1957,6 +1984,9 @@ def profile_plan(decide, old, new, forbid=(), max_scope="always", adjust=False):
     diff = []
     if (old or {}).get("name") != (new or {}).get("name"):
         diff.append({"what": "profile", "before": (old or {}).get("name", "none"), "after": (new or {}).get("name", "none")})
+    if bool((old or {}).get("all")) != bool((profile or {}).get("all")):
+        diff.append({"what": "all", "before": "yes" if (old or {}).get("all") else "no",
+                     "after": "yes" if (profile or {}).get("all") else "no"})
     for kind in PROFILE_KINDS:
         before, after = guard_scope(decide, kind, None, old)[1], guard_scope(result, kind, None, profile)[1]
         if before != after:

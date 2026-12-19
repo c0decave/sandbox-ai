@@ -124,12 +124,12 @@ class ProxyServerExchange:
             if not stream.buffer:
                 return
             if not decided(stream.buffer):
-                self.log({**record, "event": "denied", "reason": "an incomplete HTTP request line"})
+                self.not_http(agent, server, stream, name or address, record, "an incomplete HTTP request line", started)
                 return
         agent.settimeout(IDLE_TIMEOUT)
         request = LEADING_CRLF.sub(b"", stream.buffer)
         if request.startswith(b"PRI * HTTP/2"):
-            self.log({**record, "event": "denied", "reason": "HTTP/2 was not negotiated"})
+            self.not_http(agent, server, stream, name or address, record, "HTTP/2 was not negotiated", started)
             return
         if HTTP_START.match(request):
             try:
@@ -142,7 +142,7 @@ class ProxyServerExchange:
                 server.parked = True
             return
         if stream.buffer and (port in HTTP_PORTS or self.has_http_rules(address)):
-            self.log({**record, "event": "denied", "reason": f"not HTTP inside TLS on port {port}"})
+            self.not_http(agent, server, stream, name or address, record, f"not HTTP inside TLS on port {port}", started)
             return
         self.observe(Ruleset.request(name or f"{address}:{port}", "GET", "/", [], address), any_path=True)
         counts = [len(stream.buffer), len(greeting)]
@@ -153,6 +153,17 @@ class ProxyServerExchange:
         relay(agent, server, counts)
         self.log({**record, "event": "tls", "bytes_out": counts[0], "bytes_in": counts[1],
                   "ms": int((time.monotonic() - started) * 1000)})
+
+    def not_http(self, agent, server, stream, origin, record, reason, started=None):
+        """What the client of STREAM sent on a port where only HTTP the proxy reads goes is none (REASON: another protocol,
+        HTTP/2 without its negotiation, an incomplete request line): refused (the default), or - where parse safety is
+        off for ORIGIN (parse-safety[@HOST]=off, the pentest profiles "everything") - relayed raw, logged as "raw"."""
+        decided = self.parse_safety_off(origin)
+        if decided is None:
+            self.log({**record, "event": "denied", "reason": reason})
+            return
+        data, stream.buffer = stream.buffer, b""
+        self.raw_relay(agent, server, record, reason, decided, started, sent=data)
 
     def spoke_first(self, stream, upstream, origin, record, port, greeting=b"", started=None):
         """A server that spoke before any request on a port where only HTTP the proxy reads goes (HTTP_PORTS, an address
@@ -167,12 +178,7 @@ class ProxyServerExchange:
                   "client sends after it would pass unread)")
         decided = self.parse_safety_off(origin)
         if decided is not None:
-            counts, started = [0, len(greeting)], time.monotonic() if started is None else started
-            if greeting:
-                send_all(stream.sock, greeting)
-            relay(stream.sock, upstream, counts)
-            self.log({**record, "event": "raw", "reason": reason, "decided": decided, "bytes_out": counts[0],
-                      "bytes_in": counts[1], "ms": int((time.monotonic() - started) * 1000)})
+            self.raw_relay(stream.sock, upstream, record, reason, decided, started, greeting=greeting)
             return
         host = None
         with contextlib.suppress(ValueError, TypeError):
@@ -274,6 +280,11 @@ class ProxyServerExchange:
         ASKED_BY: the process and sandbox of the connection, shown in the question. EXACT: what else makes the
         request this one (its target as sent, its Host header), for the digest beside URL and BODY. MORE: further
         details of the question (the package guard's "package")."""
+        lifted = None if verdict.get("ruleset") == PUBLISH_RULESET or (
+            verdict.get("ruleset") == PACKAGE_RULESET and verdict.get("rule") == "malicious") else self.everything(host)
+        if lifted:  # (--pentest-all: nothing about a request is asked - the privacy check and a malicious package aside)
+            return {"decision": "allow", "scope": "once", "reason": f"{PENTEST_ALL_REASON} (the pentest profile {lifted})",
+                    "pentest_all": lifted}
         if self.asker is None:
             return {"decision": "deny", "scope": "once", "reason": "asking is off (--ask off or no approvals)"}
         details = {"rule": verdict["rule"], "ruleset": verdict["ruleset"], "method": printable_text(method, 20),
@@ -440,6 +451,27 @@ class ProxyServerExchange:
             return None
         return key if value == "off" else None
 
+    def raw_relay(self, left, right, record, reason, decided, started=None, sent=b"", greeting=b"", **fields):
+        """Relay LEFT (the client's side) and RIGHT (the server's) unread - SENT (what was read of the client) to the server
+        and GREETING (of the server) to the client first - and log it as "raw": the setting that DECIDED, REASON, the bytes
+        and time, and the first RAW_FIRST bytes each way (hex), so that a report shows what went through."""
+        counts, started = [len(sent), len(greeting)], time.monotonic() if started is None else started
+        first = {"out": bytearray(sent[:RAW_FIRST]), "in": bytearray(greeting[:RAW_FIRST])}
+
+        def seen(way):
+            def keep(data):
+                if len(first[way]) < RAW_FIRST:
+                    first[way] += data[:RAW_FIRST - len(first[way])]
+            return keep
+        if sent:
+            send_all(right, sent)
+        if greeting:
+            send_all(left, greeting)
+        relay(left, right, counts, watch=lambda data: seen("in")(data), outbound=seen("out"))
+        self.log({**record, "event": "raw", **fields, "reason": printable_text(reason, 300), "decided": decided,
+                  "bytes_out": counts[0], "bytes_in": counts[1], "ms": int((time.monotonic() - started) * 1000),
+                  **{f"first_{way}": bytes(data).hex(" ") for way, data in first.items() if data}})
+
     def unsafe(self, stream, client, upstream, origin, record, reason, sent=b"", status=400, **fields):
         """A request the proxy cannot read the one way the server will (REASON): refused and said (bad_request) where
         parse safety holds for ORIGIN; where it is off, passed on AS IT CAME - SENT (what was read of it) and what the
@@ -455,13 +487,7 @@ class ProxyServerExchange:
             self.bad_request(client, record, reason, status=status, host=host, **fields)
             return
         data, stream.buffer = sent + stream.buffer, b""
-        counts, started = [0, 0], time.monotonic()
-        if data:
-            send_all(upstream, data)
-            counts[0] = len(data)
-        relay(client, upstream, counts)
-        self.log({**record, "event": "raw", **fields, "reason": printable_text(reason, 300), "decided": decided,
-                  "bytes_out": counts[0], "bytes_in": counts[1], "ms": int((time.monotonic() - started) * 1000)})
+        self.raw_relay(client, upstream, record, reason, decided, sent=data, **fields)
 
     def exchange(self, stream, client, upstream, scheme, origin, record):
         """HTTP/1.1 requests and responses on one connection, until either side ends it. ORIGIN is the
@@ -682,6 +708,9 @@ class ProxyServerExchange:
                     if upgrade_kept:
                         entry["decided"] = upgrade_kept
                 current["entry"] = entry
+                everything = self.everything(origin)
+                if everything:  # (--pentest-all: each request that goes on under it says so in the log)
+                    entry["pentest_all"] = {"profile": everything}
                 destination = str(record.get("destination", "")).rsplit(":", 1)[0].strip("[]") or None
                 parts, facts = None, None
                 if self.rules.http_active:
@@ -705,7 +734,10 @@ class ProxyServerExchange:
                     entry.update(decision=ruled["decision"], rule=ruled["rule"], ruleset=ruled["ruleset"],
                                  **Ruleset.audited(ruled))
                     refusal = ruled["reason"] if ruled["decision"] == "deny" else None
-                    if ruled["decision"] == "ask":
+                    lifted = self.rule_lifted(ruled, origin)
+                    if lifted:  # (--pentest-all: a rule of what the request holds passes, recorded with what it said)
+                        entry["pentest_all"], refusal = {"profile": lifted, "was": ruled["decision"]}, None
+                    elif ruled["decision"] == "ask":
                         answer = self.http_ask(ruled, method, redact_text(url), authority,
                                                facts["paths"][0] or "/", facts["body"],
                                                {**self.asked_by(record), **({"host_header": claim} if claim else {})},
@@ -1060,11 +1092,15 @@ class ProxyServerExchange:
                     # (its frames are searched as they pass - WebSocketGuard - uncompressed: the offer is taken off)
                     head = re.sub(rb"(?im)^sec-websocket-extensions[ \t]*:[^\r\n]*\r\n", b"", head)
                 head_changes = header_changes(headers, head)
+                # The wire record: the head as it goes now, and the body's framing as its pieces go (WireFraming).
+                own = [*(s.encode("latin-1", "replace") for s in self.own_secrets()), *echoed] if added else []
+                wire, sent_framing = head, WireFraming(limit)
                 send_all(upstream, head)
                 sent = len(head)
-                for raw in pending:
+                for raw, data in pending:
                     send_all(upstream, raw)
                     sent += len(raw)
+                    sent_framing.add(raw, data)
                 traffic = current.get("traffic")
                 forwarded = Capture(CHANGES_BODY_LIMIT)
                 for raw, payload in parts:
@@ -1072,13 +1108,15 @@ class ProxyServerExchange:
                     sent += len(raw)
                     captured.add(payload)
                     forwarded.add(payload)
+                    sent_framing.add(raw, payload)
                     if traffic is not None and "chunks" in traffic and traffic["total"] < LLM_BODY_LIMIT:
                         traffic["chunks"].append(payload[:LLM_BODY_LIMIT - traffic["total"]])
                         traffic["total"] += len(payload)
                     elif traffic is not None and "chunks" in traffic:
                         traffic["total"] += len(payload)
                 entry["request"] = {"headers": record_headers(headers),
-                                    "body": body_record(captured.data, captured.total, headers, limit)}
+                                    "body": body_record(captured.data, captured.total, headers, limit),
+                                    "wire": wire_record(wire, sent_framing, len(captured.buffer), own)}
                 if debug:
                     DEBUG_TAP.tap.sent_at = time.monotonic()
                 changed = sent_body.changes(forwarded, change_reasons(entry, llm_target))
@@ -1089,9 +1127,11 @@ class ProxyServerExchange:
                 if llm_target is not None:
                     # The server works on it now: an agent that goes meanwhile ends it there (LlmClientWatch).
                     current["watch"] = LlmClientWatch(client, upstream)
-                limit_record = None
+                limit_record, interim = None, []
                 while True:
                     reply = replies.head()
+                    if reply is not None:
+                        interim.append(reply)  # (as it came: the last one is the answer's own head)
                     if reply is None:
                         entry.update(error="the server closed the connection without an answer")
                         self.llm_unwatch(current, entry)
@@ -1150,7 +1190,8 @@ class ProxyServerExchange:
                 answer = Capture(ADVERT_LIMIT if advert else answer_limit, digest=True, budget=ANSWER_BUDGET)
                 received = len(reply)
                 closing = response_framing(method, status, reply_headers)
-                pieces = replies.body(closing)
+                answer_framing = WireFraming(answer_limit)
+                pieces = answer_framing.watch(replies.body(closing))
                 if tool_answer is not None and status == 200 and closing:
                     plain = (header(reply_headers, "content-encoding") or "identity").lower() == "identity"
                     if closing[0] != "length":
@@ -1362,7 +1403,12 @@ class ProxyServerExchange:
                 entry.update(status=status, response={"status_line": printable_text(status_line, 200),
                                                       "headers": record_headers(reply_headers),
                                                       "body": AnswerRecord.body(answer, reply_headers, answer_limit,
-                                                                                answer_media)},
+                                                                                answer_media),
+                                                      "wire": {**wire_record(interim[-1], answer_framing,
+                                                                             len(answer.buffer), own, interim[:-1]),
+                                                               **({"rewritten": True} if tool_answer is not None
+                                                                  or replaced is not None or credit_reply is not None
+                                                                  else {})}},
                              bytes_out=sent, bytes_in=received, ms=int((time.monotonic() - started) * 1000))
                 self.traffic_submit(current, entry)
                 self.log(entry)
@@ -1550,7 +1596,7 @@ class ProxyServerExchange:
         complete, lines = False, []
         try:
             for raw, data in parts:
-                pending.append(raw)
+                pending.append((raw, data))
                 captured.add(data)
                 payload += self.unpacked_push(inflater, data, payload) if inflater else data
                 lines, complete = pkt_lines(payload)
@@ -1569,7 +1615,7 @@ class ProxyServerExchange:
                 # and descriptions of them), so it is checked as the commits are.
                 sections, complete = pkt_sections(payload, 2)
                 for raw, data in parts if not complete else ():
-                    pending.append(raw)
+                    pending.append((raw, data))
                     captured.add(data)
                     payload += self.unpacked_push(inflater, data, payload) if inflater else data
                     sections, complete = pkt_sections(payload, 2)

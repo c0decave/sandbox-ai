@@ -2,6 +2,9 @@
 
 TEXTS = {
     # == app-13 ==
+    'Only requests up to this time: 10:15, 2026-12-19, 2026-12-19T10:15': 'Vain pyynnöt tähän aikaan asti: 10:15, 2026-12-19, 2026-12-19T10:15',
+    'Only requests of at least this many bytes in and out (10k, 2M)': 'Vain pyynnöt, joissa on vähintään näin monta tavua sisään ja ulos (10k, 2M)',
+    'Only requests of this method': 'Vain tämän metodin pyynnöt',
     'Reading what building {name} would build…': 'Luetaan, mitä kohteen {name} rakentaminen rakentaisi…',
     'Build {name} on {host}': 'Rakenna {name} isännällä {host}',
     '{size} MiB': '{size} MiB',
@@ -301,7 +304,7 @@ TEXTS = {
     'Goose': 'Goose',
     '--openhands-enable is for OpenHands only.': '--openhands-enable on vain OpenHandsille.',
     'Qwen Code: {features} turned on (their hosts open)': 'Qwen Code: {features} käytössä (niiden isännät auki)',
-    'Its database and findings: new at every start, or kept with the session.': 'Sen tietokanta ja löydökset: uudet jokaisessa käynnistyksessä tai säilytetyt istunnon mukana.',
+    'Its database and findings: kept with the session (the default), or new at every start.': 'Sen tietokanta ja löydökset: säilytetään istunnon mukana (oletus) tai uudet jokaisessa käynnistyksessä.',
     "Cairn, a board of facts, intents and hints that several agents work on together: in its own container beside the agent (Podman), opened in the sandbox's browser. The session's agents are its workers, each with its own login and model": 'Cairn, faktojen, aikeiden ja vihjeiden taulu, jota useat agentit työstävät yhdessä: omassa kontissaan agentin rinnalla (Podman), avattuna hiekkalaatikon selaimessa. Istunnon agentit ovat sen työntekijöitä, kullakin oma kirjautuminen ja malli',
     'Not now: {why}': 'Ei nyt: {why}',
     'Off: nothing you copy reaches the browser, nothing copied there reaches your clipboard. On: both ways, while this window is open': 'Pois: mikään kopioimasi ei pääse selaimeen eikä mikään sieltä kopioitu leikepöydällesi. Päällä: molempiin suuntiin, kun tämä ikkuna on auki',
@@ -456,6 +459,8 @@ TEXTS = {
     'Max output': 'Enimmäistuloste',
     'Could not read the providers: {error}': 'Palveluntarjoajia ei voitu lukea: {error}',
     # == app-14 ==
+    'This record holds no HTTP request.': 'Tässä tietueessa ei ole HTTP-pyyntöä.',
+    'Search the whole message of each request and its answer as it went over the wire: the request line, the headers, the bodies as logged': 'Hae jokaisen pyynnön ja sen vastauksen koko viestistä sellaisena kuin se kulki verkossa: pyyntörivi, otsakkeet, sisällöt lokiin kirjattuina',
     'build {name}': 'rakenna {name}',
     'the connection to it ended (exit status {status})': 'yhteys siihen päättyi (paluuarvo {status})',
     'A leftover: {why}. Stop it (sandbox-ai gc ends all of them): it serves nobody.': 'Jäänne: {why}. Pysäytä se (sandbox-ai gc päättää kaikki): se ei palvele ketään.',
@@ -852,6 +857,8 @@ TEXTS = {
     'Language': 'Kieli',
     'Abilities': 'Ominaisuudet',
     # == app-15 ==
+    'Copy as curl command': 'Kopioi curl-komentona',
+    'status': 'tila',
     'The agent drives Tor Browser: it is not inspected by the connection proxy at all - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven': 'Agentti ohjaa Tor Browseria: yhteyksien välityspalvelin ei tarkasta sitä lainkaan - sallittujen luettelo, DNS-estolistat, salaisuusvahti, canaryt, tietosuojatarkistus ja hyväksynnät eivät päde - se voi muuttaa asetuksiaan, ja sivustot voivat havaita, että sitä ohjataan',
     'The agent drives Tor Browser: it is not inspected by the connection proxy at all - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven - keep its security level.': 'Agentti ohjaa Tor Browseria: yhteyksien välityspalvelin ei tarkasta sitä lainkaan - sallittujen luettelo, DNS-estolistat, salaisuusvahti, canaryt, tietosuojatarkistus ja hyväksynnät eivät päde - se voi muuttaa asetuksiaan, ja sivustot voivat havaita, että sitä ohjataan - säilytä sen turvataso.',
     'Hard (unknown fails)': 'Kova (tuntematon epäonnistuu)',
@@ -1344,6 +1351,12 @@ TEXTS = {
     'What each agent can do at this provider': 'Mitä kukin agentti voi tehdä tällä palveluntarjoajalla',
     'This sandbox-ai does not know the provider {name}.': 'Tämä sandbox-ai ei tunne palveluntarjoajaa {name}.',
     # == app-16 ==
+    'any outcome': 'mikä tahansa lopputulos',
+    'Only requests of at most this many bytes in and out (10k, 2M)': 'Vain pyynnöt, joissa on enintään näin monta tavua sisään ja ulos (10k, 2M)',
+    'max. size': 'enint. koko',
+    'method': 'metodi',
+    'Only requests to this host; *.example.org: it and every name below it': 'Vain pyynnöt tälle isännälle; *.example.org: se ja jokainen sen alainen nimi',
+    'Binary, {size} bytes: shown as a hex dump.': 'Binääri, {size} tavua: näytetään heksavedoksena.',
     '{name} built and added: it is in the list above; use it with --mcp {local}.': '{name} rakennettu ja lisätty: se on yllä olevassa luettelossa; käytä sitä valitsimella --mcp {local}.',
     '{name} was not built: what would be built could not be read: {error}': '{name} ei rakennettu: rakennettavaa ei voitu lukea: {error}',
     'an older line (All takes the newest)': 'vanhempi linja (Kaikki ottaa uusimman)',
@@ -1778,6 +1791,8 @@ TEXTS = {
     'tools': 'työkalut',
     "OpenRouter, Mistral or Melious: the kind, URL, Anthropic API and key secret are filled in from sandbox-ai's preset (sandbox-ai llm add --provider)": 'OpenRouter, Mistral tai Melious: laji, URL, Anthropic-rajapinta ja avaimen salaisuus täytetään sandbox-ain esiasetuksesta (sandbox-ai llm add --provider)',
     # == app-17 ==
+    'This sandbox-ai cannot do it yet: update it.': 'Tämä sandbox-ai ei osaa sitä vielä: päivitä se.',
+    'asked': 'kysytty',
     'The terminal is waiting for you': 'Pääte odottaa sinua',
     'the SSH connection to its host broke (exit status 255)': 'SSH-yhteys sen isäntään katkesi (paluuarvo 255)',
     '{count} chosen; installed in the background, with progress and Cancel': '{count} valittu; asennetaan taustalla, edistymisen ja Peruuta-painikkeen kanssa',
@@ -2256,6 +2271,8 @@ TEXTS = {
     'Polish': 'puola',
     'Session': 'Istunto',
     # == app-18 ==
+    '{at} of {count}': '{at}/{count}',
+    'Clear filters': 'Tyhjennä suodattimet',
     'No image of {name} is published (its license forbids it): Add builds it on {host} from its source after you accept the {terms} ({url}). That takes minutes and several GB of disk; its output is in a terminal tab.': 'Kohteelle {name} ei julkaista levykuvaa (sen lisenssi kieltää sen): Lisää rakentaa sen isännällä {host} sen lähteestä, kun olet hyväksynyt ehdot {terms} ({url}). Se kestää minuutteja ja vie useita Gt levytilaa; sen tuloste on päätevälilehdellä.',
     'license: {name} ({url}); you accept it when you install it': 'lisenssi: {name} ({url}); hyväksyt sen asentaessasi',
     'It failed (exit {status}): see what sandbox-ai said above.': 'Epäonnistui (koodi {status}): katso yltä, mitä sandbox-ai sanoi.',

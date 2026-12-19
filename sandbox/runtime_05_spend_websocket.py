@@ -1795,6 +1795,93 @@ class SentBody:
         return body_changes(b"".join(self.chunks), forwarded.data, why)
 
 
+WIRE_FRAMING_MOST = 20000  # framing pieces (chunk size lines and ends, a trailer) the wire record of one body keeps
+
+
+class WireFraming:
+    """What of a body on the wire is no payload: the chunk size lines (with their extensions), the CRLF after each chunk,
+    the last chunk and its trailer - each with the payload offset it came at. The record keeps the payload (the body as
+    logged) and these pieces, so that the wire view puts the body together byte for byte (wire_view.py) without a second
+    copy of it. Within the first LIMIT payload bytes only (what the record keeps), at most WIRE_FRAMING_MOST pieces
+    ("framing_cut" beyond). A piece whose payload is not inside its bytes (a step that rewrote it) makes it "inexact"."""
+
+    def __init__(self, limit):
+        self.limit, self.offset, self.pieces, self.cut, self.inexact = limit, 0, [], False, False
+
+    def note(self, data):
+        if not data:
+            return
+        if self.offset > self.limit or len(self.pieces) >= WIRE_FRAMING_MOST:
+            self.cut = True
+            return
+        if self.pieces and self.pieces[-1][0] == self.offset:
+            self.pieces[-1][1] += data.decode("latin-1")
+        else:
+            self.pieces.append([self.offset, data.decode("latin-1")])
+
+    def add(self, raw, payload):
+        if payload is None:  # (the proxy's own keep-alive: nothing of the peer's)
+            return
+        if raw == payload:
+            self.offset += len(payload)
+            return
+        at = raw.find(payload) if payload else 0
+        if at < 0:
+            self.inexact, self.offset = True, self.offset + len(payload)
+            return
+        self.note(raw[:at])
+        self.offset += len(payload)
+        self.note(raw[at + len(payload):])
+
+    def watch(self, pieces):
+        for raw, payload in pieces:
+            self.add(raw, payload)
+            yield raw, payload
+
+    def record(self):
+        return {**({"framing": self.pieces} if self.pieces else {}), **({"framing_cut": True} if self.cut else {}),
+                **({"inexact": True} if self.inexact else {})}
+
+
+def wire_head(head, secrets=()):
+    """(text, [header names]) of a message HEAD (bytes) as the wire record keeps it: exactly as it went, latin-1 (every
+    byte one character), with each of SECRETS (bytes: the credentials the proxy put in itself) as stars of the same
+    length whatever redact_activity says - the wire view and what is copied from it (curl, scripts) never hold one; the
+    names: the headers where one was. With redact_activity on, also what record_headers and record_text mask."""
+    head = head[:-4] if head.endswith(b"\r\n\r\n") else head  # (the blank line that ends it: the view's own)
+    masked, names = head, []
+    for secret in sorted({s for s in secrets if s and len(s) >= 4}, key=len, reverse=True):
+        masked = masked.replace(secret, b"*" * len(secret))
+    lines = masked.decode("latin-1").split("\r\n")
+    for number, (before, line) in enumerate(zip(head.decode("latin-1").split("\r\n"), lines)):
+        name, sep, value = line.partition(":")
+        if number and sep and before != line:
+            names.append(name)
+        if ACTIVITY_REDACTION["on"]:
+            if number and sep and SECRET_HEADER.search(name):
+                spaces = value[:len(value) - len(value.lstrip(" \t"))]
+                lines[number] = f"{name}:{spaces}[redacted]" if value.strip(" \t") else line
+            elif line:
+                lines[number] = redact_text(line)
+    return "\r\n".join(lines), list(dict.fromkeys(names))
+
+
+def wire_record(head, framing=None, kept=None, secrets=(), interim=()):
+    """The "wire" of a request or answer record: its HEAD as it went over the wire (wire_head; "masked": the headers
+    whose credential is stars), FRAMING's pieces (WireFraming), KEPT: the payload bytes the record's body was made of
+    (the wire view interleaves the framing only where the body it reads is those bytes), INTERIM: the heads of 1xx
+    answers before the final one."""
+    text, names = wire_head(head, secrets)
+    found = {"head": text, **({"masked": names} if names else {})}
+    if interim:
+        found["interim"] = [wire_head(item, secrets)[0] for item in interim[:8]]
+    if framing is not None:
+        found.update(framing.record())
+    if kept is not None:
+        found["kept"] = kept
+    return found
+
+
 def change_reasons(entry, target=None):
     """The function that names why the proxy changed a body's field: the budget's include_usage (a field "stream_options"
     or "usage" on a run that asked for it), the loop guard, the --llm server's parameters, else "proxy"."""

@@ -960,6 +960,8 @@ class WindowChromeMixin:
             s.text("connections-filter", page.filter)
             s.check("connections-refused", page.refused)
             s.check("connections-follow", page.follow)
+            page.keep_search_state(s)  # the filters and the search, as they were left
+            s.check("connections-parsed", page.parsed)  # the parsed record instead of the wire: as it was left
             s.choice("connections-view", page.view_box)
             s.check("connections-response", page.show_response)  # the Response pane: shown unless hidden by the human
             s.check("connections-proxy", page.show_proxy)  # the TLS proxy pane (offered with the default tls_debug)

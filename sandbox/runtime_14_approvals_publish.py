@@ -39,7 +39,8 @@ def approval_record(answer):
     the app's Blocked list and `sandbox-ai approvals allow ID --scope run` take back)."""
     return {**{k: answer.get(k) for k in ("decision", "scope", "reason")},
             **({"question": answer["question"]} if isinstance(answer.get("question"), str) else {}),
-            **({"name": answer["name"]} if isinstance(answer.get("name"), str) else {})}
+            **({"name": answer["name"]} if isinstance(answer.get("name"), str) else {}),
+            **({"pentest_all": answer["pentest_all"]} if isinstance(answer.get("pentest_all"), str) else {})}
 
 
 def not_approved(answer, reason=None):
@@ -1840,7 +1841,8 @@ def canary_decided(server, host):
     """(block, notes) for a canary token (or an unsearchable body) on its way to HOST: the run's canary decision (proxy.json
     "canary" "block"), loosened by the kind canaries=report (the pentest presets: reported, not refused) or tightened by
     canaries=block - NOTES {"decided": the setting} say which setting decided. A decision a ruleset, the mode or the
-    administrator's policy made ("on_send_by") is never loosened here: NOTES {"held_by": who} say so."""
+    administrator's policy made ("on_send_by") is never loosened here: NOTES {"held_by": who} say so - but under
+    --pentest-all (the profile's "all") only the administrator's policy holds it (NOTES "pentest_all")."""
     _, _, block, _ = canary_matchers(server)
     scope = getattr(server, "decision_scope", None)
     if scope is None or not host:
@@ -1853,9 +1855,10 @@ def canary_decided(server, host):
         return True, {"decided": key}
     if value == "report":
         held = (server.config.get("canary") or {}).get("on_send_by") if isinstance(server.config, dict) else None
-        if block and isinstance(held, str) and held:
+        lifted = getattr(server, "everything", lambda *_: None)(host)
+        if block and isinstance(held, str) and held and not (lifted and held not in ALL_KEEPS_RULESETS):
             return True, {"held_by": printable_text(held, 100)}
-        return False, {"decided": key}
+        return False, {"decided": key, **({"pentest_all": {"profile": lifted}} if lifted and block else {})}
     return block, {}
 
 

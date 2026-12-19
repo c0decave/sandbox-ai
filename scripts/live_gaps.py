@@ -1581,7 +1581,7 @@ def stop_leftovers(root, env, runner=run_command):
     for folders, name in leftover_sessions(root):
         mine = {**env, **folders}
         runner([str(SAI), "session", "stop", name], timeout=180, env=mine)
-        runner([str(SAI), "session", "delete", name, "--yes"], timeout=120, env=mine)
+        runner([str(SAI), "session", "delete", name, "--yes", "--artex-data", "delete"], timeout=120, env=mine)
         stopped.append(name)
     return stopped
 

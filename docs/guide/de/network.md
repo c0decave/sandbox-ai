@@ -828,6 +828,7 @@ Jede TCP-Verbindung des Agenten läuft durch einen Proxy, den sandbox-ai mit der
   - Der Agent vertraut ihr über das System-Bundle und `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PIP_CERT`, `CARGO_HTTP_CAINFO`, `NODE_EXTRA_CA_CERTS` und ähnliche.
   - Der Proxy prüft den echten Server gegen die CAs des Systems. Angeboten wird nur HTTP/1.1; WebSockets funktionieren; QUIC/HTTP3 (UDP) wird nicht geproxyt.
 - **Protokolliert:** jede HTTP-Anfrage (Methode, volle URL, Status, Header, Bodys: die ersten 64 KiB der Anfrage, die ersten 512 KiB der Antwort, gzip/deflate entpackt), jede andere Verbindung (Ziel, Bytes, Dauer) und alles Abgelehnte.
+  - **Wie auf der Leitung:** der Kopf jeder Anfrage genau so, wie der Proxy ihn an den Server schrieb, und der Kopf jeder Antwort, wie er kam, mit der Chunk-Rahmung ihrer Inhalte: die vorgegebene Ansicht (App, Web, `sandbox-ai logs VERZ --connections`), durchsuchbar und filterbar, und *Als curl / Python / Ruby kopieren*. Die Zugangsdaten, die der Proxy einsetzte, sind dort Sternchen ([die Ansicht wie auf der Leitung](observe.md#die-ansicht-wie-auf-der-leitung-suche-und-kopieren-als)).
   - Ein Body, den das Log schon enthält (eine Modell-Anfrage wiederholt ihren System-Prompt und die Tools), wird ein Verweis (`"same_as"`: Verbindung, Zeit, Digest). Eine binäre Antwort (ein Download) wird bis zur selben Grenze protokolliert; Bilder, Videos und Audio nur mit Typ, Größe und SHA-256, außer `response_media` ist true; `connection_bodies text` hält Downloads nur mit Größe, Digest und ersten 64 Bytes. Was gesendet wurde (ein binärer Upload), wird bis 64 KiB protokolliert.
   - Geschwärzt mit `redact_activity` an (standardmäßig aus: die Einträge behalten genau, was gesendet und empfangen wurde, auch Anmeldungen, die eigenen Schlüssel des Proxys und die Geheimnisse des Starts - die Logs enthalten dann Zugangsdaten im Klartext, in Dateien, die die Sandbox nicht erreicht, [siehe](observe.md#schwärzung-der-einträge)): die Schlüssel und Token, die der Proxy einsetzt, die Geheimnisse des Starts, die Canary-Token, Header mit Namen wie Schlüssel, Token oder Geheimnisse, tokenartige Query-Parameter und JSON-Felder, bekannte Token-Formate.
   - Datei: `connections-ZEIT-RUN.jsonl` in `--log-dir`, sonst `~/.local/state/sandbox-ai/logs/PROJEKT-HASH`; eine je Lauf, die ältesten werden über 1 GiB gelöscht. Nach dem Lauf gibt sandbox-ai eine Zusammenfassung aus.
@@ -1360,6 +1361,19 @@ Freigaben von selbst aus. Alles lässt sich ändern, während der Lauf geht.
   was der Proxy nicht eindeutig lesen kann, geht Byte für Byte weiter: `parse-safety=off`; ein austretendes Canary-Token wird
   gemeldet: `canaries=report`). *Alles* ist eine einzige Wahl: keine zusätzliche Bestätigung, kein Pflicht-Geltungsbereich, keine
   Nur-Labor-Regel - nur das `forbid_decide` des Administrators hält etwas zurück, und die Antwort sagt genau das.
+- **Fein abgestuft oder alles (`--pentest-all`):**
+  - *Fein abgestuft* (der Standard, und was die Pentest-Vorlagen setzen): eine Entscheidung je Art - was der Proxy aufhält,
+    erfragt oder durchlässt.
+  - *Alles* - `--pentest-all` (`-pa`), `pentest-everything` und `lab-everything`, `--preset-value mode=all` der Vorlagen,
+    `sandbox-ai approvals all LAUF on|off`, in der App **Pentest: keine Anfragefilterung (alles erlaubt)**: keine
+    Beschränkung des Verbindungs-Proxys - keine Regel über den Inhalt einer Anfrage (Methoden, Pfade, Bodys), keine Rückfrage
+    zu einer Anfrage, Ihr eigenes `--decide` einer Art überstimmt, Secret-Guard und Canaries melden nur, ein Zertifikat des
+    Ziels, dem das System nicht vertraut, wird genommen, was der Proxy nicht lesen kann, geht Byte für Byte weiter (roh).
+  - **Weiter durch den Proxy und protokolliert:** jede Anfrage mit Methode, URL, Headern und Body (`"pentest_all"` im
+    Eintrag); ein rohes Weiterreichen mit Bytes, Dauer und den ersten Bytes je Richtung.
+  - **Welche Ziele, bleibt:** die Freigabeliste, die Rückfragen zu einem neuen Ziel, eine Regel nur über Hosts, die Telemetrie
+    der Agenten, die Datenschutzprüfung von Pushes und Schreibzugriffen, ein bekannt bösartiges Paket, der Notschalter und
+    die Richtlinie des Administrators (`forbid_decide: ["pentest-all"]` hält es zurück).
 - **Geltungsbereich:** Namen (`example.org`: er und die Namen darunter), `*.example.org` (nur die Namen darunter), Adressen,
   Netze (`192.0.2.0/24`, `2001:db8::/32`) und Adressbereiche (`192.0.2.5-192.0.2.9`); leer: jeder Host.
   - Ein Bereich mit **Namen** passt nicht auf eine Klartext-HTTP-Anfrage (ihr Ursprung ist die Adresse): die Adresse dazunehmen.
@@ -1374,7 +1388,7 @@ Freigaben von selbst aus. Alles lässt sich ändern, während der Lauf geht.
   Davor und danach sind die Entscheidungen des Profils aus, und Anfragen an seinen Geltungsbereich werden vermerkt
   (`pentest_profile.inactive`); die App und `approvals profile LAUF` zeigen, wo das Fenster steht.
 - **Unter Ihren eigenen Entscheidungen:** ein `--decide`, ein `approvals kinds LAUF ART@HOST=...` oder eine Zeile der App für
-  eine Art oder einen Host ist genauer und gilt vor dem Profil. Ein Profil auf eine laufende Sandbox anzuwenden *ersetzt* die
+  eine Art oder einen Host ist genauer und gilt vor dem Profil (nicht unter `--pentest-all`: dort gilt das Profil). Ein Profil auf eine laufende Sandbox anzuwenden *ersetzt* die
   eigenen Entscheidungen des Laufs für die Arten, die es setzt (der Unterschied listet sie als "dropped"); nur Geltungsbereich,
   Rate oder Zeitfenster zu ändern lässt sie.
 - **Je Benutzer gespeichert** in `~/.config/sandbox-ai/pentest-profiles/` (Modus `0600`), für alle Projekte; **auf ein Projekt
@@ -1389,6 +1403,8 @@ sandbox-ai approvals profile LAUF web-app-aggressive --dry-run       # was das A
 sandbox-ai approvals profile LAUF pentest-everything                 # jetzt anwenden
 sandbox-ai approvals profile LAUF --rate 2 --window 2026-12-12T09:00:00+01:00,   # im Lauf anpassen
 sandbox-ai approvals profile LAUF --off                              # entfernen (Ihre eigenen Entscheidungen bleiben)
+sandbox-ai claude --preset pentest-lab --preset-value target=192.0.2.10 --preset-value mode=all   # keine Anfragefilterung
+sandbox-ai approvals all LAUF on                                     # dasselbe im Lauf (off: wieder weg)
 sandbox-ai approvals profiles save "Shop-Test" --from-run LAUF       # den Stand des Laufs als eigenes Profil behalten
 sandbox-ai approvals profiles save "Shop-Test" --from web-app-standard --set xss=allow --unset sqli   # seine Entscheidungen ändern (ART=WERT; --set und --unset wiederholbar)
 sandbox-ai approvals profiles export shop-test shop-test.json && sandbox-ai approvals profiles import shop-test.json

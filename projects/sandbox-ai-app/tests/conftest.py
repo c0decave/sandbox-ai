@@ -18,6 +18,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # the real one and log out the agent running them. pytest_sessionfinish fails the session if a real login changed.
 import home_guard  # noqa: E402
 
+# SIGINT given back to a run started with it ignored (as tests/sigint_restore.py does for sandbox-ai's own tests): a
+# CI step's `timeout --signal=INT` then ends the run with pytest's summary and the names of the tests that hung.
+import signal as _signal  # noqa: E402
+import threading as _threading  # noqa: E402
+if _threading.current_thread() is _threading.main_thread() and _signal.getsignal(_signal.SIGINT) == _signal.SIG_IGN:
+    _signal.signal(_signal.SIGINT, _signal.default_int_handler)
+
 _REAL_LOGINS = home_guard.fingerprint(home_guard.login_files()) if not os.environ.get(home_guard.MARKER) else {}
 _TEST_HOME = home_guard.ensure()  # (None: a HOME moved before this session, by whoever moved it)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

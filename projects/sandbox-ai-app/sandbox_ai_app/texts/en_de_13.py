@@ -2853,4 +2853,25 @@ TEXTS = {
     "The session's own terminal: close the tab, or the panes beside it": {
         'en': "The session's own terminal: close the tab, or the panes beside it",
         'de': 'Das eigene Terminal der Sitzung: Schließen Sie den Tab oder die Bereiche daneben'},
+    'No request filtering (--pentest-all)': {
+        'en': 'No request filtering (--pentest-all)',
+        'de': 'Keine Anfragefilterung (--pentest-all)'},
+    'Pentest: no request filtering (everything allowed)': {
+        'en': 'Pentest: no request filtering (everything allowed)',
+        'de': 'Pentest: keine Anfragefilterung (alles erlaubt)'},
+    'One switch, no question: every restriction of the connection proxy is lifted; each request still goes through it and is logged. Which targets the run reaches stays as it is. The same as --pentest-all; off takes the profile off, your own choices stay.': {
+        'en': 'One switch, no question: every restriction of the connection proxy is lifted; each request still goes through it and is logged. Which targets the run reaches stays as it is. The same as --pentest-all; off takes the profile off, your own choices stay.',
+        'de': 'Ein Schalter, keine Rückfrage: jede Beschränkung des Verbindungs-Proxys ist aufgehoben; jede Anfrage geht weiter durch ihn und wird protokolliert. Welche Ziele der Lauf erreicht, bleibt, wie es ist. Dasselbe wie --pentest-all; aus nimmt das Profil weg, Ihre eigenen Entscheidungen bleiben.'},
+    'A choice of a placeholder is a label and one option without a value (or none), not a refused one.': {
+        'en': 'A choice of a placeholder is a label and one option without a value (or none), not a refused one.',
+        'de': 'Eine Auswahl eines Platzhalters ist eine Beschriftung und eine Option ohne Wert (oder keine), keine abgelehnte.'},
+    'With it: no request filtering (--pentest-all).': {
+        'en': 'With it: no request filtering (--pentest-all).',
+        'de': 'Dazu: keine Anfragefilterung (--pentest-all).'},
+    "The profile is applied without lifting the proxy's restrictions.": {
+        'en': "The profile is applied without lifting the proxy's restrictions.",
+        'de': 'Das Profil ist angewendet, ohne die Beschränkungen des Proxys aufzuheben.'},
+    'Done: no request filtering - every restriction of the connection proxy is lifted; each request is logged. Which targets the run reaches stays as it is.': {
+        'en': 'Done: no request filtering - every restriction of the connection proxy is lifted; each request is logged. Which targets the run reaches stays as it is.',
+        'de': 'Erledigt: keine Anfragefilterung - jede Beschränkung des Verbindungs-Proxys ist aufgehoben; jede Anfrage wird protokolliert. Welche Ziele der Lauf erreicht, bleibt, wie es ist.'},
 }

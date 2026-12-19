@@ -381,6 +381,12 @@ def pentest_profile_given(a, user_defaults=None):
     your defaults' "pentest_profile" - with --pentest-scope, --pentest-rate and --pentest-window laid over it: the checked
     document, or None where none was named. ValueError says what is wrong (an unknown name, an option without a profile)."""
     name = getattr(a, "pentest_profile", None) or (user_defaults or {}).get("pentest_profile")
+    if getattr(a, "pentest_all", False):  # (--pentest-all: the profile "everything", or one named beside it that has "all")
+        named = getattr(a, "pentest_profile", None)
+        if named and not load_pentest_profiles_module().find(named)["profile"].get("all"):
+            raise ValueError(f"--pentest-all is --pentest-profile pentest-everything: not with --pentest-profile {named}, "
+                             "which keeps the proxy's restrictions (give one of them)")
+        name = named or "pentest-everything"
     given = {key: getattr(a, f"pentest_{key}", None) for key in ("scope", "rate", "window")}
     if not name:
         if any(value is not None for value in given.values()):
@@ -425,6 +431,11 @@ def pentest_effective(a):
                                              "administrator's policy approves at most once (max_approval_scope), so "
                                              f"{kind} stays as it is by default"))
             profile = {**profile, "decide": decide}
+            if profile.get("all") and getattr(a, "policy_approval_scope", "always") == "once":
+                notes.append(("warning", f"--pentest-profile {name}: --pentest-all is not applied: the administrator's "
+                                         "policy approves at most once (max_approval_scope), so the proxy's restrictions "
+                                         "stay"))
+                profile = {key: value for key, value in profile.items() if key != "all"}
             mode = getattr(a, "mode", None)
             if mode in MODES.STRICT and any(RUNTIME.decide_lax(kind, value) for kind, value in decide.items()):
                 notes.append(("warning", f"--pentest-profile {name} in the security mode {mode}: this run passes what that "
@@ -435,9 +446,14 @@ def pentest_effective(a):
             window = (" in the window " + " until ".join(f"{label} {profile['window'][label]}"
                                                            for label in ("from", "until") if label in profile["window"])
                       if profile["window"] else "")
-            notes.append(("note", f"--pentest-profile {name}: {len(decide)} decisions for {scope}{rate}{window}; your own "
-                                  "--decide wins over it, and all of it can be changed while the run goes "
-                                  "(sandbox-ai approvals profile RUN, the app's Security test allowances)"))
+            everything = (", and every restriction of the connection proxy lifted (--pentest-all: no request "
+                          "filtering, each pass logged; which targets the run reaches stays as it is)"
+                          if profile.get("all") else "")
+            wins = "it wins over your own --decide" if everything else "your own --decide wins over it"
+            notes.append(("note", f"--pentest-profile {name}: {len(decide)} decisions for {scope}{rate}{window}"
+                                  f"{everything}; {wins}, and all of it can be changed while the run goes (sandbox-ai "
+                                  "approvals profile RUN, sandbox-ai approvals all RUN on|off, the app's Security test "
+                                  "allowances)"))
     a.pentest_done = (profile, notes)
     return a.pentest_done
 

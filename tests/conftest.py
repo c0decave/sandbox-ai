@@ -6,6 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import home_guard  # noqa: E402
+import sigint_restore  # noqa: E402,F401  (SIGINT given back to a run started with it ignored)
 
 _REAL_LOGINS = {}
 

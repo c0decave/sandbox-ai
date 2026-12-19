@@ -106,6 +106,13 @@ def artex_console_text(console, host=LOCAL):
     lines = [tr("Address: {url}", url=printable(console.get("url"))),
              tr("User: {user}", user=printable(console.get("user"))),
              tr("Password: {password}", password=printable(console.get("password"))), ""]
+    volume = console.get("volume")
+    if isinstance(volume, str) and volume:  # (0.2.84: kept with the session by default)
+        lines += [tr("Its data (findings, database, skills) is kept with the session in the Podman volume {volume}. "
+                     "Back it up: {command}", volume=printable(volume),
+                     command=f"podman volume export {printable(volume)} --output artex-data.tar"), ""]
+    elif console.get("data") == "fresh":
+        lines += [tr("Its data is new at every start (gone with the run)."), ""]
     if host == LOCAL:
         lines.append(tr("It opens in your browser: log in with this user and password. The password is new at every "
                         "start of ARTEX."))

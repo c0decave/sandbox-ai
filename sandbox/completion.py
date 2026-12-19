@@ -402,6 +402,12 @@ def run_names():
     return quietly(names)
 
 
+def artex_kept_volumes():
+    """The volumes of ARTEX's data kept after their session was deleted (sessions.artex_kept: a file, no Podman call) -
+    what `sandbox-ai artex data delete` removes."""
+    return quietly(lambda: list(module("sessions").artex_kept()))
+
+
 def review_runs():
     """The runs whose workspace review sandbox-ai keeps (workspace review RUN --keep|--restore), newest first."""
     def names():
@@ -677,7 +683,8 @@ NAMED = {
     ("canaries", "*", "run"): run_names, ("activity", None, "run"): run_names,
     ("safeguards", None, "run"): run_names, ("report", None, "name"): start_names_all,
     ("hosts", "*", "name"): host_names, ("mcp", "*", "name"): mcp_names, ("llm", "*", "name"): llm_names,
-    ("llm", "traffic", "run"): run_names, ("llm", "clone", "source"): llm_names, ("artex", "console", "run"): run_names, ("llm", "tunnel", "host"): host_names,
+    ("llm", "traffic", "run"): run_names, ("llm", "clone", "source"): llm_names, ("artex", "console", "run"): run_names,
+    ("artex", "delete", "volume"): artex_kept_volumes, ("llm", "tunnel", "host"): host_names,
     ("spend", "run", "name"): run_names, ("spend", "raise", "name"): run_names,
     ("spend", "remove", "model"): own_price_models,
     ("vpn", "*", "name"): vpn_names, ("kits", "*", "name"): kit_names,
@@ -795,6 +802,9 @@ POSITIONS = {
     # approvals profile [RUN] [NAME]: a running sandbox, then a pentest profile
     ("approvals", "profile"): lambda index, given: [*(run_names() if index == 0 else []),
                                                     *(profile_names() if index < 2 else [])],
+    # approvals all [RUN] [on|off]: a running sandbox, then on or off
+    ("approvals", "all"): lambda index, given: [*(run_names() if index == 0 else []),
+                                                *(("on", "off") if index < 2 else ())],
     ("approvals", "forget"): lambda index, given: remembered_projects() if index == 0 else
     remembered_entries(given[0]) if index == 1 else [],
     ("completion", "install"): lambda index, given: [shell for shell in ("bash", "zsh", "fish") if shell not in given],

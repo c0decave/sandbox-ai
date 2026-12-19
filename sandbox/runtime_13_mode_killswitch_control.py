@@ -1615,6 +1615,14 @@ class RunRules:
             return moded
         return bool(self.canary_start.get("on_send_by")) and self.canary_start.get("block", True) is not False
 
+    def canary_held_by(self):
+        """Who chose the block canary_held holds to: "sandbox-ai mode", the ruleset's name ("policy": the administrator's),
+        or None."""
+        moded = (self.settings or {}).get("canary_block") if isinstance(self.settings, dict) else None
+        if isinstance(moded, bool):
+            return "sandbox-ai mode" if moded else None
+        return str(self.canary_start["on_send_by"]) if self.canary_held() else None
+
     def no_inspect_refusal(self, hosts):
         """Why `net allow --no-inspect HOSTS` is refused during the run, or None: as at the start - a public Git host with the
         privacy check on (its pushes must be seen), a host the run holds a key or a Git login for (the proxy adds it on the
@@ -1800,13 +1808,16 @@ class RunDecisions:
         self.forbid = [kind for kind in forbid or () if isinstance(kind, str)]  # the policy's forbid_decide
         self.lock = threading.Lock()
 
-    def canaries_reported(self, host, held=False):
+    def canaries_reported(self, host, held=False, by=None):
         """The setting that lets a canary token on its way to HOST (a DNS lookup's name) pass, reported - canaries=report
         of the run, for HOST, or of its pentest profile where that applies to HOST (the pentest presets) -, else None.
-        HELD: a ruleset, the mode or the administrator's policy chose to block (RunRules.canary_held): never loosened."""
-        if held or not host:
+        HELD: a ruleset, the mode or the administrator's policy chose to block (RunRules.canary_held): never loosened -
+        but under --pentest-all (the profile's "all" for HOST) only the administrator's policy holds it (BY: who chose)."""
+        if not host:
             return None
         host = str(host).lower().rstrip(".")
+        if held and (by in ALL_KEEPS_RULESETS or not profile_everything(self.profile, host)):
+            return None
         with contextlib.suppress(ValueError, TypeError, KeyError):
             key, value = decide_scope(self.decide, "canaries", host, profile=profile_active(self.profile, host)[0])
             return key if value == "report" else None
@@ -1828,16 +1839,18 @@ class RunDecisions:
             # (the pentest profile's loosening of the URL guard's kinds goes the same way; its attack patterns stay)
             profiled = sorted(kind for kind, value in (self.profile["decide"] if self.profile else {}).items()
                               if kind not in ATTACK_CATEGORIES and decide_lax(kind, value))
-            if not taken and not guards and not profiled:
+            everything = bool(self.profile and self.profile.get("all"))  # (--pentest-all goes the same way)
+            if not taken and not guards and not profiled and not everything:
                 return []
             changed = {**{k: v for k, v in self.decide.items() if k not in guards},
                        **{kind: "ask" for kind in taken}}
-            profile = {**self.profile, "decide": {kind: value for kind, value in self.profile["decide"].items()
-                                                  if kind not in profiled}} if profiled else self.profile
+            profile = {**{k: v for k, v in self.profile.items() if k != "all"},
+                       "decide": {kind: value for kind, value in self.profile["decide"].items()
+                                  if kind not in profiled}} if profiled or everything else self.profile
             if self.proxy_run is not None and Path(self.proxy_run).is_dir():
                 write_decisions(self.proxy_run, changed, profile)
             self.decide, self.profile = changed, profile
-        return [*taken, *guards, *(PROFILE_KEY + kind for kind in profiled)]
+        return [*taken, *guards, *(PROFILE_KEY + kind for kind in profiled), *([PROFILE_KEY + "all"] if everything else [])]
 
     def control(self, request):
         """The op: {"action": "list"} gives {"decide"}; {"action": "set", "category", "value"} changes one and gives

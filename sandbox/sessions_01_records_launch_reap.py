@@ -243,10 +243,13 @@ def resolve(name):
 
 
 def new_key(name):
-    """The id for a new session called NAME: NAME, or NAME-xxxx when a renamed session has that directory."""
+    """The id for a new session called NAME: NAME, or NAME-xxxx when a renamed session has that directory - or a
+    deleted one of that id left ARTEX's data kept (artex_kept: its volume is named by the id, and a new session must
+    not take over its findings)."""
     import secrets
     key = name
-    while (root() / key).exists() or (root() / key).is_symlink():
+    kept = {entry.get("key") for entry in artex_kept().values()}
+    while (root() / key).exists() or (root() / key).is_symlink() or key in kept:
         key = f"{name}-{secrets.token_hex(2)}"
     return key
 

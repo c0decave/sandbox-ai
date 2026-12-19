@@ -10,9 +10,29 @@ the MCP tool calls of the servers and the connections their network rules refuse
                                  one of the start NAME's own logs: its newest lines (of its last VIEW_BYTES),
                                  secrets masked, control characters escaped; --follow: what is written, as it comes
   sandbox-ai logs NAME --list    which logs the start NAME has, where, and why not
-  sandbox-ai logs [DIR] --connections [--as-sent | --upstream | --response | --proxy] [-n N]
-                                 the newest N records of the proxy's newest log (default 20), one JSON object per line:
-                                 as recorded, as the agent sent them (--as-sent: its own request, none of sandbox-ai's
+  sandbox-ai logs [DIR] --connections [--part all|headers|body] [-n N]
+                                 the newest N requests of the proxy's newest log (default 20) and their answers as they
+                                 went over the wire (wire_view.py): the request line, the headers in their order and
+                                 spelling, the body as sent - chunk framing included; what cannot be shown byte for byte
+                                 says why (cut, decoded from gzip, a record before 0.2.84); --part: only the heads or
+                                 only the bodies
+  sandbox-ai logs [DIR] --connections ... [--grep PATTERN [--regex] [--case]] [--host HOST] [--method M]
+                                 [--status S] [--outcome O]
+                                 only the requests whose wire message (request and answer: request line, headers,
+                                 bodies) holds PATTERN (case-insensitive unless --case; a regular expression with
+                                 --regex), of HOST (*.example.org too), method M, status S (404, 4xx, none, refused;
+                                 several with commas), outcome O (allowed, refused, asked, pentest-all, error);
+                                 -n counts those that pass (conn_filter.py)
+  sandbox-ai logs [DIR] --connections --as curl|python|ruby [--id ID] [filters] [-n N]
+                                 the request ID (CONNECTION.N, as the wire view's === line names it: the Nth request
+                                 of that connection), else the newest (-n N: the newest N), as a curl command, a
+                                 Python (http.client) or Ruby script that sends it again exactly as it went over the
+                                 wire - straight to the target, not through the proxy; the credentials the proxy put
+                                 in stay stars, a comment names the header to fill in (replay_export.py)
+  sandbox-ai logs [DIR] --connections [--wire | --parsed | --as-sent | --upstream | --response | --proxy] [-n N]
+                                 one JSON object per line: --wire the wire view (for programs), --parsed the records
+                                 as recorded (sandbox-ai's own representation),
+                                 as the agent sent them (--as-sent: its own request, none of sandbox-ai's
                                  own fields, none of the proxy's additions), or as forwarded upstream (--upstream:
                                  with the proxy's changes named); --response: the server's answer (status, headers,
                                  the body readable: JSON indented, events assembled, media only by type and hash unless
@@ -897,9 +917,82 @@ def request_view():
     return loaded
 
 
-def show_connections(directory, count, mode):
-    """The newest COUNT records of the newest connection log of DIRECTORY as MODE shows them (request_view), one JSON
-    object per line, oldest first."""
+def wire_view():
+    spec = importlib.util.spec_from_file_location("sandbox_wire_view", HERE / "wire_view.py")
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+def show_wire(records, part, as_json):
+    """RECORDS ((id, record) pairs) as they went over the wire (wire_view): text, a record after the other; AS_JSON:
+    one JSON object per line - which request (id, time, connection, event, method, url, status) and its "request" and
+    "response" views, each with its "text" (PART of it)."""
+    views = wire_view()
+    for number, record in records:
+        if not as_json:
+            print(views.render_record(record, part, number) + "\n")
+            continue
+        line = {"id": number, **{key: record[key] for key in ("time", "connection", "event", "method", "url", "status",
+                                                              "reason") if key in record}}
+        for side in views.SIDES:
+            view = views.message(record, side)
+            view.pop("_bytes", None)
+            line[side] = {**view, "text": views.render(view, part)}
+        print(json.dumps(line, ensure_ascii=True))
+    return 0
+
+
+def conn_filter():
+    spec = importlib.util.spec_from_file_location("sandbox_conn_filter", HERE / "conn_filter.py")
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+def replay_export():
+    spec = importlib.util.spec_from_file_location("sandbox_replay_export", HERE / "replay_export.py")
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+def numbered(records):
+    """(id, record) of RECORDS: the id CONNECTION.N - the Nth record of that connection in the log (a connection that
+    carried several requests has several); "-" for a record without a connection number."""
+    seen = {}
+    for record in records:
+        connection = record.get("connection") if isinstance(record, dict) else None
+        if isinstance(connection, int) and not isinstance(connection, bool):
+            seen[connection] = seen.get(connection, 0) + 1
+            yield f"{connection}.{seen[connection]}", record
+        else:
+            yield "-", record
+
+
+def show_exports(records, kind):
+    """RECORDS ((id, record) pairs) as KIND (replay_export: curl, python, ruby), one after the other."""
+    exports, shown = replay_export(), 0
+    for number, record in records:
+        try:
+            text = exports.export(record, kind)
+        except ValueError as exc:
+            print(f"sandbox-ai logs: {number}: {exc}", file=sys.stderr)
+            continue
+        print(f"# --- request {number}: {record.get('method', '')} {record.get('url', '')}".rstrip())
+        print(text)
+        shown += 1
+    if not shown:
+        print("sandbox-ai logs: no request to export (none passed, or none holds a request)", file=sys.stderr)
+        return 1
+    return 0
+
+
+def show_connections(directory, count, mode, part=None, wanted=None, export=None, number=None):
+    """The newest COUNT records of the newest connection log of DIRECTORY as MODE shows them, oldest first: None (the
+    default) the wire as text, "wire" as JSON lines (wire_view), "parsed" as recorded, else request_view's MODE, one
+    JSON object per line. EXPORT (curl, python, ruby): as that command or script instead (replay_export); NUMBER:
+    only the request of that id (CONNECTION.N)."""
     views = request_view()
     logs = connection_logs(directory)
     if not logs:
@@ -907,11 +1000,17 @@ def show_connections(directory, count, mode):
         return 1
     # (a record that holds an answer is longer than a line of the other logs: the answer's body up to response_body_limit,
     # 64 MiB at most - lines up to the tail's size are read, the rest is no record of the newest 32 MiB anyway)
-    records = deque(iter_records(logs[0], line_bytes=TAIL_BYTES), maxlen=max(1, count))
+    pairs = deque(((key, record) for key, record in numbered(iter_records(logs[0], line_bytes=TAIL_BYTES))
+                   if (number is None or key == number) and (wanted is None or wanted(record))), maxlen=max(1, count))
+    if export is not None:
+        return show_exports(pairs, export)
+    if mode in (None, "wire"):
+        return show_wire(pairs, part, mode == "wire")
+    records = [record for _, record in pairs]
     if mode in ("response", "proxy"):
         return show_answers(records, mode)
     for record in records:
-        print(json.dumps(views.view(record, mode), ensure_ascii=True))
+        print(json.dumps(views.view(record, "recorded" if mode == "parsed" else mode), ensure_ascii=True))
     return 0
 
 
@@ -965,9 +1064,34 @@ def cli(argv):
     shown.add_argument("--list", action="store_const", const="list", dest="which",
                        help="which logs the start has, where, and why not")
     parser.add_argument("--connections", action="store_true",
-                        help="the newest records of the proxy's newest connection log, one JSON object per line "
-                             "(-n N: how many, default 20)")
+                        help="the newest requests of the proxy's newest connection log and their answers as they went "
+                             "over the wire (-n N: how many, default 20)")
+    parser.add_argument("--grep", metavar="PATTERN",
+                        help="with --connections: only the requests whose wire message - request and answer: request "
+                             "line, headers, bodies as logged - holds PATTERN (case-insensitive unless --case)")
+    parser.add_argument("--regex", action="store_true", help="with --grep: PATTERN is a regular expression")
+    parser.add_argument("--case", action="store_true", help="with --grep: upper and lower case differ")
+    parser.add_argument("--host", metavar="HOST", help="with --connections: only requests to HOST (*.example.org: it and "
+                                                       "every name below it)")
+    parser.add_argument("--method", metavar="METHOD", help="with --connections: only requests of METHOD (GET, POST ...)")
+    parser.add_argument("--status", metavar="STATUS", help="with --connections: only answers of STATUS - 404, a class "
+                                                           "like 4xx, none (no answer), refused; several with commas")
+    parser.add_argument("--outcome", metavar="OUTCOME", help="with --connections: allowed, refused, asked, pentest-all "
+                                                             "(passed by the pentest profile everything) or error")
+    parser.add_argument("--as", choices=("curl", "python", "ruby"), dest="export",
+                        help="with --connections: the request as a curl command, a Python or a Ruby script that sends "
+                             "it again as it went over the wire (straight to the target; the proxy's credentials stay "
+                             "stars) - the newest, or the one of --id")
+    parser.add_argument("--id", metavar="ID", dest="number",
+                        help="with --connections: only the request ID (CONNECTION.N, as the === line names it)")
+    parser.add_argument("--part", choices=("all", "headers", "body"),
+                        help="with --connections: the whole message (all, the default), only its head, or only its body")
     views = parser.add_mutually_exclusive_group()
+    views.add_argument("--wire", action="store_const", const="wire", dest="view",
+                       help="with --connections: the wire view as one JSON object per line (for programs)")
+    views.add_argument("--parsed", action="store_const", const="parsed", dest="view",
+                       help="with --connections: the records as sandbox-ai recorded them (its own representation: "
+                            "parsed headers, the body decoded, its own fields), one JSON object per line")
     views.add_argument("--as-sent", action="store_const", const="sent", dest="view",
                        help="with --connections: the request as the agent sent it - its own headers and body, none of "
                             "sandbox-ai's own fields and none of the proxy's additions (the logins stay masked)")
@@ -995,10 +1119,35 @@ def cli(argv):
         parser.error(f"--lines is 0 to {LINES_MOST}")
     if a.since is not None and a.since < 0:
         parser.error("--since is a byte offset, 0 or more")
-    if a.view and not a.connections:
-        parser.error("--as-sent, --upstream, --response and --proxy go with --connections")
+    filtering = any(value is not None for value in (a.grep, a.host, a.method, a.status, a.outcome)) or a.regex or a.case
+    if filtering and not a.connections:
+        parser.error("--grep, --regex, --case, --host, --method, --status and --outcome go with --connections")
+    if (a.regex or a.case) and a.grep is None:
+        parser.error("--regex and --case go with --grep")
+    wanted = None
+    if filtering:
+        found = conn_filter()
+        try:
+            search = found.Search(a.grep or "", regex=a.regex, case=a.case)
+            filters = found.Filters(host=a.host, method=a.method, status=a.status, outcome=a.outcome)
+        except ValueError as exc:
+            parser.error(str(exc))
+
+        def wanted(record):
+            return isinstance(record, dict) and filters.matches(record) and search.hits(record)
+    if (a.export or a.number) and not a.connections:
+        parser.error("--as and --id go with --connections")
+    if a.number is not None and not re.fullmatch(r"\d{1,12}\.\d{1,9}", a.number):
+        parser.error("--id is CONNECTION.N, as the wire view's === line names it (12.1)")
+    if a.export and (a.view or a.part):
+        parser.error("--as prints the request as a command or script: no --wire, --parsed, --part or other view")
+    if (a.view or a.part) and not a.connections:
+        parser.error("--wire, --parsed, --part, --as-sent, --upstream, --response and --proxy go with --connections")
     if a.connections and (a.which is not None or a.follow or a.since is not None or a.json):
-        parser.error("--connections takes only --as-sent, --upstream, --response, --proxy and --lines")
+        parser.error("--connections takes only --wire, --parsed, --part, --as-sent, --upstream, --response, --proxy "
+                     "and --lines")
+    if a.part and a.view not in (None, "wire"):
+        parser.error("--part goes with the wire view (no --parsed, --as-sent, --upstream, --response, --proxy)")
     if a.which is None and not a.connections and (a.follow or a.since is not None or a.lines is not None):
         parser.error("--follow, --lines and --since go with --supervisor, --launcher or --mcp-calls")
     if a.which is not None and a.user is None:
@@ -1034,7 +1183,8 @@ def cli(argv):
                   "a log kept elsewhere (--log-dir): sandbox-ai logs DIR", file=sys.stderr)
         return 1
     if a.connections:
-        return show_connections(directory, 20 if a.lines is None else a.lines, a.view)
+        count = a.lines if a.lines is not None else 1 if a.export else 20
+        return show_connections(directory, count, a.view, a.part, wanted, a.export, a.number)
     summary = summarize(directory)
     summary["telemetry"] = telemetry(directory)
     summary["tool_calls"] = tool_calls()

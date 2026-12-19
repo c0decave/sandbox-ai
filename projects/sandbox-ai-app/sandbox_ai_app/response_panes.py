@@ -68,6 +68,22 @@ def note_text(note):
     if kind == "reference":
         return tr("The same body as connection {connection}, logged once in this part of the log.",
                   connection=note.get("connection"))
+    # (the wire view's: wire_view.py)
+    if kind == "rebuilt":
+        return tr("Rebuilt from the parsed record, not byte for byte: header order and spelling as parsed, HTTP/1.1 "
+                  "assumed (a record of a sandbox-ai before 0.2.84).")
+    if kind == "not-sent":
+        return tr("Not sent to the target: the proxy refused it. Shown as the agent sent it, rebuilt from the parsed "
+                  "record.")
+    if kind == "masked":
+        return tr("The credentials the proxy put in are stars of the same length: {headers}.",
+                  headers=shown(", ".join(str(name) for name in note.get("headers") or [])))
+    if kind == "rewritten":
+        return tr("The body is as the proxy passed it on to the agent (the model relay rewrote or replaced the server's).")
+    if kind == "framing":
+        return tr("The chunk framing is not shown: the body as logged is not the bytes it framed.")
+    if kind == "binary":
+        return tr("Binary, {size} bytes: shown as a hex dump.", size=note.get("size"))
     return shown(note.get("text") or "")
 
 
@@ -106,6 +122,13 @@ class ResponsePane(QWidget):
         layout.addWidget(self.status)
         self.tabs = QTabWidget()
         arrow_tabs(self.tabs)
+        # All: the whole answer - its head and its body - as it came over the wire (the default; with Parsed on, the
+        # parsed headers and the body readable).
+        self.all = QPlainTextEdit()
+        self.all.setReadOnly(True)
+        self.all.setFont(MONO)
+        self.all.setAccessibleName(tr("Whole response"))
+        self.tabs.addTab(self.all, tr("message|All"))
         self.headers = QPlainTextEdit()
         self.headers.setReadOnly(True)
         self.headers.setFont(MONO)
@@ -143,10 +166,10 @@ class ResponsePane(QWidget):
         self.text.setReadOnly(True)
         self.text.setFont(MONO)
         self.text.setAccessibleName(tr("Response body"))
-        inner.addWidget(self.notes)
         inner.addWidget(row)
         inner.addWidget(self.text, 1)
-        self.tabs.addTab(body, tr("Body"))
+        self.body_tab = self.tabs.addTab(body, tr("Body"))
+        layout.addWidget(self.notes)  # (above the tabs: what the reader should know of All and Body alike)
         layout.addWidget(self.tabs, 1)
         self.view, self.record = None, None
         self.clear()
@@ -157,13 +180,18 @@ class ResponsePane(QWidget):
         self.status.setText(why or tr("Choose a request to see the server's answer."))
         self.headers.setPlainText("")
         self.text.setPlainText("")
+        self.all.setPlainText("")
         self.notes.hide()
         self.found.setText("")
         self.save.setEnabled(False)
         self.copy.setEnabled(False)
 
-    def show_record(self, record, views):
-        """The answer of RECORD (a connection log record, its bodies in); VIEWS: sandbox-ai's response_view module."""
+    def show_record(self, record, views, wire=None):
+        """The answer of RECORD (a connection log record, its bodies in); VIEWS: sandbox-ai's response_view module. WIRE:
+        sandbox-ai's wire_view module - the answer as it came over the wire -, None: as parsed (Parsed on)."""
+        if wire is not None:
+            self.show_wire(record, views, wire)
+            return
         view = views.response_view(record) if isinstance(record, dict) else None
         if view is None:
             self.clear(tr("No answer: the proxy refused this request, or the connection did not get one."))
@@ -171,14 +199,40 @@ class ResponsePane(QWidget):
         self.view, self.record, self.views = view, record, views
         line = view.get("status_line") or (tr("Status {status}", status=view.get("status")) if view.get("status") else "")
         self.status.setText(shown(line))
-        self.headers.setPlainText("\n".join(f"{shown(name)}: {shown(value)}" for name, value in view["headers"]))
+        head = "\n".join(f"{shown(name)}: {shown(value)}" for name, value in view["headers"])
+        self.headers.setPlainText(head)
+        self.fill_body(record, views, view["body"], body_text(view["body"]), [line, head] if line else [head])
+
+    def show_wire(self, record, views, wire):
+        """The answer of RECORD as it came over the wire (wire_view.message): its head as it came, its body with the
+        chunk framing, what could not be shown byte for byte said in the notes."""
+        view = wire.message(record, "response") if isinstance(record, dict) else None
+        if view is None or view["source"] == "none":
+            self.clear(tr("No answer: the proxy refused this request, or the connection did not get one."))
+            return
+        self.view, self.record, self.views = view, record, views
+        head = shown_text(view["head"])
+        self.status.setText(shown(view["head"].rsplit("\n\n", 1)[-1].split("\n")[0]))  # (the final head's status line)
+        self.headers.setPlainText(head)
         body = view["body"]
-        shown_body = body_text(body)
+        if body["kind"] == "digest":
+            text = body_text({"kind": "binary", "text": None, "binary": body.get("binary"), "size": body.get("size")})
+        elif body["kind"] in ("media", "reference"):
+            text = body_text(body)
+        else:
+            text = shown_text(body.get("text") or "")
+        self.fill_body(record, views, {**body, "notes": view["notes"]}, text, [head])
+
+    def fill_body(self, record, views, body, shown_body, head):
+        """The Body and All tabs: SHOWN_BODY (BODY's notes below the tabs), All with HEAD (its lines) above it."""
         cut = len(shown_body) > SHOWN_MOST
         if cut:
             shown_body = shown_body[:SHOWN_MOST]
         wrapped(self.text, shown_body)
         self.text.setPlainText(shown_body)
+        whole = "\n".join(part for part in head if part) + "\n\n" + shown_body
+        wrapped(self.all, whole)
+        self.all.setPlainText(whole)
         notes = [note_text(note) for note in body.get("notes", [])]
         if cut:
             notes.append(tr("Shown: the first {size} MiB of the body; Save body as… keeps all of it.",
@@ -214,7 +268,7 @@ class ResponsePane(QWidget):
                             else tr("none found")) + ("+" if len(selections) >= MATCHES_MOST else ""))
         if first and selections:
             self.text.setTextCursor(selections[0].cursor)
-            self.tabs.setCurrentIndex(1)
+            self.tabs.setCurrentIndex(self.body_tab)
 
     def step(self, forward):
         """The next (or previous) match after the cursor, from the other end when there is none."""

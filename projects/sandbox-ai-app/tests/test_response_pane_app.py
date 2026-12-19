@@ -33,7 +33,10 @@ def env(tmp_path, monkeypatch):
     return tmp_path
 
 
-def choose(page, qapp, record):
+def choose(page, qapp, record, parsed=True):
+    """RECORD chosen on PAGE; PARSED: sandbox-ai's own representation (these tests are of it; the wire, the default
+    since 0.2.84: test_wire_view_app.py)."""
+    page.parsed.setChecked(parsed)
     page.records, page.base = [record], 0
     page.show_records()
     page.table.selectRow(0)
@@ -84,7 +87,7 @@ def test_the_body_is_searched_copied_and_saved(qapp, env, monkeypatch, tmp_path)
     pane = page.response
     pane.search.setText("beta")
     assert pane.found.text() == "3 found" and len(pane.text.extraSelections()) == 3
-    assert pane.text.textCursor().selectedText() == "beta" and pane.tabs.currentIndex() == 1
+    assert pane.text.textCursor().selectedText() == "beta" and pane.tabs.currentIndex() == pane.body_tab
     first = pane.text.textCursor().position()
     pane.step(True)
     assert pane.text.textCursor().position() > first
@@ -303,7 +306,7 @@ def test_the_search_row_wraps_and_the_search_field_stays_usable_in_a_narrow_pane
     pane = response_panes.ResponsePane()
     pane.resize(420, 400)
     pane.show()
-    pane.tabs.setCurrentIndex(1)
+    pane.tabs.setCurrentIndex(pane.body_tab)
     pane.search.setText("items")
     qapp.processEvents()
     assert pane.search.width() >= 140

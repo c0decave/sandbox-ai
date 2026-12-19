@@ -62,6 +62,9 @@ class Placeholder:
     # "secret": a secret's name (sandbox-ai's presets: a value of kind secret), offered from the host's secrets;
     # "image": one of your images (a value that stands as a service's image), offered from your images there
     names: str = ""
+    # sandbox-ai's value of kind choice: ((label, value), ...) offered as a choice, never typed; its value is one flag
+    # without a value (--pentest-all) or "" for none; the board starts the option it stands for (choices_resolved)
+    choices: tuple = ()
 
     @property
     def kind(self):
@@ -728,6 +731,16 @@ def absent_defaults(preset, host, values):
             and not os.path.lexists(os.path.expanduser(default))}
 
 
+def choices_resolved(preset, values):
+    """PRESET's options with each choice placeholder (Placeholder.choices) as the option the chosen one stands for
+    (VALUES, else its default; a value that is none of its choices: the default) - left out where it stands for none."""
+    chosen = {p.marker: (values or {}).get(p.marker, p.default) for p in preset.placeholders if p.choices}
+    for placeholder in preset.placeholders:
+        if placeholder.choices and chosen[placeholder.marker] not in [value for _, value in placeholder.choices]:
+            chosen[placeholder.marker] = placeholder.default
+    return tuple(chosen.get(option, option) for option in preset.options if chosen.get(option, option) != "")
+
+
 def build(sai, preset, directory=None, agent=None, values=None, grid=20, backend=None, host=None):
     """The board of PRESET for the project DIRECTORY, laid out. VALUES ({placeholder: value}): what the user
     filled in; a placeholder not given takes its default, an optional one left empty is left out; only one without
@@ -737,7 +750,7 @@ def build(sai, preset, directory=None, agent=None, values=None, grid=20, backend
     if preset.agents and agent not in preset.agents:
         agent = preset.agents[0]  # the preset is not for the agent of the settings: its first one
     task = B.task_args(agent, preset.prompt) if preset.prompt else []  # (in the agent's own form)
-    board = B.from_argv(sai, agent, fitted_options(preset.options), list(preset.agent_args) + task,
+    board = B.from_argv(sai, agent, fitted_options(choices_resolved(preset, values)), list(preset.agent_args) + task,
                         [str(directory)] if directory and not names_workspaces(preset) else [])
     for name in preset.mcp:
         if not any(n.props.get("name") == name for n in board.of_kind("mcp")):
@@ -878,7 +891,8 @@ def to_document(preset):
             "placeholders": [{"marker": p.marker, "label": preset.text(p.label), "hint": preset.text(p.hint),
                               "optional": p.optional, "follows": p.follows, **({"default": p.default} if p.default
                                                                                else {}),
-                              **({"names": p.names} if p.names else {})}
+                              **({"names": p.names} if p.names else {}),
+                              **({"choices": [list(choice) for choice in p.choices]} if p.choices else {})}
                              for p in preset.placeholders],
             "notes": [preset.text(n) for n in preset.notes], "positions": dict(preset.positions)}
 
@@ -926,7 +940,11 @@ def from_document(sai, document):
     # sandbox-ai-dev was "unknown" in the gallery, 2026-11-19); what a preset may not carry is refused by name below.
     taken = getattr(sai, "taken_options", None)
     options = taken() if callable(taken) else list(B._options(sai).values())
-    values, unknown = backend.values_from_argv(list(options), list(lists["options"]), backend.canonical_of(sai))
+    # (a choice's marker stands alone for the option its choice names, checked with the placeholders below)
+    alone = {entry.get("marker") for entry in document.get("placeholders") or [] if isinstance(entry, dict)
+             and entry.get("choices")}
+    values, unknown = backend.values_from_argv(list(options), [o for o in lists["options"] if o not in alone],
+                                               backend.canonical_of(sai))
     _check(not unknown, N_("Options this sandbox-ai does not know: {options}."),
            options=" ".join(map(str, unknown))[:200])
 
@@ -962,10 +980,16 @@ def from_document(sai, document):
                and isinstance(entry.get("follows", ""), str) and isinstance(entry.get("default", ""), str)
                and entry.get("names", "") in ("", "secret", "image"),
                N_("A placeholder has a marker, a label, a hint and whether it is optional."))
+        choices = entry.get("choices", [])
+        _check(isinstance(choices, list) and len(choices) <= 8 and all(
+            isinstance(c, list) and len(c) == 2 and all(isinstance(t, str) for t in c) and 0 < len(c[0]) <= 120
+            and CHOICE_VALUE.fullmatch(c[1]) and c[1] not in REFUSED for c in choices)
+            and (not choices or entry.get("default", "") in [c[1] for c in choices]),
+            N_("A choice of a placeholder is a label and one option without a value (or none), not a refused one."))
         marks.append(Placeholder(entry["marker"], entry.get("label", "")[:120] or entry["marker"],
                                  entry.get("hint", "")[:200], entry.get("optional", False),
                                  entry.get("follows", "")[:40], entry.get("default", "")[:200],
-                                 entry.get("names", "")))
+                                 entry.get("names", ""), tuple((c[0], c[1]) for c in choices)))
     positions = document.get("positions") or {}
     _check(isinstance(positions, dict) and len(positions) <= 200 and all(
         isinstance(k, str) and re.fullmatch(r"[a-z]+#[0-9]{1,3}", k) and isinstance(v, list) and len(v) == 2
@@ -1128,6 +1152,7 @@ def floor_mode(options):
     return out
 
 
+CHOICE_VALUE = re.compile(r"(?:--[a-z][a-z0-9-]{1,40})?")  # what a choice stands for: one flag without a value, or none
 MCP_ENTRY = re.compile(r"[a-z][a-z0-9-]{0,31}:[A-Za-z0-9_-]{1,32}")  # a catalog's entry: PREFIX:NAME
 
 
@@ -1147,8 +1172,14 @@ def from_sandbox_ai(sai, document, host="local"):
     images = {name for name in values if (values[name] or {}).get("kind") == "image" or any(
         re.search(r"(?:^|[:,])image=\{" + re.escape(name) + r"\}", str(option)) for option in document.get("options")
         or [])}
-    markers = {}
+    markers, choices = {}, {}
     for name, spec in values.items():
+        if (spec or {}).get("kind") == "choice" and isinstance(spec.get("choices"), dict):
+            # a simple choice in the form ((label, value) of each; its default: the default one's value)
+            choices[name] = tuple((str((c or {}).get("label") or key)[:120], str((c or {}).get("value") or ""))
+                                  for key, c in spec["choices"].items())
+            values[name] = {**spec, "optional": True,
+                            "default": str((spec["choices"].get(spec.get("default")) or {}).get("value") or "")}
         kind = SAI_KINDS.get((spec or {}).get("kind"), "text")
         markers[name] = f"<{kind}:{re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')[:32] or 'value'}>"
     fill = lambda text: re.sub(r"\{([a-z][a-z0-9_]{0,31})\}", lambda m: markers.get(m.group(1), m.group(0)), text)  # noqa: E731
@@ -1182,7 +1213,8 @@ def from_sandbox_ai(sai, document, host="local"):
                           "follows": "", **({"default": str(spec["default"])[:200]}
                                             if (spec or {}).get("default") not in (None, "") else {}),
                           **({"names": "secret"} if (spec or {}).get("kind") == "secret" else
-                             {"names": "image"} if name in images else {})}
+                             {"names": "image"} if name in images else {}),
+                          **({"choices": [list(c) for c in choices[name]]} if name in choices else {})}
                          for name, spec in values.items()],
         "notes": [str(note)[:1000] for note in (document.get("notes") or []) + (document.get("needs") or [])]
                  + ([tr("From the preset folder {path}", path=str(folder)[:900])]

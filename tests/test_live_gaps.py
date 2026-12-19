@@ -115,7 +115,8 @@ class Session:
     def close(self):
         if self.started:
             self.sai("session", "stop", self.name, timeout=240)
-            self.sai("session", "delete", self.name, "--yes", timeout=120)
+            # (ARTEX's data too: a delete keeps it unless told - 0.2.84 - and the check's runner must not fill up)
+            self.sai("session", "delete", self.name, "--yes", "--artex-data", "delete", timeout=120)
 
 
 @pytest.fixture

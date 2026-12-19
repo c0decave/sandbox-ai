@@ -877,6 +877,21 @@ class Ruleset:
             outcomes.append(self.holds(rule["body"], facts["body"]))
         return self.all_of(outcomes)
 
+    def content_rule(self, verdict):
+        """Whether the rule of VERDICT (http's) judges what a request holds - its method, path, query, headers, body, the
+        run's taint, a Host header that differs from the server name - rather than only which host it goes to: what
+        --pentest-all lifts (a rule of the hosts alone is the run's scope, and stays)."""
+        if verdict.get("rule") == "(host)":
+            return True
+        for source in self.sources:
+            if source["name"] != verdict.get("ruleset"):
+                continue
+            for rule in source["http"]:
+                if rule["id"] == verdict.get("rule"):
+                    return rule["methods"] != ["*"] or rule["path"] != ["/**"] or \
+                        any(rule.get(key) for key in ("query", "headers", "body", "when"))
+        return False
+
     def http(self, facts):
         """{"decision", "rule", "ruleset", "reason"} for the request FACTS (see request); rule None when no
         ruleset has a say, "(unlisted)" or "(default)" when a ruleset decided without a rule."""

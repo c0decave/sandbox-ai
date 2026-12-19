@@ -26,7 +26,7 @@ from pathlib import Path
 # flag -> what it is called. An option of a preset (--allow-pypi) and --dns stand alone.
 KINDS = {"--allow-host": "host", "--allow-shared-wildcard": "host", "--allow-domain": "domain",
          "--allow-tcp": "address", "--allow": "network", "--allow-host-port": "host-port", "--nameserver": "dns",
-         "--no-inspect": "tls", "--upstream-ca": "tls", "--decide": "decision", "--pentest-profile": "pentest",
+         "--no-inspect": "tls", "--upstream-ca": "tls", "--decide": "decision", "--pentest-profile": "pentest", "--pentest-all": "pentest",
          "--pentest-scope": "pentest", "--pentest-rate": "pentest", "--pentest-window": "pentest"}
 ALONE = {"--dns": ("dns", "dns")}
 TITLES = {"host": "host", "domain": "domain", "address": "address", "network": "network", "host-port": "host port",

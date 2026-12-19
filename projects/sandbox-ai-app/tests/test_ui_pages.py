@@ -148,6 +148,7 @@ def test_connections_page_shows_a_log(window, env, wait):
         {"time": "t1", "event": "http", "method": "GET", "url": "https://a/x", "status": 200},
         {"time": "t2", "event": "denied", "destination": "192.0.2.1:22", "reason": "SSH"}]) + "\n")
     page = window.connections
+    page.parsed.setChecked(True)  # (the records as sandbox-ai keeps them; the wire: test_wire_view_app.py)
     page.refresh_directories()  # read in a thread
     assert wait(lambda: page.table.rowCount() == 2)
     page.refused.setChecked(True)

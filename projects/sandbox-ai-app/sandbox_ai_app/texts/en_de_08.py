@@ -2447,9 +2447,9 @@ TEXTS = {
     "ARTEX's data": {
         'en': "ARTEX's data",
         'de': "ARTEX' Daten"},
-    'Its database and findings: new at every start, or kept with the session.': {
-        'en': 'Its database and findings: new at every start, or kept with the session.',
-        'de': 'Seine Datenbank und Funde: neu bei jedem Start oder mit der Sitzung behalten.'},
+    'Its database and findings: kept with the session (the default), or new at every start.': {
+        'en': 'Its database and findings: kept with the session (the default), or new at every start.',
+        'de': 'Seine Datenbank und Funde: mit der Sitzung behalten (Vorgabe) oder bei jedem Start neu.'},
     'Console port': {
         'en': 'Console port',
         'de': 'Konsolen-Port'},

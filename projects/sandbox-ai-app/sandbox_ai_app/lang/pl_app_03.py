@@ -2,6 +2,9 @@
 
 TEXTS = {
     # == app-13 ==
+    'Only requests up to this time: 10:15, 2026-12-19, 2026-12-19T10:15': 'Tylko żądania do tego czasu: 10:15, 2026-12-19, 2026-12-19T10:15',
+    'Only requests of at least this many bytes in and out (10k, 2M)': 'Tylko żądania z co najmniej tyloma bajtami w obie strony (10k, 2M)',
+    'Only requests of this method': 'Tylko żądania tą metodą',
     'Reading what building {name} would build…': 'Odczytywanie, co zbudowałoby budowanie {name}…',
     'Build {name} on {host}': 'Zbuduj {name} na {host}',
     '{size} MiB': '{size} MiB',
@@ -301,7 +304,7 @@ TEXTS = {
     'Goose': 'Goose',
     '--openhands-enable is for OpenHands only.': '--openhands-enable jest tylko dla OpenHands.',
     'Qwen Code: {features} turned on (their hosts open)': 'Qwen Code: {features} włączone (ich hosty otwarte)',
-    'Its database and findings: new at every start, or kept with the session.': 'Jego baza danych i znaleziska: nowe przy każdym uruchomieniu lub zachowane z sesją.',
+    'Its database and findings: kept with the session (the default), or new at every start.': 'Jego baza danych i znaleziska: zachowane z sesją (domyślnie) lub nowe przy każdym uruchomieniu.',
     "Cairn, a board of facts, intents and hints that several agents work on together: in its own container beside the agent (Podman), opened in the sandbox's browser. The session's agents are its workers, each with its own login and model": 'Cairn, tablica faktów, zamiarów i wskazówek, nad którą wspólnie pracuje kilku agentów: we własnym kontenerze obok agenta (Podman), otwierana w przeglądarce piaskownicy. Agenci sesji są jej wykonawcami, każdy z własnym logowaniem i modelem',
     'Not now: {why}': 'Nie teraz: {why}',
     'Off: nothing you copy reaches the browser, nothing copied there reaches your clipboard. On: both ways, while this window is open': 'Wyłączone: nic, co skopiujesz, nie trafia do przeglądarki, nic skopiowanego tam nie trafia do twojego schowka. Włączone: w obie strony, dopóki to okno jest otwarte',
@@ -456,6 +459,8 @@ TEXTS = {
     'Max output': 'Maks. wyjście',
     'Could not read the providers: {error}': 'Nie można odczytać dostawców: {error}',
     # == app-14 ==
+    'This record holds no HTTP request.': 'Ten wpis nie zawiera żądania HTTP.',
+    'Search the whole message of each request and its answer as it went over the wire: the request line, the headers, the bodies as logged': 'Przeszukaj całą wiadomość każdego żądania i jego odpowiedzi, tak jak przeszła przez sieć: wiersz żądania, nagłówki, treści jak zapisane',
     'build {name}': 'zbuduj {name}',
     'the connection to it ended (exit status {status})': 'połączenie z nią zakończyło się (kod wyjścia {status})',
     'A leftover: {why}. Stop it (sandbox-ai gc ends all of them): it serves nobody.': 'Pozostałość: {why}. Zatrzymaj go (sandbox-ai gc kończy wszystkie): nikomu nie służy.',
@@ -852,6 +857,8 @@ TEXTS = {
     'Language': 'Język',
     'Abilities': 'Możliwości',
     # == app-15 ==
+    'Copy as curl command': 'Kopiuj jako polecenie curl',
+    'status': 'status',
     'The agent drives Tor Browser: it is not inspected by the connection proxy at all - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven': 'Agent steruje Tor Browserem: proxy połączeń w ogóle go nie kontroluje - lista dozwolonych, listy blokad DNS, strażnik sekretów, canary, kontrola prywatności i zatwierdzenia nie obowiązują - może zmieniać jego ustawienia, a strony mogą poznać, że jest sterowany',
     'The agent drives Tor Browser: it is not inspected by the connection proxy at all - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven - keep its security level.': 'Agent steruje Tor Browserem: proxy połączeń w ogóle go nie kontroluje - lista dozwolonych, listy blokad DNS, strażnik sekretów, canary, kontrola prywatności i zatwierdzenia nie obowiązują - może zmieniać jego ustawienia, a strony mogą poznać, że jest sterowany - zachowaj jego poziom bezpieczeństwa.',
     'Hard (unknown fails)': 'Twardo (nieznany status kończy się błędem)',
@@ -1344,6 +1351,12 @@ TEXTS = {
     'What each agent can do at this provider': 'Co każdy agent może robić u tego dostawcy',
     'This sandbox-ai does not know the provider {name}.': 'Ten sandbox-ai nie zna dostawcy {name}.',
     # == app-16 ==
+    'any outcome': 'dowolny wynik',
+    'Only requests of at most this many bytes in and out (10k, 2M)': 'Tylko żądania z co najwyżej tyloma bajtami w obie strony (10k, 2M)',
+    'max. size': 'maks. rozmiar',
+    'method': 'metoda',
+    'Only requests to this host; *.example.org: it and every name below it': 'Tylko żądania do tego hosta; *.example.org: on i każda nazwa poniżej',
+    'Binary, {size} bytes: shown as a hex dump.': 'Binarne, {size} bajtów: pokazane jako zrzut szesnastkowy.',
     '{name} built and added: it is in the list above; use it with --mcp {local}.': '{name} zbudowany i dodany: jest na liście powyżej; użyj go z --mcp {local}.',
     '{name} was not built: what would be built could not be read: {error}': '{name} nie został zbudowany: nie udało się odczytać, co miałoby być zbudowane: {error}',
     'an older line (All takes the newest)': 'starsza linia (Wszystkie bierze najnowszą)',
@@ -1778,6 +1791,8 @@ TEXTS = {
     'tools': 'narzędzia',
     "OpenRouter, Mistral or Melious: the kind, URL, Anthropic API and key secret are filled in from sandbox-ai's preset (sandbox-ai llm add --provider)": 'OpenRouter, Mistral lub Melious: rodzaj, URL, API Anthropic i sekret klucza zostaną uzupełnione z ustawień wstępnych sandbox-ai (sandbox-ai llm add --provider)',
     # == app-17 ==
+    'This sandbox-ai cannot do it yet: update it.': 'Ten sandbox-ai jeszcze tego nie potrafi: zaktualizuj go.',
+    'asked': 'zapytano',
     'The terminal is waiting for you': 'Terminal czeka na Ciebie',
     'the SSH connection to its host broke (exit status 255)': 'połączenie SSH z jej hostem zostało przerwane (kod wyjścia 255)',
     '{count} chosen; installed in the background, with progress and Cancel': 'Wybrano: {count}; instalacja w tle, z postępem i Anuluj',
@@ -2256,6 +2271,8 @@ TEXTS = {
     'Polish': 'polski',
     'Session': 'Sesja',
     # == app-18 ==
+    '{at} of {count}': '{at} z {count}',
+    'Clear filters': 'Wyczyść filtry',
     'No image of {name} is published (its license forbids it): Add builds it on {host} from its source after you accept the {terms} ({url}). That takes minutes and several GB of disk; its output is in a terminal tab.': 'Obraz {name} nie jest publikowany (zabrania tego jego licencja): Dodaj buduje go na {host} z jego źródła po zaakceptowaniu {terms} ({url}). To trwa minuty i zajmuje kilka GB dysku; jego wyjście jest w karcie terminala.',
     'license: {name} ({url}); you accept it when you install it': 'licencja: {name} ({url}); akceptujesz ją, instalując',
     'It failed (exit {status}): see what sandbox-ai said above.': 'Nie powiodło się (kod {status}): zobacz wyżej, co powiedział sandbox-ai.',

@@ -71,6 +71,16 @@ class FakeSai:
             return 0, json.dumps({"profiles": self.profiles, "problems": []}), ""
         if args[:2] == ["approvals", "profile"]:
             return self.profile_command(args[3:], args[2:3])
+        if args[:2] == ["approvals", "all"]:  # (--pentest-all: on applies "everything" with "all", off takes it off)
+            if "on" in args:
+                held = "pentest-all" in self.held
+                self.applied = {**EVERYTHING, **({} if held else {"all": True})}
+                return 0, json.dumps({"run": RUN, "all": not held, "profile": EVERYTHING["name"],
+                                      **({"held": {"all": "pentest-all"}} if held else {})}), ""
+            if not (self.applied or {}).get("all"):
+                return 1, "", f"pentest-all is not on in {RUN}"
+            self.applied = None
+            return 0, json.dumps({"run": RUN, "all": False, "profile": None}), ""
         if args[:3] == ["approvals", "profiles", "export"]:
             return 0, json.dumps(next(i for i in self.profiles if i["id"] == args[3])["profile"], indent=2), ""
         if args[:3] == ["approvals", "profiles", "import"]:
@@ -410,3 +420,41 @@ def test_a_host_that_did_not_answer_is_not_called_too_old_and_is_asked_again(qap
     finally:
         window.timer.stop()
         window.deleteLater()
+
+
+def test_pentest_all_is_one_switch_beside_the_fine_grained_profiles(opened, wait):
+    """--pentest-all in the running sandbox (sandbox-ai approvals all RUN on|off): one switch, no question, its state shown;
+    it lifts every restriction of the connection proxy, never which targets the run reaches."""
+    window, sai = opened()
+    panel = window.profiles
+    box = panel.all_box
+    assert box.text() == "Pentest: no request filtering (everything allowed)" and not box.isChecked() and box.isEnabled()
+    assert "which targets" in box.toolTip().lower()
+    box.click()
+    assert wait(lambda: sai.commands("approvals", "all"), 20)
+    settle(wait, window)
+    assert sai.commands("approvals", "all")[-1] == ["approvals", "all", RUN, "on", "--json"]
+    assert window.message.text().startswith("Done: no request filtering")
+    assert wait(lambda: panel.status.text().startswith("Applied: Pentest: everything"), 20)
+    assert box.isChecked() and "no request filtering" in panel.status.text()
+    box.click()
+    assert wait(lambda: sai.applied is None, 20)
+    settle(wait, window)
+    assert sai.commands("approvals", "all")[-1] == ["approvals", "all", RUN, "off", "--json"]
+    assert wait(lambda: not box.isChecked() and panel.status.text() == "No profile is applied to this run.", 20)
+
+
+def test_pentest_all_held_back_by_the_policy_says_so(opened, wait):
+    window, sai = opened(FakeSai(held={"pentest-all": "pentest-all"}))
+    panel = window.profiles
+    panel.all_box.click()
+    assert wait(lambda: sai.commands("approvals", "all"), 20)
+    settle(wait, window)
+    assert "Held back" in window.message.text() and "administrator" in window.message.text()
+    assert wait(lambda: panel.status.text().startswith("Applied: Pentest: everything"), 20)
+    assert not panel.all_box.isChecked()
+
+
+def test_the_diff_names_pentest_all():
+    assert "No request filtering (--pentest-all): no → yes" in TP.diff_text(
+        {"diff": [{"what": "all", "before": "no", "after": "yes"}]})

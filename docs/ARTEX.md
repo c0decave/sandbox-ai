@@ -125,8 +125,8 @@ together.
 - **What of this computer it sees**: read-only files only - `artex_runtime.py`, its configuration (`artex.json`: ports,
   data folder, the LLM's placeholders), the sandbox's `resolv.conf` and `hosts`, the run's CA certificate. No folder of
   the project, no HOME, no login, no engine socket. Its data (PostgreSQL's cluster, ARTEX's stores and workspace, its
-  JWT key, its skills) is a tmpfs, or with `--artex-data session` a Podman volume kept with the session and removed
-  with it.
+  JWT key, its skills) is the session's Podman volume (`sandbox-ai-svc-KEY_artex-0`, the default since 0.2.84: see
+  "Its data" below), or a tmpfs with `--artex-data fresh` and in a start that keeps nothing.
 - **Its start** (`artex_runtime.py serve`): PostgreSQL on a Unix socket only (`listen_addresses` empty), trusting only
   user 1000; then ARTEX with `-addr 127.0.0.1:8787 -proxy 127.0.0.1:8788`, its environment made from scratch (the
   database, the folders, the LLM's placeholders, the CA, `NORMA_RIPGREP_NO_INSTALL=1`, `NEXT_TELEMETRY_DISABLED=1`,
@@ -141,6 +141,23 @@ together.
   browser pages, the sandbox's agent): ARTEX's own agents run as ARTEX's user and can read what ARTEX can - its JWT
   key, its database, the container's initial environment - which is ARTEX's design (U5, U14), not a way out of the
   container.
+- **Its data** (`--artex-data session`, the default wherever the start is kept): PostgreSQL's cluster with the
+  findings, ARTEX's stores and workspace, its skills and its JWT key in the session's Podman volume
+  `sandbox-ai-svc-KEY_artex-0` (KEY: the session's id, stable across renames; labelled with it and with the
+  sandbox-ai state it belongs to). Every run of the session - `sandbox-ai resume`, a restart, `--session NAME`
+  again - mounts the same volume: the runtime makes PostgreSQL's cluster and ARTEX's database only when they are
+  missing, copies the skills only once, and the new start's admin password replaces the kept one (`SetAdminPassword`: ARTEX's
+  `SetSetting`, an upsert). Its JWT key stays, so a console login of an earlier start holds until its token expires.
+  No two sessions share a volume (the key ends at `_`, which no service name has; a new session never gets the key
+  of a deleted one whose ARTEX data was kept). Deleting the session asks whether ARTEX's data goes too (`sandbox-ai
+  delete NAME --yes --artex-data keep|delete`, the app's and the web page's delete likewise); without an answer
+  (no terminal, the expiry of unused kept starts) it is kept and said. Kept data: `sandbox-ai artex data list`
+  (`--json`) names each volume and the session it was of, `sandbox-ai artex data delete VOLUME` removes it (never
+  `--force`), `sandbox-ai gc` names those kept. A session whose first start failed takes its volume along.
+  `sandbox-ai artex console [--json]` and the start name it; back it up with `podman volume export VOLUME --output
+  artex-data.tar` (`podman volume import` restores it into a session's volume before its start). A copy of the session
+  starts with empty data; `sandbox-ai hosts run HOST -- ...` keeps it on that host. `--artex-data fresh` (and a start
+  that keeps nothing, `--no-keep`): a 2 GB tmpfs, new at every start; `--artex-data session` there is refused.
 - **The console**: once the services' answer says ARTEX started, the launcher listens on this computer's
   `127.0.0.1:8787` (or `--artex-port`, or the next free of 20 ports) and hands each connection to its own `podman exec
   -i POD-service-artex python3 -I /sandbox-artex/artex_runtime.py connect`, which connects to ARTEX's loopback. No
@@ -157,6 +174,40 @@ together.
 - **The agent beside it**: `SANDBOX_AI_ARTEX=http://127.0.0.1:8787` (the API in the pod); it gets no password.
 - **Modes**: the mode `paranoid` refuses `--artex` (ARTEX's agents act without asking); `--artex` counts as an option
   that weakens a project's mode.
+
+## Its API from a script
+
+The console's API is the one its web console uses (`server/server.go` at the reviewed commit). With `curl` and `jq`
+on the computer the console is forwarded to:
+
+```bash
+console=$(sandbox-ai artex console NAME --json)          # NAME: the start or session; one ARTEX: NAME may be left out
+url=$(jq -r .url <<<"$console")
+token=$(jq -n --arg p "$(jq -r .password <<<"$console")" '{username: "ARTEX", password: $p}' |
+        curl -sS "$url/api/auth/login" -H 'Content-Type: application/json' --data-binary @- | jq -r .token)
+curl -sS "$url/api/tasks" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+     -d '{"name": "web", "description": "Test http://10.10.10.5/", "goal": "Find what http://10.10.10.5/ exposes",
+          "seed_first_intent": true, "worker_count": 1}'                    # 201 {"id": ...}
+curl -sS "$url/api/exploration/findings" -H "Authorization: Bearer $token"  # what it found (stored in its database)
+curl -sS "$url/api/tasks/ID/control" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+     -d '{"action": "pause"}'                                               # pause | resume
+```
+
+`seed_first_intent` starts ARTEX's worker on the task at once (without it its planner runs first). The password is new
+at every start; the target must be open (`--allow-tcp`, `--allow-host`, `sandbox-ai net allow`).
+
+## The proof of a pentest flow
+
+`tests/test_artex_flow_live.py` (CI: `agents-live (artex)`) and `scripts/live_check_artex.sh` (a host, optionally a real
+model) run the same flow (`tests/devtools/artex_flow.py`): a session with `--artex --artex-data session --llm` and
+`--allow-tcp` of a throwaway target, a task through the API above, ARTEX's worker fetching the target's page once with
+curl and storing a finding. Asserted: the finding is listed; the target saw the GET and the connection proxy's log
+names it (`event: http`, the method, the URL); the model got the key on the wire and never the placeholder, ARTEX's
+process holds `OPENAI_API_KEY=sandbox-ai-llm-key-placeholder`, no process environment and no file of its data folder
+holds the key; a second target off the allow-list is not reached from ARTEX's container (`egress-denied.jsonl` names
+it); after `session stop` and `session resume` a new password logs in, the old one is refused, the finding is still
+listed; `session delete` removes ARTEX's volume. The scripted model answers ARTEX's calls as a model would and only
+does that one GET and the report (docs/LIVE_CHECK.md, "ARTEX end to end").
 
 ## What was checked here, and what only a live run proves
 
@@ -194,4 +245,6 @@ password. Still to be seen there: the build with the real SQLite driver and Go 1
 packages, PostgreSQL's cluster under the container's user on a tmpfs and a volume, ARTEX's start and its
 migrations, the console through the forward in a real browser, that its tasks take the `--llm` configuration from
 its environment (a profile of its console is the usual way; the environment is its fallback), the proxy's key and
-CA for its Go client, and that the Playwright MCP takes the image's Chromium.
+CA for its Go client, and that the Playwright MCP takes the image's Chromium. The proof of a pentest flow (above) covers two of
+these in CI and on a host: a task runs on the `--llm` configuration from its environment, and the proxy puts the key
+in on the wire; the CA is not part of it yet (its target is plain HTTP).

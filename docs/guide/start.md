@@ -705,8 +705,15 @@ sandbox-ai claude --preset artex-pentest --preset-value target=10.10.10.5 --pres
 | Option | |
 |---|---|
 | `--artex` (`-ax`) | ARTEX beside the agent (Podman) |
-| `--artex-data fresh\|session` (`-xd`) | its data (PostgreSQL, its findings, its skills) new at every start, or kept with the session (a Podman volume) |
+| `--artex-data session\|fresh` (`-xd`) | its data (PostgreSQL with its findings, its skills): kept with the session (the default), or new at every start |
 | `--artex-port PORT` (`-xp`) | the port of this computer's 127.0.0.1 its console is forwarded to (default 8787, or the next free one) |
+
+**Its results stay with the session:**
+
+- Its data is the session's Podman volume `sandbox-ai-svc-KEY_artex-0`: there again when you resume or restart the session (`sandbox-ai resume NAME`, `--session NAME` again), never shared with another session.
+- Find them in ARTEX's console; the start and `sandbox-ai artex console` (`--json`: `volume`) name the volume. Back it up: `podman volume export VOLUME --output artex-data.tar`.
+- Deleting the session asks whether ARTEX's data goes too, and keeps it unless you say so (`--artex-data keep|delete` answers without a question; the app and the web page ask too; the expiry of unused kept starts keeps it). Kept data: `sandbox-ai artex data list` shows it, `sandbox-ai artex data delete VOLUME` removes it, `sandbox-ai gc` names it. A new session never takes over a kept volume.
+- `--artex-data fresh`: new at every start. A start that keeps nothing (`--no-keep`) is always fresh. A copy of the session (another host too) starts with empty data; on another host (`hosts run`) the volume is that host's.
 
 **In the app:** the ARTEX row below the running start (Sessions), right-click *Open its console…*: its address, user and password, and on this computer it opens in your browser.
 
@@ -724,6 +731,16 @@ On **another host** (`sandbox-ai hosts run HOST -- claude --artex`, or the Board
 - Its agents act without asking (its design): the sandbox's firewall, proxy, approvals and kill switch hold, and the mode `paranoid` refuses `--artex`.
 - AGPL-3.0: sandbox-ai does not ship it; whoever lets others use it over a network must offer them the source with the patches.
 - The review, the patches and the design: [docs/ARTEX.md](../../docs/ARTEX.md).
+
+**Its API from a script:** the console's address and password come from `sandbox-ai artex console NAME --json`; log in
+as `ARTEX` (`POST /api/auth/login`), then use the token as a Bearer token - e.g. `POST /api/tasks` (a task for a target)
+and `GET /api/exploration/findings` (what it found). The recipe: [docs/ARTEX.md](../../docs/ARTEX.md#its-api-from-a-script).
+
+**Check ARTEX end to end:** `scripts/live_check_artex.sh` (on the host, in a checkout) runs a real session with ARTEX
+against a throwaway target of its own: a task through ARTEX's API, its agent fetches the target's page and stores a
+finding, the connection proxy logged the request, the model's key never reached ARTEX, a target off the allow-list is not
+reached, the finding survives a resume. `--llm URL --model NAME` uses a real model; the report (no secrets) lands in
+`~/.local/state/sandbox-ai/live-check/` ([LIVE_CHECK.md](../LIVE_CHECK.md#artex-end-to-end)).
 
 ### Presets
 
@@ -749,7 +766,7 @@ Built in, by category (`sandbox-ai presets categories` lists them with a short d
 | Agents | `default-AGENT` and `coding-AGENT` for each of the fifteen agents, `AGENT-local-llm` for fourteen (Hermes': `hermes-local-llm`, under Local LLMs) - the list above, before ARTEX |
 | Research & web | `research-memory` (videos' metadata and subtitles with the MCP server yt-dlp: `--preset-value video=yt-dlp`; a username's accounts with maigret: `--preset-value usernames=maigret`) |
 | Local LLMs | `local-api` for any OpenAI-compatible server, `ollama`, `lm-studio`, `llama-cpp`, `vllm`, `hermes-local-llm`, `cairn-local-llm` (Cairn's board, its workers Claude Code on your model) (`--llm NAME[:MODEL] --no-provider-defaults`; Claude Code only with a server that has the Anthropic Messages API) |
-| Security analysis | `code-audit` (read-only review), `observer` (watches another running session through a session bridge, alerts you), `pentest-lab` (one machine of yours, exactly its ports), `pentest-burp` (a web application through Burp Suite's MCP server: [Burp](mcp.md#burp-suite-as-an-mcp-server)), `artex-pentest` ([ARTEX](#artex-an-ai-pentest-platform-beside-the-agent) against one target), `cairn-pentest-board` (Cairn's board, Claude Code and Codex as workers, one machine of yours), `android-debugging` (an APK taken apart and watched: jadx, CFR, smali and Frida as MCP servers, image variant `android`, the host's adb server) |
+| Security analysis | `code-audit` (read-only review), `observer` (watches another running session through a session bridge, alerts you), `pentest-lab` (one machine of yours, exactly its ports), `pentest-burp` (a web application through Burp Suite's MCP server: [Burp](mcp.md#burp-suite-as-an-mcp-server)), `artex-pentest` ([ARTEX](#artex-an-ai-pentest-platform-beside-the-agent) against one target), `cairn-pentest-board` (Cairn's board, Claude Code and Codex as workers, one machine of yours), `android-debugging` (an APK taken apart and watched: jadx, CFR, smali and Frida as MCP servers, image variant `android`, the host's adb server); `pentest-lab`, `artex-pentest` and `cairn-pentest-board` take `--preset-value mode=all` (default `fine-grained`): no request filtering by the proxy, [`--pentest-all`](network.md#pentest-profiles). |
 | Forensics & reverse engineering | `forensics`, `software-analysis` (Ghidra beside radare2 as the MCP server ghidra: `--preset-value ghidra=ghidra`) |
 | Hardware & devices | `hardware-analysis`, `firmware-iot` (Ghidra: `--preset-value ghidra=ghidra`), `mobile-android` (an app's APK and a device through the host's adb server), plus `android-debugging` and `android-development` (listed above) |
 | Network | `network-analysis` |
@@ -872,6 +889,7 @@ sandbox-ai mcp add mcp:imap --env IMAP_HOST=imap.example.org --env IMAP_USER=me@
 - A preset never holds a secret (options only name them), may not copy a login in (`--copy-auth`, `--auth-file`, ...) and may not carry `--rules` (a `"rules"` file beside it is passed for it).
 - Only your own presets may name workspaces (`--workspace {folder}`: yours alone, never passed on); a built-in preset or one from a further directory may not.
 - A folder, file or device that is a value's default and does not exist here is left out with a note when the value is optional; a required one stops the start and names the `--preset-value NAME=PATH` to give (a start never creates an empty workspace in its place).
+- A value of kind `choice` offers a few named choices, each one flag without a value or none: `{"kind": "choice", "default": "fine-grained", "choices": {"fine-grained": {"label": "...", "value": ""}, "all": {"label": "...", "value": "--pentest-all"}}}`, its `"{mode}"` a token of its own in the options (the app and the web interface show a choice, not a field to type).
 
 **Further preset directories** (a private collection or a team's checkout) are added with `sandbox-ai presets dirs add DIR` (listed with `presets dirs`, removed with `presets dirs remove DIR`; kept as `"preset_dirs"` in `~/.config/sandbox-ai/defaults.json`, also in the app under Settings > sandbox-ai).
 

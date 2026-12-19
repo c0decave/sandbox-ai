@@ -557,6 +557,7 @@ class SecretCheck:
         self.home = host if home is None else home
         self.have, self.found, self.more, self.approved = set(), [], 0, set()
         self.scan, self.kept, self.size, self.past, self.decision = None, [], 0, False, "report"
+        self.lifted = False  # (--pentest-all for this host: every finding reported, nothing held or asked)
 
     def record(self, findings, past):
         """ENTRY's "secret" with FINDINGS (new in this request) added."""
@@ -590,7 +591,7 @@ class SecretCheck:
         if not fresh:
             return
         open_ = [finding for finding in fresh if finding["id"] not in self.approved]
-        decision = "report" if self.context else max(
+        decision = "report" if self.context or self.lifted else max(
             (self.guard.settings["on_send" if finding["kind"] == "value" else "on_shape"] for finding in open_),
             key=SECRET_DECISIONS.index, default="report")
         late = self.past and decision == "ask"  # past the hold: nothing of the request waits for an answer any more
@@ -685,9 +686,13 @@ def secret_request(server, current, target, headers, parts, entry, record, origi
             more={"secret": {"host": host, "found": shown,
                              "allow": "sandbox-ai secret-guard allow " + " ".join(secret_specs(findings, host))}})
     check = current["secret"] = SecretCheck(guard, entry, host, context, ask, home)
+    lifted = server.everything(host)
+    if lifted:  # (--pentest-all: the guard searches and records, and never holds a request - the human, 2026-12-19)
+        check.lifted = True
+        entry.setdefault("pentest_all", {"profile": lifted})
     if not context:
         check.take(guard.head(target, headers, home))
-    hold = not context and guard.strictest != "report"
+    hold = not context and not lifted and guard.strictest != "report"
     searched = check.body(parts, headers, hold)
     if not hold:
         return searched

@@ -141,3 +141,42 @@ def test_a_preset_of_an_extra_directory_says_the_secrets_it_hands_on_and_a_built
     found, _ = PR.sandbox_ai_presets(sai, host="lab", documents=[shown])
     notes = {p.id: p for p in found}["sai-development"].notes
     assert sum("Your secret" in note for note in notes) == 2 and any("built-in preset" in note for note in notes)
+
+
+def test_a_choice_of_a_pentest_preset_is_a_simple_choice_and_starts_what_it_names(sai, tmp_path, qapp):
+    """0.2.84: the pentest presets' `mode` (kind choice): fine-grained (their decisions per kind, the default) or all
+    (--pentest-all: every restriction of the connection proxy lifted). The preset's form shows it as a choice of two,
+    not a text to type; the board starts the option the chosen one stands for, the default none."""
+    from sandbox_ai_app import board as B
+    from sandbox_ai_app.preset_gallery import PlaceholderForm
+    preset = {p.id: p for p in PR.sandbox_ai_presets(sai)[0]}["sai-pentest-lab"]
+    mode = next(p for p in preset.placeholders if p.marker == "<text:mode>")
+    assert [value for _, value in mode.choices] == ["", "--pentest-all"] and mode.default == ""
+    form = PlaceholderForm(sai, preset)
+    combo = form.fields["<text:mode>"]
+    assert not combo.isEditable() and combo.count() == 2
+    assert combo.currentText().startswith("Fine-grained") and combo.itemText(1).startswith("Everything allowed")
+    assert form.values()["<text:mode>"] == ""
+    combo.setCurrentIndex(1)
+    assert form.values()["<text:mode>"] == "--pentest-all"
+    target = {"<text:target>": "192.0.2.10"}
+    fine = B.launcher_argv(sai, PR.build(sai, preset, str(tmp_path), agent="claude", values=target))
+    assert "--pentest-all" not in fine and "<text:mode>" not in fine
+    everything = B.launcher_argv(sai, PR.build(sai, preset, str(tmp_path), agent="claude",
+                                               values={**target, "<text:mode>": "--pentest-all"}))
+    assert "--pentest-all" in everything and "<text:mode>" not in everything
+    # (Fill in later: the choice takes its default - it never stays a placeholder)
+    later = B.launcher_argv(sai, PR.build(sai, preset, str(tmp_path), agent="claude", values=None))
+    assert "<text:mode>" not in later and "--pentest-all" not in later
+    form.deleteLater()
+
+
+def test_a_choice_that_names_a_refused_option_is_not_taken(sai):
+    import copy
+    preset = {p.id: p for p in PR.sandbox_ai_presets(sai)[0]}["sai-pentest-lab"]
+    document = PR.to_document(preset)
+    bad = copy.deepcopy(document)
+    next(p for p in bad["placeholders"] if p["marker"] == "<text:mode>")["choices"][1][1] = "--copy-auth"
+    with pytest.raises(ValueError):
+        PR.from_document(sai, bad)
+    assert PR.from_document(sai, document).placeholders == preset.placeholders

@@ -210,3 +210,70 @@ def test_a_start_with_artex_forwards_its_console_and_its_password_logs_in(tmp_pa
     assert not outside, f"the run reached hosts by name: {outside}\n{text}"
     gone = live.sandbox_ai("artex", "console", run, timeout=60)
     assert gone.returncode == 1, "the console is gone with the run"
+
+
+def console_of(live, name, other_than=None, tries=450):
+    """`sandbox-ai artex console NAME --json` once it answers (and, with OTHER_THAN, names another password: the next
+    run's console)."""
+    said = None
+    for _ in range(tries):
+        said = live.sandbox_ai("artex", "console", name, "--json", timeout=60)
+        if said.returncode == 0 and json.loads(said.stdout).get("password") != other_than:
+            return json.loads(said.stdout)
+        time.sleep(2)
+    raise AssertionError(f"sandbox-ai artex console {name}: {said.stderr if said else ''}")
+
+
+def psql(live, container, sql):
+    """SQL in ARTEX's database, as ARTEX's user over PostgreSQL's socket in its container (artex_runtime.py's)."""
+    return subprocess.run(["podman", "exec", container, "/usr/lib/postgresql/15/bin/psql", "-h", "/tmp/artex-pg",
+                           "-U", "artex", "-d", "artex", "-Atqc", sql], env=live.env, capture_output=True, text=True,
+                          timeout=120)
+
+
+@pytest.mark.skipif(START_SKIP is not None, reason=START_SKIP or "")
+def test_its_data_survives_a_restart_of_the_session_and_goes_with_it(tmp_path):
+    """The human (0.2.84): "wir brauchen artex mit persistenten sessions". A session with --artex (no --artex-data:
+    kept with the session is the default) keeps ARTEX's database in its volume: a row written in the first run is
+    there after a stop and a resume; the new run's admin password replaces the kept one (the old one is refused, the
+    new one logs in); its delete without an answer keeps the volume (the human's choice, 0.2.84), with
+    --artex-data delete it goes."""
+    live = L.Live(tmp_path)
+    name = L.start_name("live-artex-kept")
+    work = tmp_path / "work-kept"
+    work.mkdir()
+    volume = f"sandbox-ai-svc-{name}_artex-0"
+    try:
+        started = live.sandbox_ai("codex", "--workspace", str(work), "--no-config", "--no-auth", "--ask", "off",
+                                  "--session", name, "--artex", "--llm", L.LLM, "--no-provider-defaults",
+                                  "--binary", "/usr/bin/python3", "--", "-I", "-c", "import time; time.sleep(3600)",
+                                  timeout=900)
+        assert started.returncode == 0, started.stderr[-4000:]
+        first = console_of(live, name)
+        assert first["data"] == "session" and first["volume"] == volume, first
+        made = psql(live, first["container"], "CREATE TABLE sandbox_ai_live_kept (v text); "
+                                              "INSERT INTO sandbox_ai_live_kept VALUES ('kept')")
+        assert made.returncode == 0, made.stderr
+        stopped = live.sandbox_ai("session", "stop", name, timeout=300)
+        assert stopped.returncode == 0, stopped.stderr[-4000:]
+        resumed = live.sandbox_ai("resume", name, timeout=900)
+        assert resumed.returncode == 0, resumed.stderr[-4000:]
+        second = console_of(live, name, other_than=first["password"])
+        assert second["volume"] == volume, second
+        found = psql(live, second["container"], "SELECT v FROM sandbox_ai_live_kept")
+        assert found.returncode == 0 and found.stdout.strip() == "kept", (found.stdout, found.stderr)
+        login = {"username": "ARTEX"}
+        assert ask(second["url"], "/api/auth/login", "POST", {**login, "password": first["password"]})[0] == 401
+        status, body = ask(second["url"], "/api/auth/login", "POST", {**login, "password": second["password"]})
+        assert status == 200 and json.loads(body).get("token"), body
+        stopped = live.sandbox_ai("session", "stop", name, timeout=300)
+        assert stopped.returncode == 0, stopped.stderr[-4000:]
+        kept = live.sandbox_ai("artex", "data", "list", "--json", timeout=120)
+        assert any(entry["volume"] == volume and entry["state"] == "in use" for entry in json.loads(kept.stdout)), \
+            kept.stdout
+    finally:
+        live.sandbox_ai("session", "stop", name, timeout=300)
+        live.sandbox_ai("session", "delete", name, "--yes", "--artex-data", "delete", timeout=300)
+        live.close()
+    assert subprocess.run(["podman", "volume", "exists", volume], env=live.env).returncode == 1, \
+        "--artex-data delete: the volume goes with the session"
