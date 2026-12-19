@@ -153,16 +153,20 @@ def test_a_start_with_artex_forwards_its_console_and_its_password_logs_in(tmp_pa
         assert plain.returncode == 0 and url in plain.stdout and password in plain.stdout, plain.stderr
         status, body = ask(url, "/api/health")
         assert status == 200, body
-        # The start page is ARTEX's redirect (app/(external)/page.tsx: redirect("/function/tasks")), which Next's
-        # static export writes as its redirect shell - <html id="__next_error__"> with the console's title and a
-        # refresh to the target, no lang (CI of 0.2.84 took that for the page) -; a browser goes on to the target.
-        status, start = ask(url, "/")
-        assert status == 200 and "__next-page-redirect" in start and re.search(r';url=/function/tasks/?"', start), \
-            start[:1500]
+        # The start page is ARTEX's redirect (app/(external)/page.tsx: redirect("/function/tasks")). Next 16.2.9's
+        # static export writes it as its error shell - <html id="__next_error__">, the console's title, no lang, and
+        # (build-time prerender: serverCapturedErrors [], app-render.js) no refresh meta - with the redirect only in
+        # the page's inlined RSC payload, as the error's digest "NEXT_REDIRECT;replace;/function/tasks;307;": the
+        # browser's router follows it. 0.2.84's CI took the shell for the page, then looked for a meta it lacks.
+        pages = {path: ask(url, path) for path in ("/", "/function/tasks/", "/login/")}
+        shown = "\n".join(f"{path}: {status} {page[:2048]!r} digests: "
+                          f"{re.findall(r'digest[^,]{0,80}', page)[:4]}" for path, (status, page) in pages.items())
+        status, start = pages["/"]
+        assert status == 200 and "NEXT_REDIRECT;replace;/function/tasks;" in start, shown
         for path in ("/function/tasks/", "/login/"):  # what a user sees next: the console in English (patch 6)
-            status, page = ask(url, path)
+            status, page = pages[path]
             assert status == 200 and re.search(r'<html lang="en"', page) and "__next_error__" not in page, \
-                (path, page[:1500])
+                (path, shown)
         assert ask(url, "/api/auth/init", "POST", {"password": "someone-else-1"})[0] in (403, 404, 405), \
             "the first caller never becomes the admin"
         assert ask(url, "/api/auth/login", "POST", {"username": "ARTEX", "password": "wrong-password-1"})[0] == 401

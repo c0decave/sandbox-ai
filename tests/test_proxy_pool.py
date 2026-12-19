@@ -49,8 +49,17 @@ class CountingServer(tp.Server):
         return tls, address
 
 
+class Prompt(Handler):
+    """The upstream's handler as a real server sends (TCP_NODELAY, as nginx on a kept connection): http.server writes
+    an answer's head and its body separately, and with Nagle's algorithm the body waited for the proxy's delayed ACK -
+    some 40 ms an answer, on a kept connection more often than on a new one (the delayed ACKs a connection starts with
+    are quick ones). That wait, not the handshakes, decided the benchmark's times: CI of 0.2.84, 3.10: 116 ms a
+    request with the pool, 97 without (here: 42 ms each of most requests, either way)."""
+    disable_nagle_algorithm = True
+
+
 def counting(pki, delay=0.0):
-    server = CountingServer(("127.0.0.1", 0), Handler)
+    server = CountingServer(("127.0.0.1", 0), Prompt)
     server.delay, server.tls_context = delay, pki["server"]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     tp.LEFT["servers"].append(server)
@@ -93,21 +102,22 @@ def settled(proxy, count, wait=3.0):
 
 
 def run_ten(tmp_path, pki, delay=0.0, per_connection=2):
-    """Ten connections of the agent; the milliseconds a request of the last nine took. The first connection is not
-    timed: it opens the upstream connection with or without the pool, and pays alone what happens once - the proxy's
-    certificate for the name (an openssl process, kept in the run directory both runs of the benchmark share), its
-    contexts and the process's first use of the code (CI of 0.2.84, 3.13: the run with the pool, which went first,
-    paid as much as the nine handshakes it saved: 99.5 ms a request against 98.5)."""
+    """Ten connections of the agent; the milliseconds a request of the last nine took, the agent's connections alone
+    (the waits for the proxy's log between them are not the agent's). The first connection is not timed: it opens the
+    upstream connection with or without the pool, and pays alone what happens once - the proxy's certificate for the
+    name (an openssl process, kept in the run directory both runs share), its contexts, the process's first use of
+    the code."""
     upstream = counting(pki, delay)
     proxy = Proxy(tmp_path, pki, upstream.server_address[1])
-    started = None
+    spent = 0.0
     for index in range(10):
         paths = [f"/r{index}-{n}" for n in range(per_connection)]
+        began = time.monotonic()
         answers = conversation(proxy.port, pki["ca"], paths)
+        spent += (time.monotonic() - began) if index else 0.0
         assert all(b'"path": "%s"' % path.encode() in answer for path, answer in zip(paths, answers))
         settled(proxy, (index + 1) * per_connection)
-        started = started or time.monotonic()
-    ms = (time.monotonic() - started) * 1000 / (9 * per_connection)
+    ms = spent * 1000 / (9 * per_connection)
     return upstream, proxy, ms
 
 
@@ -123,7 +133,11 @@ def test_ten_connections_of_two_requests_each_need_one_handshake_instead_of_ten(
         print(f"\nBENCH kept: tcp={kept.accepted} handshakes={kept.handshakes} ms/request={ms_kept:.0f}; "
               f"before: tcp={unkept.accepted} handshakes={unkept.handshakes} resumed={unkept.resumed} "
               f"ms/request={ms_unkept:.0f}")
-    assert (kept.handshakes, unkept.handshakes) == (1, 10) and ms_kept < ms_unkept
+    # What the change promises: one connection and one handshake for the ten. The time follows from it - each new
+    # connection costs the simulated far server's 100 ms (connect and handshake) - and is held loosely: what the pool
+    # saves is at least half of that, a request (two a connection) at least 25 ms, whatever else the runner does.
+    assert (kept.accepted, kept.handshakes, unkept.handshakes) == (1, 1, 10)
+    assert ms_unkept - ms_kept >= 25, (ms_kept, ms_unkept)
 
 
 def test_a_later_connection_of_the_agent_reuses_the_upstream_connection(tmp_path, pki):

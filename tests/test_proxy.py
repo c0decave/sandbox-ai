@@ -2022,23 +2022,37 @@ def test_keep_alive_requests_are_not_held_back_by_nagle(tmp_path, pki):
 
 
 class ClosesIdle(KeepAlive):
-    timeout = 0.3  # the server closes a connection idle this long (LM Studio, Ollama: a few seconds)
+    """Closes a connection idle 0.3 s after an answer (LM Studio, Ollama: a few seconds). Its idle time starts with
+    the answer, not with the connection: a server that closed before the first request came - the proxy's first
+    certificate for the name, an openssl process, took longer than 0.3 s on 3.9's CI of 0.2.84 - is another case
+    (no answer at all), and the test's first read then saw the end over and over (a loop until the step was killed)."""
+
+    def do_GET(self):
+        super().do_GET()
+        self.connection.settimeout(0.3)
 
 
-def test_a_connection_the_server_closed_while_idle_is_closed_for_the_client_too(tmp_path, pki):
+@pytest.mark.parametrize("slow_certificate", [0.0, 0.6])
+def test_a_connection_the_server_closed_while_idle_is_closed_for_the_client_too(tmp_path, pki, monkeypatch,
+                                                                               slow_certificate):
     """OpenCode against a local model server showed "the socket connection was closed unexpectedly": the server
     closed its idle side, the proxy kept the client's open, and the client's next request on it got no answer. Now
-    the client's connection closes with the server's, so the client opens a new one for its next request."""
+    the client's connection closes with the server's, so the client opens a new one for its next request. Also when
+    the proxy's certificate for the name comes slowly (SLOW_CERTIFICATE seconds, as on a busy runner)."""
+    made = rt.server_certificate
+    monkeypatch.setattr(rt, "server_certificate", lambda *args: (time.sleep(slow_certificate), made(*args))[1])
     upstream = serve(ClosesIdle, pki["server"])
     proxy = Proxy(tmp_path, pki, upstream.server_address[1])
     try:
         context = ssl.create_default_context(cafile=str(pki["ca"]))
-        with socket.create_connection(("127.0.0.1", proxy.port)) as raw, \
+        with socket.create_connection(("127.0.0.1", proxy.port), timeout=10) as raw, \
                 context.wrap_socket(raw, server_hostname="example.test") as tls:
             tls.sendall(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
             buffer = b""
             while b'{"ok": true}' not in buffer:
-                buffer += tls.recv(65536)
+                chunk = tls.recv(65536)
+                assert chunk, f"closed before the answer: {buffer!r}"
+                buffer += chunk
             tls.settimeout(5)
             closed = b""
             try:

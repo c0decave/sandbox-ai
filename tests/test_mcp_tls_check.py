@@ -424,8 +424,15 @@ def test_a_connection_made_to_the_relay_itself_is_closed_unasked(rig):
     parser = r.relay.parser
     r.relay.parser = types.SimpleNamespace(client_hello_sni=parser.client_hello_sni,
                                            original_destination=lambda conn: conn.getsockname()[:2])
-    conn = r.connect()
-    with contextlib.suppress(OSError):  # (reset already)
-        conn.sendall(client_hello("ok.example"))
-    assert reset_or_closed(conn)
+    try:
+        conn = r.connect()
+    except ConnectionResetError:
+        # The relay refuses it with a reset at once (TlsRelay.refuse: SO_LINGER 0), before it reads a byte: a reset
+        # that came before the client's connect() returned is raised by connect() itself (CI of 0.2.84, 3.13).
+        conn = None
+    if conn is not None:
+        with contextlib.suppress(OSError):  # (reset already)
+            conn.sendall(client_hello("ok.example"))
+        assert reset_or_closed(conn)
+        conn.close()
     assert r.decisions == [] and r.upstream.received == []

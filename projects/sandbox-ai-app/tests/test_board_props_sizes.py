@@ -12,7 +12,7 @@ import pytest
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
 from PySide6.QtCore import QRect  # noqa: E402
 
-from sandbox_ai_app import backend, dock_fold, i18n  # noqa: E402
+from sandbox_ai_app import backend, dock_fold, i18n, widgets  # noqa: E402
 from sandbox_ai_app import board as B  # noqa: E402
 
 from test_board_todos import inspect, projects, window  # noqa: E402,F401 - the window of the Board's tests
@@ -33,6 +33,20 @@ ROOM = 8  # px: a panel this much smaller than the most the screen gives it has 
 
 def settled(qapp):
     wait_for(qapp, lambda: False, 0.3)
+
+
+def read(qapp):
+    """Settled, and the background reads running now ended, the rows they bring shown: the kits (`sandbox-ai kits
+    list`), an MCP server's catalog, the devices, a list of hosts come when their read is done - on a busy machine
+    after settled()'s 0.3 s (CI of 0.2.84: the kits' rows came after the check, scrolled sideways at 455 px until
+    the next fit; More options' header went with them). A read that ends may start the next: up to 3 rounds."""
+    settled(qapp)
+    for _ in range(3):
+        pending = set(widgets.ThreadCall._alive)
+        if not pending:
+            return
+        wait_for(qapp, lambda: not pending & widgets.ThreadCall._alive, 20)
+        settled(qapp)
 
 
 def floating_problems(window, kind):
@@ -71,10 +85,11 @@ def test_the_floating_properties_of_every_kind_open_centred_and_big_enough(qapp,
         window.update_docks()
         settled(qapp)
         inspect(qapp, board, kind)
-        settled(qapp)
+        read(qapp)
         if not (dock.isVisible() and dock.isFloating()):
             found.append(f"{kind}: its properties did not open floating")
             continue
+        wait_for(qapp, lambda: not floating_problems(window, kind), 5)  # (sized again for the rows the reads brought)
         found += floating_problems(window, kind)
         screen = dock.screen().availableGeometry()
         wanted = dock_fold.float_geometry(dock.size(), dock.size(), window.frameGeometry(), screen)
@@ -84,8 +99,9 @@ def test_the_floating_properties_of_every_kind_open_centred_and_big_enough(qapp,
         header = board.more_header
         if header is not None and header.isVisible():
             for opened in (not header.isChecked(), header.isChecked()):
-                header.setChecked(opened)
-                settled(qapp)
+                board.more_header.setChecked(opened)  # (the header of the rows shown now: late rows make it anew)
+                read(qapp)
+                wait_for(qapp, lambda: not floating_problems(window, kind), 5)
                 found += [f"{item} (More options {'opened' if opened else 'folded'})"
                           for item in floating_problems(window, kind)]
     assert found == [], "\n".join(found)
@@ -100,17 +116,20 @@ def test_the_docked_properties_of_every_kind_show_their_rows_whole(qapp, window,
     board, dock = window.board, window.docks["inspector"]
     window.show_page("board")
     found = []
-    for kind in B.KINDS:
-        inspect(qapp, board, kind)
-        settled(qapp)
-        cap = int(window.workspace.width() * dock_fold.DOCK_SHARE)
-        # (rows read in the background - an MCP server's variables from its catalog, a list of hosts - size the panel
-        # again when they come: the panel is given the time they take, a few seconds on a busy machine)
-        wait_for(qapp, lambda: dock.width() >= min(dock_fold.least_width(dock), cap) - 2, 5)
-        if dock.width() < min(dock_fold.least_width(dock), cap) - 2:
-            found.append(f"{kind} docked: {dock.width()} px wide, its rows need {dock_fold.least_width(dock)}")
+
+    def problems(kind, cap):
+        least = dock_fold.least_width(dock)
+        found = [f"{kind} docked: {dock.width()} px wide, its rows need {least}"] \
+            if dock.width() < min(least, cap) - 2 else []
         if board.inspector_scroll.horizontalScrollBar().isVisible() and dock.width() < cap - ROOM:
             found.append(f"{kind} docked: its rows scroll sideways at {dock.width()} px, it may take {cap}")
-        found += [f"{kind} docked: cut: {item}" for item in clipped(board.side)
-                  if dock.width() < cap - ROOM]
+        return found + [f"{kind} docked: cut: {item}" for item in clipped(board.side) if dock.width() < cap - ROOM]
+    for kind in B.KINDS:
+        inspect(qapp, board, kind)
+        read(qapp)
+        cap = int(window.workspace.width() * dock_fold.DOCK_SHARE)
+        # (the panel is sized again for the rows the reads brought: waited for is all that is checked, not only the
+        # width the rows before them needed - a kits read slowed by 1 s failed every time with that)
+        wait_for(qapp, lambda: not problems(kind, cap), 10)
+        found += problems(kind, cap)
     assert found == [], "\n".join(found)
