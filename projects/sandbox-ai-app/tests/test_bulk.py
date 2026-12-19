@@ -1,6 +1,7 @@
 """Several rows chosen at once (Ctrl+click, Shift+click) and what acts on all of them: one question naming them, then
 each in turn in the background, what failed said together at the end; buttons for one row wait meanwhile."""
 import os
+import threading
 
 import pytest
 
@@ -78,10 +79,17 @@ def test_several_starts_stop_pause_and_delete_at_once(window, monkeypatch, wait)
     calls.clear()
     widgets.SHOWN.clear()
     select_items(page.table, [work, fetch, web])
+    # The fakes replace the window's one SandboxAI: another page's read goes through them too - the Board's check of
+    # its options (a dry run, 700 ms after the window was made) came during the pause on a loaded machine (local run
+    # of 0.2.84: three calls, the wait never true). Such a read meanwhile, on purpose; the pause's own calls are
+    # the ones counted (as the stop's are above).
+    other = threading.Event()
+    widgets.background(lambda: page.sai.call("claude", "--dry-run"), done=lambda *_: other.set())
     page.session("pause")
     assert "Left out:" in widgets.SHOWN[0][1] and "- fetch: An MCP server only stops." in widgets.SHOWN[0][1]
-    assert wait(lambda: len(calls) == 2 and not widgets.busy(page))
-    assert calls == [("call", "session", "pause", "work"), ("ct1", "pause", "web")]
+    assert wait(lambda: other.is_set() and not widgets.busy(page))
+    pauses = [call for call in calls if "pause" in call]
+    assert pauses == [("call", "session", "pause", "work"), ("ct1", "pause", "web")], calls
 
 
 def test_several_selected_starts_stay_selected_when_the_list_changes(window, monkeypatch, wait):

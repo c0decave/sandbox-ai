@@ -174,6 +174,20 @@ def usage_read(page, ms=30000):
     settle(300)
 
 
+def own_reads(page, ms=30000):
+    """The reads PAGE started itself (background(owner=page)) done and laid out: the Monitor page's `top` and its
+    history after it (`stats usage`: each run's cost in the tree) as it is shown, the spend of a run chosen
+    (`spend run`). One that came in the middle of a measurement on a loaded machine changed what was measured (CI of
+    0.2.84: `sandbox-ai spend run` answered between the looks of the runs' refresh)."""
+    import time
+
+    from sandbox_ai_app import widgets
+    end = time.monotonic() + ms / 1000
+    while widgets.busy(page) and time.monotonic() < end:
+        spin(50)
+    settle(100)
+
+
 def fast_timers(monkeypatch, milliseconds=120):
     """The timers that poll started from now on fire at least every MILLISECONDS (a poll of 5 s is seen 25 times in
     3 s). Single shots are left alone. Returns the timers made fast, to count them."""
