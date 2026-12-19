@@ -871,7 +871,7 @@ HELP_GROUPS = [  # --help: options by topic, in this order
                              "--no-config", "--take-kept", "--no-take-kept", "--no-checkpoint", "--checkpoint-every",
                              "--checkpoint-mounts"]),
     ("Network", ["--profile", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--yes", "--allow-pypi", "--allow-github", "--allow-gitlab",
-                 "--allow-kernel-org", "--allow-duckduckgo", "--allow-npm", "--frontier", "--allow", "--allow-tcp",
+                 "--allow-kernel-org", "--allow-duckduckgo", "--allow-npm", "--frontier", "--allow", "--allow-tcp", "--allow-udp",
                  "--allow-host-port", "--no-provider-defaults", "--dns", "--nameserver", "--offline",
                  "--egress-all-allow", "--subnet", "--subnet6", "--network", "--ip", "--ip6"]),
     ("VPN and Tor", ["--vpn", "--vpn-check", "--vpn-bypass-host-ports", "--vpn-bypass-tcp"]),

@@ -893,10 +893,34 @@ def test_a_closed_port_seen_filtered_names_the_proxys_dials_of_it(tmp_path):
     flow.state, flow.address, flow.closed = tmp_path, "10.1.0.26", 42759
     flow.target = type("Target", (), {"port": 37089})()
     flow.scan = lambda address, ports, root=False: ("nmap -sT", {"37089": "open", "42759": "filtered"})
+    flow.DIAL_WAIT = 0  # (a live run waits for a dial still under way: its record comes when it ends)
     ok, detail = flow.dial_first()
-    assert not ok and "the proxy's dials of 10.1.0.26:42759: none (it never saw the SYN)" in detail, detail
+    assert not ok and "the proxy's dials of 10.1.0.26:42759: none within 0 s (it never saw the SYN)" in detail, detail
+    assert "pasta " in detail, detail  # (the runner's pasta, whose resets the dial may never have taken)
     (tmp_path / "connections-1.jsonl").write_text(json.dumps(
         {"destination": "10.1.0.26:42759", "stage": "probe", "ms": 1, "event": "error",
          "error": "probe: closed ([Errno 111] Connection refused)", "failure": "refused"}) + "\n")
     ok, detail = flow.dial_first()
     assert not ok and "the proxy's dials of 10.1.0.26:42759: " in detail and '"failure": "refused"' in detail, detail
+
+
+def test_a_dial_of_the_closed_port_that_got_no_answer_is_waited_for_and_named(tmp_path):
+    """CI 16 of 0.2.84 said "none (it never saw the SYN)" - read at once after nmap, while the proxy's dial still waited
+    for an answer (PROBE_TIMEOUT, 5 s): its record came later. The step waits for it, and a dial that timed out is the
+    network's refusal that never reached the proxy's socket (pasta's reset without ACK: tests/test_pasta_rst.py)."""
+    flow = object.__new__(F.Flow)
+    flow.state, flow.address, flow.closed = tmp_path, "10.1.0.26", 42759
+    flow.target = type("Target", (), {"port": 37089})()
+    flow.scan = lambda address, ports, root=False: ("nmap -sT", {"37089": "open", "42759": "filtered"})
+    record = {"destination": "10.1.0.26:42759", "stage": "probe", "ms": 5000, "event": "error",
+              "error": "probe: filtered (timed out)", "failure": "timed out"}
+    waited = []
+
+    def wait(check, seconds, every=3):
+        waited.append(seconds)
+        (tmp_path / "connections-1.jsonl").write_text(json.dumps(record) + "\n")  # (it came meanwhile)
+        return check()
+    flow.wait = wait
+    ok, detail = flow.dial_first()
+    assert waited and waited[0] >= 6, waited  # (longer than the proxy's dial waits: PROBE_TIMEOUT)
+    assert not ok and '"failure": "timed out"' in detail and "never reached the proxy's dial" in detail, detail

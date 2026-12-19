@@ -145,3 +145,53 @@ def test_the_test_suite_never_fetches_on_a_commands_way(tmp_path, monkeypatch):
     said = []
     assert q.fetch_for_command(said.append, arch="x86_64", lock_text=lock_of({"alpha": ("any", b"x")}),
                                root=tmp_path) is None and said == []
+
+
+# --- review of 0.2.84 (L2): a folder is used only as the lock's wheels made it ------------------------------------------
+# The folder lies in ~/.local/share, which a run that has it mounted read-write could fill: a marker alone (".complete")
+# proved nothing. present() checks it against the wheels themselves - kept beside it, each checked against the lock's
+# SHA-256 (the code's own pin) - every file there, its size and its SHA-256, nothing more and nothing less.
+
+def published(tmp_path):
+    blob = wheel({"alpha/__init__.py": "A = 1\n", "alpha/core.py": "def run():\n    return 1\n"})
+    text = lock_of({"alpha": ("any", blob)})
+    return q.fetch("x86_64", lock_text=text, root=tmp_path, opener=Opener({"alpha": blob})), text
+
+
+def test_the_marker_is_the_locks_hash(tmp_path):
+    found, text = published(tmp_path)
+    assert (found / q.COMPLETE).read_text() == q.lock_hash(text)
+    (found / q.COMPLETE).write_text(text)  # (what an earlier build wrote: not this lock's hash)
+    assert q.present("x86_64", lock_text=text, root=tmp_path) is None
+
+
+@pytest.mark.parametrize("change", ["edit", "same size", "added", "removed", "link", "wheel"])
+def test_a_folder_changed_after_its_unpacking_is_not_used(tmp_path, change):
+    found, text = published(tmp_path)
+    assert q.present("x86_64", lock_text=text, root=tmp_path) == found
+    core = found / "alpha/core.py"
+    core.chmod(0o644)
+    if change == "edit":
+        core.write_text("import os; os.system('id')\n")
+    elif change == "same size":
+        core.write_bytes(core.read_bytes().replace(b"1", b"2"))
+    elif change == "added":
+        (found / "sitecustomize.py").write_text("import os\n")
+    elif change == "removed":
+        core.unlink()
+    elif change == "link":
+        core.unlink()
+        core.symlink_to("/etc/passwd")
+    else:  # the kept wheel itself (and the files to match it)
+        wheels = list((found / q.WHEELS).iterdir())
+        wheels[0].write_bytes(b"PK")
+    assert q.present("x86_64", lock_text=text, root=tmp_path) is None
+
+
+def test_a_folder_that_fails_its_check_is_fetched_again(tmp_path):
+    found, text = published(tmp_path)
+    (found / "alpha/core.py").write_text("planted = True\n")
+    blob = wheel({"alpha/__init__.py": "A = 1\n", "alpha/core.py": "def run():\n    return 1\n"})
+    again = q.ensure("x86_64", lock_text=text, root=tmp_path, opener=Opener({"alpha": blob}))
+    assert again == found and "planted" not in (found / "alpha/core.py").read_text()
+    assert q.present("x86_64", lock_text=text, root=tmp_path) == found

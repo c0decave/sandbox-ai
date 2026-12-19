@@ -40,7 +40,7 @@ difference), **restart** (only a new start gives it; why), **n/a** (decided at a
 | `--copy` | none | - | a copy at the start; later: `sandbox-ai session files` | **restart** |
 | `--state-dir`, `--config`, `--no-config` | none | - | the HOME and the project file are the start | **n/a** |
 | `--no-checkpoint`, `--checkpoint-every`, `--checkpoint-mounts` | `sandbox-ai checkpoint` (host side) | - | - | **live** (built, host side) |
-| `--allow-host`, `--allow-domain`, `--allow`, `--allow-tcp`, `--allow-SET`, `--allow-host-port`, `--dns`, `--nameserver`, `--egress-all-allow`, `--allow-shared-wildcard` | `net allow` (and the approvals) | the policy and the mode, as at a start | none | **live** (built) |
+| `--allow-host`, `--allow-domain`, `--allow`, `--allow-tcp`, `--allow-udp`, `--allow-SET`, `--allow-host-port`, `--dns`, `--nameserver`, `--egress-all-allow`, `--allow-shared-wildcard` | `net allow` (and the approvals) | the policy and the mode, as at a start | none | **live** (built) |
 | `--offline` | `net cut START all` (the kill switch: takes away) | taking away is never a widening | - | **live** (built) |
 | `--profile egress-all` | none | widens everything at once | - | **restart, security** |
 | `--subnet`, `--subnet6`, `--network`, `--ip`, `--ip6` | none | - | the pod's network is made before the agent | **restart, technical** |

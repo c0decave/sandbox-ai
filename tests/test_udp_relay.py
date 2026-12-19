@@ -136,6 +136,25 @@ def test_the_relays_own_datagrams_reach_the_pairs_and_nothing_else():
     assert fate(rules, "192.0.2.11", 161, uid=s.PROXY_UID) == "drop"
 
 
+@pytest.mark.parametrize("uid", [0, ARTEX_UID])
+def test_nobody_but_the_relay_answers_from_its_loopback_ports(uid):
+    # (review L1: a socket the agent bound to a relay port first got ARTEX's redirected datagrams and answered as
+    # the target; the relay binds its ports first - UdpRelay.reserve - and the firewall drops any other answer)
+    rules = firewall("--allow-udp", f"{TARGET}:161")
+    for dst in ("127.0.0.1", "::1"):
+        for sport in (rt.UDP_RELAY_FIRST, rt.UDP_RELAY_FIRST + rt.UDP_RELAY_PAIRS - 1):
+            packet = nft_sim.Packet(dst, "udp", 40000, sport=sport, oif="lo", uid=uid)
+            assert rules.verdict(packet) == "drop", (dst, sport)
+            relay = nft_sim.Packet(dst, "udp", 40000, sport=sport, oif="lo", uid=s.PROXY_UID)
+            assert rules.verdict(relay) == "accept"
+    if uid == ARTEX_UID:
+        return  # (ARTEX reaches only its own loopback ports anyway)
+    # The agent's own loopback UDP elsewhere is untouched (its DNS stub, a local server).
+    assert rules.verdict(nft_sim.Packet("127.0.0.1", "udp", 53, sport=40000, oif="lo", uid=uid)) == "accept"
+    assert rules.verdict(nft_sim.Packet("127.0.0.1", "udp", 40000, sport=rt.UDP_RELAY_FIRST - 1, oif="lo",
+                                        uid=uid)) == "accept"
+
+
 def test_without_udp_targets_no_udp_is_redirected_and_the_chain_is_empty():
     rules = firewall()
     assert rules.chains[rt.UDP_RELAY_CHAIN] == []
@@ -443,6 +462,117 @@ def test_a_revoke_ends_the_pairs_listener_and_flows(relay):
             ask(found.relay_port, b"two", client=client, timeout=0.5)
     finally:
         client.close()
+
+
+def flow_of(relay, number=1, port=40000):
+    return rt.UdpFlow(number, rt.UDP_RELAY_FIRST, ("127.0.0.1", port), (TARGET, 161), None, 0.0)
+
+
+def drain(relay, stop=None):
+    """The writer's work, at once: the records queued go to the server's log."""
+    stop = stop or threading.Event()
+    stop.set()
+    relay.wake.set()
+    relay.write_records(stop)
+    return relay.server.records
+
+
+def test_a_flow_keeps_at_most_udp_chunks_datagrams_and_counts_the_rest():
+    # (review M2: each one-byte datagram was a dict of its own: 262144 of them filled a flow's 256 KiB - ~62 MB)
+    relay = rt.UdpRelay(FakeServer({}), check=loopback_pair)
+    flow = flow_of(relay)
+    for _ in range(rt.UDP_CHUNKS + 100):
+        relay.keep(flow, "out", b"x", 0.0)
+    assert len(flow.chunks) == rt.UDP_CHUNKS and flow.not_kept == 100
+    relay.record(flow)
+    record = drain(relay)[-1]
+    assert len(record["chunks"]) == rt.UDP_CHUNKS and record["not_kept"] == 100
+    assert record["chunks"][0] == {"dir": "out", "ms": 0, "size": 1, "base64": "eA=="}
+    assert record["datagrams_out"] == rt.UDP_CHUNKS + 100
+
+
+def test_the_relay_holds_at_most_its_budget_of_datagrams_for_every_flow_together_and_gets_it_back_when_written():
+    relay = rt.UdpRelay(FakeServer({}), check=loopback_pair, budget=rt.CaptureBudget(10 * (100 + rt.UDP_CHUNK_COST)))
+    first, second = flow_of(relay, 1, 40000), flow_of(relay, 2, 40001)  # (a new source port: no budget of its own)
+    for _ in range(8):
+        relay.keep(first, "out", b"a" * 100, 0.0)
+    for _ in range(5):
+        relay.keep(second, "out", b"b" * 100, 0.0)
+    assert len(first.chunks) == 8 and len(second.chunks) == 2 and second.not_kept == 3
+    relay.record(first)
+    relay.record(second)
+    assert relay.budget.used == relay.budget.total  # (queued for the writer: still held)
+    records = drain(relay)
+    assert records[-1]["capture_budget"] == relay.budget.total and records[-1]["not_kept"] == 3
+    assert relay.budget.used == 0
+    relay.keep(second, "out", b"c" * 100, 0.0)  # (written: room again)
+    assert len(second.chunks) == 1
+
+
+def test_a_record_the_writer_cannot_take_gives_its_datagrams_budget_back(monkeypatch):
+    monkeypatch.setattr(rt, "UDP_RECORDS", 1)
+    relay = rt.UdpRelay(FakeServer({}), check=loopback_pair)
+    first, second = flow_of(relay, 1, 40000), flow_of(relay, 2, 40001)
+    relay.keep(first, "out", b"a" * 100, 0.0)
+    relay.keep(second, "out", b"b" * 100, 0.0)
+    relay.record(first)
+    relay.record(second)  # (lost: counted)
+    assert relay.records_lost == 1 and relay.budget.used == 100 + rt.UDP_CHUNK_COST
+
+
+def test_a_flood_of_tiny_datagrams_on_many_flows_stays_within_bounded_memory():
+    import tracemalloc
+    relay = rt.UdpRelay(FakeServer({}), check=loopback_pair)
+    flows = [flow_of(relay, n, 40000 + n) for n in range(rt.UDP_FLOWS)]
+    tracemalloc.start()
+    try:
+        for flow in flows:
+            for _ in range(600):
+                relay.keep(flow, "out", b"x", 0.0)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 2 * rt.UDP_BUDGET + (8 << 20), peak
+    assert sum(len(flow.chunks) for flow in flows) <= rt.UDP_BUDGET // (1 + rt.UDP_CHUNK_COST)
+
+
+def test_the_relay_binds_its_loopback_ports_before_anyone_else_can(relay):
+    # (review L1: listen() bound a port only once its pair came - the agent could bind it before)
+    found = relay(None)
+    port = free_port("127.0.0.1")
+    other = rt.UdpRelay(FakeServer({}), check=loopback_pair)
+    try:
+        assert other.reserve(port, 1) >= 1  # (127.0.0.1, and ::1 where the host has IPv6)
+        thief = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        with pytest.raises(OSError):
+            thief.bind(("127.0.0.1", port))
+        thief.close()
+        # A datagram to a reserved port of no pair: read and dropped, nothing relayed or recorded.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.sendto(b"nobody", ("127.0.0.1", port))
+        other.step(0.2)
+        assert not other.flows and not other.records
+        # Its pair comes: the reserved socket relays; the pair revoked: the port stays the relay's.
+        other.listen(port, found.pair)
+        stop = threading.Event()
+        loop = threading.Thread(target=lambda: [other.step(0.05) for _ in iter(stop.is_set, True)], daemon=True)
+        loop.start()
+        try:
+            data, peer = ask(port, SNMP_GET)
+            assert data == SNMP_GET and peer == ("127.0.0.1", port)
+            other.stop_listening(port, "revoked")
+            thief = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            with pytest.raises(OSError):
+                thief.bind(("127.0.0.1", port))
+            thief.close()
+        finally:
+            stop.set()
+            loop.join(2)
+    finally:
+        other.close()
+    thief = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    thief.bind(("127.0.0.1", port))  # (closed with the relay)
+    thief.close()
 
 
 def test_sync_listens_on_the_allow_lists_pairs_and_leaves_others():

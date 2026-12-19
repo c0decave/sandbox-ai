@@ -1835,6 +1835,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                # destinations it holds (runtime.SynWatch).
                **({"gate": True, "dial_first": bool(syn_gate(a, log_name).get("dial_first"))}
                   if syn_gate(a, log_name) else {}),
+               # pasta's network: its resets get their ACK (runtime.pasta_rst_start; a closed port is closed then)
+               **({"pasta_rst": True} if pasta_rst(a) else {}),
                "address_by_name": address_by_name(a),  # (runtime.run_names: NameRelease)
                # The names that follow their addresses (runtime NameFollow): which the human gave by name, the
                # --allow-tcp NAME:PORT ports, the sandbox's own networks (never followed into).

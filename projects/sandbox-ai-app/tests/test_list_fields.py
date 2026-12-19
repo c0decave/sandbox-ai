@@ -21,7 +21,7 @@ from test_projects import close, env, make_window, window  # noqa: E402,F401 - s
 NEEDS_SAI = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
                                reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
 NETWORK_LISTS = ("--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow", "--allow-tcp",
-                 "--allow-host-port", "--nameserver")
+                 "--allow-udp", "--allow-host-port", "--nameserver")
 
 
 def kinds():
@@ -409,12 +409,13 @@ def test_the_networks_lists_are_one_field_with_the_same_keys(page, qapp, wait):
     from sandbox_ai_app.board_view import LinesEdit
     network = inspect(page, "network")
     field = field_of(page)
-    assert all(page.option_fields[option] is field for option in NETWORK_LISTS), "one field for all seven"
+    assert all(page.option_fields[option] is field for option in NETWORK_LISTS), "one field for all eight"
     assert [field.kind_box.itemData(i) for i in range(field.kind_box.count())] == list(NETWORK_LISTS)
     assert [field.kind_box.itemText(i) for i in range(field.kind_box.count())] == [
         "Allowed host names (HTTPS)", "Allowed domains and every name below them (HTTPS)",
         "Wildcards below a shared service (HTTPS, asked first)", "Allowed addresses and networks",
-        "Allowed TCP ports (IP:PORT)", "Ports on the host's loopback", "Your own name servers"]
+        "Allowed TCP ports (IP:PORT)", "Allowed UDP targets (IP:PORT)", "Ports on the host's loopback",
+        "Your own name servers"]
     assert not page.inspector_holder.findChildren(LinesEdit), "no box per list any more"
     labels = row_labels(page)
     assert "Hosts, addresses, name servers" in labels and "Your own name servers" not in labels
@@ -466,7 +467,7 @@ def test_an_old_board_loads_unchanged_and_shows_its_values_as_chips(page, qapp, 
     field = field_of(page)
     assert field.values() == {"--allow-host": ["pypi.org"], "--allow-domain": ["example.org"],
                               "--allow-shared-wildcard": [], "--allow": ["10.0.0.0/8"], "--allow-tcp": ["10.0.0.5:22"],
-                              "--allow-host-port": ["11434"], "--nameserver": ["192.0.2.53"]}
+                              "--allow-udp": [], "--allow-host-port": ["11434"], "--nameserver": ["192.0.2.53"]}
     assert [chip.value for chips in field.chips.values() for chip in chips] == [
         "pypi.org", "example.org", "10.0.0.0/8", "10.0.0.5:22", "11434", "192.0.2.53"]
     inspect(page, "proxy")

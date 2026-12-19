@@ -374,10 +374,13 @@ class RuntimeNetwork:
             if refused == self.refused or not self.gated:
                 return False
             before, self.refused = self.refused, refused
+            followed = {key: set(value) for key, value in self.followed.items()}
+            for target in refused:  # (your "deny" holds over a name that follows there: review M1)
+                self.followed.pop(target, None)
             try:
                 self._commit(self.state, set(self.once))
             except BaseException:
-                self.refused = before
+                self.refused, self.followed = before, followed
                 raise
         return True
 
@@ -841,24 +844,36 @@ class RuntimeNetwork:
         TCP pair."""
         if not self.followed:
             return state
-        https = {f"{address}/{32 if ':' not in address else 128}" for address, port in self.followed if port == 443}
-        tcp = {(address, port) for address, port in self.followed if port != 443}
+        pairs = [target for target in self.followed if target not in self.refused]  # (a denial holds: review M1)
+        https = {f"{address}/{32 if ':' not in address else 128}" for address, port in pairs if port == 443}
+        tcp = {(address, port) for address, port in pairs if port != 443}
         return {**state, "https": set(state["https"]) | https, "tcp": set(state["tcp"]) | tcp}
 
-    def allow_followed(self, name, pairs):
+    def allow_followed(self, name, pairs, yours=()):
         """Open PAIRS ([(address, port)]) because NAME, which the human allowed, points there (NameFollow.learn). The
-        pairs not open for NAME before; ValueError past FOLLOW_TARGETS pairs, or outside the administrator's networks
-        (then nothing is opened)."""
+        pairs not open for NAME before - within the share of NAME's kind: FOLLOW_TARGETS pairs for the names you gave
+        (YOURS), FOLLOW_TARGETS_OTHER for any other, what fits (review L2) -; ValueError when nothing fits, or outside
+        the administrator's networks (then nothing is opened)."""
         targets = sorted({(str(ipaddress.ip_address(str(a))), int(p)) for a, p in pairs})
         if not isinstance(name, str) or not name or not targets:
             return []
         self.check_within({"op": "allow", "tcp": [[a, p] for a, p in targets]})
         with self.lock:
-            new = [target for target in targets if name not in self.followed.get(target, ())]
+            new = [target for target in targets if name not in self.followed.get(target, ()) and
+                   target not in self.refused]
             if not new:
                 return []
-            if len(set(self.followed) | set(new)) > FOLLOW_TARGETS:
-                raise ValueError(f"{FOLLOW_TARGETS} addresses and ports were opened by following names in this run")
+            yours = set(yours)
+            mine = name in yours
+            used = sum(1 for names in self.followed.values() if bool(names & yours) == mine)
+            fresh = [target for target in new if target not in self.followed or
+                     mine and not self.followed[target] & yours]
+            limit = FOLLOW_TARGETS if mine else FOLLOW_TARGETS_OTHER
+            fits = set(fresh[:max(0, limit - used)])
+            new = [target for target in new if target in fits or target not in fresh]
+            if not new:
+                raise ValueError(f"{limit} addresses and ports were opened by following "
+                                 f"{'names you gave' if mine else 'other names'} in this run")
             before = {key: set(value) for key, value in self.followed.items()}
             for target in new:
                 self.followed.setdefault(target, set()).add(name)
@@ -869,14 +884,15 @@ class RuntimeNetwork:
                 raise
         return new
 
-    def drop_followed(self, name, keep_ports=()):
-        """Close what NAME followed to (None: every name), except on KEEP_PORTS; the pairs closed (an address another
-        name follows to stays open for that one)."""
+    def drop_followed(self, name, keep_ports=(), only=None):
+        """Close what NAME followed to (None: every name), except on KEEP_PORTS (ONLY: a callable, the (address, port)
+        pairs it holds alone); the pairs closed (an address another name follows to stays open for that one)."""
         with self.lock:
             before = {key: set(value) for key, value in self.followed.items()}
             gone = []
             for target, names in list(self.followed.items()):
-                if target[1] in keep_ports or name is not None and name not in names:
+                if target[1] in keep_ports or name is not None and name not in names or \
+                        only is not None and not only(target):
                     continue
                 if name is None:
                     names.clear()

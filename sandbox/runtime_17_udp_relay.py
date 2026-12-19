@@ -37,6 +37,13 @@ UDP_CAPTURE_RANGE = (0, 64 << 20)
 UDP_FLOWS = 512                # flows open at once; the one quiet the longest makes room for a new one
 UDP_DATAGRAM = 65535
 UDP_RECORDS = 4096             # records waiting for the log's writer, at most (more are counted, not kept)
+# What the relay holds of the datagrams it keeps (review M2: each was a dict of its own, a flow's capture of one-byte
+# datagrams ~62 MB, and a new source port a fresh one): a flow keeps UDP_CHUNKS datagrams at most, each as a tuple,
+# and every flow and every record waiting for the writer together UDP_BUDGET bytes - a datagram's own and
+# UDP_CHUNK_COST for its entry - given back once its record is written. Beyond: counted, not kept.
+UDP_CHUNKS = 4096
+UDP_BUDGET = 16 << 20
+UDP_CHUNK_COST = 192
 UDP_RELAY_CHAIN = "udp_relay"
 
 
@@ -130,6 +137,13 @@ def udp_relay_passes():
     as the redirect to the proxy is (firewall_passes)."""
     return [f"ct status dnat ip daddr 127.0.0.1 udp dport {UDP_RELAY_PORTS}",
             f"ct status dnat ip6 daddr ::1 udp dport {UDP_RELAY_PORTS}"]
+
+
+def udp_relay_guard(uid):
+    """The output chain's rule (with its verdict) that drops a datagram on the loopback from one of the relay's ports
+    that is not the relay's own (UID: the proxy's user): a socket another user bound there first (the relay binds
+    them all at its start: UdpRelay.reserve) never answers a client as its target (review L1)."""
+    return f'meta skuid != {int(uid)} oifname "lo" udp sport {UDP_RELAY_PORTS} drop'
 
 
 def udp_capture_limit(config):
@@ -245,7 +259,10 @@ class UdpFlow:
         self.process = process  # the supervisor's answer who the client is (Pending), read when the record is written
         self.counts = {"datagrams_out": 0, "datagrams_in": 0, "bytes_out": 0, "bytes_in": 0}
         self.kept = {"out": 0, "in": 0}       # bytes of datagrams kept so far (UDP_CAPTURE each way)
+        # CHUNKS: (direction, ms, size, the bytes kept) since the last record; COUNT: kept in all (UDP_CHUNKS); HELD:
+        # what CHUNKS hold of the relay's budget; SHORT: a datagram was not kept for the budget
         self.chunks, self.not_kept, self.part, self.protocol, self.errors = [], 0, 0, None, []
+        self.count, self.held, self.short = 0, 0, False
 
 
 class UdpRelay:
@@ -253,8 +270,9 @@ class UdpRelay:
     the log, the connection numbers, the channel that says who a client is). One thread (run) serves every pair."""
 
     def __init__(self, server, capture=None, idle=UDP_IDLE, quiet=UDP_QUIET, clock=time.monotonic,
-                 host4="127.0.0.1", host6="::1", check=None):
+                 host4="127.0.0.1", host6="::1", check=None, budget=None):
         self.server, self.idle, self.quiet, self.clock, self.check = server, idle, quiet, clock, check
+        self.budget = CaptureBudget(UDP_BUDGET) if budget is None else budget  # (what the kept datagrams hold)
         self.capture = udp_capture_limit(getattr(server, "config", {})) if capture is None else capture
         self.hosts = {4: host4, 6: host6}
         self.selector = selectors.DefaultSelector()
@@ -265,6 +283,7 @@ class UdpRelay:
         self.wake = threading.Event()
         self.closed = False
         self.failed = {}      # loopback port: why it could not be listened on (said once)
+        self.reserved = {}    # (IP version, loopback port): a socket bound there at the start, kept until close
 
     # -- the pairs --
 
@@ -282,9 +301,57 @@ class UdpRelay:
                 self.listen(local, pair)
         return {pair: local for pair, local in wanted.items() if local in self.listeners}
 
+    def reserve(self, first=UDP_RELAY_FIRST, count=UDP_RELAY_PAIRS):
+        """Bind every loopback port of the relay (COUNT from FIRST, IPv4 and IPv6) now, before the agent runs: a pair's
+        port bound only once the pair came could be bound first by the agent, which then got the pair's redirected
+        datagrams - ARTEX's too - and answered as the target (review L1). A port of no pair reads and drops what comes
+        (discard). The sockets bound."""
+        bound = 0
+        for local in range(first, first + count):
+            for version, family in ((4, socket.AF_INET), (6, socket.AF_INET6)):
+                if (version, local) in self.reserved:
+                    continue
+                try:
+                    sock = socket.socket(family, socket.SOCK_DGRAM)
+                except OSError:
+                    continue  # (no IPv6 here: nobody binds ::1 either)
+                try:
+                    if family == socket.AF_INET6:
+                        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    sock.bind((self.hosts[version], local))
+                    sock.setblocking(False)
+                except OSError as exc:
+                    sock.close()
+                    if exc.errno == errno.EADDRINUSE:
+                        self.queue({"event": "error", "transport": "udp",
+                                    "reason": f"the UDP relay's loopback port {local} (IPv{version}) is taken by "
+                                              "another socket: a UDP target relayed there does not work"})
+                    continue
+                self.reserved[(version, local)] = sock
+                self.selector.register(sock, selectors.EVENT_READ, ("reserved", (version, local)))
+                bound += 1
+        return bound
+
+    def discard(self, key):
+        """Read and drop what came to the reserved socket KEY of no pair (a few at a time)."""
+        sock = self.reserved.get(key)
+        for _ in range(64):
+            try:
+                sock.recvfrom(UDP_DATAGRAM)
+            except (OSError, AttributeError):
+                return
+
     def listen(self, local, pair):
         version = ipaddress.ip_address(pair[0]).version
         family = socket.AF_INET if version == 4 else socket.AF_INET6
+        reserved = self.reserved.get((version, local))
+        if reserved is not None:  # (bound at the start: now the pair's)
+            with contextlib.suppress(KeyError, ValueError):
+                self.selector.unregister(reserved)
+            self.failed.pop(local, None)
+            self.listeners[local] = {"sock": reserved, "target": pair, "reserved": (version, local)}
+            self.selector.register(reserved, selectors.EVENT_READ, ("client", local))
+            return
         try:
             sock = socket.socket(family, socket.SOCK_DGRAM)
         except OSError as exc:
@@ -319,6 +386,10 @@ class UdpRelay:
             self.end(key, why)
         with contextlib.suppress(KeyError, ValueError, OSError):
             self.selector.unregister(entry["sock"])
+        if entry.get("reserved") in self.reserved and not self.closed:  # (stays the relay's: no other socket binds it)
+            with contextlib.suppress(KeyError, ValueError, OSError):
+                self.selector.register(entry["sock"], selectors.EVENT_READ, ("reserved", entry["reserved"]))
+            return
         entry["sock"].close()
 
     # -- datagrams --
@@ -357,7 +428,8 @@ class UdpRelay:
         try:
             flow.upstream.send(data)
         except OSError as exc:
-            flow.errors.append({"ms": self.ms(flow, now), "error": exc.strerror or str(exc), "dir": "out"})
+            if len(flow.errors) < 32:  # (as many as a record names)
+                flow.errors.append({"ms": self.ms(flow, now), "error": exc.strerror or str(exc), "dir": "out"})
 
     def from_target(self, key):
         flow = self.flows.get(key)
@@ -370,7 +442,7 @@ class UdpRelay:
         except OSError as exc:  # an ICMP error the target's host or a router sent (port unreachable: a closed port)
             now = self.clock()
             word = "port unreachable" if exc.errno == errno.ECONNREFUSED else (exc.strerror or str(exc))
-            if not flow.errors or flow.errors[-1].get("error") != word:
+            if len(flow.errors) < 32 and (not flow.errors or flow.errors[-1].get("error") != word):
                 flow.errors.append({"ms": self.ms(flow, now), "error": word, "dir": "in"})
             flow.last = now
             return
@@ -414,16 +486,19 @@ class UdpRelay:
         if flow.protocol is None:
             flow.protocol = udp_protocol(data, flow.target[1])
         room = self.capture - flow.kept[way]
-        if room <= 0:
+        if room <= 0 or flow.count >= UDP_CHUNKS:
             flow.not_kept += 1
             return
         kept = bytes(data[:room])
+        cost = len(kept) + UDP_CHUNK_COST
+        got = self.budget.take(cost)
+        if got < cost:  # (all of it or nothing)
+            self.budget.give(got)
+            flow.not_kept, flow.short = flow.not_kept + 1, True
+            return
         flow.kept[way] += len(kept)
-        chunk = {"dir": way, "ms": self.ms(flow, now), "size": len(data),
-                 "base64": base64.b64encode(kept).decode("ascii")}
-        if len(kept) < len(data):
-            chunk["cut"] = True
-        flow.chunks.append(chunk)
+        flow.count, flow.held = flow.count + 1, flow.held + cost
+        flow.chunks.append((way, self.ms(flow, now), len(data), kept))
 
     def refused(self, key, target, data, reason, now, listed=None):
         """A datagram the kill switch or a blocklist refused: recorded (once a second per client and pair, at most)."""
@@ -482,17 +557,21 @@ class UdpRelay:
         if flow.not_kept:
             record["not_kept"] = flow.not_kept
             record["capture_limit"] = self.capture
+        if flow.short:
+            record["capture_budget"] = self.budget.total
+        record["_held"] = flow.held  # (the writer gives it back: write_records)
         if flow.errors:
             record["errors"] = flow.errors[:32]
         if ended:
             record["ended"] = ended
-        flow.chunks, flow.not_kept, flow.errors, flow.recorded = [], 0, [], now
+        flow.chunks, flow.not_kept, flow.errors, flow.recorded, flow.held, flow.short = [], 0, [], now, 0, False
         flow.counts = dict.fromkeys(flow.counts, 0)
         self.queue(record)
 
     def queue(self, record):
         if len(self.records) >= UDP_RECORDS:
             self.records_lost += 1
+            self.budget.give(record.get("_held") or 0)
             return
         self.records.append(record)
         self.wake.set()
@@ -505,11 +584,16 @@ class UdpRelay:
             self.wake.clear()
             while self.records:
                 record = self.records.popleft()
+                held = record.pop("_held", 0)
+                if "chunks" in record:  # (kept as tuples: each a dict, its bytes base64, only now)
+                    record["chunks"] = udp_chunks(record["chunks"])
                 if self.records_lost:
                     record = {**record, "records_lost": self.records_lost}
                     self.records_lost = 0
                 with contextlib.suppress(Exception):  # (a record is never worth the relay)
                     self.server.log(record)
+                record = None
+                self.budget.give(held)
             if stop.is_set() and not self.records:
                 return
 
@@ -537,6 +621,8 @@ class UdpRelay:
             kind, value = found.data
             if kind == "client":
                 self.from_client(value)
+            elif kind == "reserved":
+                self.discard(value)
             else:
                 self.from_target(value)
         if not self.selector.get_map():
@@ -568,13 +654,30 @@ class UdpRelay:
             self.end(key, "closed")
         for local in list(self.listeners):
             self.stop_listening(local, "closed")
+        for sock in self.reserved.values():
+            with contextlib.suppress(OSError):
+                sock.close()
+        self.reserved = {}
         with contextlib.suppress(OSError):
             self.selector.close()
+
+
+def udp_chunks(chunks):
+    """The record's "chunks" of CHUNKS [(direction, ms, size, bytes kept)]: {"dir", "ms", "size", "base64"} each,
+    "cut" where fewer bytes were kept than the datagram had."""
+    found = []
+    for way, ms, size, kept in chunks:
+        chunk = {"dir": way, "ms": ms, "size": size, "base64": base64.b64encode(kept).decode("ascii")}
+        if len(kept) < size:
+            chunk["cut"] = True
+        found.append(chunk)
+    return found
 
 
 def start_udp_relay(server):
     """The proxy's UDP relay (proxy_main): its thread, started once the proxy serves; the relay itself, or None where
     this process cannot run one."""
     relay = UdpRelay(server)
+    relay.reserve()  # (its loopback ports bound before the agent runs: review L1)
     threading.Thread(target=relay.run, args=(server.stopped,), name="udp-relay", daemon=True).start()
     return relay

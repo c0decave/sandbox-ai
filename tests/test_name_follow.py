@@ -85,6 +85,20 @@ def test_what_a_followed_name_may_point_to(address, explicit, refused):
     assert (why is None) if refused is None else (refused in why), why
 
 
+@pytest.mark.parametrize("address,explicit,refused", [
+    # (review of the feature, L3: these passed as private or public by Python's is_private / is_global)
+    ("0.1.2.3", True, "never by name"), ("192.0.2.1", True, "documentation"), ("198.51.100.7", True, "documentation"),
+    ("203.0.113.9", True, "documentation"), ("2001:db8::1", True, "documentation"),
+    ("2002:a9fe:a9fe::1", True, "6to4"), ("2002:7f00:1::1", True, "6to4"), ("2001:0:a9fe:a9fe::1", True, "Teredo"),
+    ("fec0::1", True, "site-local"), ("fec0::1", False, "site-local"), ("198.18.0.1", True, "neither"),
+    ("192.0.0.8", True, "neither"),
+    ("172.16.0.1", True, None), ("172.31.255.254", True, None), ("100.127.0.1", True, None), ("fc00::1", True, None),
+    ("172.32.0.1", False, None)])
+def test_only_the_documented_private_ranges_are_private_and_the_tunnels_never_followed(address, explicit, refused):
+    why = rt.follow_refusal(ipaddress.ip_address(address), explicit)
+    assert (why is None) if refused is None else (why is not None and refused in why), why
+
+
 def test_the_sandboxs_own_networks_and_gateway_are_never_followed():
     own = [ipaddress.ip_network("10.0.2.0/24"), ipaddress.ip_network("192.168.1.1/32")]
     assert "own network" in rt.follow_refusal(ipaddress.ip_address("10.0.2.3"), True, own)  # (pasta's DNS forwarder)
@@ -148,6 +162,36 @@ def test_a_name_follows_at_most_its_share_and_the_run_its_cap(tmp_path, monkeypa
     assert "at most" in followed_records(tmp_path)[-1]["follow_refused"][0]["why"]
 
 
+def test_names_you_gave_have_a_share_of_their_own_that_no_other_name_uses_up(tmp_path, monkeypatch):
+    # (review L2: names below a wildcard, refreshed, filled the run's 2048 and then nothing followed, yours neither)
+    monkeypatch.setattr(rt, "FOLLOW_TARGETS_OTHER", 2)
+    net = Network(tmp_path)
+    follow = follow_for(tmp_path, net.network)
+    assert len(follow.learn(CDN, ["93.184.216.11", "93.184.216.12", "93.184.216.13"], "stub")) == 2
+    assert "other names" in followed_records(tmp_path)[-1]["follow_refused"][0]["why"]
+    assert sorted(follow.learn(LAB, LAB_MORE, "resolver")) == sorted((a, 2222) for a in LAB_MORE)
+    assert all(net.verdict(a, 2222) == "accept" for a in LAB_MORE)
+
+
+def test_an_address_a_name_no_longer_points_to_expires(tmp_path):
+    net = Network(tmp_path)
+    now = [1000.0]
+    follow = rt.NameFollow(net.network, explicit=(LAB,), tcp={LAB: {2222}}, clock=lambda: now[0],
+                           hosts_file=hosts(tmp_path, {LAB: [LAB_PIN], CDN: [CDN_PIN]}))
+    seen = []
+    follow.listeners.append(lambda name, added, removed: seen.append((name, added, removed)))
+    follow.learn(LAB, ["10.20.0.6", "10.20.0.7"], "stub")
+    now[0] += rt.FOLLOW_KEEP - 10
+    follow.learn(LAB, ["10.20.0.7"], "resolver")  # (still one of its addresses: kept on)
+    now[0] += 20
+    assert follow.expire() == {LAB: ["10.20.0.6"]}
+    assert net.verdict("10.20.0.6", 2222) == "drop" and net.verdict("10.20.0.7", 2222) == "accept"
+    assert list(follow.learned[LAB]) == ["10.20.0.7"] and seen[-1] == (LAB, [], ["10.20.0.6"])
+    assert net.verdict(LAB_PIN, 2222) == "accept"  # (a pin never expires)
+    follow.learn(LAB, ["10.20.0.6"], "stub")  # (it points there again: open again)
+    assert net.verdict("10.20.0.6", 2222) == "accept"
+
+
 def test_revoking_the_name_or_its_port_closes_what_it_followed_to(tmp_path):
     net = Network(tmp_path)
     follow = follow_for(tmp_path, net.network)
@@ -156,6 +200,42 @@ def test_revoking_the_name_or_its_port_closes_what_it_followed_to(tmp_path):
                         "follow_tcp": {LAB: [2222]}})
     assert net.network.followed == {} and all(net.verdict(a, 2222) == "drop" for a in LAB_MORE)
     assert follow.learned == {} and follow.ports(LAB) == set()
+
+
+def test_revoking_the_host_closes_https_alone_and_the_start_given_name_stops_following_there(tmp_path):
+    # (review L4, L5: --allow-host NAME given at the start stayed released - its pin, its 443 - so it followed on; and
+    # the host's revoke closed what the name followed to on its --allow-tcp ports too)
+    net = Network(tmp_path, https=(CDN_PIN, LAB_PIN))  # (lab.example: --allow-host and --allow-tcp :2222)
+    follow = follow_for(tmp_path, net.network)
+    assert follow.ports(LAB) == {443, 2222}
+    follow.learn(LAB, ["10.20.0.6"], "resolver")
+    assert net.verdict("10.20.0.6", 443) == "accept" and net.verdict("10.20.0.6", 2222) == "accept"
+    net.network.change({"op": "revoke", "nets": [], "https": [], "tcp": [], "follow_names": [LAB]})
+    assert follow.ports(LAB) == {2222} and LAB in follow.explicit  # (its --allow-tcp stays: a name you gave)
+    assert net.verdict("10.20.0.6", 443) == "drop" and net.verdict("10.20.0.6", 2222) == "accept"
+    follow.learn(LAB, ["10.20.0.7"], "stub")
+    assert net.verdict("10.20.0.7", 443) == "drop" and net.verdict("10.20.0.7", 2222) == "accept"
+    # Allowed again: it follows on 443 again.
+    net.network.change({"op": "allow", "nets": [], "https": [], "tcp": [], "follow_names": [LAB]})
+    assert follow.ports(LAB) == {443, 2222}
+
+
+def test_a_start_given_https_name_revoked_follows_no_more(tmp_path):
+    net = Network(tmp_path, https=(CDN_PIN, LAB_PIN))
+    follow = follow_for(tmp_path, net.network, tcp={})
+    follow.learn(LAB, ["10.20.0.6"], "resolver")
+    net.network.change({"op": "revoke", "nets": [], "https": [], "tcp": [], "follow_names": [LAB]})
+    assert follow.ports(LAB) == set() and LAB not in follow.explicit and LAB not in follow.names()
+    assert net.verdict("10.20.0.6", 443) == "drop" and follow.learn(LAB, ["10.20.0.7"], "stub") == []
+
+
+def test_revoking_the_last_port_of_a_tcp_name_leaves_it_no_name_you_gave(tmp_path):
+    net = Network(tmp_path)
+    follow = follow_for(tmp_path, net.network, explicit=(LAB, "db.lab.example"),
+                        tcp={LAB: {2222}, "db.lab.example": {5432}})
+    follow.hosts_given = set()  # (both given by --allow-tcp NAME:PORT alone)
+    net.network.change({"op": "revoke", "nets": [], "https": [], "tcp": [], "follow_tcp": {"db.lab.example": [5432]}})
+    assert "db.lab.example" not in follow.explicit and LAB in follow.explicit
 
 
 def test_allowing_a_port_more_opens_the_addresses_it_followed_to_there_too(tmp_path):
@@ -320,6 +400,70 @@ def test_a_denial_for_the_run_holds_over_following(tmp_path):
     assert net.network.followed == {}
 
 
+def deny_for_run(broker, address, port):
+    details = {"destination": f"{address}:{port}", "address": address, "port": port, "protocol": "tcp"}
+    broker.decided[broker.key("connect", details)] = {"decision": "deny", "scope": "run"}
+
+
+def test_a_denial_for_the_run_holds_over_what_the_stub_and_this_hosts_resolver_bring(tmp_path):
+    # (review M1: learn - the stub's answer, the refresh, a claim of another address - never asked about the denial)
+    net = Network(tmp_path)
+    broker = rt.ApprovalBroker(tmp_path / "approvals", net.network, timeout=2)
+    follow = rt.NameFollow(net.network, explicit=(LAB,), tcp={LAB: {2222}}, lookup={LAB: LAB_MORE}.get,
+                           hosts_file=hosts(tmp_path, {LAB: [LAB_PIN]}), broker=broker)
+    deny_for_run(broker, "10.20.0.7", 2222)
+    follow.learn(LAB, ["10.20.0.7"], "stub")
+    assert net.verdict("10.20.0.7", 2222) == "drop" and not net.network.allows("10.20.0.7", 2222)
+    assert "denied" in followed_records(tmp_path)[-1]["follow_refused"][0]["why"]
+    # A connection to another of its addresses: this host's answer (all of them) opens the rest, not the denied one.
+    answer = broker.ask("connect", {"destination": "10.20.0.6:2222", "address": "10.20.0.6", "port": 2222,
+                                    "protocol": "tcp"}, wait=False)
+    assert answer["decision"] == "allow" and net.verdict("10.20.0.6", 2222) == "accept"
+    assert net.verdict("10.20.0.7", 2222) == "drop" and "10.20.0.7" not in follow.learned.get(LAB, {})
+    assert not rt.allowed_destination(net.allow(), "10.20.0.7", 2222)  # (nor the proxy's allow-list)
+    # "Block always" (the project's) holds the same way.
+    broker.blocked_tcp.add("[fd12:3456::9]:2222")
+    follow.learn(LAB, ["fd12:3456::9"], "stub")
+    assert net.verdict("fd12:3456::9", 2222) == "drop"
+
+
+def test_a_denial_after_the_name_followed_there_closes_it(tmp_path):
+    net = Network(tmp_path)
+    broker = rt.ApprovalBroker(tmp_path / "approvals", net.network, timeout=2)
+    follow = rt.NameFollow(net.network, explicit=(LAB,), tcp={LAB: {2222}},
+                           hosts_file=hosts(tmp_path, {LAB: [LAB_PIN]}), broker=broker)
+    follow.learn(LAB, LAB_MORE, "stub")
+    assert net.verdict("10.20.0.6", 2222) == "accept"
+    deny_for_run(broker, "10.20.0.6", 2222)  # (approvals deny, the SYN gate's question answered "deny")
+    stop = threading.Event()
+    watcher = threading.Thread(target=follow.watch, args=(stop, 0.02), daemon=True)
+    watcher.start()
+    try:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and net.verdict("10.20.0.6", 2222) != "drop":
+            time.sleep(0.02)
+    finally:
+        stop.set()
+        watcher.join(2)
+    assert net.verdict("10.20.0.6", 2222) == "drop" and not rt.allowed_destination(net.allow(), "10.20.0.6", 2222)
+    assert "10.20.0.6" not in follow.learned[LAB] and net.verdict("10.20.0.7", 2222) == "accept"
+    assert ("10.20.0.6", 2222) not in net.network.followed
+
+
+def test_the_gates_refusals_take_a_followed_pair_back_at_once(tmp_path):
+    applied = []
+    network = rt.RuntimeNetwork({"https": [], "nets": [], "tcp": [], "loopback": []}, tmp_path / "allow.json",
+                                applied.append)
+    network.gated = True
+    follow = rt.NameFollow(network, explicit=(LAB,), tcp={LAB: {2222}}, hosts_file=hosts(tmp_path, {LAB: [LAB_PIN]}))
+    follow.learn(LAB, ["10.20.0.6", "10.20.0.7"], "stub")
+    assert network.allows("10.20.0.6", 2222)
+    assert network.set_refused([("10.20.0.6", 2222)]) is True  # (SynWatch: the human denied it)
+    assert not network.allows("10.20.0.6", 2222) and network.allows("10.20.0.7", 2222)
+    assert ("10.20.0.6", 2222) not in network.followed
+    assert follow.learn(LAB, ["10.20.0.6"], "stub") == [] and not network.allows("10.20.0.6", 2222)
+
+
 def test_without_this_hosts_resolver_only_what_was_learned_counts(tmp_path):
     net = Network(tmp_path)
     follow = follow_for(tmp_path, net.network)  # (--ask off: no launcher answers lookups)
@@ -340,8 +484,9 @@ def test_the_runs_follow_names_come_from_its_configuration(tmp_path):
     network = rt.RuntimeNetwork({}, None, lambda script: None)
     follow = rt.NameFollow.from_config({"address_by_name": "follow", "follow": {
         "explicit": ["Lab.Example."], "tcp": {"lab.example": [22, 2222]}, "own": ["10.0.2.0/24"]}}, network,
-        proc=tmp_path)
+        proc=tmp_path, broker="the broker")
     assert network.follow is follow and follow.explicit == {LAB} and follow.tcp == {LAB: {22, 2222}}
+    assert follow.broker == "the broker"  # (its denials hold over following)
     assert ipaddress.ip_network("10.0.2.0/24") in follow.own
     with pytest.raises(ValueError):
         rt.follow_ports({"lab.example": [0]})

@@ -980,6 +980,25 @@ def test_udp_relay_passes(scenario):
         assert rt.UDP_RELAY_PORTS == f"{rt.UDP_RELAY_FIRST}-{rt.UDP_RELAY_FIRST + rt.UDP_RELAY_PAIRS - 1}"
 
 
+def test_udp_relay_guard(scenario):
+    rule = rt.udp_relay_guard(rt.PROXY_UID)
+    if scenario == "happy":  # every user but the proxy's: dropped from the relay's ports on the loopback
+        assert rule == f'meta skuid != {rt.PROXY_UID} oifname "lo" udp sport {rt.UDP_RELAY_PORTS} drop'
+    elif scenario == "sad":  # a uid given as text is a number in the rule
+        assert rt.udp_relay_guard("1") == rule
+    else:  # the ports are the relay's range, nothing beyond
+        assert rule.split("sport ")[1].split()[0] == f"{rt.UDP_RELAY_FIRST}-{rt.UDP_RELAY_FIRST + rt.UDP_RELAY_PAIRS - 1}"
+
+
+def test_udp_chunks(scenario):
+    if scenario == "happy":  # a datagram kept whole
+        assert rt.udp_chunks([("out", 5, 3, b"abc")]) == [{"dir": "out", "ms": 5, "size": 3, "base64": "YWJj"}]
+    elif scenario == "sad":  # cut short by the capture limit: said
+        assert rt.udp_chunks([("in", 0, 10, b"ab")])[0]["cut"] is True
+    else:  # nothing kept
+        assert rt.udp_chunks([]) == []
+
+
 def test_udp_capture_limit(scenario):
     if scenario == "happy":  # the proxy's one limit of what it captures
         assert rt.udp_capture_limit({"capture_limit": 4096}) == 4096
@@ -1051,6 +1070,10 @@ def test_follow_refusal(scenario):
         assert "own network" in rt.follow_refusal(ip("10.88.0.1"), True, own)
         assert "IPv4-mapped" in rt.follow_refusal(ip("::ffff:10.0.0.1"), True)
         assert rt.follow_refusal(ip("240.0.0.1"), True) is not None
+        # (review L3: a 6to4 address that carries the metadata service, TEST-NET, site-local: never)
+        assert "6to4" in rt.follow_refusal(ip("2002:a9fe:a9fe::1"), True)
+        assert "documentation" in rt.follow_refusal(ip("192.0.2.1"), True)
+        assert "site-local" in rt.follow_refusal(ip("fec0::1"), False)
 
 
 def test_own_routes(scenario, tmp_path):
@@ -1123,11 +1146,25 @@ def test_follow_tcp_network(scenario):
         assert a.allow_tcp == ["10.20.0.5:5432"]
 
 
+def test_own_networks(scenario, monkeypatch):
+    monkeypatch.setattr(s.RUNTIME, "own_routes", lambda *_: [ipaddress.ip_network("192.168.1.1/32")])
+    if scenario == "happy":  # --subnet and this computer's gateway
+        found = s.own_networks(s.parse_args(["claude", "--subnet", "10.88.7.0/24"]))
+        assert [str(n) for n in found] == ["10.88.7.0/24", "192.168.1.1/32"]
+    elif scenario == "sad":  # no --subnet (pasta: this computer's addresses), nothing to read
+        monkeypatch.setattr(s.RUNTIME, "own_routes", lambda *_: [])
+        assert s.own_networks(s.parse_args(["claude"])) == []
+    else:  # Bubblewrap without --subnet: slirp4netns' own networks
+        a = s.parse_args(["claude"])
+        a.backend = "bwrap"
+        assert [str(n) for n in s.own_networks(a)][:2] == list(s.SLIRP_SUBNETS)
+
+
 def test_follow_config(scenario):
     if scenario == "happy":
         a = s.parse_args(["claude", "--allow-tcp", "db.lab.example:5432", "--allow-host", "git.lab.example"])
         a.start_tokens = ["--allow-tcp", "db.lab.example:5432", "--allow-host", "git.lab.example"]
-        assert s.follow_config(a) == {"explicit": ["db.lab.example", "git.lab.example"],
+        assert s.follow_config(a) == {"explicit": ["db.lab.example", "git.lab.example"], "hosts": ["git.lab.example"],
                                       "tcp": {"db.lab.example": [5432]}, "own": []}
     elif scenario == "sad":  # a wildcard and a name no option of yours gave: not explicit
         a = s.parse_args(["claude", "--allow-host", "*.lab.example,other.example"])
@@ -1135,7 +1172,7 @@ def test_follow_config(scenario):
         assert s.follow_config(a)["explicit"] == []
     else:  # nothing given
         a = s.parse_args(["claude"])
-        assert s.follow_config(a) == {"explicit": [], "tcp": {}, "own": []}
+        assert s.follow_config(a) == {"explicit": [], "hosts": [], "tcp": {}, "own": []}
 
 
 # --- HTTP/3 (QUIC) through the connection proxy (runtime_18_quic.py, the launcher's quic_folder) ------------------------
@@ -1163,10 +1200,11 @@ def test_quic_filter(scenario):
     if scenario == "happy":  # this machine has a table: a program
         found = rt.quic_filter()
         assert found and bytes.fromhex(found)
-    elif scenario == "sad":  # a machine without a table: none (the proxy's own filter alone)
+    elif scenario == "sad":  # a machine without a table: none (the gateway is not started there: quic_serve)
         assert rt.quic_filter("no-such-machine") == ""
-    else:  # the same program each time
+    else:  # the same program each time; one for arm64 too (tests/test_quic_gateway_filter.py: what each refuses)
         assert rt.quic_filter() == rt.quic_filter()
+        assert rt.quic_filter("aarch64") and rt.quic_filter("aarch64") != rt.quic_filter("x86_64")
 
 
 def test_quic_ready(scenario, tmp_path, monkeypatch):
@@ -1265,6 +1303,23 @@ def test_quic_serve(scenario, tmp_path, monkeypatch):
             taken.close()
 
 
+def test_quic_spawner(scenario, tmp_path, monkeypatch):
+    if scenario == "happy":  # it starts, takes its user (here this test's: no right to change it) and says so
+        spawner = rt.quic_spawner(tmp_path, uid=os.getuid())
+        try:
+            assert spawner.error is None and spawner.info["uid"] == os.getuid() and spawner.process.poll() is None
+        finally:
+            spawner.close()
+        assert spawner.process.poll() is not None  # (it ends with its channel)
+    elif scenario == "sad":  # a machine without a filter for the gateway: none, and why
+        monkeypatch.setattr(rt, "quic_filter", lambda machine=None: "")
+        spawner = rt.quic_spawner(tmp_path)
+        assert spawner.process is None and "system call filter" in spawner.error
+    else:  # a Python that is not there: none, and why (HTTP/3 stays off: quic_serve says it)
+        spawner = rt.quic_spawner(tmp_path, python=[str(tmp_path / "no-python")])
+        assert spawner.channel is None and "did not start" in spawner.error
+
+
 def test_load_quic_module(scenario):
     q = s.load_quic_module()
     if scenario == "happy":
@@ -1279,10 +1334,11 @@ def test_quic_folder(scenario, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     q = s.load_quic_module()
     a = s.parse_args(["codex", "--workspace", str(tmp_path)])
-    if scenario == "happy":  # fetched: the folder to mount
+    if scenario == "happy":  # fetched (and checked against its wheels: tests/test_quic_extras.py): the folder to mount
+        monkeypatch.setattr(q, "verified", lambda found, lock, marker, arch: (found / q.COMPLETE).read_text() == marker)
         folder = q.folder(q.machine_arch())
         folder.mkdir(parents=True)
-        (folder / q.COMPLETE).write_text(q.lock_text())
+        (folder / q.COMPLETE).write_text(q.lock_hash(q.lock_text()))
         assert s.quic_folder(a) == folder
     elif scenario == "sad":  # not fetched: stage 1, said in one line
         assert s.quic_folder(a) is None and "doctor --fix" in capsys.readouterr().err

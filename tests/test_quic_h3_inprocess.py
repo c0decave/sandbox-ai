@@ -9,6 +9,7 @@ TCP working.
 Needs the gateway's parts (sandbox/quic.lock): SANDBOX_AI_QUIC_EXTRAS_ROOT names the folder quic_extras.fetch() filled
 (its quic-LOCKHASH/ARCH); without it these tests are skipped."""
 import contextlib
+import ctypes
 import importlib.util
 import json
 import os
@@ -79,6 +80,8 @@ class H3Proxy(tp.Proxy):
 
 
 def h3_modules():
+    # (no bytecode written into the parts' folder: quic_extras.present takes a folder with anything more for changed)
+    sys.dont_write_bytecode = True
     if str(EXTRAS) not in sys.path:
         sys.path.append(str(EXTRAS))
     from aioquic.h3.connection import H3_ALPN, H3Connection
@@ -121,7 +124,11 @@ def h3_requests(port, ca, requests, name="example.test", timeout=8.0, verify=Tru
                 for headers, body in requests:
                     sid = quic.get_next_available_stream_id()
                     h3.send_headers(sid, headers, end_stream=not body)
-                    if body:
+                    if isinstance(body, list):  # (one DATA frame each)
+                        for piece in body:
+                            h3.send_data(sid, piece, end_stream=False)
+                        h3.send_data(sid, b"", end_stream=True)
+                    elif body:
                         h3.send_data(sid, body, end_stream=True)
                     streams[sid] = {"headers": [], "body": bytearray()}
             if isinstance(event, m["ConnectionTerminated"]):
@@ -335,3 +342,104 @@ def test_the_gateway_has_no_internet_socket(tmp_path, pki):
                            capture_output=True, text=True, timeout=30)
     assert probe.returncode == 0, probe.stderr
     assert probe.stdout.split() == ["97", "97"]  # EAFNOSUPPORT
+
+
+def test_an_authority_that_is_not_the_server_name_is_refused_as_over_tcp(tmp_path, pki):
+    """Review of 0.2.84 (H1): an address open for the run's names alone (named_only: one address of a content delivery
+    network, thousands of sites on it) - over TCP a Host header naming another site than the connection's server name
+    is a 403 ("(host)"). Over HTTP/3 the :authority is that same claim: the same 403, not the other site."""
+    upstream = tp.serve(tp.Handler, pki["server"])
+    proxy = H3Proxy(tmp_path, pki, upstream.server_address[1])
+    proxy.server.named_only = lambda address, port: True  # (as if 127.0.0.1 were such a CDN address)
+    proxy.server.released_name = lambda name: str(name).lower().rstrip(".") == "example.test"  # (the run's host)
+    try:
+        tcp = tp.https_request(proxy.port, pki["ca"], b"GET /tcp HTTP/1.1\r\nHost: attacker.example\r\n"
+                               b"Connection: close\r\n\r\n")
+        assert tcp.startswith(b"HTTP/1.1 403"), tcp[:200]
+        other = [(b":method", b"GET"), (b":scheme", b"https"), (b":authority", b"attacker.example"), (b":path", b"/x")]
+        found = h3_requests(proxy.quic_port, pki["ca"], [(other, b""), (get(b"/fine"), b"")])
+        assert found[0][0] == 403 and b"attacker.example" in found[0][2], found
+        assert found[1][0] == 200, found
+        denied = records(proxy, lambda r: r.get("event") == "denied" and r.get("protocol") == "h3")
+        entry = next(r for r in denied if r.get("event") == "denied" and r.get("protocol") == "h3")
+        assert entry["rule"] == "(host)" and entry["host_header"] == "attacker.example"
+    finally:
+        proxy.close()
+
+
+def test_refused_flows_are_forgotten_and_closed_at_once(tmp_path, pki, monkeypatch):
+    """Review of 0.2.84 (L1): a refused flow stayed in the proxy's table for good - after QUIC_FLOWS of them every new
+    QUIC connection was dropped in silence - and its program waited for its handshake to time out. Now it is forgotten
+    and the gateway answers its Initial with a CONNECTION_CLOSE (CONNECTION_REFUSED): the program falls back to TCP at
+    once."""
+    monkeypatch.setattr(rt.quic_module(), "QUIC_FLOWS", 3)
+    upstream = tp.serve(tp.Handler, pki["server"])
+    proxy = H3Proxy(tmp_path, pki, upstream.server_address[1], {"no_inspect": ["refused.test"]})
+    try:
+        for _ in range(5):
+            started = time.monotonic()
+            found = h3_requests(proxy.quic_port, pki["ca"], [(get(b"/"), b"")], name="refused.test", timeout=6.0)
+            assert found[0][0] == "no connection" and time.monotonic() - started < 3.0, found
+            assert "refused by sandbox-ai" in found[0][1], found  # (the gateway's CONNECTION_CLOSE)
+        assert proxy.gateway.flows == {} or all(f.get("state") == "open" for f in proxy.gateway.flows.values())
+        assert h3_requests(proxy.quic_port, pki["ca"], [(get(b"/after"), b"")])[0][0] == 200
+    finally:
+        proxy.close()
+
+
+def test_many_data_frames_neither_end_the_gateway_nor_its_records(tmp_path, pki):
+    """Review of 0.2.84 (M3): every DATA frame of a request was kept for the record - 12000 of them made the stream's
+    last message to the proxy larger than the channel takes (EMSGSIZE), which ended the gateway (three times: QUIC
+    off for the run). Now at most 1000 are recorded, and a message too large is cut, never the gateway's end."""
+    upstream = tp.serve(tp.Handler, pki["server"])
+    proxy = H3Proxy(tmp_path, pki, upstream.server_address[1])
+    try:
+        found = h3_requests(proxy.quic_port, pki["ca"], [(get(b"/many", method=b"POST"), [b"y"] * 12000)], timeout=20)
+        assert found[0][0] == 201 and found[0][2] == b"echo:" + b"y" * 12000, found[0][:1]
+        pid = proxy.gateway.process.pid
+        done = records(proxy, lambda r: r.get("event") == "h3-stream", wait=10)
+        streamed = next(r for r in done if r.get("event") == "h3-stream")
+        assert len(streamed["h3"]["request"]) <= 1001
+        assert h3_requests(proxy.quic_port, pki["ca"], [(get(b"/after"), b"")])[0][0] == 200
+        assert proxy.gateway.process.pid == pid
+        assert not any(r.get("event") == "quic-gateway" for r in records(proxy, None, wait=0.5))
+    finally:
+        proxy.close()
+
+
+def status_field(pid, name):
+    for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+        if line.startswith(name + ":"):
+            return line.split(":", 1)[1].split()
+    return None
+
+
+def test_the_gateway_is_started_by_its_own_users_spawner(tmp_path, pki):
+    """Review of 0.2.84 (H2): in the sandbox the proxy starts the spawner (quic_spawner) while it may still change
+    users; the spawner becomes QUIC_UID, confines itself (Landlock) and starts each gateway the proxy asks for, whose
+    channel it is handed as a descriptor. Here (no right to change users) it keeps this test's user: the way is the
+    same - the gateway is the spawner's child, not the proxy's; it is ended through the spawner and started again."""
+    upstream = tp.serve(tp.Handler, pki["server"])
+    spawner = rt.quic_spawner(EXTRAS, ROOT / "sandbox" / "quic_gateway.py", uid=os.getuid())
+    assert spawner.error is None, spawner.error
+    proxy = H3Proxy(tmp_path, pki, upstream.server_address[1])
+    proxy.gateway.spawner = spawner
+    try:
+        assert h3_requests(proxy.quic_port, pki["ca"], [(get(b"/a"), b"")])[0][0] == 200
+        pid = proxy.gateway.process.pid
+        assert status_field(pid, "PPid") == [str(spawner.process.pid)]
+        assert status_field(pid, "NoNewPrivs") == ["1"] and status_field(pid, "Seccomp") == ["2"]
+        assert status_field(spawner.process.pid, "NoNewPrivs") == ["1"]
+        assert status_field(spawner.process.pid, "Uid") == [str(os.getuid())] * 4
+        assert spawner.info["uid"] == proxy.gateway.isolation["uid"] == os.getuid()
+        landlock = ctypes.CDLL(None, use_errno=True).syscall(444, None, ctypes.c_size_t(0), 1)
+        if landlock >= 1:  # (both confined by Landlock: nothing but the Python and the parts to read)
+            assert spawner.info["landlock"] == proxy.gateway.isolation["landlock"] == landlock
+        proxy.gateway.process.kill()  # (the proxy has no right to signal another user's process: the spawner does it)
+        ended = records(proxy, lambda r: r.get("event") == "quic-gateway")
+        assert any(r.get("event") == "quic-gateway" and "ended" in r.get("error", "") for r in ended)
+        assert h3_requests(proxy.quic_port, pki["ca"], [(get(b"/b"), b"")])[0][0] == 200
+        assert proxy.gateway.process.pid != pid
+    finally:
+        proxy.close()
+        spawner.close()

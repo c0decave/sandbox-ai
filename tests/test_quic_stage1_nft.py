@@ -65,3 +65,17 @@ def test_stage_2_sends_udp_443_to_the_proxys_quic_port():
 def test_poll_denied_names_udp_443_quic():
     assert s.RUNTIME.denied_note("udp", 443) == {"quic": True}
     assert s.RUNTIME.denied_note("tcp", 443) == {} and s.RUNTIME.denied_note("udp", 53) == {}
+
+
+def test_the_gateways_own_user_has_no_network_at_all():
+    """Review of 0.2.84 (H2): the HTTP/3 gateway runs as a user of its own (QUIC_UID), never the proxy's: the firewall
+    drops every packet of that user - neither the proxy's exemption from the redirect nor the agent's allowances, nor
+    the loopback."""
+    uid = s.RUNTIME.QUIC_UID
+    assert uid not in (0, s.PROXY_UID)
+    rules = table(proxy={**PROXY, "quic": s.RUNTIME.QUIC_PORT})
+    for packet in (nft_sim.Packet("192.0.2.10", "tcp", 443, uid=uid), nft_sim.Packet("198.51.100.7", "udp", 443, uid=uid),
+                   nft_sim.Packet("127.0.0.1", "tcp", s.PROXY_PORT, uid=uid, oif="lo"),
+                   nft_sim.Packet("127.0.0.1", "udp", s.RUNTIME.QUIC_PORT, uid=uid, oif="lo")):
+        assert rules.verdict(packet) == "drop", packet
+    assert uid in s.nested_reserved_ids()

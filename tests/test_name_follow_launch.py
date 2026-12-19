@@ -3,6 +3,7 @@ pinned at the start, each address opened on that port, refused addresses left ou
 names the human gave by name: those may point into a private network) and the start's reach (net show)."""
 import argparse
 import importlib.util
+import ipaddress
 import sys
 from pathlib import Path
 
@@ -132,3 +133,14 @@ def test_a_named_target_is_in_the_pentest_scope_with_its_addresses_never_protect
     a.llm_pins = {**a.follow_pins, "llm.lab": ["10.20.0.9"]}
     config = s.with_pentest_targets({"providers": []}, a)
     assert config["pentest_targets"] == ["10.20.0.5", "10.20.0.6", "db.lab.example"]
+
+
+def test_the_start_leaves_out_the_sandboxs_own_addresses_and_gateways(capsys, monkeypatch):
+    # (review L6: the start checked --subnet alone; the supervisor refuses the addresses and gateways of its own
+    # interfaces too - pasta's are this computer's, read here)
+    monkeypatch.setattr(s.RUNTIME, "own_routes", lambda *_: [ipaddress.ip_network("192.168.1.1/32")])
+    a = start("--allow-tcp", "db.lab.example:5432", "--subnet", "10.88.7.0/24")
+    s.follow_tcp_network(a, {}, resolver({"db.lab.example": ["192.168.1.1", "10.88.7.3", "192.168.1.20"]}))
+    assert a.allow_tcp == ["192.168.1.20:5432"]
+    said = capsys.readouterr().err
+    assert "192.168.1.1 left out: the sandbox's own network" in said and "10.88.7.3 left out" in said

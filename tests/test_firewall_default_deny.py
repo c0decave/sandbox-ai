@@ -52,6 +52,9 @@ UNCONDITIONAL = {
     "ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept",
     f"ct status dnat ip daddr 127.0.0.1 tcp dport {s.PROXY_PORT} accept",
     f"ct status dnat ip6 daddr ::1 tcp dport {s.PROXY_PORT} accept",
+    # (0.2.84: UDP redirected to the relay - only what the udp_relay chain redirects, and a start without --allow-udp
+    # redirects nothing)
+    *(f"{rule} accept" for rule in s.RUNTIME.udp_relay_passes()),
     # (the start's allow-lists, one rule per named set (0.2.83): they accept only what the sets hold, and a start without
     # allowances adds no element to them - the test below)
     *s.RUNTIME.set_rules("start", "accept"),

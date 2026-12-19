@@ -17,7 +17,7 @@ from test_feature_matrix import m  # noqa: F401  (fixture)
 
 s = fm.s
 rt = s.RUNTIME
-RESERVED = [1, 2, 950, 951]  # the proxy's, PulseAudio's and tor's IDs, Tor Browser's group
+RESERVED = [1, 2, 950, 951, 952]  # the proxy's, PulseAudio's and tor's IDs, Tor Browser's group, the HTTP/3 gateway's
 SUBUIDS = [(0, 1000, 1), (1, 100000, 65536)]  # rootless Podman's own map: your user, then 65536 subordinate IDs
 
 
@@ -255,13 +255,13 @@ def covered(extents, side):
 
 def test_the_id_map_of_the_agents_namespace():
     extents = rt.nested_id_map(SUBUIDS, RESERVED)
-    # 0 stays the agent (your user on the host); the reserved IDs inside are the two IDs above "nobody"; 950 and 951
-    # are not mapped (no third spare ID); every other ID up to nobody is itself.
-    assert extents == [(0, 0, 1), (1, 65535, 2), (3, 3, 947), (952, 952, 64583)]
-    assert rt.id_map_text(extents) == "0 0 1\n1 65535 2\n3 3 947\n952 952 64583\n"
+    # 0 stays the agent (your user on the host); the reserved IDs inside are the two IDs above "nobody"; 950, 951 and
+    # 952 are not mapped (no third spare ID); every other ID up to nobody is itself.
+    assert extents == [(0, 0, 1), (1, 65535, 2), (3, 3, 947), (953, 953, 64582)]
+    assert rt.id_map_text(extents) == "0 0 1\n1 65535 2\n3 3 947\n953 953 64582\n"
     outside = covered(extents, 1)
     assert not outside & set(RESERVED) and 65534 in outside and 0 in outside
-    assert covered(extents, 0) == set(range(65535)) - {950, 951}
+    assert covered(extents, 0) == set(range(65535)) - {950, 951, 952}
 
 
 def test_the_reserved_ids_are_never_mapped_whatever_the_sandboxs_map():
@@ -347,7 +347,7 @@ def test_the_guard_enters_the_namespace_and_checks_its_map(tmp_path):
     # mqueue included).
     assert libc.calls == [("setns", rt.CLONE_NEWUSER), ("unshare", rt.CLONE_NEWNS),
                           ("unshare", rt.CLONE_NEWIPC)]  # (a /sys there already, no /dev/mqueue to mount on)
-    with pytest.raises(RuntimeError, match=r"maps the reserved IDs \[1, 2, 950, 951\]"):
+    with pytest.raises(RuntimeError, match=r"maps the reserved IDs \[1, 2, 950, 951, 952\]"):
         rt.enter_nested_userns(RESERVED, userns, FakeLibc(), fake_proc(tmp_path / "all", "0 0 65537\n"))
     with pytest.raises(RuntimeError, match=r"gid_map maps the reserved IDs \[950\]"):
         rt.enter_nested_userns(RESERVED, userns, FakeLibc(), fake_proc(tmp_path / "gid", good, good + "950 950 1\n"))

@@ -1284,8 +1284,9 @@ def public_resolver(resolve_all, notes):
     return resolve_public
 
 
-def request_for(args, op, resolver=resolve):
-    """(request for the supervisor, {host: addresses} for /etc/hosts) from the command line."""
+def request_for(args, op, resolver=resolve, own=()):
+    """(request for the supervisor, {host: addresses} for /etc/hosts) from the command line. OWN: the run's own
+    networks (run_own), never opened for a name."""
     l = launcher()
     for value in getattr(args, "allow_domain", None) or []:
         l.domain_of(value)  # as the start refuses it, naming --allow-domain (expand_domains left it out)
@@ -1333,7 +1334,7 @@ def request_for(args, op, resolver=resolve):
         for name, port in tcp_names:
             request["follow_tcp"].setdefault(name, []).append(port)
         if op == "allow":
-            pins = followed_targets(tcp_names, resolver(sorted(request["follow_tcp"])))
+            pins = followed_targets(tcp_names, resolver(sorted(request["follow_tcp"])), own)
             request["tcp"] += [[a, port] for name, port in tcp_names for a in pins[name]
                                if [a, port] not in request["tcp"]]
             names = {**names, **{name: found for name, found in pins.items() if name not in names}}
@@ -1367,14 +1368,29 @@ def tcp_given(values):
     return l.tcp_targets(given), names
 
 
-def followed_targets(tcp_names, found):
+def run_own(record):
+    """The run RECORD's own networks (follow_refusal's OWN, as its supervisor has them): its config.json's follow.own
+    (--subnet, --subnet6) and this computer's interface addresses and route gateways (runtime.own_routes: pasta's)."""
+    try:
+        config = json.loads((Path(record["session_dir"]) / "config.json").read_text())
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        config = {}
+    given = config.get("follow") if isinstance(config, dict) and isinstance(config.get("follow"), dict) else {}
+    found = []
+    for value in given.get("own") if isinstance(given.get("own"), list) else []:
+        with contextlib.suppress(ValueError, TypeError):
+            found.append(ipaddress.ip_network(str(value), strict=False))
+    return [*found, *launcher().RUNTIME.own_routes()]
+
+
+def followed_targets(tcp_names, found, own=()):
     """{name: [addresses]} of --allow-tcp NAME:PORT (TCP_NAMES) that may be opened: FOUND ({name: addresses}, the
     resolver's) without what a name never opens (runtime.follow_refusal; the human gave the name, so a private one is
-    fine). ValueError for a name left with none, saying why."""
+    fine) and the run's OWN networks (run_own; review L6). ValueError for a name left with none, saying why."""
     l, result = launcher(), {}
     for name in dict.fromkeys(name for name, _ in tcp_names):
         addresses = [str(a) for a in found.get(name) or []]
-        refused = {a: l.RUNTIME.follow_refusal(ipaddress.ip_address(a), True) for a in addresses}
+        refused = {a: l.RUNTIME.follow_refusal(ipaddress.ip_address(a), True, own) for a in addresses}
         result[name] = [a for a in addresses if not refused[a]]
         if not result[name]:
             why = "; ".join(f"{a}: {refused[a]}" for a in addresses) or "no address"

@@ -32,6 +32,7 @@ OPTION_LABELS = {
     "--allow-kernel-org": ("Allow kernel.org", "kernel.org erlauben"),
     "--allow-duckduckgo": ("Allow DuckDuckGo", "DuckDuckGo erlauben"),
     "--allow-tcp": ("Allowed TCP ports (IP:PORT)", "Erlaubte TCP-Ports (IP:PORT)"),
+    "--allow-udp": ("Allowed UDP targets (IP:PORT)", "Erlaubte UDP-Ziele (IP:PORT)"),
     "--allow": ("Allowed addresses and networks", "Erlaubte Adressen und Netze"),
     "--allow-host-port": ("Ports on the host's loopback", "Ports am Loopback des Hosts"),
     "--frontier": ("Allow the OpenAI and Anthropic APIs", "APIs von OpenAI und Anthropic erlauben"),

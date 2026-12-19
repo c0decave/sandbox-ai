@@ -1182,7 +1182,7 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
         if args.command == "allow":
             confirm_shared(args)  # --allow-host '*.D' below a shared service: --yes, or asked on a terminal
         request, names, hosts = request_for(args, args.command, public_resolver(chosen, notes) if public_only
-                                            else chosen)
+                                            else chosen, own=run_own(record) if args.allow_tcp else ())
         tls = tls_request(args, record)
         request.update(tls)
         wildcards = request.pop("wildcards", [])

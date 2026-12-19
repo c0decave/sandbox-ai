@@ -29,6 +29,7 @@ class Packet:
     dport: int = 0
     sport: int = 40000
     oif: str = "eth0"               # "lo" for the sandbox's own loopback
+    iif: str = "eth0"               # (a packet that comes in: the prerouting hook)
     state: str = "new"              # "new", "established", "related"
     uid: int = 0                    # the agent's: the sandbox's root
     gid: int = 0
@@ -36,6 +37,7 @@ class Packet:
     icmpv6_type: str = ""
     hoplimit: int = 64
     tcp_rst: bool = False
+    tcp_flags: set = None           # {"syn", "ack", "rst", "fin", ...}; None: not said (a `tcp flags` match is TCP_RST)
     dnat: bool = False
     original: tuple = None          # (address, port) before a redirect: ct original
     log: list = field(default_factory=list)
@@ -420,8 +422,46 @@ def m_meta(self, words, at, p):
 
 
 def m_ifname(self, words, at, p):
-    name = words[at + 1].strip('"')
-    return (p.oif if words[at] == "oifname" else "eth0") == name, at + 2
+    negate = words[at + 1] == "!="
+    name = words[at + 2 if negate else at + 1].strip('"')
+    return ((p.oif if words[at] == "oifname" else p.iif) == name) != negate, at + (3 if negate else 2)
+
+
+TCP_FLAGS = {"fin": 0x01, "syn": 0x02, "rst": 0x04, "psh": 0x08, "ack": 0x10, "urg": 0x20, "ecn": 0x40, "cwr": 0x80}
+
+
+def flag_value(words):
+    """The flags WORDS name (`rst`, `( fin | syn )`, `0x14`) as a number."""
+    value = 0
+    for word in words:
+        word = word.strip("()")
+        if word in ("", "|"):
+            continue
+        value |= TCP_FLAGS[word] if word in TCP_FLAGS else int(word, 0)
+    return value
+
+
+def m_tcp_flags(p, words, at):
+    """`tcp flags & MASK == VALUE` (a match) or `tcp flags set VALUE` (a statement: the rule's last words)."""
+    value = sum(TCP_FLAGS[name] for name in p.tcp_flags or ())
+    if words[at + 2] == "set":
+        if p.proto == "tcp":
+            new = flag_value(words[at + 3:])
+            p.tcp_flags = {name for name, bit in TCP_FLAGS.items() if new & bit}
+        return True, len(words)
+    if words[at + 2] != "&":
+        raise NotImplementedError(f"tcp flags {words[at + 2]}")
+    end = next(n for n in range(at + 3, len(words)) if words[n] in ("==", "!="))
+    mask = flag_value(words[at + 3:end])
+    wanted = words[end + 1:end + 2]
+    nxt = end + 2
+    while nxt + 1 < len(words) and words[nxt] == "|":  # (a value of several flags: rst | ack)
+        wanted += words[nxt + 1:nxt + 2]
+        nxt += 2
+    if p.tcp_flags is None:  # (a packet that names no flags: only TCP_RST says anything, as before flags were known)
+        return p.proto == "tcp" and p.tcp_rst, nxt
+    held = (value & mask) == flag_value(wanted)
+    return p.proto == "tcp" and held == (words[end] == "=="), nxt
 
 
 def m_ct(self, words, at, p):
@@ -471,8 +511,8 @@ def m_icmpv6(self, words, at, p):
 
 def m_port(self, words, at, p):
     proto, what = words[at], words[at + 1]
-    if what == "flags":  # tcp flags & rst == rst
-        return p.proto == "tcp" and p.tcp_rst, at + 6
+    if what == "flags":  # tcp flags & rst == rst, tcp flags & (fin | syn | rst | ack) == rst, tcp flags set rst | ack
+        return m_tcp_flags(p, words, at)
     negate = words[at + 2] == "!="
     values, nxt = braces(words, at + 3 if negate else at + 2)
     port = p.dport if what == "dport" else p.sport

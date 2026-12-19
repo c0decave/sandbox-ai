@@ -21,7 +21,7 @@ def test_the_card_shows_a_captured_conversation_with_its_parse_behind_a_toggle_a
     script, found = card()
     for needle in ('const captured = foundWire && x.request && x.request.source === "capture"', 'N_("Conversation")',
                    'el("details", {}, el("summary", {}, t("Parsed"))', "view.parsed.map(String)",
-                   "(captured ? CAPTURE_EXPORTS : REQUEST_EXPORTS)", 'id: "requests-protocol"', 'protocol: fProtocol'):
+                   "(captured ? CAPTURE_EXPORTS : udp ? UDP_EXPORTS : REQUEST_EXPORTS)", 'id: "requests-protocol"', 'protocol: fProtocol'):
         assert needle in found, needle
     assert '["hex", N_("Copy as hex dump")]' in script and 'kind === "python" || kind === "hex"' in script
     assert 'if (view.source === "capture") return String((view.body || {}).text || "")' in script

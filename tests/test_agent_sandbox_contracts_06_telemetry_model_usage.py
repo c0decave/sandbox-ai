@@ -841,7 +841,10 @@ def test_firewall_accepts_what_it_redirects_to_the_proxy():
     output = rules.split(" chain output ")[1].split("\n }")[0].splitlines()
     accepts = [i for i, line in enumerate(output) if "ct status dnat" in line]
     assert [output[i].strip() for i in accepts] == ["ct status dnat ip daddr 127.0.0.1 tcp dport 15001 accept",
-                                                    "ct status dnat ip6 daddr ::1 tcp dport 15001 accept"]
+                                                    "ct status dnat ip6 daddr ::1 tcp dport 15001 accept",
+                                                    # (0.2.84: what the UDP relay's chain redirects - nothing
+                                                    # without --allow-udp)
+                                                    *(f"{rule} accept" for rule in s.RUNTIME.udp_relay_passes())]
     assert accepts[-1] < next(i for i, line in enumerate(output) if "jump runtime" in line)
     assert "ct status dnat" not in s.firewall_rules([], ["192.0.2.1"])  # without the proxy: no such door
 

@@ -2070,6 +2070,52 @@ class ProbeResults:
         safeguard_event("guard", "dial first", text)
 
 
+# pasta before 2025_01_21 (Ubuntu 24.04's passt 0.0~git20240220) answers a connection the host refuses with a TCP RST
+# without the ACK flag, which a socket in SYN_SENT drops (RFC 9293 3.10.7.3; Linux tcp_rcv_synsent_state_process): the
+# connection waits for its timeout instead of being refused - every closed port behind pasta looked filtered, dial
+# first's dials of them too (CI 15/16 of 0.2.84, the ARTEX flow's nmap -sT). pasta's fix (passt db2c91ae: "tcp: Set ACK
+# flag on *all* RST segments") is what this table does on pasta's network (config.json "pasta_rst"): a bare RST from
+# the link gets the ACK flag before conntrack sees it (its acknowledgement number is already the SYN's). A table of its
+# own, loaded after the firewall and best effort (pasta_rst_start); the first form nft takes (PASTA_RST_FORMS).
+PASTA_RST_TABLE = "agent_sandbox_rst"
+PASTA_RST_FORMS = ("rst | ack", "0x14")
+PASTA_RST_WARNING = ("agent-sandbox: warning: nft refused the table that gives pasta's resets their ACK ({why}): with "
+                     "a pasta before 2025_01_21 a closed port then looks filtered (no answer) instead of closed")
+
+
+def pasta_rst_text(flags=PASTA_RST_FORMS[0]):
+    """The nft table that sets the ACK flag (FLAGS: rst and ack, as one of PASTA_RST_FORMS) on a bare RST from the
+    network, before conntrack (priority -300)."""
+    return (f"table inet {PASTA_RST_TABLE} {{\n"
+            " chain prerouting { type filter hook prerouting priority -300; policy accept;\n"
+            f'  iifname != "lo" tcp flags & (fin | syn | rst | ack) == rst tcp flags set {flags}\n'
+            " }\n}\n")
+
+
+def load_pasta_rst(run=subprocess.run):
+    """Load pasta_rst_text in the first form nft takes; None, else nft's words of the last refusal."""
+    why = None
+    for flags in PASTA_RST_FORMS:
+        try:
+            done = run(["nft", "-f", "-"], input=pasta_rst_text(flags), text=True, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return printable_text(str(exc), 200)
+        if done.returncode == 0:
+            return None
+        why = printable_text(" ".join((done.stderr or done.stdout or f"exit {done.returncode}").split()), 200)
+    return why
+
+
+def pasta_rst_start(cfg, run=subprocess.run, err=None):
+    """The supervisor's start, after the firewall: pasta_rst_text where the start asks for it (CFG "pasta_rst"); a
+    refusal is said on standard error (ERR) and the run goes on."""
+    if cfg.get("pasta_rst") is not True:
+        return
+    why = load_pasta_rst(run)
+    if why is not None:
+        print(PASTA_RST_WARNING.format(why=why), file=err or sys.stderr, flush=True)
+
+
 def gate_parts(allow, relays=(), refused=(), probe=True):
     """(rules, sets) of the chains "gate" (what ALLOW and RELAYS allow now, gate_lines: dial first with PROBE) and
     "refused" (REFUSED)."""

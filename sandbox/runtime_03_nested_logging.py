@@ -440,6 +440,7 @@ def inner_bootstrap():
     # Installation failure aborts before Firejail or the agent starts.
     subprocess.run(["nft", "list", "table", "inet", "agent_sandbox"], check=True, stdout=subprocess.DEVNULL)
     cfg = json.loads(SESSION_CONFIG.read_text()) if SESSION_CONFIG.exists() else {}
+    pasta_rst_start(cfg)  # (pasta's refusals as refusals: before anything of the run connects)
     set_activity_redaction(cfg.get("redact_activity"))  # (the supervisor's records: processes, MCP calls)
     nested = cfg.get("nested") if isinstance(cfg.get("nested"), dict) else None
     if SANDBOX_PROCESS:
@@ -476,7 +477,7 @@ def inner_bootstrap():
     # The names that follow their addresses (NameFollow; this host's lookups only where the launcher watches: a run
     # that asks), before the DNS stub answers its first lookup.
     follow = NameFollow.from_config(cfg, network, mode=mode, lookup=HostLookups(CONTROL_DIR / "approvals")
-                                    if broker is not None else None)
+                                    if broker is not None else None, broker=broker)
     with contextlib.suppress(RuntimeError):
         threading.Thread(target=follow.watch, args=(threading.Event(),), name="follow", daemon=True).start()
     if broker is not None:  # who caps an answer's scope, for the safeguard record of a capped answer

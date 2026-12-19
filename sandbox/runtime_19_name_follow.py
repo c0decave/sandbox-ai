@@ -18,8 +18,11 @@
 #
 # What it opens is held apart (RuntimeNetwork.followed, per name): a revoke of the name closes it, a stricter mode
 # takes it back, `net show` lists it ("NAME -> addresses, followed"), each opening is in dns.jsonl ("followed").
-FOLLOW_TARGETS = 2048        # address and port pairs opened by following in one run at most (every name)
+FOLLOW_TARGETS = 2048        # address and port pairs opened by following the names you gave in one run, at most
+FOLLOW_TARGETS_OTHER = 512   # ... by following any other name (below a wildcard, a host set's): a share of its own,
+#                              so that names the agent can multiply never use up yours (review L2)
 FOLLOW_PER_NAME = 64         # addresses one name is followed to at most
+FOLLOW_KEEP = 1800.0         # seconds an address stays followed after its name last pointed there (stub, this host)
 FOLLOW_REFRESH = 60.0        # a name the stub answers is looked up on this host at most once in this time
 FOLLOW_CLAIM_NAMES = 32      # names a connection to an address nobody allowed is checked against at most
 FOLLOW_CLAIM_WAIT = 2.0      # seconds this host's answers for them are waited for before the question is asked
@@ -32,11 +35,26 @@ FOLLOWED_REASON = "an address of a name you allowed (the name follows its addres
 FOLLOW_METADATA = tuple(ipaddress.ip_address(address) for address in (
     "169.254.169.254", "169.254.170.2", "169.254.170.23", "100.100.100.200", "fd00:ec2::254", "fd00:ec2::23"))
 CGNAT = ipaddress.ip_network("100.64.0.0/10")
+# What a name the human gave may point to besides public addresses: exactly these (review L3: Python's is_private
+# also holds 0/8, the documentation and benchmark ranges, and differs between its versions).
+FOLLOW_PRIVATE = tuple(ipaddress.ip_network(net) for net in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7"))
+# Never by name, whatever is_global says: a tunnel that carries any IPv4 address (6to4, Teredo: 2002:a9fe:a9fe:: is
+# the metadata service, 2002:7f00:1:: the loopback), the deprecated site-local range, "this network" and the
+# documentation ranges.
+FOLLOW_NEVER = (("6to4 (it carries an IPv4 address)", ("2002::/16",)),
+                ("Teredo (it carries an IPv4 address)", ("2001::/32",)),
+                ("site-local (deprecated)", ("fec0::/10",)),
+                ('"this network" (0.0.0.0/8)', ("0.0.0.0/8",)),
+                ("a documentation range", ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32",
+                                           "3fff::/20")))
+FOLLOW_NEVER = tuple((what, tuple(ipaddress.ip_network(net) for net in nets)) for what, nets in FOLLOW_NEVER)
 
 
 def follow_refusal(ip, explicit, own=()):
     """Why a followed name may not open the address IP (an ipaddress object), or None. EXPLICIT: the human gave the
-    name by name (it may point into a private network); OWN: the sandbox's own networks and addresses."""
+    name by name (it may point into a private network: FOLLOW_PRIVATE); OWN: the sandbox's own networks and
+    addresses. Public: is_global and none of FOLLOW_NEVER."""
     if ip.version == 6 and ip.ipv4_mapped is not None:
         return "an IPv4-mapped address: never by name"
     if ip in FOLLOW_METADATA:
@@ -45,15 +63,19 @@ def follow_refusal(ip, explicit, own=()):
         return "a NAT64 translation (of any IPv4 address): never by name"
     if ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
         return "a loopback, link-local, multicast or reserved address: never by name"
+    for what, nets in FOLLOW_NEVER:
+        if any(ip.version == net.version and ip in net for net in nets):
+            return f"{what}: never by name"
     for net in own:
         with contextlib.suppress(TypeError, ValueError):
             if ip.version == net.version and ip in net:
                 return "the sandbox's own network, address or gateway: never by name"
-    if not public_address(ip):
+    private = any(ip.version == net.version and ip in net for net in FOLLOW_PRIVATE)
+    if private or not public_address(ip):
         if not explicit:
             return ("not a public address: only a name you gave yourself follows into a private network (DNS "
                     "rebinding)")
-        if not (ip.is_private or ip in CGNAT):
+        if not private:
             return "neither public nor private: never by name"
     return None
 
@@ -99,18 +121,28 @@ class NameFollow:
     answered lookup's, one below a wildcard: public addresses only). OWN: the sandbox's own networks (config.json's,
     and own_routes). LOOKUP: name -> [addresses] or None (HostLookups: this host's resolver; None where nobody answers,
     --ask off). MODE: the run's security mode (paranoid follows nothing: a DNS answer is weaker than a certificate).
-    SETTING: address_by_name (only "follow" follows)."""
+    SETTING: address_by_name (only "follow" follows). BROKER: the run's ApprovalBroker - your "deny" of an address
+    and port for the run (or "block always") holds over following (denies)."""
 
     def __init__(self, network, explicit=(), tcp=None, udp=None, own=(), lookup=None, mode=None, setting="follow",
-                 hosts_file=Path("/etc/hosts"), clock=time.monotonic, refresh=FOLLOW_REFRESH):
-        self.network, self.lookup, self.mode, self.setting = network, lookup, mode, setting
+                 hosts_file=Path("/etc/hosts"), clock=time.monotonic, refresh=FOLLOW_REFRESH, broker=None,
+                 hosts=None):
+        self.network, self.lookup, self.mode, self.setting, self.broker = network, lookup, mode, setting, broker
         self.explicit = {str(name).lower().rstrip(".") for name in explicit}
+        # The names you gave as --allow-host NAME (HOSTS; else every explicit name without a port), and those whose
+        # HTTPS you revoked during the run: they follow on 443 no more, whatever /etc/hosts and the start's sets say
+        # (review L4: a start's --allow-host NAME stays pinned and open there).
+        self.hosts_given = {str(name).lower().rstrip(".") for name in hosts} if hosts is not None else None
+        self.revoked = set()
         self.tcp = {str(name).lower().rstrip("."): set(ports) for name, ports in (tcp or {}).items()}
         self.udp = {str(name).lower().rstrip("."): set(ports) for name, ports in (udp or {}).items()}
+        if self.hosts_given is None:
+            self.hosts_given = self.explicit - set(self.tcp)
         self.own = [ipaddress.ip_network(str(net), strict=False) for net in own]
         self.pins, self.clock, self.refresh_every = HostsPins(hosts_file), clock, refresh
         self.lock = threading.RLock()
         self.learned = {}     # {name: {address: proof}}: what it points to beyond its pins
+        self.seen = {}        # {name: {address: when}}: when an answer last gave the name that address (expire)
         self.refreshed = {}   # {name: when this host was last asked about it}
         self.inflight = {}    # {name: Event}: a lookup of this host's under way
         self.slots = threading.BoundedSemaphore(FOLLOW_LOOKUPS)
@@ -119,13 +151,16 @@ class NameFollow:
             network.follow = self
 
     @classmethod
-    def from_config(cls, cfg, network, lookup=None, mode=None, proc=Path("/proc")):
-        """The run's NameFollow from config.json ("address_by_name", "follow": {"explicit", "tcp", "udp", "own"})."""
+    def from_config(cls, cfg, network, lookup=None, mode=None, proc=Path("/proc"), broker=None):
+        """The run's NameFollow from config.json ("address_by_name", "follow": {"explicit", "hosts", "tcp", "udp",
+        "own"});
+        BROKER: the run's ApprovalBroker (its denials hold over following)."""
         given = cfg.get("follow") if isinstance(cfg.get("follow"), dict) else {}
         own = [*(given.get("own") or []), *own_routes(proc)]
-        return cls(network, explicit=given.get("explicit") or (), tcp=follow_ports(given.get("tcp")),
+        hosts = given.get("hosts") if isinstance(given.get("hosts"), list) else None
+        return cls(network, explicit=given.get("explicit") or (), tcp=follow_ports(given.get("tcp")), hosts=hosts,
                    udp=follow_ports(given.get("udp")), own=own, lookup=lookup, mode=mode,
-                   setting=cfg.get("address_by_name", "follow"))
+                   setting=cfg.get("address_by_name", "follow"), broker=broker)
 
     def active(self):
         """Whether names follow now: the setting follow, a mode other than paranoid, a mode that never narrowed the
@@ -145,10 +180,12 @@ class NameFollow:
         return bool(addresses) and callable(allows) and any(allows(address, 443) for address in addresses)
 
     def ports(self, name, pinned=None):
-        """The TCP ports NAME follows on: its --allow-tcp NAME:PORT ports, and 443 while it is released for HTTPS."""
+        """The TCP ports NAME follows on: its --allow-tcp NAME:PORT ports, and 443 while it is released for HTTPS
+        (and you did not revoke it: revoked)."""
         with self.lock:
             found = set(self.tcp.get(name, ()))
-        if self.https_released(name, pinned):
+            revoked = name in self.revoked
+        if not revoked and self.https_released(name, pinned):
             found.add(443)
         return found
 
@@ -171,6 +208,47 @@ class NameFollow:
         except ValueError:
             return "no address"
         return follow_refusal(ip, name in self.explicit, self.own)
+
+    def denies(self, address, port):
+        """Whether the human denied ADDRESS:PORT for the run: the SYN gate's refusals (RuntimeNetwork.refused, which
+        cover a scan's ports too), the broker's "deny" for the run and its "block always" (review M1: following opened
+        what you had denied, from the stub's answer, the refresh and a claim of another address)."""
+        if (address, port) in getattr(self.network, "refused", ()):
+            return True
+        if self.broker is None:
+            return False
+        details = {"destination": f"[{address}]:{port}" if ":" in address else f"{address}:{port}",
+                   "address": address, "port": port, "protocol": "tcp"}
+        try:
+            return bool(self.broker.denied_for_run("connect", details) or self.broker.blocked("connect", details))
+        except Exception:  # noqa: BLE001 - a broker that cannot say denies nothing it did not record
+            return False
+
+    def drop_denied(self):
+        """Close what names followed to that the human denied since (FOLLOW_WATCH: watch); an address of a name whose
+        every port is denied is no longer the name's. The pairs closed."""
+        lock = getattr(self.network, "lock", None)
+        with lock if lock is not None else contextlib.nullcontext():
+            targets = list(getattr(self.network, "followed", None) or ())
+        denied = {target for target in targets if self.denies(*target)}
+        closed = self.network.drop_followed(None, only=denied.__contains__) if denied else []
+        with self.lock:
+            learned = {name: list(found) for name, found in self.learned.items()}
+        for name, found in learned.items():
+            ports = self.ports(name)
+            if not ports or self.udp.get(name):
+                continue
+            gone = [address for address in found if all(self.denies(address, port) for port in ports)]
+            if gone:
+                with self.lock:
+                    for address in gone:
+                        self.learned.get(name, {}).pop(address, None)
+                    if not self.learned.get(name, True):
+                        self.learned.pop(name, None)
+                for listener in list(self.listeners):
+                    with contextlib.suppress(Exception):
+                        listener(name, [], gone)
+        return closed
 
     def addresses(self, name):
         """Every address NAME points to now as far as the run knows: its pins and what it followed to (the UDP relay's
@@ -195,6 +273,8 @@ class NameFollow:
             for value in addresses:
                 with contextlib.suppress(ValueError, TypeError):
                     address = str(ipaddress.ip_address(str(value)))
+                    if address in known:  # (it still points there: kept on - expire)
+                        self.seen.setdefault(name, {})[address] = self.clock()
                     if address in mine or address in known or address in admitted:
                         continue
                     if len(known) + len(admitted) >= FOLLOW_PER_NAME:
@@ -202,26 +282,37 @@ class NameFollow:
                         continue
                     why = self.refusal(name, address)
                     (refused.append((address, why)) if why else admitted.append(address))
-        pairs = []
+        pairs, denied = [], []
         for address in admitted:
             for port in sorted(ports):
                 cut = getattr(self.network, "cut_refusal", lambda *_: None)("connect", {"address": address,
                                                                                         "port": port})
-                if not (isinstance(cut, str) and cut):
-                    pairs.append((address, port))
+                if isinstance(cut, str) and cut:
+                    continue
+                if self.denies(address, port):  # (your "deny" for the run holds over following)
+                    denied.append((address, port))
+                    continue
+                pairs.append((address, port))
+        refused += [(f"{address}:{port}" if ":" not in address else f"[{address}]:{port}",
+                     "you denied it for this run") for address, port in denied]
         opened = []
         if pairs:
             try:
-                opened = self.network.allow_followed(name, pairs)
+                opened = self.network.allow_followed(name, pairs, yours=set(self.explicit))
             except (ValueError, OSError, subprocess.CalledProcessError) as exc:
                 refused += [(address, printable_text(str(exc), 200)) for address in admitted]
                 admitted = []
         # (an address is the name's once one of its pairs is open: opened now, or open already for another name)
         kept = [address for address in admitted if not ports or
                 any(a == address and self.network.allows(a, p) for a, p in pairs)]
+        share = "names you gave" if name in self.explicit else "other names"
+        refused += [(address, f"the run follows names to {FOLLOW_TARGETS} addresses and ports for names you gave, "
+                              f"{FOLLOW_TARGETS_OTHER} for other names: {share} used theirs up")
+                    for address in admitted if address not in kept and any(a == address for a, _ in pairs)]
         if kept:
             with self.lock:
                 self.learned.setdefault(name, {}).update({address: proof for address in kept})
+                self.seen.setdefault(name, {}).update({address: self.clock() for address in kept})
             for listener in list(self.listeners):
                 with contextlib.suppress(Exception):
                     listener(name, list(kept), [])
@@ -230,6 +321,34 @@ class NameFollow:
                                     **({"follow_refused": [{"address": a, "why": w} for a, w in refused[:8]]}
                                        if refused else {})})
         return opened
+
+    def expire(self, keep=None):
+        """Close what names followed to and no answer gave them for KEEP seconds (FOLLOW_KEEP; a pin never expires): a
+        CDN's rotation leaves no address open for good, nor uses up the run's share (review L2). {name: [addresses]}
+        closed."""
+        keep = FOLLOW_KEEP if keep is None else keep
+        now, found = self.clock(), {}
+        with self.lock:
+            for name, addresses in self.learned.items():
+                seen = self.seen.get(name, {})
+                old = [address for address in addresses if now - seen.get(address, now) >= keep]
+                if old:
+                    found[name] = old
+            for name, old in found.items():
+                for address in old:
+                    self.learned[name].pop(address, None)
+                    self.seen.get(name, {}).pop(address, None)
+                if not self.learned[name]:
+                    self.learned.pop(name, None)
+                    self.seen.pop(name, None)
+        for name, old in found.items():
+            gone = set(old)
+            with contextlib.suppress(ValueError, OSError, subprocess.CalledProcessError):
+                self.network.drop_followed(name, only=lambda target: target[0] in gone)
+            for listener in list(self.listeners):
+                with contextlib.suppress(Exception):
+                    listener(name, [], list(old))
+        return found
 
     def answer(self, name, pinned):
         """What the DNS stub answers for the pinned NAME: PINNED and what NAME followed to (all of it open already);
@@ -359,12 +478,16 @@ class NameFollow:
     def change(self, op, request):
         """`sandbox-ai net allow|revoke` (OP) of names that follow: REQUEST's "follow_names" (the names the human gave,
         HTTPS) and "follow_tcp" ({name: ports}). An allow adds them (their addresses opened on the new ports too); a
-        revoke takes the ports back, and a name with none left stops following (what it opened is closed)."""
+        revoke takes the ports back - a name's HTTPS alone for its --allow-host (review L5), each port given for its
+        --allow-tcp -, a name with neither left is no name you gave, and one with no port left stops following (what it
+        opened is closed)."""
         names = follow_names(request.get("follow_names"))
         tcp = follow_ports(request.get("follow_tcp"))
         if op == "allow":
             with self.lock:
                 self.explicit |= set(names) | set(tcp)
+                self.hosts_given |= set(names)
+                self.revoked -= set(names)
                 for name, ports in tcp.items():
                     self.tcp.setdefault(name, set()).update(ports)
                 again = {name: list(self.learned.get(name, {})) for name in tcp if self.learned.get(name)}
@@ -381,11 +504,13 @@ class NameFollow:
                     self.tcp[name] = left
                 else:
                     self.tcp.pop(name, None)
-            for name in names:
-                if name not in self.tcp:
+            self.hosts_given -= set(names)
+            self.revoked |= set(names)
+            for name in {*names, *tcp}:
+                if name not in self.tcp and name not in self.hosts_given:
                     self.explicit.discard(name)
         for name in {*names, *tcp}:
-            self.forget(name, gone=names and name in names)
+            self.forget(name)
         self.prune()
 
     def forget(self, name, gone=False):
@@ -395,6 +520,7 @@ class NameFollow:
             learned = list(self.learned.get(name, {}))
             if not ports:
                 self.learned.pop(name, None)
+                self.seen.pop(name, None)
         dropped = self.network.drop_followed(name, keep_ports=ports)
         if learned and not ports:
             for listener in list(self.listeners):
@@ -408,7 +534,7 @@ class NameFollow:
         if not self.active():
             with self.lock:
                 names = list(self.learned)
-                self.learned = {}
+                self.learned, self.seen = {}, {}
             if names or getattr(self.network, "followed", None):
                 self.network.drop_followed(None)
             return names
@@ -423,7 +549,8 @@ class NameFollow:
         return gone
 
     def watch(self, stop, every=FOLLOW_WATCH):
-        """Until STOP: prune whenever /etc/hosts or the mode changed (net revoke, an answered lookup, sandbox-ai mode)."""
+        """Until STOP: prune whenever /etc/hosts or the mode changed (net revoke, an answered lookup, sandbox-ai mode);
+        close what the human denied since (drop_denied) and what no answer gave a name for FOLLOW_KEEP (expire)."""
         seen = None
         while not stop.is_set():
             with contextlib.suppress(Exception):
@@ -431,6 +558,10 @@ class NameFollow:
                 if now != seen:
                     self.prune()
                     seen = now
+            with contextlib.suppress(Exception):
+                self.drop_denied()
+            with contextlib.suppress(Exception):
+                self.expire()
             stop.wait(every)
 
     def shown(self):

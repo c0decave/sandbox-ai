@@ -26,6 +26,7 @@ TEXTS = {
     'Allow kernel.org': 'Salli kernel.org',
     'Allow DuckDuckGo': 'Salli DuckDuckGo',
     'Allowed TCP ports (IP:PORT)': 'Sallitut TCP-portit (IP:PORT)',
+    'Allowed UDP targets (IP:PORT)': 'Sallitut UDP-kohteet (IP:PORT)',
     'Allowed addresses and networks': 'Sallitut osoitteet ja verkot',
     "Ports on the host's loopback": 'Portit isännän loopbackissa',
     'Allow the OpenAI and Anthropic APIs': 'Salli OpenAI:n ja Anthropicin API:t',

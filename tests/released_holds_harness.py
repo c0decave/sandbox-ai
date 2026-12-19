@@ -122,6 +122,11 @@ def matches(condition, address, port, proto, mark, members=None):
     matched = True
     members = members or {}
     while rest:
+        found = re.match(r"meta skuid (\d+)", rest)
+        if found:  # (the proxy's user, 0.2.84's UDP relay: these packets are the agent's, never its)
+            matched &= False
+            rest = rest[found.end():].strip()
+            continue
         found = re.match(r"meta nfproto ipv([46]) (ip6?) daddr \. meta l4proto \. th dport @(\S+)", rest)
         if found:
             pair = f"{ip} . {PROTOCOLS.get(proto, proto)} . {port}"

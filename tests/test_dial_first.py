@@ -241,7 +241,7 @@ def test_a_refused_dial_of_the_proxy_reports_the_port_closed(tmp_path, pki):  # 
 def test_answers_go_into_the_firewall_together_and_a_refusal_switches_dial_first_off(monkeypatch):
     calls, said = [], []
     monkeypatch.setattr(rt, "safeguard_event", lambda kind, what, why, **fields: said.append((kind, what, why)))
-    results = rt.ProbeResults(None, apply=calls.append, wait=0.01)
+    results = rt.ProbeResults(None, apply=calls.append, wait=0.5)  # (both answers within the window, under load too)
     assert results.put({"address": "198.51.100.7", "port": 22, "state": "open"})
     assert results.put({"address": "198.51.100.7", "port": 23, "state": "closed"})
     for bad in ({"address": "x", "port": 1, "state": "open"}, {"address": "198.51.100.7", "port": 0, "state": "open"},

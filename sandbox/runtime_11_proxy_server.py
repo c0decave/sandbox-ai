@@ -2262,6 +2262,8 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
     # process may read them; mapped, so they cost the proxy no memory of its own.
     package_lists = open_package_lists() if isinstance(config.get("packages"), dict) else None
     dns_lists = DnsBlocklists(config["dns_lists"]) if isinstance(config.get("dns_lists"), dict) else None
+    # The HTTP/3 gateway's spawner, while this process may still change users: it becomes QUIC_UID (runtime_18_quic).
+    spawner = quic_spawner() if isinstance(config.get("quic"), dict) and quic_ready(QUIC_EXTRAS) else None
     drop_to_proxy_user(isolation_settings())
     if stdin_is_pipe():  # started by the supervisor (start_proxy), which stops it by closing the pipe
         threading.Thread(target=exit_on_eof, args=(sys.stdin.buffer,), daemon=True).start()
@@ -2289,7 +2291,7 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
     server.serve(listeners)
     # The UDP relay (--allow-udp, sandbox-ai net allow --allow-udp): the run's UDP pairs, recorded (runtime_17).
     server.udp_relay = start_udp_relay(server)
-    quic_serve(server, config)  # (HTTP/3 through the gateway where proxy.json asks and its parts are: stage 2)
+    quic_serve(server, config, spawner=spawner)  # (HTTP/3 through the gateway where proxy.json asks: stage 2)
     if config.get("dial_first") and channel is not None:  # (the firewall's chain "probe" waits for its dials)
         server.probe = SynProbe(server, channel.send)
         threading.Thread(target=server.probe.run, args=(server.stopped,), name="dial-first", daemon=True).start()

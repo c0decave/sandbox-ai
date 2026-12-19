@@ -1459,6 +1459,11 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
              # The start's tunnel, lent to its own MCP servers: after the cut, never before it.
              *([f"  meta mark {int(lend_mark):#x} accept"] if lend_mark else []),
              *[f"  {rule}" for rule in vpn_rules],
+             # The proxy's HTTP/3 gateway (its own user: runtime_18_quic.py) reaches nothing at all, not even loopback
+             # (before every accept but the tunnel's mark, which a process without CAP_NET_ADMIN cannot set).
+             *([f"  meta skuid {RUNTIME.QUIC_UID} drop"] if proxy else []),
+             # Only the UDP relay answers from its loopback ports (runtime.udp_relay_guard: review L1).
+             *([f"  {RUNTIME.udp_relay_guard(PROXY_UID)}"] if proxy else []),
              # Ports of the pod's loopback refused to one user (ARTEX's: --browser's control, artex.loopback_refused).
              *[f'  meta skuid {uid} oifname "lo" tcp dport {port} reject with tcp reset'
                for uid, port in refused_loopback(loopback_refused)],

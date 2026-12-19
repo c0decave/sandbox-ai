@@ -205,3 +205,136 @@ def test_hop_by_hop_headers_of_the_answer_are_dropped():
     events = answer(b"HTTP/1.1 200 OK\r\nConnection: x-secret, close\r\nX-Secret: 1\r\nKeep-Alive: 5\r\n"
                     b"Upgrade: h2\r\nProxy-Connection: x\r\nTE: trailers\r\nTrailer: x\r\nContent-Length: 0\r\n\r\n")
     assert events[0] == ("headers", [(b":status", b"200"), (b"content-length", b"0")])
+
+
+def test_the_varint_and_the_refusing_initial_of_a_refused_flow():
+    """Review of 0.2.84 (L1): a refused flow gets a server Initial with a CONNECTION_CLOSE at once (close_initial;
+    here with a stand-in for aioquic's CryptoPair that leaves the packet in the clear)."""
+    assert [g.varint(v) for v in (0, 63, 64, 16383, 16384)] == [varint(v) for v in (0, 63, 64, 16383, 16384)]
+    assert g.read_varint(g.varint(2 ** 40), 0) == (2 ** 40, 8)
+
+    class Clear:
+        def encrypt_packet(self, header, payload, number):
+            return header + payload + b"\x00" * 16
+    for version in (V1, V2):
+        packet = g.close_initial(version, b"\x11" * 8, b"\x22" * 4, "refused", Clear())
+        parsed = g.long_header(packet)
+        assert parsed["kind"] == "initial" and parsed["dcid"] == b"\x22" * 4 and parsed["end"] == len(packet)
+        payload = packet[parsed["pn_offset"] + 2:-16]
+        assert payload[0] == 0x1C and payload[1] == g.CONNECTION_REFUSED and b"refused" in payload
+
+
+# --- review of 0.2.84 (M3): what one program's QUIC connections may make the gateway hold ----------------------------
+
+class FakeQuic:
+    def __init__(self):
+        self.resets, self._streams = [], {}
+
+    def reset_stream(self, sid, code):
+        self.resets.append((sid, code))
+
+    def stop_stream(self, sid, code):
+        pass
+
+
+class Event:
+    def __init__(self, stream_id, headers=None, data=b"", stream_ended=False):
+        self.stream_id, self.headers, self.data, self.stream_ended = stream_id, headers, data, stream_ended
+
+
+class NoKey:
+    @staticmethod
+    def load_pem_private_key(data, password=None):
+        return None
+
+
+@pytest.fixture
+def gateway():
+    import socket
+    mine, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    theirs.setblocking(False)
+    found = g.Gateway(mine, {"key": ""}, {"serialization": NoKey})
+    found.proxy_end = theirs
+    yield found
+    for stream in [s for _, s in found.by_sock.values()]:
+        stream.sock.close()
+    mine.close()
+    theirs.close()
+
+
+def open_flow(gateway, number):
+    flow = gateway.flows[number] = g.Flow(number, b"", {"version": V1, "dcid": b"\x11" * 8, "scid": b""})
+    flow.quic, flow.state = FakeQuic(), "open"
+    return flow
+
+
+def post_request(gateway, flow, sid):
+    gateway.headers(flow, Event(sid, [(b":method", b"POST"), (b":scheme", b"https"), (b":authority", b"example.test"),
+                                      (b":path", b"/up")]))
+    return flow.streams[sid]
+
+
+def drain(sock):
+    import socket
+    with __import__("contextlib").suppress(BlockingIOError):
+        while True:
+            data, ancillary, _, _ = sock.recvmsg(1 << 20, socket.CMSG_SPACE(4))
+            for level, kind, value in ancillary:
+                if kind == socket.SCM_RIGHTS:
+                    __import__("os").close(int.from_bytes(value[:4], "little"))
+
+
+def test_a_connections_request_bodies_have_a_cap_of_their_own(gateway):
+    flow = open_flow(gateway, 1)
+    for sid in (0, 4, 8):
+        post_request(gateway, flow, sid)
+        drain(gateway.proxy_end)
+        gateway.data(flow, Event(sid, data=b"x" * (3 << 20)))
+        drain(gateway.proxy_end)
+    assert (8, g.H3_EXCESSIVE_LOAD) in flow.quic.resets  # (the third crosses CONNECTION_BUFFER)
+    assert sum(len(s.out) for s in flow.streams.values()) <= g.CONNECTION_BUFFER
+
+
+def test_all_connections_request_bodies_have_a_cap_together(gateway, monkeypatch):
+    monkeypatch.setattr(g, "GATEWAY_BUFFER", 5 << 20, raising=False)
+    first, second = open_flow(gateway, 1), open_flow(gateway, 2)
+    post_request(gateway, first, 0)
+    gateway.data(first, Event(0, data=b"x" * (3 << 20)))
+    post_request(gateway, second, 0)
+    drain(gateway.proxy_end)
+    gateway.data(second, Event(0, data=b"x" * (3 << 20)))
+    drain(gateway.proxy_end)
+    assert first.quic.resets == [] and second.quic.resets == [(0, g.H3_EXCESSIVE_LOAD)]
+
+
+def test_a_requests_frames_are_recorded_up_to_1000(gateway):
+    flow = open_flow(gateway, 1)
+    stream = post_request(gateway, flow, 0)
+    drain(gateway.proxy_end)
+    for _ in range(1500):
+        gateway.data(flow, Event(0, data=b"x"))
+    assert len(stream.frames["request"]) <= 1001  # (the HEADERS frame and 1000 DATA frames)
+
+
+def test_a_message_too_large_for_the_channel_is_cut_never_the_gateways_end(gateway):
+    import socket
+    gateway.channel.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+    frames = {"request": [{"type": "HEADERS", "headers": [["x-big", "v" * 2000]] * 64}] * 3, "response": []}
+    gateway.post("e", {"flow": 1, "stream": 0, "frames": frames})  # (an OSError, EMSGSIZE, ended the gateway)
+    kind, fields, _ = g.unpack(gateway.proxy_end.recv(1 << 20))
+    assert kind == "e" and fields["stream"] == 0 and fields.get("frames_cut") is True
+
+
+def test_the_wait_takes_descriptors_above_1023():
+    import os
+    import socket
+    mine, theirs = socket.socketpair()
+    high = os.dup2(mine.fileno(), 1500)
+    try:
+        theirs.send(b"x")
+        readable, writable = g.wait_ready([high], [high], 1.0)
+        assert readable == [high] and writable == [high]
+    finally:
+        os.close(high)
+        mine.close()
+        theirs.close()

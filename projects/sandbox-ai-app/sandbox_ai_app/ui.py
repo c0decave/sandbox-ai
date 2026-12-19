@@ -123,7 +123,7 @@ from .ui_shell import (  # noqa: F401
 from .ui_sessions import SandboxesPage  # noqa: F401
 from .ui_connections import (  # noqa: F401
     CAPTURE_EXPORTS, CONNECTIONS_LIMIT, ConnectionsPage, EXPORTS, FILTER_PAUSE, log_run, log_summary_lines, METHODS,
-    OUTCOMES, PaneSplit, REMOTE_LOG_SECONDS, SEARCH_MARKS_MOST, utf16_offsets,
+    OUTCOMES, PaneSplit, REMOTE_LOG_SECONDS, SEARCH_MARKS_MOST, UDP_EXPORTS, utf16_offsets,
 )
 from .ui_mcp import AddServerDialog, AttachServerDialog, McpPage, McpStartDialog, running, table_menu  # noqa: F401
 from .ui_system import (  # noqa: F401

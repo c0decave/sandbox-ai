@@ -13,12 +13,17 @@
 # (handle_h3), so every HTTP rule, package gate, push and publish check, credential, spend and record applies as over
 # TCP. QuicGateway.datagram is the one entry point for datagrams: the UDP relay calls it as QuicListener does.
 #
-# The gateway runs with the proxy's uid, not one of its own: the proxy has given up CAP_SETUID before it starts it
-# (drop_to_proxy_user), and keeping it for a later change would leave the proxy, which reads what the agent sends, able
-# to become any user. What keeps the gateway's code (aioquic, cryptography: parsers of what the agent sends) from the
-# proxy's keys instead: it is a process of its own (python3 -I -S), not dumpable (as the proxy is: neither can read
-# the other's memory by ptrace or /proc/PID/mem), no_new_privs, and its own seccomp filter
-# lets it open no socket but AF_UNIX - it reaches nothing but the proxy, over one SOCK_SEQPACKET channel.
+# The gateway's code (aioquic, pylsqpack, OpenSSL: C parsers of what the agent sends) runs as a user of its own,
+# QUIC_UID, never the proxy's (review 0.2.84 H2: as the proxy's user a memory bug there could write /run/sandbox-proxy/
+# allow.json, clear the taint, read the injected keys and logins, signal the proxy). The proxy gives up changing users
+# before the first QUIC connection (drop_to_proxy_user), so it starts a spawner while it still may (quic_spawner,
+# proxy_main): the spawner becomes QUIC_UID for good and starts each gateway the proxy asks for, handed the gateway's
+# channel as a descriptor (QuicSpawner). Both are processes of their own (python3 -I -S), not dumpable, no_new_privs,
+# confined by Landlock (read-only the Python and the parts, nothing writable, no signal or abstract socket outside
+# their domain), under a seccomp filter of their own (quic_filter: no socket() at all, socketpair of AF_UNIX only), and
+# the firewall drops every packet of QUIC_UID. Nothing under /run/sandbox-proxy is theirs to read (0700, the proxy's).
+# Where the user cannot be changed (no root: the tests), QuicGateway starts the gateway itself with the same filter
+# and Landlock.
 
 QUIC_PORT = 15002                                   # the proxy's UDP port for redirected QUIC (stage 2)
 QUIC_REJECT = "udp dport 443 reject with icmpx type port-unreachable"  # stage 1: the output chain's end
@@ -26,6 +31,8 @@ QUIC_EXTRAS = Path("/sandbox/quic")                 # the gateway's third-party 
 QUIC_GATEWAY_FILE = "quic_gateway.py"               # beside runtime.py (/sandbox/quic_gateway.py)
 QUIC_RESTARTS = (3, 600)                            # the gateway is started at most 3 times in 10 minutes
 QUIC_FLOW_IDLE = 120.0                              # s: a flow of the listener nobody spoke on is forgotten
+QUIC_REFUSED = (30.0, 4096)                         # a refused flow's datagrams are swallowed 30 s; at most 4096 kept
+QUIC_UID = 952                                      # the gateway's own user and group (no network: the firewall)
 
 
 def denied_note(protocol, port):
@@ -43,10 +50,17 @@ def quic_module():
 
 
 def quic_filter(machine=None):
-    """The gateway's own system call filter (hex): no socket but AF_UNIX - it reaches nothing but the proxy. "" where
-    this machine has no table of its calls (then it runs with the proxy's filter alone)."""
-    policy = {"profile": "quic-gateway", "nested": False, "refuse": {}, "namespaces": False, "families": ["unix"],
-              "netlink": None, "unknown": False}
+    """The gateway's own system call filter (hex), which holds by itself whatever the proxy's is (SANDBOX_AI_SYSCALL_
+    FILTER=off switches that one off; review 0.2.84 M1): what the sandbox's filter and the container's refuse (io_uring
+    above all: its IORING_OP_SOCKET makes a socket no filter of socket() sees), no new namespace, a call the table does
+    not know answered "no such call", and no socket() at all - only socketpair() of AF_UNIX: it reaches nothing but the
+    proxy. "" where this machine has no table of its calls: then the gateway is not started (quic_serve; it refuses to
+    run without a filter itself)."""
+    policy = seccomp_policy("sandbox")
+    refuse = {**policy["refuse"], **{name: "EPERM" for name in SECCOMP_CONTAINER}, "unshare": "EPERM",
+              "socket": "EAFNOSUPPORT"}
+    policy = {**policy, "profile": "quic-gateway", "refuse": refuse, "families": ["unix"], "netlink": None,
+              "unknown": True}
     try:
         return seccomp_program(policy, machine).hex()
     except ValueError:
@@ -58,6 +72,101 @@ def quic_ready(extras=QUIC_EXTRAS):
     return (Path(extras) / ".complete").is_file() and sys.version_info[:2] == (3, 11)
 
 
+class QuicSpawner:
+    """The proxy's end of the spawner (quic_gateway.py spawn; quic_spawner starts it): spawn(fd) starts a gateway as
+    QUIC_UID on the channel FD and is its pid, kill(pid) ends one (the proxy, another user, may not signal it). ERROR:
+    why there is none (then HTTP/3 stays off: quic_serve)."""
+
+    def __init__(self, process=None, channel=None, error=None, info=None):
+        self.process, self.channel, self.error, self.info = process, channel, error, info or {}
+        self.lock = threading.Lock()
+
+    def spawn(self, fd):
+        g = quic_module()
+        with self.lock:
+            if self.channel is None:
+                raise OSError(errno.EPIPE, self.error or "the HTTP/3 gateway's spawner ended")
+            socket.send_fds(self.channel, [g.pack("n", {})], [fd])
+            self.channel.settimeout(30)
+            try:
+                answer = g.receive(self.channel)
+            except (OSError, ValueError) as exc:
+                answer = ("!", {"error": f"no answer from the spawner: {exc}"})
+            finally:
+                self.channel.settimeout(None)
+        if answer is None or answer[0] != "p" or not isinstance(answer[1].get("pid"), int):
+            raise OSError(errno.ECHILD, (answer[1].get("error") if answer else None) or "the spawner ended")
+        return answer[1]["pid"]
+
+    def kill(self, pid):
+        with self.lock, contextlib.suppress(OSError, AttributeError):
+            self.channel.send(quic_module().pack("k", {"pid": pid}))
+
+    def close(self):
+        """The spawner ends (and the gateways it started) when its channel closes."""
+        with self.lock:
+            channel, self.channel = self.channel, None
+        if channel is not None:
+            channel.close()
+        if self.process is not None:
+            with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+                self.process.wait(5)
+
+
+class SpawnedGateway:
+    """A gateway the spawner started (QuicSpawner.spawn), as QuicGateway and stop_process use a Popen: poll() is None
+    until it is ended (its channel closes when it ends by itself: QuicGateway.read), kill() asks the spawner."""
+
+    def __init__(self, spawner, pid):
+        self.spawner, self.pid, self.stdin, self.returncode = spawner, pid, None, None
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.spawner.kill(self.pid)
+        self.returncode = -signal.SIGKILL
+
+    terminate = kill
+
+    def wait(self, timeout=None):
+        return self.returncode if self.returncode is not None else 0
+
+
+def quic_spawner(extras=QUIC_EXTRAS, script=None, python=None, uid=QUIC_UID):
+    """The spawner of the HTTP/3 gateways (quic_gateway.py spawn), started while this process may still change users
+    (proxy_main: before drop_to_proxy_user): it becomes UID and answers with its user. A QuicSpawner - with ERROR set
+    where it could not be had (no filter for this machine, the user not taken, it ended): then HTTP/3 stays off."""
+    program = quic_filter()
+    if not program:
+        return QuicSpawner(error=f"this machine ({os.uname().machine}) has no table of system calls for the gateway's "
+                                 "system call filter")
+    script = Path(script) if script else Path(__file__).resolve().with_name(QUIC_GATEWAY_FILE)
+    mine, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    try:
+        process = subprocess.Popen([*(python or [sys.executable]), "-I", "-S", str(script), "spawn",
+                                    str(theirs.fileno()), str(extras), str(int(uid))], pass_fds=(theirs.fileno(),),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, cwd="/",
+                                   env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+    except OSError as exc:
+        mine.close()
+        return QuicSpawner(error=f"its spawner did not start: {exc}")
+    finally:
+        theirs.close()
+    answer = None
+    mine.settimeout(30)
+    with contextlib.suppress(OSError, ValueError):
+        mine.send(quic_module().pack("s", {"filter": program}))
+        answer = quic_module().receive(mine)
+    mine.settimeout(None)
+    if answer is None or answer[0] != "+" or answer[1].get("uid") != int(uid):
+        error = (answer[1].get("error") if answer else None) or "its spawner ended at its start"
+        mine.close()
+        stop_process(process)
+        return QuicSpawner(error=f"the gateway's own user {uid} could not be set up: {error}")
+    return QuicSpawner(process, mine, info=answer[1])
+
+
 class QuicGateway:
     """The proxy's side of the HTTP/3 gateway (sandbox/quic_gateway.py): the process, started on the first QUIC
     connection (at most QUIC_RESTARTS[0] times in QUIC_RESTARTS[1] s; after that QUIC is off for the run and OFF is
@@ -65,15 +174,19 @@ class QuicGateway:
     flows it carries. datagram() is the entry point for every datagram of the agent's programs to UDP/443; SEND(flow,
     data) sends one back, FORGET(flow) is told when a flow ended."""
 
-    def __init__(self, server, send=None, forget=None, off=None, extras=QUIC_EXTRAS, script=None, python=None):
+    def __init__(self, server, send=None, forget=None, off=None, extras=QUIC_EXTRAS, script=None, python=None,
+                 spawner=None):
         self.server, self.send, self.forget, self.off = server, send, forget, off
+        self.spawner = spawner  # (QuicSpawner: the gateway as QUIC_UID; None: started here, as this process's user)
         self.extras = Path(extras)
         self.script = Path(script) if script else Path(__file__).resolve().with_name(QUIC_GATEWAY_FILE)
         self.python = list(python or [sys.executable])
         self.lock, self.starting = threading.Lock(), threading.Lock()
         self.process = self.channel = None
+        self.isolation = {}
         self.starts, self.closed = [], False
         self.flows = {}    # flow -> {"src", "dst", "state", "checked", and once admitted "number", "name", ...}
+        self.refused = {}  # flow -> until when its datagrams are swallowed (refused or dropped: not in FLOWS)
         self.streams = {}  # (flow, stream) -> the connection number of the request's record
 
     # -- the entry point --
@@ -85,11 +198,12 @@ class QuicGateway:
         with self.lock:
             known = self.flows.get(flow)
             if known is None:
+                if self.refused.get(flow, 0) > time.monotonic():  # (its retransmissions: closed already)
+                    return True
+                self.refused.pop(flow, None)
                 if self.closed or len(self.flows) >= quic_module().QUIC_FLOWS or quic_module().quic_initial(data) is None:
                     return False
                 known = self.flows[flow] = {"src": src, "dst": dst, "state": "hello", "checked": time.monotonic()}
-            if known["state"] == "refused":
-                return True
         if known["state"] == "open" and time.monotonic() - known["checked"] > 1.0:
             known["checked"] = time.monotonic()
             reason = self.server.quic_revoked(known)
@@ -110,11 +224,22 @@ class QuicGateway:
             known = self.flows.get(flow)
             if known is None:
                 return
-            known["state"] = "refused"
+            self.forget_refused(flow)
         self.post("r", {"flow": flow})
         if reason and known.get("number"):
             self.server.log({"connection": known["number"], "event": "quic-closed", "protocol": "h3",
                              "host": known.get("name"), "reason": reason})
+
+    def forget_refused(self, flow):
+        """FLOW out of the table of flows (it counts no more against QUIC_FLOWS: review 0.2.84 L1), its datagrams
+        swallowed for QUIC_REFUSED[0] s - the gateway answered it with a CONNECTION_CLOSE. Called with the lock held."""
+        self.flows.pop(flow, None)
+        now = time.monotonic()
+        if len(self.refused) >= QUIC_REFUSED[1]:
+            self.refused = {f: until for f, until in self.refused.items() if until > now}
+            while len(self.refused) >= QUIC_REFUSED[1]:
+                self.refused.pop(next(iter(self.refused)))
+        self.refused[flow] = now + QUIC_REFUSED[0]
 
     # -- the process --
 
@@ -139,10 +264,13 @@ class QuicGateway:
             return False
         mine, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         try:
-            process = subprocess.Popen([*self.python, "-I", "-S", str(self.script), str(theirs.fileno()),
-                                        str(self.extras)], pass_fds=(theirs.fileno(),), stdin=subprocess.DEVNULL,
-                                       stdout=subprocess.DEVNULL, cwd="/",
-                                       env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+            if self.spawner is not None:
+                process = SpawnedGateway(self.spawner, self.spawner.spawn(theirs.fileno()))
+            else:
+                process = subprocess.Popen([*self.python, "-I", "-S", str(self.script), str(theirs.fileno()),
+                                            str(self.extras)], pass_fds=(theirs.fileno(),), stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.DEVNULL, cwd="/",
+                                           env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
         except OSError as exc:
             mine.close()
             self.server.log({"event": "quic-gateway", "error": f"the HTTP/3 gateway did not start: {exc}"})
@@ -163,6 +291,7 @@ class QuicGateway:
             mine.close()
             return False
         self.process, self.channel = process, mine
+        self.isolation = {key: answer[1].get(key) for key in ("uid", "landlock")}  # (what it said of itself)
         threading.Thread(target=self.read, args=(mine, process), name="quic-gateway", daemon=True).start()
         return True
 
@@ -210,7 +339,7 @@ class QuicGateway:
     def dispatch(self, kind, fields, payload, fds):
         flow = fields.get("flow")
         if kind == "o":
-            if self.send is not None and flow in self.flows:
+            if self.send is not None and (flow in self.flows or flow in self.refused):
                 self.send(flow, payload)
         elif kind == "h":
             threading.Thread(target=self.admit, args=(flow, fields, payload), name="quic-admit", daemon=True).start()
@@ -251,7 +380,7 @@ class QuicGateway:
         if admitted is None:
             with self.lock:
                 if flow in self.flows:
-                    self.flows[flow]["state"] = "refused"
+                    self.forget_refused(flow)
             self.post("r", {"flow": flow})
             return
         with self.lock:
@@ -265,7 +394,8 @@ class QuicGateway:
         known = self.flows.get(flow) or {}
         h3 = {"quic_conn": known.get("number"), "stream": fields.get("stream"),
               **{part: (fields.get("frames") or {}).get(part, []) for part in ("request", "response")},
-              **({"reset": fields["reset"]} if fields.get("reset") is not None else {})}
+              **({"reset": fields["reset"]} if fields.get("reset") is not None else {}),
+              **({"frames_cut": True} if fields.get("frames_cut") else {})}
         entry = {**({"connection": number} if number else {}), "protocol": "h3", "host": known.get("name"), "h3": h3}
         if fields.get("refused") and number is None:  # (refused by the gateway itself: never handed over)
             self.server.log({**entry, "destination": known.get("destination"), "event": "denied",
@@ -311,6 +441,8 @@ class QuicListener:
                 data, source = sock.recvfrom(65535)
             except OSError:
                 return
+            if source is None:  # (the socket closed meanwhile: QUIC off)
+                return
             key = (sock.fileno(), source[:2])
             with self.lock:
                 flow = self.flows.get(key)
@@ -353,14 +485,22 @@ class QuicListener:
                 sock.close()
 
 
-def quic_serve(server, config, extras=QUIC_EXTRAS):
+def quic_serve(server, config, extras=QUIC_EXTRAS, spawner=None):
     """Stage 2 where proxy.json has "quic" ({"port"}) and the gateway's parts are there: the listener (now) and the
-    gateway (on first use), as SERVER.quic. None otherwise (the firewall's redirect then meets a closed port: the
-    kernel answers port unreachable, as in stage 1)."""
+    gateway (on first use), as SERVER.quic - started by SPAWNER (quic_spawner: the sandbox's proxy) as QUIC_UID, or
+    here where there is none (the tests). None otherwise (the firewall's redirect then meets a closed port: the kernel
+    answers port unreachable, as in stage 1), and where SPAWNER could not be had (its ERROR is said)."""
     found = config.get("quic")
     if not isinstance(found, dict) or not quic_ready(extras):
         return None
-    gateway = QuicGateway(server, extras=extras)
+    if not quic_filter():
+        server.log({"event": "quic-gateway", "error": f"HTTP/3 stays off: this machine ({os.uname().machine}) has no "
+                    "table of system calls for the gateway's system call filter (HTTPS over TCP works)"})
+        return None
+    if spawner is not None and spawner.error:
+        server.log({"event": "quic-gateway", "error": f"HTTP/3 stays off: {spawner.error} (HTTPS over TCP works)"})
+        return None
+    gateway = QuicGateway(server, extras=extras, spawner=spawner)
     try:
         listener = QuicListener(gateway, int(found.get("port", QUIC_PORT)))
     except OSError as exc:
@@ -518,6 +658,10 @@ class ProxyServerQuic:
         upstream = None
         tracked = self.track(number, sock, address, port)
         tracked["name"] = name
+        # (as handle() marks a TCP connection: on an address open for the run's names alone, exchange() refuses a
+        # request whose :authority names another site than the server name the admission judged - review 0.2.84 H1;
+        # by_name and once never apply: quic_admit drops what would need them, the program asks over TCP)
+        tracked["named"] = bool(address is not None and self.named_only(address, port))
         try:
             reason = self.quic_revoked(flow)
             if reason:

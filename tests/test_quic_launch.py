@@ -22,12 +22,14 @@ rt = s.RUNTIME
 
 @pytest.fixture
 def parts(tmp_path, monkeypatch):
-    """The gateway's parts as `sandbox-ai doctor --fix` leaves them (only the marker: nothing is run here)."""
+    """The gateway's parts as `sandbox-ai doctor --fix` leaves them (only the marker: nothing is run here, and the
+    check of the files against the wheels - tests/test_quic_extras.py - is taken as passed)."""
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     q = s.load_quic_module()
+    monkeypatch.setattr(q, "verified", lambda found, lock, marker, arch: (found / q.COMPLETE).read_text() == marker)
     folder = q.folder(q.machine_arch())
     folder.mkdir(parents=True)
-    (folder / q.COMPLETE).write_text(q.lock_text())
+    (folder / q.COMPLETE).write_text(q.lock_hash(q.lock_text()))
     return folder
 
 
@@ -65,6 +67,7 @@ def test_bubblewrap_and_tor_keep_stage_1_even_with_the_parts(tmp_path, parts):
 def test_the_browser_speaks_quic_only_where_the_gateway_is(tmp_path, parts):
     browser = s.load_browser_module()
     a = args(tmp_path, "--browser")
+    assert s.quic_folder(a) == parts  # (found once per start: the browser's launcher reads the same answer)
     assert browser.config(a)["quic"] is True
     runtime = importlib.util.spec_from_file_location("browser_runtime_quic", ROOT / "sandbox/browser_runtime.py")
     br = importlib.util.module_from_spec(runtime)

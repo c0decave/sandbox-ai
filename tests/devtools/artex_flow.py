@@ -689,6 +689,17 @@ def free_port(address):
         return probe.getsockname()[1]
 
 
+def pasta_version():
+    """This host's pasta, as `pasta --version` names it on its first line (a pasta before 2025_01_21 sends a refusal's
+    reset without ACK, which the proxy's dial never takes: runtime.pasta_rst_text)."""
+    try:
+        done = subprocess.run(["pasta", "--version"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"pasta here: none ({exc.__class__.__name__})"
+    lines = (done.stdout or done.stderr).strip().splitlines()
+    return f"pasta here: {head(lines[0], 120) if lines else f'exit {done.returncode}'}"
+
+
 # -- the report --------------------------------------------------------------------------------------------------
 
 class Report:
@@ -772,6 +783,7 @@ class Flow:
     FINDING_WAIT_REAL = 1800
     GIVE_UP_GRACE = 60  # the scripted worker found no marker: what a second run of the intent may still bring
     LOOPBACK_PORT = 41234  # the agent's listener on the pod's loopback: not ARTEX's to reach
+    DIAL_WAIT = 8.0  # seconds a failed scan's account waits for the proxy's dial of the closed port (PROBE_TIMEOUT: 5)
     EXPORTS = ("json", "md-single", "csv", "md-zip")  # ARTEX's export formats (server.go: findingsExport)
 
     def __init__(self, root, sai=SAI, llm=None, model=None, api_key_env=None, say=None):
@@ -1072,9 +1084,18 @@ class Flow:
             why = "; the open port was not reached: the target or the proxy refused it"
         if got != want:  # (dial first's own account of the closed port: a late answer, or a SYN nobody dialed for)
             closed = f"{self.address}:{self.closed}"
-            dials = [proxy_record(r, 300) for r in jsonl(self.state, "connections-*.jsonl")
-                     if r.get("stage") == "probe" and r.get("destination") == closed]
-            why += f"; the proxy's dials of {closed}: {' | '.join(dials) or 'none (it never saw the SYN)'}"
+            # A dial still under way is recorded when it ends - after PROBE_TIMEOUT at most (CI 16 read at once and
+            # said "none" of a dial that got no answer it could take): waited for.
+            found = self.wait(lambda: [r for r in jsonl(self.state, "connections-*.jsonl")
+                                       if r.get("stage") == "probe" and r.get("destination") == closed],
+                              self.DIAL_WAIT, every=0.5)
+            dials = [proxy_record(r, 300) for r in found or []]
+            why += (f"; the proxy's dials of {closed}: "
+                    f"{' | '.join(dials) or f'none within {self.DIAL_WAIT:g} s (it never saw the SYN)'}")
+            if any(r.get("failure") == "timed out" for r in found or []):
+                why += ("; its dial got no answer: the refusal never reached the proxy's dial (a pasta before "
+                        "2025_01_21 resets without ACK - runtime.pasta_rst_text gives it one: is that table loaded?)")
+            why += f"; {pasta_version()}"
         return got == want, (f"{how} from ARTEX's container to {self.address}: "
                              f"{', '.join(f'{p}: {s}' for p, s in got.items())} (expected "
                              f"{', '.join(f'{p}: {s}' for p, s in want.items())}){why}")

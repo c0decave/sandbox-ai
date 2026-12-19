@@ -71,3 +71,15 @@ def test_the_kept_and_given_options_keep_the_name():
     assert net.tcp_given(["db.lab.example:5432", "192.0.2.9:22"]) == ([("192.0.2.9", 22)], [("db.lab.example", 5432)])
     with pytest.raises(ValueError, match="--allow-tcp"):
         net.tcp_given(["localhost:22"])
+
+
+def test_net_allow_leaves_out_the_runs_own_networks_and_gateways(sandbox, follow, monkeypatch):
+    # (review L6: net allow checked no own network at all; the run's --subnet is in its config.json, its gateways and
+    # pasta's addresses are this computer's)
+    monkeypatch.setattr(rt, "own_routes", lambda *_: [rt.ipaddress.ip_network("10.20.0.6/32")])
+    (sandbox["hosts"].parent / "config.json").write_text(json.dumps({"follow": {"own": ["10.20.0.7/32"]}}))
+    status, lines, errors = run(["allow", "--allow-tcp", "db.lab.example:5432"])
+    assert status == 0, errors
+    allowed = sorted(map(tuple, json.loads(sandbox["allow"].read_text())["tcp"]))
+    assert ("10.20.0.6", 5432) not in allowed and ("10.20.0.7", 5432) not in allowed and ("10.20.0.5", 5432) in allowed
+    assert "10.20.0.6 db.lab.example" not in sandbox["hosts"].read_text()  # (nor pinned)

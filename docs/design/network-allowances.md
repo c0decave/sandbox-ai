@@ -266,6 +266,15 @@ is the scan. Tests: `tests/test_dial_first.py` (the proxy's dial with real socke
 channel), `EgressDefaultDenyTests.test_dial_first_*` (by packets), `tests/test_syn_gate_live.py` (the kernel: open,
 refused, EHOSTUNREACH, held, switched off).
 
+**pasta's resets (CI 16 of 0.2.84).** A pasta before 2025_01_21 (Ubuntu 24.04's passt 0.0~git20240220) answers a
+connection the host refuses with a RST without the ACK flag; a socket in SYN_SENT drops that (RFC 9293 3.10.7.3), so
+the proxy's dial of a closed port waited its 5 s and ended "filtered" - the ARTEX flow's nmap -sT saw the closed port
+filtered, and without the proxy a refused connection hung the same way. pasta's fix (passt db2c91ae) sets ACK on every
+RST; a sandbox on pasta's network (config.json `pasta_rst`, not behind a VPN) gets the same from the table
+`agent_sandbox_rst` (`runtime.pasta_rst_text`: prerouting, priority -300 - before conntrack -, a bare RST from the link
+gets ACK; its acknowledgement number is already the SYN's). Loaded after the firewall, best effort: nft refusing it is
+a warning (`pasta_rst_start`). Tests: `tests/test_pasta_rst.py`.
+
 Live proof (needs a namespace with CAP_NET_ADMIN, skipped here): `tests/test_syn_gate_live.py`. Without a kernel:
 `tests/test_agent_sandbox.py: EgressDefaultDenyTests` (every protocol, family and address class, through `tests/nft_sim.py`),
 `tests/test_syn_gate.py` (the supervisor's side).

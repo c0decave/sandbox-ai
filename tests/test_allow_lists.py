@@ -43,7 +43,7 @@ def test_list_items(value, items):
 
 def test_the_list_options():
     assert set(s.LIST_OPTIONS) == {"--allow", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp",
-                                   "--allow-host-port",
+                                   "--allow-udp", "--allow-host-port",
                                    "--no-inspect", "--nameserver", "--vpn-bypass-tcp", "--dns-lists"}
     actions = s.option_actions()
     for option in s.LIST_OPTIONS:

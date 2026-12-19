@@ -90,7 +90,7 @@ def note_text(note):
                   "received them, then the HTTP/1.1 it sent on to the server.", **where) if note.get("sent_on") else \
             tr("HTTP/3 (QUIC connection {connection}, stream {stream}): the frames as the proxy's gateway received "
                "them.", **where)
-        reset = note.get("reset")
+        reset = note["reset"] if "reset" in note else None  # (no .get("reset"): that reads as the web user reset)
         return text + (" " + tr("The stream was reset ({code}).", code=f"0x{reset:x}") if isinstance(reset, int) else "")
     # (a connection that was no HTTP: capture_view.notes)
     if kind == "capture-cut":

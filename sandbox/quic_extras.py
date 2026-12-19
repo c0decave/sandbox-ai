@@ -1,7 +1,9 @@
 """The HTTP/3 gateway's wheels on the host (0.2.84): sandbox/quic.lock names them (URL, SHA-256, PyPI upload date,
 machine); this module fetches them, checks each against its hash before anything of it is unpacked, unpacks them with
 the standard library alone (no pip: nothing is resolved, built or run) - never a path that leaves the folder, never a
-symbolic link - and publishes the folder whole: ~/.local/share/sandbox-ai/extras/quic-LOCKHASH/ARCH. The agent's
+symbolic link - and publishes the folder whole: ~/.local/share/sandbox-ai/extras/quic-LOCKHASH/ARCH, the wheels kept in
+it (.wheels). Each start checks it against them before it is mounted (present: verified) - every file, its size and
+SHA-256, nothing more -, since a run that has that folder mounted read-write could change it. The agent's
 container gets it read-only at /sandbox/quic (launcher: quic_mount); the proxy's gateway (sandbox/quic_gateway.py) puts it
 on its sys.path. Without it (offline, never fetched, Bubblewrap) the run has stage 1 alone: QUIC is refused at once and
 the programs use TCP. Fetched by `sandbox-ai build` and `sandbox-ai doctor --fix`. Standard library only."""
@@ -18,7 +20,8 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 LOCK = HERE / "quic.lock"
 MOUNT = "/sandbox/quic"
-COMPLETE = ".complete"  # written last into the staging folder: a published folder without it is not used
+COMPLETE = ".complete"  # the lock's hash, written last into the staging folder: a published folder without it is not used
+WHEELS = ".wheels"      # the wheels themselves, kept beside what was unpacked of them: what present() checks it against
 NO_FETCH_ENV = "SANDBOX_AI_NO_QUIC_FETCH"  # set: build and doctor --fix fetch nothing (tests/conftest.py)
 MACHINES = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
 MISSING_NOTE = ("HTTP/3 interception is off (its parts are not fetched: `sandbox-ai doctor --fix` fetches them); "
@@ -78,15 +81,65 @@ def folder(arch, lock_text=None, root=None):
 
 
 def present(arch=None, lock_text=None, root=None):
-    """The published folder of the lock's wheels for ARCH (this machine), or None."""
+    """The published folder of the lock's wheels for ARCH (this machine), or None - also where it is not exactly what
+    those wheels unpack to (verified: the folder lies in ~/.local/share, which a run with it mounted read-write could
+    have changed; review 0.2.84 L2)."""
     arch = arch or machine_arch()
     if arch is None:
         return None
     try:
-        found = folder(arch, lock_text, root)
-    except (OSError, ValueError):
+        text = lock_text if lock_text is not None else globals()["lock_text"]()
+        found = folder(arch, text, root)
+        return found if verified(found, parse_lock(text), lock_hash(text), arch) else None
+    except (OSError, ValueError, zipfile.BadZipFile):
         return None
-    return found if (found / COMPLETE).is_file() else None
+
+
+def verified(found, lock, marker, arch):
+    """FOUND holds what the lock's wheels for ARCH unpack to and nothing else: its COMPLETE is MARKER (the lock's
+    hash); each wheel kept in WHEELS has the lock's SHA-256 (the code's own pin, not something of the folder); every
+    file below FOUND is a member of one of them, of its size and SHA-256, every member is there, and nothing is a
+    symbolic link or another kind of file. About 20 MB read and hashed: done at each start that mounts it."""
+    found = Path(found)
+    if (found / COMPLETE).read_text() != marker:
+        return False
+    expected = {}
+    for entry in wheels(lock, arch):
+        path = found / WHEELS / f"{entry['sha256']}.whl"
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False
+        blob = path.read_bytes()
+        if hashlib.sha256(blob).hexdigest() != entry["sha256"]:
+            return False
+        import io
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            for info in archive.infolist():
+                if not info.is_dir():
+                    expected["/".join(member_path(info.filename))] = (
+                        info.file_size, hashlib.sha256(archive.read(info)).hexdigest())
+    seen = 0
+    for top, dirs, files in os.walk(found):
+        relative = os.path.relpath(top, found)
+        if relative == ".":
+            dirs[:] = [d for d in dirs if d != WHEELS]
+            files = [f for f in files if f != COMPLETE]
+        for name in [*dirs, *files]:
+            mode = os.lstat(os.path.join(top, name)).st_mode
+            if not (stat.S_ISDIR(mode) if name in dirs else stat.S_ISREG(mode)):
+                return False
+        for name in files:
+            key = name if relative == "." else f"{relative}/{name}"
+            path = os.path.join(top, name)
+            if key not in expected or os.lstat(path).st_size != expected[key][0]:
+                return False
+            digest = hashlib.sha256()
+            with open(path, "rb") as data:
+                for piece in iter(lambda: data.read(1 << 20), b""):
+                    digest.update(piece)
+            if digest.hexdigest() != expected[key][1]:
+                return False
+            seen += 1
+    return seen == len(expected)
 
 
 def member_path(name):
@@ -130,7 +183,7 @@ def fetch(arch=None, lock_text=None, root=None, opener=None, timeout=60):
     text = lock_text if lock_text is not None else globals()["lock_text"]()
     lock = parse_lock(text)
     final = folder(arch, text, root)
-    if (final / COMPLETE).is_file():
+    if present(arch, text, root) is not None:
         return final
     opener = opener or urllib.request.urlopen
     final.parent.mkdir(parents=True, exist_ok=True)
@@ -145,7 +198,11 @@ def fetch(arch=None, lock_text=None, root=None, opener=None, timeout=60):
                 raise ValueError(f"{entry['name']} {entry['version']}: its SHA-256 is not the one in quic.lock")
             import io
             safe_unpack(io.BytesIO(blob), staging)
-        (staging / COMPLETE).write_text(text)
+            kept = staging / WHEELS / f"{entry['sha256']}.whl"
+            kept.parent.mkdir(exist_ok=True)
+            kept.write_bytes(blob)
+            kept.chmod(0o644)
+        (staging / COMPLETE).write_text(lock_hash(text))
         staging.chmod(0o755)
         if final.exists():  # (an incomplete one from before)
             shutil.rmtree(final)

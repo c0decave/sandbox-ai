@@ -1211,9 +1211,10 @@ def ready_port(service):
 
 
 def reserved_uids(l):
-    """The users the sandbox's firewall lets past its checks (the connection proxy's, PulseAudio's, tor's): no
-    service may run as one of them."""
+    """The users the sandbox's firewall treats apart (the connection proxy's, PulseAudio's, tor's let past its checks;
+    the HTTP/3 gateway's, which reaches nothing): no service may run as one of them."""
     return {int(l.RUNTIME.PROXY_UID): "the connection proxy's", int(l.RUNTIME.AUDIO_UID): "the sound server's",
+            int(l.RUNTIME.QUIC_UID): "the HTTP/3 gateway's",
             int(l.load_vpn_module().runtime().TOR_UID): "tor's"}
 
 

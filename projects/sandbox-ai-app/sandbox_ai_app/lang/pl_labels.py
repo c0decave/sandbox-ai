@@ -26,6 +26,7 @@ TEXTS = {
     'Allow kernel.org': 'Zezwól na kernel.org',
     'Allow DuckDuckGo': 'Zezwól na DuckDuckGo',
     'Allowed TCP ports (IP:PORT)': 'Dozwolone porty TCP (IP:PORT)',
+    'Allowed UDP targets (IP:PORT)': 'Dozwolone cele UDP (IP:PORT)',
     'Allowed addresses and networks': 'Dozwolone adresy i sieci',
     "Ports on the host's loopback": 'Porty na loopbacku hosta',
     'Allow the OpenAI and Anthropic APIs': 'Zezwól na API OpenAI i Anthropic',

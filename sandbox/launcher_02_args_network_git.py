@@ -681,6 +681,13 @@ def pod_network(a):
     return "pasta:" + ",".join(options)
 
 
+def pasta_rst(a):
+    """Whether the start's pod is on pasta's network (pod_network), not behind a VPN: its supervisor gives pasta's
+    resets their ACK (runtime.pasta_rst_text - a pasta before 2025_01_21 sends a refusal without it, and a closed port
+    looked filtered)."""
+    return a.backend == "podman" and not getattr(a, "vpn", None) and pod_network(a).startswith("pasta:")
+
+
 def slirp_command(a, pid, ready_fd):
     """slirp4netns for the bwrap sandbox PID: its own network or --subnet (--cidr; slirp4netns places the sandbox
     at .100, its gateway at .2 and its DNS forwarder at .3), IPv6 always fd00::/64, the host's loopback hidden."""
@@ -1756,7 +1763,7 @@ def follow_tcp_network(a, hosts, resolve_names, say=None):
     if not names or a.offline:
         return {}
     a.implied_allows = getattr(a, "implied_allows", None) or {}
-    pins, found = {}, {}
+    pins, found, own = {}, {}, own_networks(a)
     for name in dict.fromkeys(name for name, _ in names):
         if (hosts or {}).get(name):
             found[name] = list(hosts[name])
@@ -1771,9 +1778,8 @@ def follow_tcp_network(a, hosts, resolve_names, say=None):
         given, left = f"{name}:{port}", []
         for address in found.get(name) or []:
             ip = ipaddress.ip_address(address)
-            why = RUNTIME.follow_refusal(ip, True) or \
-                (None if within_ceiling(a, network=address) else "outside the administrator's networks") or \
-                ("inside the sandbox's own network" if in_subnet(a, address) else None)
+            why = RUNTIME.follow_refusal(ip, True, own) or \
+                (None if within_ceiling(a, network=address) else "outside the administrator's networks")
             if why:
                 say(f"--allow-tcp {printable(given)}: {address} left out: {why}")
                 continue
@@ -1793,10 +1799,27 @@ def follow_tcp_network(a, hosts, resolve_names, say=None):
     return pins
 
 
+def own_networks(a):
+    """The sandbox's own networks as the supervisor refuses them to a followed name (runtime.follow_refusal's OWN):
+    --subnet/--subnet6 (slirp4netns' for Bubblewrap without them) and this computer's interface addresses and route
+    gateways (runtime.own_routes: pasta gives the sandbox those; none where /proc has none, as on macOS) - review L6:
+    the start checked --subnet alone."""
+    found = []
+    for key, version in (("subnet", 4), ("subnet6", 6)):
+        value = getattr(a, key, None)
+        if value is None and getattr(a, "backend", None) == "bwrap":
+            value = SLIRP_SUBNETS[version == 6]
+        with contextlib.suppress(ValueError, TypeError):
+            if value:
+                found.append(ipaddress.ip_network(str(value), strict=False))
+    return [*found, *RUNTIME.own_routes()]
+
+
 def follow_config(a):
     """config.json's "follow" (runtime NameFollow): {"explicit": the names the human gave by name - --allow-tcp
     NAME:PORT, an --allow-host NAME of the start's options or the project file, never a wildcard, a host set's, an
-    approval's or what another option implies (those follow to public addresses only) -, "tcp": {name: [ports]},
+    approval's or what another option implies (those follow to public addresses only) -, "hosts": those of them given
+    as --allow-host NAME (a revoke of its HTTPS leaves the --allow-tcp ones yours), "tcp": {name: [ports]},
     "own": the sandbox's own --subnet/--subnet6}."""
     tcp = {}
     for name, port in getattr(a, "allow_tcp_names", None) or []:
@@ -1807,7 +1830,8 @@ def follow_config(a):
     remembered = set(getattr(a, "remembered_hosts", None) or [])
     explicit = [host for host in allowed_hosts(a) if host in given and not host.startswith("*.")
                 and f"host:{host}" not in implied and host not in remembered]
-    return {"explicit": sorted({*tcp, *explicit}), "tcp": {name: sorted(set(ports)) for name, ports in tcp.items()},
+    return {"explicit": sorted({*tcp, *explicit}), "hosts": sorted(set(explicit)),
+            "tcp": {name: sorted(set(ports)) for name, ports in tcp.items()},
             "own": [str(v) for v in (getattr(a, "subnet", None), getattr(a, "subnet6", None)) if v]}
 
 def config_store():
