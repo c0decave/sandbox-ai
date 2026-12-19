@@ -56,6 +56,11 @@ RUN_QUESTIONS = 500      # per run; after that, nothing more is asked
 # human is asked (RUN_QUESTIONS, OPEN_QUESTIONS). Twice the names the host opens below one (approvals.WILDCARD_NAMES):
 # past those it asks the human, and refusals count too. At a time they are held by the DNS stub's DNS_WORKERS.
 WILDCARD_QUESTIONS = 512
+WILDCARD_FULL = "too many lookups below the wildcard"  # the broker's refusal past WILDCARD_QUESTIONS
+# What the DNS stub records once per wildcard past its budget: its lookups fail (SERVFAIL), they are not "no such name".
+WILDCARD_FULL_REASON = ("{limit} lookups below *.{wildcard} were asked already: further names there are not looked "
+                        "up in this run and fail (SERVFAIL, not \"no such name\") - allow the names you need with "
+                        "sandbox-ai net allow --allow-host NAME")
 # A connection question whose destination a release covers while it waits (net allow, a name or a domain released
 # from another question or from its own right-click menu): its connection goes on instead of timing out
 # (ApprovalBroker.covered, looked at every RELEASED_EVERY seconds). A name covers it only where it proves the name, as
@@ -315,7 +320,7 @@ class ApprovalBroker:
                 below = str(details.get("wildcard")) if kind == "dns" and details.get("wildcard") else None
                 if below is not None:
                     if self.wildcard_asked.get(below, 0) >= WILDCARD_QUESTIONS:
-                        return {"decision": "deny", "scope": "once", "reason": "too many lookups below the wildcard"}
+                        return {"decision": "deny", "scope": "once", "reason": WILDCARD_FULL}
                     self.wildcard_asked[below] = self.wildcard_asked.get(below, 0) + 1
                 else:
                     asked = sum(1 for entry in self.pending.values() if not entry.get("wildcard"))
@@ -952,6 +957,19 @@ class ApprovalBroker:
                             if name in outcome[False] else "no certificate proved the name in time"}
                 self.proved.wait(self.poll)
 
+    @staticmethod
+    def group_ports(details):
+        """The ports a connection question covers: its own, and those of the SYN gate's question for an address
+        ("ports": the ports waiting there when it was asked, SynWatch) - what the question showed, nothing else."""
+        port = int(details["port"])
+        ports = details.get("ports")
+        if ports is None:
+            return [port]
+        if not isinstance(ports, list) or not 0 < len(ports) <= SYN_GROUP_PORTS or port not in ports or any(
+                not isinstance(each, int) or isinstance(each, bool) or not 0 < each < 65536 for each in ports):
+            raise ValueError("not the ports of a question")
+        return sorted(set(ports))
+
     def _apply(self, kind, details, answer):
         if kind == "connect" and answer.get("name") is not None:
             # The NAME allowed: once, this connection alone (it must prove the name); for the run (or always), the host
@@ -967,11 +985,13 @@ class ApprovalBroker:
             self.network.allow_by_name(address, port, answer["name"])
         elif kind == "connect":
             address, port = details["address"], int(details["port"])
+            ports = self.group_ports(details)
             # An approved destination never takes SSH: that would bypass the push check.
             if answer["scope"] == "once":
-                self.network.allow_once(address, port)
+                for each in ports:
+                    self.network.allow_once(address, each)
             else:
-                self.network.change({"op": "allow", "tcp": [[address, port]]}, ssh=False)
+                self.network.change({"op": "allow", "tcp": [[address, each] for each in ports]}, ssh=False)
         elif kind == "dns":
             # Only public addresses: a name the agent controls must not open the LAN or this host.
             addresses = [str(ip) for ip in (ipaddress.ip_address(str(a)) for a in answer.get("addresses", []))
@@ -1302,10 +1322,11 @@ class NameRelease:
                 self.network.drop_by_name(details.get("address"), details.get("port"), name)
 
 
-def serve_asks(channel, broker, who=None, taint=None, names=None):
+def serve_asks(channel, broker, who=None, taint=None, names=None, probes=None):
     """The supervisor's end of the proxy's channel: JSON lines {"id", "kind", ...} in, answers out. Kinds:
-    questions (connect, push, http; refused without a BROKER) and who (the process behind the client end
-    {"peer": [address, port]} of a connection; WHO is the Attribution)."""
+    questions (connect, push, http; refused without a BROKER), who (the process behind the client end
+    {"peer": [address, port]} of a connection; WHO is the Attribution) and dial first's answers (probed, probe-off;
+    PROBES is the ProbeResults)."""
     lock = threading.Lock()
     reader = channel.makefile("r", encoding="utf-8")
 
@@ -1325,6 +1346,12 @@ def serve_asks(channel, broker, who=None, taint=None, names=None):
             if names is not None:
                 names.failed(details)
             return
+        elif kind in ("probed", "probe-off"):  # dial first: the proxy's answer of a destination, or it cannot dial
+            if probes is not None and kind == "probed":
+                probes.put(details)
+            elif probes is not None:
+                probes.switch_off(f"the connection proxy: {printable_text(str(details.get('why')), 120)}")
+            return
         elif kind == "who":
             result = {"process": {"unknown": "no attribution here"}} if who is None else \
                 who.lookup("tcp", *peer[:2]) if len(peer) >= 2 else {"process": {"unknown": "no peer given"}}
@@ -1341,11 +1368,13 @@ def serve_asks(channel, broker, who=None, taint=None, names=None):
             message = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if isinstance(message, dict):
+        if isinstance(message, dict) and message.get("kind") in ("probed", "probe-off"):
+            answer(message)  # (no answer, never waits: a scan's thousands of them need no thread each)
+        elif isinstance(message, dict):
             try:
                 threading.Thread(target=answer, args=(message,), name="proxy-ask", daemon=True).start()
             except RuntimeError:  # no thread to be had (the sandbox's process limit): refused at once
-                if message.get("kind") not in ("verified", "by-name-failed"):  # nobody waits for those
+                if message.get("kind") not in ("verified", "by-name-failed", "probed", "probe-off"):  # nobody waits
                     with lock, contextlib.suppress(OSError):
                         channel.sendall((json.dumps({"id": message.get("id"), "decision": "deny",
                                                      "reason": "no thread to answer it (process limit)"}) + "\n").encode())

@@ -201,11 +201,9 @@ def test_a_released_name_passes_at_an_address_nobody_released_when_its_certifica
 
 def test_a_certificate_for_another_name_fails_closed_and_closes_the_address_again(tmp_path, pki):
     run = Run(tmp_path, pki, serve(pki["servers"][OTHER]))  # the address serves OTHER, the agent names NAME
-    try:
-        answer = https(run.port, pki["ca"], get())
-    except (ssl.SSLError, OSError):
-        answer = b""
-    assert not answer  # closed before anything reached the agent
+    answer = https(run.port, pki["ca"], get())
+    # nothing of the server reached the agent: the sandbox's refusal, said (ARTEX review r2, finding 9)
+    assert answer.startswith(b"HTTP/1.1 403") and b"sandbox-ai: refused:" in answer and b"other" not in answer
     record = run.record("tls-upstream-failed")
     assert record["by_name"]["name"] == NAME and record["failure"] == "certificate"
     deadline = time.monotonic() + 5
@@ -289,6 +287,25 @@ def test_a_name_below_a_wildcard_of_the_run_passes(tmp_path, pki):
               resolve=lambda name: [PUBLIC])
     assert https(run.port, pki["ca"], get()).startswith(b"HTTP/1.1 200")
     assert run.record("http")["by_name"]["released"] == "*.example.com"
+
+
+def test_an_untrusted_certificate_under_a_wildcard_is_refused_with_what_lifts_it(tmp_path, pki):
+    """A target reached by its name under a wildcard of the run whose certificate nothing trusts (a lab's self-signed
+    one): it cannot prove the name, so it is not mirrored - and the program is told why and what lifts it, never left
+    with a bare end of the connection (ARTEX review r2, finding 9)."""
+    rt.create_ca(tmp_path / "lab-run", tmp_path / "lab-ca", bundles=())
+    lab = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    lab.load_cert_chain(str(rt.server_certificate(tmp_path / "lab-run", NAME)), str(tmp_path / "lab-run" / "leaf.key"))
+    run = Run(tmp_path, pki, serve(lab), hosts="", wildcards={"example.com"}, resolve=lambda name: [PUBLIC])
+    answer = https(run.port, pki["ca"], get())
+    assert answer.startswith(b"HTTP/1.1 403") and b"sandbox-ai: refused:" in answer
+    for lift in (f"--upstream-ca {NAME}=FILE", f"--allow-tcp {PUBLIC}:443"):
+        assert lift.encode() in answer
+    record = run.record("tls-upstream-failed")
+    assert record["by_name"]["name"] == NAME and record["failure"] == "certificate" and "mirrored" not in record
+    assert f"--upstream-ca {NAME}=FILE" in record["hint"] and f"--allow-tcp {PUBLIC}:443" in record["hint"]
+    assert "untrusted-certs" not in record["hint"]  # (it would not lift it: a name nobody proved is never mirrored)
+    assert not [r for r in run.records(lambda r: False, wait=0.3) if r.get("event") == "http"]
 
 
 @pytest.mark.parametrize("address", [PRIVATE, "127.0.0.9", "169.254.169.254", "100.64.0.1", "fd00::1", "fe80::1",

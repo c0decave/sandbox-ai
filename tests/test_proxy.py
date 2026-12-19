@@ -1622,7 +1622,9 @@ def test_a_thread_that_cannot_start_does_not_end_the_proxys_accept_loop(monkeypa
     listener.bind(("127.0.0.1", 0))
     listener.listen()
     proxy = types.SimpleNamespace(handle=handle, slots=threading.BoundedSemaphore(1))
-    proxy.served = functools.wraps(rt.ProxyServer.served)(lambda client: rt.ProxyServer.served(proxy, client))
+    proxy.take_slot = lambda client: proxy.slots.release if proxy.slots.acquire(blocking=False) else client.close()
+    proxy.served = functools.wraps(rt.ProxyServer.served)(
+        lambda client, release=None: rt.ProxyServer.served(proxy, client, release))
     threading.Thread(target=rt.ProxyServer.accept_loop, args=(proxy, listener), daemon=True).start()
     try:
         assert first_answer(listener.getsockname()) == b""
@@ -2184,3 +2186,90 @@ def test_the_ordinary_connection_tokens_pass(tmp_path, pki):
     finally:
         proxy.close()
         upstream.shutdown()
+
+
+# --- ARTEX (--artex) beside the agent: its own placeholder, no credential of the agent's (review round 3 of 0.2.84) ---
+
+ARTEX_PLACEHOLDER = "sandbox-ai-artex-llm-key-placeholder"
+
+
+def artex_entry(port, **changes):
+    """The --llm entry of ARTEX's own placeholder (artex.proxy_llm_entries): the key on inference paths only."""
+    return llm_entry(port, placeholder=ARTEX_PLACEHOLDER, artex=True, loop={"enabled": False}, **changes)
+
+
+def send_to(proxy, pki, target, headers=b"", method=b"POST"):
+    answer = https_request(proxy.port, pki["ca"], method + b" " + target + b" HTTP/1.1\r\nHost: example.test\r\n"
+                           + headers + b"Content-Length: 2\r\nConnection: close\r\n\r\n{}")
+    assert json.loads(answer.split(b"\r\n\r\n", 1)[1])["path"] == target.decode()  # an answer came
+    return EchoHeaders.got
+
+
+def test_artex_s_placeholder_gets_the_key_on_its_inference_paths_only(tmp_path, pki):
+    """ARTEX's model traffic carries a placeholder of its own: the proxy swaps it for the --llm key on the calls ARTEX
+    makes (Chat Completions, Responses, Messages, the model list), and on no other path of the server - a prompt-
+    injected ARTEX worker gets no key for /v1/files. The agent's own placeholder works as before."""
+    upstream = serve(EchoHeaders, pki["server"])
+    port = upstream.server_address[1]
+    proxy = Proxy(tmp_path, pki, port, {"llm": [llm_entry(port), artex_entry(port)]})
+    artex = f"Authorization: Bearer {ARTEX_PLACEHOLDER}\r\n".encode()
+    agent = f"Authorization: Bearer {PLACEHOLDER}\r\n".encode()
+    try:
+        assert send_to(proxy, pki, b"/team/v1/chat/completions", artex)["authorization"] == f"Bearer {LLM_KEY}"
+        assert send_to(proxy, pki, b"/team/v1/models", artex, b"GET")["authorization"] == f"Bearer {LLM_KEY}"
+        assert send_to(proxy, pki, b"/team/v1/responses", artex)["authorization"] == f"Bearer {LLM_KEY}"
+        files = send_to(proxy, pki, b"/team/v1/files", artex)
+        assert files["authorization"] == f"Bearer {ARTEX_PLACEHOLDER}" and files["cf"] is None
+        assert send_to(proxy, pki, b"/team/v1/files", agent)["authorization"] == f"Bearer {LLM_KEY}"  # (the agent's)
+        assert LLM_KEY not in proxy.log.read_text()
+    finally:
+        proxy.close()
+        upstream.shutdown()
+
+
+def test_artex_s_connections_get_no_git_login_no_api_key_and_no_key_of_the_agent_s(tmp_path, pki):
+    """ARTEX shares the agent's network: its connections (its socket's owner is ARTEX's user, config "artex") get no
+    Git login, no --api-key or --publish key, and the --llm key only for its own placeholder - never for the agent's
+    placeholder or a request without credentials. The same requests from another user (the agent's) get them."""
+    upstream = serve(EchoHeaders, pki["server"])
+    port = upstream.server_address[1]
+    api = "sandbox-ai-api-key-placeholder-DEVTO_API_KEY"
+    config = {"llm": [llm_entry(port), artex_entry(port)],
+              "git_tokens": [{"host": "example.test", "port": port, "user": "x-access-token", "token": "tok-GIT-7",
+                              "loopback": False}],
+              "api_keys": [{"host": "example.test", "port": port, "name": "DEVTO_API_KEY", "placeholder": api,
+                            "key": "devto-SECRET-0123456789"}]}
+    git = base64.b64encode(b"x-access-token:tok-GIT-7").decode()
+    for uid, artex in ((os.getuid(), True), (os.getuid() + 1, False)):
+        (tmp_path / str(uid)).mkdir()
+        proxy = Proxy(tmp_path / str(uid), pki, port, {**config, "artex": {"uid": uid}})
+        try:
+            refs = send_to(proxy, pki, b"/o/r.git/info/refs?service=git-receive-pack", method=b"GET")
+            assert refs["authorization"] == (None if artex else f"Basic {git}")
+            key = send_to(proxy, pki, b"/api/articles", f"X-API-Key: {api}\r\n".encode())
+            assert key["x-api-key"] == (api if artex else "devto-SECRET-0123456789")
+            bare = send_to(proxy, pki, b"/team/v1/models", method=b"GET")
+            assert bare["authorization"] == (None if artex else f"Bearer {LLM_KEY}")
+            theirs = send_to(proxy, pki, b"/team/v1/chat/completions", f"Authorization: Bearer {PLACEHOLDER}\r\n".encode())
+            assert theirs["authorization"] == f"Bearer {PLACEHOLDER if artex else LLM_KEY}"
+            own = send_to(proxy, pki, b"/team/v1/chat/completions",
+                          f"Authorization: Bearer {ARTEX_PLACEHOLDER}\r\n".encode())
+            assert own["authorization"] == f"Bearer {LLM_KEY}"
+        finally:
+            proxy.close()
+    upstream.shutdown()
+
+
+def test_the_owner_of_a_connection_is_read_from_the_kernel_s_socket_table(tmp_path):
+    """socket_owner_uid: the uid of the TCP socket with that local end and one of those remote ends (/proc/net/tcp,
+    tcp6), the real table for a real connection; None for an end nobody has."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    with socket.create_connection(listener.getsockname()) as client:
+        accepted, peer = listener.accept()
+        with accepted:
+            assert rt.socket_owner_uid(peer, [accepted.getsockname()]) == os.getuid()
+            assert rt.socket_owner_uid(peer, [("127.0.0.1", 1)]) is None
+            assert rt.socket_owner_uid(("127.0.0.1", 1), [accepted.getsockname()]) is None
+    listener.close()

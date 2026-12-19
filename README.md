@@ -27,7 +27,7 @@ before anything leaves.**
 6. **You see everything.** Connections with the process behind them, prompts, tool calls and files, live; decoy files catch an agent hunting for credentials.
 7. **Board or text.** Drag a setup together with a security score, or write the exact command line; both views stay in step.
 8. **Many machines, one window.** Manage other hosts and LXC containers over SSH, from the app or the web interface (password and TOTP).
-9. **Teams and long runs.** Detachable sessions, agent teams, local or remote LLMs, Tor and VPN, GPUs and USB devices by rule.
+9. **Teams and long runs.** Detachable sessions, agent teams, local or remote LLMs, Tor and VPN, GPUs and USB devices by rule, ARTEX beside an agent for pentests.
 10. **Safe by default, strict on demand.** Security modes from `lax` to `paranoid`, rulesets, run taint and an administrator's policy.
 
 | | | |

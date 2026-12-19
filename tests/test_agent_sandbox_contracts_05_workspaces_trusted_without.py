@@ -887,10 +887,12 @@ def test_gate_rules(scenario):
             rt.gate_rules({}, [], [("192.0.2.1; accept", 80)])
         with pytest.raises(ValueError):
             rt.gate_rules({"nets": ["x"]})
-    else:  # every destination, nothing denied
+    else:  # every destination, nothing denied: an allowed name's HTTPS at once, everything else dialed first
         lines = rt.gate_rules({"all": True}).splitlines()
-        assert lines[:3] == ["flush chain inet agent_sandbox gate", "add rule inet agent_sandbox gate accept",
-                             "flush chain inet agent_sandbox refused"]
+        refused = lines.index("flush chain inet agent_sandbox refused")
+        assert lines[0] == "flush chain inet agent_sandbox gate" and \
+            lines[refused - 1] == "add rule inet agent_sandbox gate jump probe"
+        assert all(line.endswith(" accept") and "@gate_https" in line for line in lines[1:refused - 1])
         assert not [line for line in lines if line.startswith("add element")]  # (the sets are emptied, nothing added)
     if scenario == "edge":  # a firewall with the gate: the redirect's pass jumps to the chain that judges the SYN
         text = s.firewall_rules(["198.51.100.0/24"], ["192.0.2.10"], proxy={"port": 3128, "loopback": []},

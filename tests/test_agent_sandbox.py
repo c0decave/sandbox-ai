@@ -1689,10 +1689,12 @@ class EgressDefaultDenyTests(unittest.TestCase):
     OTHER_PROTOCOLS = ["sctp", "dccp", "gre", "esp", "ah", "ipip", "udplite", "ospf", "253"]
 
     @classmethod
-    def rules(cls, *options, runtime=None, cut=None, proxy=True, pinned=False, ask=True, refused=(), relays=()):
+    def rules(cls, *options, runtime=None, cut=None, proxy=True, pinned=False, ask=True, refused=(), relays=(),
+              probed=()):
         """The ruleset of the start `codex OPTIONS` as the launcher writes it (PINNED: one allowed name's address;
         ASK: the start asks questions), with the run-time state (STATE of runtime_rules), what the human denied
-        (REFUSED) and the kill switch (cut_rules of CUT) applied as the supervisor applies them."""
+        (REFUSED), the kill switch (cut_rules of CUT) and what the proxy's own dial found (PROBED: [(address, port,
+        state)], runtime.probe_script: dial first) applied as the supervisor applies them."""
         a = s.parse_args(["codex", *options])
         text = s.firewall_rules(
             a.allow, [cls.PINNED] if pinned else [], log=True, dns=s.nameservers(a), allow_all=a.egress_all_allow,
@@ -1707,6 +1709,8 @@ class EgressDefaultDenyTests(unittest.TestCase):
                 text += s.RUNTIME.relay_rules(list(relays), s.PROXY_PORT)
         if cut is not None:
             text += s.RUNTIME.cut_rules(cut)
+        if probed:
+            text += s.RUNTIME.probe_script(probed)
         return nft_sim.Ruleset(text)
 
     @staticmethod
@@ -1855,13 +1859,17 @@ class EgressDefaultDenyTests(unittest.TestCase):
         port open and an HTTP proxy answered 200 for 1.1.1.1:443; only then the refusal came. Now the SYN is judged by
         the destination the agent meant (ct original): allowed ones reach the proxy, others are dropped (asked: the SYN
         comes again) or reset (not asked, or denied)."""
+        dialed = [("198.51.100.9", 25), ("198.51.100.9", 443), ("192.0.2.80", 8443), ("198.51.100.200", 1)]
         for ask in (True, False):
-            rules = self.rules("--allow", "198.51.100.0/24", "--allow-tcp", "192.0.2.80:8443", "--allow-host-port",
-                               "8080", "--dns", pinned=True, ask=ask)
+            options = ("--allow", "198.51.100.0/24", "--allow-tcp", "192.0.2.80:8443", "--allow-host-port", "8080",
+                       "--dns")
+            # (an address range's and an address and port's: dialed first - held until the proxy's dial answered)
+            held = self.rules(*options, pinned=True, ask=ask)
+            for dst, port in dialed:
+                self.assertEqual(self.outcome(held, dst, "tcp", port), "drop", (ask, dst, port))
+            rules = self.rules(*options, pinned=True, ask=ask, probed=[(dst, port, "open") for dst, port in dialed])
             refusal = "drop" if ask else "reject"
-            for dst, port in (("198.51.100.9", 25), ("198.51.100.9", 443), (self.PINNED, 443), ("192.0.2.80", 8443),
-                              ("127.0.0.1", 8080), ("::1", 8080), ("1.1.1.1", 53),
-                              ("198.51.100.200", 1)):
+            for dst, port in (*dialed, (self.PINNED, 443), ("127.0.0.1", 8080), ("::1", 8080), ("1.1.1.1", 53)):
                 self.assertEqual(self.outcome(rules, dst, "tcp", port, oif="lo" if dst in ("127.0.0.1", "::1")
                                               else "eth0"), "proxy", (ask, dst, port))
             for dst, port in (("1.1.1.1", 443), ("8.8.8.8", 443), (self.PINNED, 80), (self.PINNED, 22),
@@ -1873,7 +1881,7 @@ class EgressDefaultDenyTests(unittest.TestCase):
 
     def test_what_the_human_allows_opens_the_gate_and_what_is_taken_back_closes_it(self):
         state = {"nets": {"198.51.100.0/24"}, "https": {"192.0.2.77/32"}, "tcp": {("192.0.2.80", 8443)}}
-        rules = self.rules(runtime=state)
+        rules = self.rules(runtime=state, probed=[("198.51.100.9", 25, "open"), ("192.0.2.80", 8443, "open")])
         for dst, port in (("198.51.100.9", 25), ("192.0.2.77", 443), ("192.0.2.80", 8443)):
             self.assertEqual(self.outcome(rules, dst, "tcp", port), "proxy", (dst, port))
         for dst, port in (("192.0.2.77", 80), ("192.0.2.80", 22), ("198.51.101.9", 443)):
@@ -1890,8 +1898,42 @@ class EgressDefaultDenyTests(unittest.TestCase):
         self.assertEqual(self.outcome(rules, "192.0.2.66", "tcp", 443), "reject")  # a closed port, as a scan sees it
         self.assertEqual(self.outcome(rules, "2001:db8::66", "tcp", 22), "reject")
         self.assertEqual(self.outcome(rules, "192.0.2.66", "tcp", 80), "drop")  # (nothing decided about that port)
-        allowed = self.rules(refused=[("192.0.2.66", 443)], runtime={"tcp": {("192.0.2.66", 443)}})
+        allowed = self.rules(refused=[("192.0.2.66", 443)], runtime={"tcp": {("192.0.2.66", 443)}},
+                             probed=[("192.0.2.66", 443, "open")])
         self.assertEqual(self.outcome(allowed, "192.0.2.66", "tcp", 443), "proxy")
+
+    def test_dial_first_an_allowed_port_answers_as_the_destination_does(self):
+        """Review of ARTEX r2, finding 1: with --allow ADDRESS every port completed a handshake with the proxy, so a
+        connect scan (nmap -sT) saw all 65535 open - a closed one reset only after connect() succeeded. Now what an
+        address range or an address and port let through waits for the proxy's own dial: open reaches the proxy, closed
+        is a reset (ECONNREFUSED), unreachable an ICMP host unreachable, no answer stays dropped (filtered). HTTPS of an
+        allowed name, a nameserver and a host port are not dialed first; a result never opens what is not allowed."""
+        options = ("--allow", "198.51.100.0/24", "--allow-tcp", "192.0.2.80:8443", "--allow-host-port", "8080")
+        probed = [("198.51.100.7", 22, "open"), ("198.51.100.7", 23, "closed"), ("198.51.100.8", 80, "unreachable"),
+                  ("192.0.2.80", 8443, "closed"), ("2001:db8::50", 22, "open"), ("203.0.113.9", 443, "open")]
+        for ask in (True, False):
+            rules = self.rules(*options, pinned=True, ask=ask, probed=probed)
+            self.assertEqual(self.outcome(rules, "198.51.100.7", "tcp", 22), "proxy", ask)
+            self.assertEqual(self.outcome(rules, "198.51.100.7", "tcp", 23), "reject", ask)
+            self.assertEqual(self.outcome(rules, "198.51.100.8", "tcp", 80), "unreachable", ask)
+            self.assertEqual(self.outcome(rules, "192.0.2.80", "tcp", 8443), "reject", ask)
+            self.assertEqual(self.outcome(rules, "198.51.100.7", "tcp", 24), "drop", ask)  # not answered (yet): filtered
+            self.assertEqual(self.outcome(rules, self.PINNED, "tcp", 443), "proxy", ask)  # an allowed name's HTTPS
+            self.assertEqual(self.outcome(rules, "127.0.0.1", "tcp", 8080, oif="lo"), "proxy", ask)  # a host port
+            # what nobody allowed stays as the gate has it, whatever a dial said (the IPv6 address: no range of its own)
+            refusal = "drop" if ask else "reject"
+            self.assertEqual(self.outcome(rules, "203.0.113.9", "tcp", 443), refusal, ask)
+            self.assertEqual(self.outcome(rules, "2001:db8::50", "tcp", 22), refusal, ask)
+        # The human's allowance during the run is dialed first too, and a later answer replaces an earlier one.
+        state = {"nets": {"203.0.113.0/24"}}
+        later = self.rules(runtime=state, probed=[("203.0.113.9", 22, "closed"), ("203.0.113.9", 22, "open")])
+        self.assertEqual(self.outcome(later, "203.0.113.9", "tcp", 22), "proxy")
+        self.assertEqual(self.outcome(self.rules(runtime=state), "203.0.113.9", "tcp", 22), "drop")
+        # Every destination allowed (--egress-all-allow): dialed first all the same, an allowed name's HTTPS not.
+        everything = self.rules("--egress-all-allow", pinned=True, probed=[("198.51.100.7", 23, "closed")])
+        self.assertEqual(self.outcome(everything, "198.51.100.7", "tcp", 23), "reject")
+        self.assertEqual(self.outcome(everything, "198.51.100.7", "tcp", 25), "drop")
+        self.assertEqual(self.outcome(everything, self.PINNED, "tcp", 443), "proxy")
 
     def test_an_open_connection_keeps_flowing_and_the_proxys_own_user_is_not_gated(self):
         rules = self.rules()

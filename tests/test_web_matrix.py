@@ -1433,6 +1433,8 @@ def test_every_call_of_the_page_is_in_the_matrix():
                 ("POST", "/api/hosts/X/starts/X/memory/X/X/secret")}
     # tests/test_web_keep.py: what you kept 'always' that a resume or restart does not read (the host's own list)
     covered |= {("GET", "/api/hosts/X/starts/X/kept")}
+    # tests/test_web_artex_console.py: ARTEX's console of a running start (its password only on request)
+    covered |= {("GET", "/api/hosts/X/starts/X/artex"), ("POST", "/api/hosts/X/starts/X/artex/password")}
     assert calls and calls <= covered, sorted(calls - covered)
     assert "new WebSocket(`wss://${location.host}/api/terminal?" in script
 

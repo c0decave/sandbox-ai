@@ -658,6 +658,18 @@ def dns_hint_of(question):
     return {"names": [shown(name, 253) for name in names], "more": more}
 
 
+def ports_note(question):
+    """"; the ports 22, 80, 443 and N more of this address wait too: the answer covers them" for the SYN gate's
+    question for an address ("ports", runtime.SynWatch: a scan), else ""."""
+    ports = question.get("ports") if isinstance(question, dict) and question.get("kind") == "connect" else None
+    if not isinstance(ports, list) or len(ports) < 2 or not all(
+            isinstance(port, int) and not isinstance(port, bool) for port in ports):
+        return ""
+    shown_ports = ", ".join(str(port) for port in ports[:12])
+    more = f" and {len(ports) - 12} more" if len(ports) > 12 else ""
+    return f"; {len(ports)} ports of this address wait ({shown_ports}{more}): the answer covers them all"
+
+
 def dns_hint_note(question):
     """"; from this run's DNS: A, B and N more (a hint, not a proof)" for a connection question whose address the run's
     own DNS answered for lately (dns_hint_of), else "". The names are the agent's own choice of what to look up: the
@@ -1596,7 +1608,7 @@ def what(question, kinds=True):
         if protocol and protocol != "tcp":
             text += f" ({shown(protocol, 10)})"
         return text + (f", named {shown(host)}{kind_tag(question, kinds)} by the agent (not verified)" if host else "") + again_note(question) + \
-            dns_hint_note(question) + https_only(question) + always(question) + name_note(question)
+            ports_note(question) + dns_hint_note(question) + https_only(question) + always(question) + name_note(question)
     if kind == "mcp-egress":  # an MCP server of a session wants a destination its session may not reach
         who = f" of session {shown(question.get('session'), 80)}" if question.get("session") else " (started on its own)"
         return (f"MCP server {shown(question.get('server'), 64)}{who} wants {shown(question.get('destination'), 300)}"

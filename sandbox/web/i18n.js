@@ -3519,7 +3519,20 @@ const TEXTS = {
   "Copy as curl command": { "de": "Als curl-Befehl kopieren" },
   "Copy as Python script": { "de": "Als Python-Skript kopieren" },
   "Copy as Ruby script": { "de": "Als Ruby-Skript kopieren" },
-  "The request as it went over the wire; the credentials sandbox-ai put in are stars.": { "de": "Die Anfrage, wie sie über die Leitung ging; die von sandbox-ai eingesetzten Zugangsdaten sind Sternchen." }
+  "The request as it went over the wire; the credentials sandbox-ai put in are stars.": { "de": "Die Anfrage, wie sie über die Leitung ging; die von sandbox-ai eingesetzten Zugangsdaten sind Sternchen." },
+  "ARTEX's console: {name} ({host})": { "de": "Konsole von ARTEX: {name} ({host})" },
+  "No console of ARTEX for this start.": { "de": "Keine Konsole von ARTEX für diesen Start." },
+  "Show password": { "de": "Passwort zeigen" },
+  "Hide password": { "de": "Passwort verbergen" },
+  "ARTEX's console": { "de": "Konsole von ARTEX" },
+  "Address: {url}": { "de": "Adresse: {url}" },
+  "User: {user}": { "de": "Benutzer: {user}" },
+  "Password:": { "de": "Passwort:" },
+  "Its data (findings, database, skills) is kept with the session in the Podman volume {volume}.": { "de": "Seine Daten (Funde, Datenbank, Skills) bleiben mit der Sitzung im Podman-Volume {volume}." },
+  "The console is on {host}'s 127.0.0.1. From another computer: an SSH tunnel to {host} (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above; or sandbox-ai hosts run {host} --artex-tunnel -- artex console {name}.": { "de": "Die Konsole liegt auf 127.0.0.1 von {host}. Von einem anderen Rechner: ein SSH-Tunnel zu {host} (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), dann die Adresse oben öffnen; oder sandbox-ai hosts run {host} --artex-tunnel -- artex console {name}." },
+  "ARTEX console…": { "de": "ARTEX-Konsole…" },
+  "The console is on 127.0.0.1 of the computer sandbox-ai's web interface runs on: open the address above there. From another computer: an SSH tunnel to that computer (ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.": { "de": "Die Konsole liegt auf 127.0.0.1 des Rechners, auf dem die Weboberfläche von sandbox-ai läuft: Öffnen Sie dort die Adresse oben. Von einem anderen Rechner: ein SSH-Tunnel zu diesem Rechner (ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS), dann die Adresse oben öffnen." },
+  "ARTEX's console of this start: its address and user; its password when you ask (sandbox-ai artex console)": { "de": "Die Konsole von ARTEX dieses Starts: Adresse und Benutzer; das Passwort, wenn Sie es anfordern (sandbox-ai artex console)" }
 };
 
 loadLanguage(LANGUAGE);

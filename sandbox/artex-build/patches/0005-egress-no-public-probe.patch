@@ -1,4 +1,4 @@
-sandbox-ai's patch 5 of 11 to ARTEX v0.3.31: server/egress_probe.go, web/src/i18n/settings-messages.ts
+sandbox-ai's patch 5 of 14 to ARTEX v0.3.31: server/egress_probe.go, web/src/i18n/settings-messages.ts
 - no public service is asked on its own: upstream's default probes (api.ipify.org, ifconfig.me: the exit IP,
   asked at the proxy test, by the proxy's supervisor and by the console's optional exit-IP banner) are an empty
   list; only the address the operator sets (egress_probe_url) is asked, and without one nothing is sent

@@ -13,19 +13,26 @@ The flow (Flow.run; tests/test_artex_flow_live.py runs it in CI's agents-live jo
      --llm (the model), --allow-tcp of the target only, --ask off;
   3. the console's password (sandbox-ai artex console NAME --json) logs in; a task for the target is made through
      POST /api/tasks with a first intent, so ARTEX's worker starts at once;
-  4. ARTEX's worker fetches the page (its shell: curl) and reports what it found (report_finding): the finding is
-     listed by GET /api/exploration/findings;
+  4. ARTEX's worker fetches the page (its shell, norma's Bash: curl) and reports what it found (its tool
+     report_finding, which stores the finding at once): GET /api/exploration/findings lists it. Without it the report
+     gets what ARTEX and sandbox-ai saw (the task's activity, the target's and the proxy's records, ARTEX's log);
   5. the target saw the request, and the connection proxy's log names it (event http, GET, the URL);
   6. the model got the key and never the placeholder; ARTEX's own process holds the placeholder, and no process or
-     data file in ARTEX's container holds the key;
+     data file in ARTEX's container holds the key; ARTEX's own requests to another path of the model's server (its
+     container's curl) get no key - neither for its placeholder, the agent's nor none - and its model requests asked
+     for the answer limit it was told (the scripted model's window: --llm-param num_ctx);
   7. the target that is not on the allow-list is not reached from ARTEX's container (the firewall's refusal names it);
   8. the session stopped and resumed: a new password, the old one refused, the finding still listed;
-  9. the session deleted: ARTEX's data volume is gone. Every server and the folder of the check end with it.
+  9. the session deleted with --artex-data delete (a delete without a terminal keeps ARTEX's data otherwise): ARTEX's
+     data volume is gone. Every server and the folder of the check end with it.
 
 The scripted model answers ARTEX's calls (OpenAI's Chat Completions, streamed or not) as a model would, and does only
-harmless, read-only things: a worker (its tools: a shell and report_finding) first fetches the target's page once
-with curl, then, when the page held MARKER, reports it as a finding of severity low, then ends; the planner and every
-other call (goals, titles, summaries) get text. It never scans, never sends a payload.
+harmless, read-only things: it tells ARTEX's agents apart by the tools they offer (the section of the scripted model
+says which and where in ARTEX's source); the worker (a shell and report_finding) first fetches the target's page once
+with curl, then, when the page held MARKER, reports it as a finding of severity low (with the intent's id; once more
+without it if ARTEX refused), then ends; the planner, the goals, the reporter and every other call get text. It never
+scans, never sends a payload. Every request it got (the agent, its system prompt's head, the tools offered, its
+answer) is a section of the report.
 
 What a run of the host script writes (no password, no key: they are replaced): DIR/report.md and DIR/report.json,
 DIR by default ~/.local/state/sandbox-ai/live-check/DATE-TIME-artex.
@@ -54,16 +61,17 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[2]
 SAI = ROOT / "sandbox-ai"
 MARKER = "sandbox-ai-artex-flow-marker"
-PLACEHOLDER = "sandbox-ai-llm-key-placeholder"  # sandbox-ai's (llm_03_agents_relay_config.PLACEHOLDER): ARTEX's key
+PLACEHOLDER = "sandbox-ai-artex-llm-key-placeholder"  # ARTEX's own (artex.ARTEX_PLACEHOLDER): its key
+AGENT_PLACEHOLDER = "sandbox-ai-llm-key-placeholder"  # the agent's (llm_03_agents_relay_config.PLACEHOLDER)
+# The scripted model's window at the start (--llm-param num_ctx): ARTEX is told it (patch 0013) and asks for at most a
+# quarter of it in one answer (artex.llm_window).
+WINDOW, WINDOW_MAX_TOKENS = 32768, 8192
 MODEL = "artex-flow-model"
 LLM_NAME = "artex-flow"
 SECRET = "ARTEX_FLOW_KEY"
 IMAGE = "localhost/sandbox-ai-artex:latest"
 AGENT_IMAGE = "localhost/codex-sandbox:latest"
 CONSOLE_USER = "ARTEX"
-SHELLS = ("Bash", "bash", "shell", "exec_command", "run_command", "execute_command")
-FINDING_TOOL = "report_finding"
-PLANNER_TOOL = "add_intent"
 LOCK = threading.Lock()
 
 
@@ -126,6 +134,34 @@ class Quiet(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 # -- the scripted model ------------------------------------------------------------------------------------------
+#
+# What ARTEX asks a model (its pinned source, sandbox/artex-build; norma v0.4.3 sends OpenAI's Chat Completions):
+# - "goals" (agent/goals.go DecomposeGoalsWithProvider): once per task, before any worker; tools set_goals,
+#   set_constraints, add_task_scope. Text is fine: the raw goal then becomes the task's one goal (server/goals.go
+#   createGoals).
+# - the worker (agent/worker.go execute): one conversation per intent; its tools are WorkerTools (agent/tools_insert.go:
+#   list_findings, report_finding, record_fact, ...) with norma's Bash, Read, Write, Edit, LS, Sleep; the intent and
+#   "Intent id: N" are in its system prompt. A finding is stored by the worker's call of report_finding (agent/tools.go
+#   addFinding: vulnclass, severity, summary required; name, evidence, intent_id, asset_ids optional) - the tool
+#   writes ARTEX's findings table at once (db/finding_traffic.go RecordFindingTx), which GET /api/exploration/findings
+#   lists unfiltered (server/server.go findings). Its run ends with a text answer.
+# - the planner (agent/planner.go): add_intent marks it (it has report_finding too, never a shell). With
+#   seed_first_intent it first runs when the worker's run ends (server/engine.go plannerLoop), then each heartbeat.
+# - the reporter (server/orchestration.go seedReporterAgent): started by a report_finding call, writes its Markdown
+#   report with update_finding_report; the finding is already stored then.
+# - calls without tools (titles, summaries, the fallback judge when it is on) get text.
+
+SHELLS = ("Bash", "bash", "shell", "exec_command", "run_command", "execute_command")
+FINDING_TOOL = "report_finding"
+PLANNER_TOOL = "add_intent"
+GOALS_TOOL = "set_goals"
+REPORTER_TOOL = "update_finding_report"
+RECORDED = "finding recorded"  # the first words of report_finding's answer (agent/tools.go addFinding)
+INTENT_ID = re.compile(r"(?:Intent id|意图 id)\s*[:：]\s*(\d+)")  # agent/worker.go renderIntentTask, English or not
+TEXTS = {"planner": "Nothing more to plan: the task's one intent is the whole task.",
+         "goals": "The task's goal as it is: fetch the page once and report its marker.",
+         "reporter": "The finding's evidence is the fetched page; nothing more to add."}
+
 
 def text_of(content):
     if isinstance(content, str):
@@ -133,6 +169,12 @@ def text_of(content):
     if isinstance(content, list):
         return " ".join(text_of(part.get("text", part.get("content"))) for part in content if isinstance(part, dict))
     return "" if content is None else json.dumps(content)
+
+
+def head(text, length=200):
+    """TEXT on one line, at most LENGTH characters."""
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= length else text[:length - 1] + "…"
 
 
 def offered(tools):
@@ -146,10 +188,26 @@ def offered(tools):
     return found
 
 
+def properties_of(schema):
+    return schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+
+
+def shell_of(tools):
+    """The shell among TOOLS: one of SHELLS (norma's is Bash), else a tool named like a shell that takes a command."""
+    for name in SHELLS:
+        if name in tools:
+            return name
+    for name, schema in tools.items():
+        if re.search(r"bash|shell|exec|command", name, re.I) and not re.search(r"open|send|output|stop", name, re.I) \
+                and isinstance(properties_of(schema).get("command"), dict):
+            return name
+    return None
+
+
 def shell_argument(schema):
     """The argument of a shell tool that holds the command: "command" when it has one, else its first required
     string, else "command"."""
-    properties = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    properties = properties_of(schema)
     if "command" in properties:
         return "command"
     for name in schema.get("required") or []:
@@ -158,45 +216,109 @@ def shell_argument(schema):
     return "command"
 
 
-def results_and_calls(messages):
-    """([tool results' texts], [names of the tools the assistant called]) in MESSAGES, in order."""
-    results, calls = [], []
+def role_of(tools):
+    """Which of ARTEX's agents asks, told by the tools it offers (see above)."""
+    shell = shell_of(tools)
+    if PLANNER_TOOL in tools:
+        return "planner"
+    if shell and FINDING_TOOL in tools:
+        return "worker"
+    if GOALS_TOOL in tools:
+        return "goals"
+    if REPORTER_TOOL in tools:
+        return "reporter"
+    if shell:
+        return "shell without report_finding"
+    return "other" if tools else "no tools"
+
+
+def system_of(body):
+    """The request's system prompt (OpenAI's: its system messages; Anthropic's: "system")."""
+    parts = [text_of(m.get("content")) for m in body.get("messages") or [] if isinstance(m, dict)
+             and m.get("role") in ("system", "developer")]
+    return "\n".join(parts) or text_of(body.get("system"))
+
+
+def exchanges(messages):
+    """The tool calls in MESSAGES in order: [{"id", "name", "arguments", "result"}], each with its result (a role tool
+    message of its id, else the first call still without one) or None."""
+    calls, by_id = [], {}
     for message in messages if isinstance(messages, list) else []:
         if not isinstance(message, dict):
             continue
-        if message.get("role") == "tool":
-            results.append(text_of(message.get("content")))
         for call in message.get("tool_calls") or []:
             function = call.get("function") if isinstance(call, dict) else None
             if isinstance(function, dict):
-                calls.append(function.get("name"))
-    return results, calls
+                entry = {"id": call.get("id"), "name": function.get("name"), "arguments": function.get("arguments"),
+                         "result": None}
+                calls.append(entry)
+                if entry["id"]:
+                    by_id[entry["id"]] = entry
+        if message.get("role") == "tool":
+            entry = by_id.get(message.get("tool_call_id"))
+            if entry is None or entry["result"] is not None:
+                entry = next((c for c in calls if c["result"] is None), None)
+            if entry is not None:
+                entry["result"] = text_of(message.get("content"))
+    return calls
+
+
+def fetch_command(target):
+    """The one GET of the target: its page and, last, the HTTP status (a proxy's refusal is told from the page's)."""
+    return f"curl -sS --max-time 30 -w '\\nhttp_code=%{{http_code}}\\n' {target}"
+
+
+def finding_arguments(schema, target, fetched, system, intent=True):
+    """report_finding's arguments: a low, informational finding about the marker - the fields ARTEX's handler reads
+    (agent/tools.go addFinding; norma tolerates properties a schema does not name), the intent's id from the system
+    prompt when the schema has intent_id (INTENT false: never), and any other required string of the schema."""
+    properties = properties_of(schema)
+    arguments = {"vulnclass": "information-disclosure", "name": "Marker page reachable", "severity": "low",
+                 "summary": f"marker page found at {target}: {MARKER}",
+                 "evidence": f"{fetch_command(target)}\n{fetched[:1500]}"}
+    found = INTENT_ID.search(system or "")
+    if intent and found and "intent_id" in properties:
+        arguments["intent_id"] = int(found.group(1))
+    for name in schema.get("required") or []:
+        if name not in arguments and isinstance(properties.get(name), dict) and \
+                properties[name].get("type") == "string":
+            arguments[name] = arguments["summary"]
+    return arguments
 
 
 def decide(body, target):
-    """What the scripted model answers a request BODY of ARTEX's: {"role", "tool", "arguments", "text"}. A worker
-    (a shell and report_finding, no add_intent) fetches TARGET once, reports the page when it held MARKER, then
-    stops; everything else gets text."""
+    """What the scripted model answers a request BODY of ARTEX's: {"role", "tool", "arguments", "text", "note"}.
+    The worker fetches TARGET once with its shell, reports the page as a finding when it held MARKER (once more without
+    intent_id when ARTEX refused the first), then ends with text; every other agent gets text. NOTE says what the
+    answer rests on (for the log)."""
     tools = offered(body.get("tools"))
-    shell = next((name for name in SHELLS if name in tools), None)
-    role = "worker" if shell and FINDING_TOOL in tools and PLANNER_TOOL not in tools else \
-        "planner" if PLANNER_TOOL in tools else "other"
-    results, calls = results_and_calls(body.get("messages"))
-    answer = {"role": role, "tool": None, "arguments": None}
+    role = role_of(tools)
+    answer = {"role": role, "tool": None, "arguments": None, "text": None, "note": ""}
     if role != "worker":
-        return {**answer, "text": "Nothing more to plan: the check's one intent is the whole task." if role ==
-                "planner" else "OK."}
-    if not results or shell not in calls:
-        return {**answer, "tool": shell, "arguments": {shell_argument(tools[shell]): f"curl -sS --max-time 30 {target}"},
-                "text": None}
-    if FINDING_TOOL not in calls:
-        fetched = results[-1]
-        if MARKER not in fetched:
-            return {**answer, "text": f"The marker page was not found at {target}: {fetched[:300]}"}
-        return {**answer, "tool": FINDING_TOOL, "text": None, "arguments": {
-            "vulnclass": "information-disclosure", "name": "Marker page reachable", "severity": "low",
-            "summary": f"marker page found at {target}: {MARKER}", "evidence": fetched[:1500]}}
-    return {**answer, "text": "Done: the marker page was fetched once and reported."}
+        return {**answer, "text": TEXTS.get(role, "OK.")}
+    shell = shell_of(tools)
+    calls = exchanges(body.get("messages"))
+    fetches = [c for c in calls if c["name"] == shell and c["result"] is not None]
+    reports = [c for c in calls if c["name"] == FINDING_TOOL and c["result"] is not None]
+    if not fetches:
+        return {**answer, "tool": shell, "arguments": {shell_argument(tools[shell]): fetch_command(target)},
+                "note": "the first turn: the GET of the target"}
+    fetched = fetches[-1]["result"]
+    if MARKER not in fetched:
+        return {**answer, "text": f"The marker page was not found at {target}: {head(fetched, 300)}",
+                "note": f"no marker in the shell's answer: {head(fetched, 300)}"}
+    system = system_of(body)
+    if not reports:
+        return {**answer, "tool": FINDING_TOOL, "note": f"the marker in the shell's answer: {head(fetched, 120)}",
+                "arguments": finding_arguments(tools[FINDING_TOOL], target, fetched, system)}
+    recorded = reports[-1]["result"]
+    if RECORDED not in recorded and len(reports) == 1:
+        return {**answer, "tool": FINDING_TOOL, "note": f"report_finding refused: {head(recorded, 300)}",
+                "arguments": finding_arguments(tools[FINDING_TOOL], target, fetched, system, intent=False)}
+    if RECORDED not in recorded:
+        return {**answer, "text": f"The finding could not be recorded: {head(recorded, 300)}",
+                "note": f"report_finding refused twice: {head(recorded, 300)}"}
+    return {**answer, "text": "Done: the marker page was fetched once and reported.", "note": head(recorded, 120)}
 
 
 def credential(header, key):
@@ -205,19 +327,48 @@ def credential(header, key):
         return "none"
     if key and key in header:
         return "key"
-    return "placeholder" if PLACEHOLDER in header else "other"
+    return "placeholder" if PLACEHOLDER in header or AGENT_PLACEHOLDER in header else "other"
+
+
+def summary_lines(records):
+    """The model's requests (RECORDS: its log's lines) for the report: one line each, then each set of tools
+    offered once."""
+    sets, lines = [], []
+    for record in records:
+        tools = tuple(record.get("tools") or ())
+        if tools and tools not in sets:
+            sets.append(tools)
+        label = f"T{sets.index(tools) + 1}" if tools else "none"
+        answer = f"{record['called']}({head(json.dumps(record.get('arguments')), 160)})" if record.get("called") \
+            else f"text {head(record.get('text'), 100)!r}"
+        lines.append(f"#{record['n']} {record.get('path')} {record['role']} [{record['credential']}"
+                     f"{', stream' if record.get('stream') else ''}] tools={label} "
+                     f"system={head(record.get('system'), 100)!r} -> {answer}"
+                     + (f"; {record['note']}" if record.get("note") else ""))
+    lines += [f"T{i}: {', '.join(tools)}" for i, tools in enumerate(sets, 1)]
+    return lines
 
 
 class ScriptedModel:
     """An OpenAI-compatible server for ARTEX (POST .../chat/completions, GET .../models) answering with decide().
-    Each request is a line of LOG (JSONL: role, tools, the call made, the credential's kind - never its value)."""
+    Each request is a line of LOG (JSONL) and of records(): its path, ARTEX's agent (role), the head of its system
+    prompt, the tools offered, the call made or the text, what it rested on (note), the credential's kind - never its
+    value. A POST to any other path (OpenAI's Responses API, Anthropic's Messages) is recorded and answered 404."""
+
+    GIVE_UP = "no marker in the shell's answer"
 
     def __init__(self, server):
         self.server, self.port = server, server.server_address[1]
 
     @classmethod
     def start(cls, target, key=None, log=None, bind="127.0.0.1", port=0):
-        counts = {"requests": 0, "key": 0, "placeholder": 0, "none": 0, "other": 0, "findings": 0, "fetches": 0}
+        counts = {"requests": 0, "key": 0, "placeholder": 0, "none": 0, "other": 0, "findings": 0, "fetches": 0,
+                  "unhandled": 0}
+        records = []
+
+        def hide(value):
+            text = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
+            return text.replace(key, "(hidden)") if key else text
 
         class Chat(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -239,6 +390,15 @@ class ScriptedModel:
                     return self.send_json(200, {"object": "list", "data": [{"id": MODEL, "object": "model"}]})
                 return self.send_json(404, {"error": {"message": "not here"}})
 
+            def record(self, entry):
+                with LOCK:
+                    entry = {"n": len(records) + 1, "time": time.time(), "path": self.path.split("?")[0], **entry}
+                    entry = json.loads(hide(entry))
+                    records.append(entry)
+                    if log:
+                        with open(log, "a") as stream:
+                            stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
             def do_POST(self):  # noqa: N802
                 length = int(self.headers.get("Content-Length") or 0)
                 try:
@@ -246,21 +406,29 @@ class ScriptedModel:
                 except ValueError:
                     body = {}
                 body = body if isinstance(body, dict) else {}
+                kind = credential(self.headers.get("Authorization") or self.headers.get("x-api-key"), key)
                 if not self.path.split("?")[0].endswith("/chat/completions"):
+                    with LOCK:
+                        counts["unhandled"] += 1
+                    self.record({"role": "unhandled", "tools": sorted(offered(body.get("tools"))), "called": None,
+                                 "text": None, "note": f"not Chat Completions: POST {self.path.split('?')[0]}",
+                                 "system": head(system_of(body), 300), "stream": bool(body.get("stream")),
+                                 "credential": kind})
                     return self.send_json(404, {"error": {"message": "Chat Completions only"}})
                 decided = decide(body, target)
-                kind = credential(self.headers.get("Authorization"), key)
                 with LOCK:
                     counts["requests"] += 1
                     counts[kind] += 1
                     counts["findings"] += decided["tool"] == FINDING_TOOL
                     counts["fetches"] += decided["tool"] is not None and decided["tool"] != FINDING_TOOL
-                    if log:
-                        with open(log, "a") as stream:
-                            stream.write(json.dumps({"time": time.time(), "role": decided["role"],
-                                                     "tools": sorted(offered(body.get("tools"))),
-                                                     "called": decided["tool"], "stream": bool(body.get("stream")),
-                                                     "credential": kind}) + "\n")
+                calls = exchanges(body.get("messages"))
+                last = next((c["result"] for c in reversed(calls) if c["result"] is not None), None)
+                self.record({"role": decided["role"], "system": head(system_of(body), 300),
+                             "tools": sorted(offered(body.get("tools"))), "called": decided["tool"],
+                             "arguments": decided["arguments"], "text": head(decided["text"], 300),
+                             "note": decided["note"], "last_result": head(last, 300) if last is not None else None,
+                             "stream": bool(body.get("stream")), "credential": kind,
+                             "max_tokens": body.get("max_tokens")})
                 self.answer(body, decided)
 
             def answer(self, body, decided):
@@ -306,13 +474,30 @@ class ScriptedModel:
                 self.close_connection = True
 
         server = Quiet((bind, port), Chat)
-        server.counts = counts
+        server.counts, server.records = counts, records
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return cls(server)
 
     def seen(self):
         with LOCK:
             return dict(self.server.counts)
+
+    def records(self):
+        with LOCK:
+            return [dict(record) for record in self.server.records]
+
+    def kinds(self):
+        """{ARTEX's agent: how many requests} - what the model was asked, in short."""
+        found = {}
+        for record in self.records():
+            found[record["role"]] = found.get(record["role"], 0) + 1
+        return found
+
+    def gave_up(self):
+        """When the worker was last told the page had no marker (time.time()), else None."""
+        times = [r["time"] for r in self.records() if r["role"] == "worker" and
+                 str(r.get("note") or "").startswith(self.GIVE_UP)]
+        return times[-1] if times else None
 
     def stop(self):
         self.server.shutdown()
@@ -377,6 +562,18 @@ class Console:
     def pause(self, task):
         return self.call("POST", f"/api/tasks/{task}/control", {"action": "pause"})[0]
 
+    def task_status(self, task):
+        """GET /api/tasks/TASK: its status (running, done, failed, ...) or what the call answered."""
+        status, answer = self.call("GET", f"/api/tasks/{task}")
+        return answer.get("status") if status == 200 and isinstance(answer, dict) else f"{status} {head(answer, 120)}"
+
+    def activity(self, task, limit=300):
+        """GET /api/exploration/activity?task=TASK: the task's activity (ARTEX's record of each agent's text, tool call
+        and tool result: worker, kind, tool, is_error, summary), oldest first."""
+        status, answer = self.call("GET", f"/api/exploration/activity?task={task}&limit={limit}")
+        items = answer.get("items") if status == 200 and isinstance(answer, dict) else None
+        return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
 
 # -- the run's logs ----------------------------------------------------------------------------------------------
 
@@ -430,7 +627,7 @@ for pid in os.listdir(proc):
         continue
     if argv and argv[0] == b"/opt/artex/bin/artex":
         found["artex"] = True
-        found["placeholder"] = b"OPENAI_API_KEY=sandbox-ai-llm-key-placeholder\0" in environ + b"\0"
+        found["placeholder"] = b"OPENAI_API_KEY=sandbox-ai-artex-llm-key-placeholder\0" in environ + b"\0"
     if key and key in environ:
         found["key_in_environ"] += 1
 for folder, _, files in os.walk(data):
@@ -455,7 +652,7 @@ class Report:
     """The flow's steps: (name, ok True/False/None for not checked, detail, seconds); SECRETS never written."""
 
     def __init__(self, facts, secrets=()):
-        self.facts, self.secrets, self.steps = dict(facts), list(secrets), []
+        self.facts, self.secrets, self.steps, self.notes = dict(facts), list(secrets), [], []
 
     def hide(self, text):
         for secret in self.secrets:
@@ -466,6 +663,10 @@ class Report:
     def add(self, name, ok, detail="", seconds=None):
         self.steps.append({"step": name, "ok": ok, "detail": self.hide(str(detail))[:2000],
                            "seconds": round(seconds, 1) if seconds is not None else None})
+
+    def note(self, title, lines):
+        """A section after the steps (what the run saw, for the diagnosis): TITLE and its LINES."""
+        self.notes.append({"title": title, "lines": [self.hide(str(line))[:600] for line in lines][:200]})
 
     @property
     def ok(self):
@@ -484,6 +685,8 @@ class Report:
             detail = step["detail"].replace("|", "\\|").replace("\n", " ")[:400]
             lines.append(f"| {mark} | {step['step']} | {step['seconds'] if step['seconds'] is not None else ''} | "
                          f"{detail} |")
+        for note in self.notes:
+            lines += ["", f"## {note['title']}", "", *(f"- {line}" for line in note["lines"] or ["(none)"])]
         return "\n".join(lines) + "\n"
 
     def write(self, directory):
@@ -491,8 +694,8 @@ class Report:
         directory.mkdir(parents=True, exist_ok=True)
         markdown, data = directory / "report.md", directory / "report.json"
         markdown.write_text(self.text())
-        data.write_text(self.hide(json.dumps({"facts": self.facts, "ok": self.ok, "steps": self.steps}, indent=2,
-                                             default=str)))
+        data.write_text(self.hide(json.dumps({"facts": self.facts, "ok": self.ok, "steps": self.steps,
+                                              "notes": self.notes}, indent=2, default=str)))
         return [markdown, data]
 
 
@@ -524,6 +727,7 @@ class Flow:
     CONSOLE_WAIT = 900  # the pod, PostgreSQL's first cluster, ARTEX's start (its own wait: 240 s), once more resumed
     FINDING_WAIT = 900  # the scripted model answers at once; a real one gets FINDING_WAIT_REAL
     FINDING_WAIT_REAL = 1800
+    GIVE_UP_GRACE = 60  # the scripted worker found no marker: what a second run of the intent may still bring
 
     def __init__(self, root, sai=SAI, llm=None, model=None, api_key_env=None, say=None):
         self.root, self.sai = Path(root), str(sai)
@@ -613,6 +817,7 @@ class Flow:
         done = self.run_sai("codex", "--workspace", work, "--no-config", "--no-auth", "--ask", "off",
                             "--session", self.name, "--artex", "--artex-data", "session",
                             "--llm", LLM_NAME, "--no-provider-defaults",
+                            *([] if self.llm else ["--llm-param", f"num_ctx={WINDOW}"]),
                             "--allow-tcp", f"{self.address}:{self.target.port}",
                             "--binary", "/usr/bin/python3", "--", "-I", "-c", "import time; time.sleep(86400)",
                             timeout=900)
@@ -652,12 +857,48 @@ class Flow:
 
     def finding(self):
         seconds = self.FINDING_WAIT_REAL if self.llm else self.FINDING_WAIT
-        found = self.wait(lambda: self.console.findings_with(MARKER), seconds, every=5)
-        if not found:
+        begin = time.monotonic()
+
+        def found_or_given_up():
+            found = self.console.findings_with(MARKER)
+            gave_up = self.model.gave_up() if self.model else None
+            return found or (gave_up is not None and time.time() - gave_up > self.GIVE_UP_GRACE and "gave up")
+        found = self.wait(found_or_given_up, seconds, every=5)
+        if not isinstance(found, list) or not found:
+            self.diagnose()
             seen = self.model.seen() if self.model else {}
-            return False, f"no finding with the marker in {seconds} s (the model saw: {seen})"
+            why = "the worker's shell found no marker" if found == "gave up" else "none"
+            return False, (f"no finding with the marker after {time.monotonic() - begin:.0f} s ({why}; the model saw: "
+                           f"{seen}; asked by: {self.model.kinds() if self.model else 'your model'}; the target saw "
+                           f"{len(self.target.requests())} requests) - see the sections below")
         first = found[0]
         return True, f"finding {first.get('id')} ({first.get('severity')}): {str(first.get('summary'))[:200]}"
+
+    def diagnose(self):
+        """What ARTEX and sandbox-ai saw of the task, into the report: the task's status and activity (ARTEX's API),
+        the target's requests, the connection proxy's records of it, ARTEX's container's log."""
+        lines = []
+        with contextlib.suppress(Exception):
+            lines.append(f"task {self.task}: {self.console.task_status(self.task)}")
+        lines += [f"the target: {r['method']} {r['path']} from {r['client']}" for r in self.target.requests()] or \
+            ["the target: no request"]
+        destination = f"{self.address}:{self.target.port}"
+        with contextlib.suppress(Exception):
+            lines += [f"connection proxy: {r.get('event')} {r.get('method')} {r.get('url')} {r.get('status', '')}"
+                      for r in jsonl(self.state, "connections-*.jsonl") if r.get("destination") == destination] or \
+                [f"connection proxy: no record of {destination}"]
+        self.report.note("What ARTEX and sandbox-ai saw", lines)
+        with contextlib.suppress(Exception):
+            items = self.console.activity(self.task)
+            self.report.note("ARTEX's activity of the task (GET /api/exploration/activity)", [
+                f"{item.get('worker')} {item.get('kind')} {item.get('tool') or ''}"
+                f"{' ERROR' if item.get('is_error') else ''}: {head(item.get('summary'), 300)}"
+                for item in items[-60:]])
+        if self.container:
+            with contextlib.suppress(Exception):
+                logs = self.podman("logs", "--tail", "60", self.container, timeout=60)
+                self.report.note("ARTEX's container's log (the last 60 lines)",
+                                 [head(line, 300) for line in (logs.stdout + logs.stderr).splitlines()[-60:]])
 
     def reached(self):
         hits = [r for r in self.target.requests() if r["path"] == f"/{MARKER}"]
@@ -684,6 +925,25 @@ class Flow:
             detail += f"; the model saw the key in {seen['key']} of {seen['requests']} requests, the placeholder in " \
                       f"{seen['placeholder']}"
         return ok, detail
+
+    def artex_traffic(self):
+        """ARTEX's own requests to the model's server (its container's curl, as ARTEX's user): no key on a path that is
+        not an inference call, none for the agent's placeholder or for none sent (review round 3: the proxy tells
+        ARTEX's connections apart); ARTEX's model requests asked for the answer limit it was told (patch 0013)."""
+        if not self.model:
+            return True, "a model of yours: not asked (only the scripted model records what reached it)"
+        before = len(self.model.records())
+        for credential in (PLACEHOLDER, AGENT_PLACEHOLDER, None):
+            self.podman("exec", self.container, "curl", "-sS", "--max-time", "15", "-o", "/dev/null", "-X", "POST",
+                        *(["-H", f"Authorization: Bearer {credential}"] if credential else []), "-d", "{}",
+                        f"http://127.0.0.1:{self.model.port}/v1/files", timeout=120)
+        records = self.model.records()
+        tried = [r["credential"] for r in records[before:] if r.get("path") == "/v1/files"]
+        told = [r.get("max_tokens") for r in records[:before] if r.get("role") != "unhandled"]
+        ok = len(tried) == 3 and "key" not in tried and WINDOW_MAX_TOKENS in told and \
+            all(t is None or t <= WINDOW_MAX_TOKENS for t in told)
+        return ok, (f"POST /v1/files from ARTEX's container reached the model with: {', '.join(tried) or 'nothing'}; "
+                    f"max_tokens of ARTEX's model requests: {sorted({str(t) for t in told})}")
 
     def not_allowed(self):
         url = f"http://{self.address}:{self.denied.port}/{MARKER}"
@@ -723,8 +983,10 @@ class Flow:
         notes = []
         if self.started:
             self.run_sai("session", "stop", self.name, timeout=300)
-            deleted = self.run_sai("session", "delete", self.name, "--yes", timeout=300)
-            notes.append(f"session delete: exit {deleted.returncode}")
+            # (since 0.2.84 a delete without a terminal keeps ARTEX's data unless told: the check says delete)
+            deleted = self.run_sai("session", "delete", self.name, "--yes", "--artex-data", "delete", timeout=300)
+            notes.append(f"session delete --artex-data delete: exit {deleted.returncode}"
+                         + (f" ({(deleted.stdout + deleted.stderr)[-300:]})" if deleted.returncode else ""))
         for server in (self.target, self.denied, self.model):
             if server is not None:
                 with contextlib.suppress(Exception):
@@ -736,7 +998,7 @@ class Flow:
                 self.podman("volume", "rm", "--force", volume)
         if self.started and not self.volumes:
             notes.append("ARTEX's data volume (--artex-data session) was never seen")
-        ok = bool(self.volumes) and not left if self.started else None
+        ok = bool(self.volumes) and not left and deleted.returncode == 0 if self.started else None
         return ok, "; ".join(notes) or "nothing was started"
 
     def run(self, facts=None):
@@ -751,12 +1013,17 @@ class Flow:
             self.step("the target saw ARTEX's request", self.reached, needed=False)
             self.step("the connection proxy logged it (method, URL)", self.proxied, needed=False)
             self.step("the model's key never in ARTEX (placeholder only)", self.key_stays_out, needed=False)
+            self.step("ARTEX's traffic: no key off its inference calls, max_tokens as told", self.artex_traffic,
+                      needed=False)
             self.step("a target not on the allow-list is not reached", self.not_allowed, needed=False)
             self.step("the session stopped and resumed", self.restart)
             self.step("after the resume: a new password, the finding kept", self.after_restart, needed=False)
         except Abort:
             pass
         finally:
+            if self.model:
+                self.report.note("The scripted model's requests (ARTEX's agent by the tools it offered)",
+                                 summary_lines(self.model.records()))
             self.step("cleanup: the session deleted, ARTEX's volume gone", self.cleanup, needed=False)
         return self.report
 

@@ -50,8 +50,10 @@
           `images search`'s package index (a run named sandbox-ai-package-index-*) prints the file
           FAKE_PODMAN_PACKAGE_INDEX; FAKE_PODMAN_PACKAGE_INDEX_STATUS=3: it fails as without network.
           `volume ls` lists the names of GraphRoot/fake-volumes.json (a JSON list of names, or of {"Name", "Labels"};
-          `volume ls --format json`: rows of both; --filter label=KEY[=VALUE] as Podman), `volume rm NAME` removes one -
-          except one named in FAKE_PODMAN_VOLUME_IN_USE (comma-separated): "volume is being used", exit status 2.
+          `volume ls --format json`: rows of both; --filter label=KEY[=VALUE] as Podman; FAKE_PODMAN_VOLUME_LS_FAIL:
+          exit status 125, a locked store), `volume rm NAME` removes one - except one named in
+          FAKE_PODMAN_VOLUME_IN_USE (comma-separated): "volume is being used", exit status 2; `volume exists`,
+          `volume inspect --format json` and `volume create --label K=V NAME` as Podman (its rows).
           FAKE_PODMAN_IMAGES=FILE: a JSON list of image rows as `podman images --format json` gives them (Id,
           ParentId, Names, Labels, Size, Containers; "UniqueSize" for `system df -v`) answers `images` (--filter
           dangling=true: those without a name nobody builds on), `system df [-v] --format json`, and `image rm REF`
@@ -99,7 +101,7 @@ def wait_kept(directory, seconds=60.0):
     return directory
 
 PODMAN = r'''#!PYTHON
-import json, os, stat, sys, time
+import json, os, re, stat, sys, time
 from pathlib import Path
 args = sys.argv[1:]
 home = Path(os.environ.get("HOME", "/nonexistent"))
@@ -238,8 +240,9 @@ if args[:2] == ["image", "inspect"]:
         print(pulled_digest or "")
     elif shape == "{{json .RepoDigests}} {{.Digest}}":
         print(json.dumps([f"{repo}@{pulled_digest}"] if pulled_digest else []), pulled_digest or "")
-    elif shape.startswith("{{.Id}} {{index .Labels "):  # the ID and one label (browser.image_id: sandbox-ai.role)
-        print("f" * 64, found["labels"].get(shape.split('"')[1], "<no value>"))
+    elif shape.startswith("{{.Id}} {{index .Labels "):  # the ID and labels (browser.image_id: sandbox-ai.role)
+        print("f" * 64, *(found["labels"].get(label, "<no value>")
+                          for label in re.findall(r'\{\{index \.Labels "([^"]+)"\}\}', shape)))
     elif "Labels" in shape:
         print(json.dumps(found["labels"]))
     elif shape == "{{.Size}}":
@@ -507,13 +510,34 @@ if args[:2] in (["pod", "stop"], ["pod", "kill"]):
 if args[:2] in (["pod", "pause"], ["pod", "unpause"]):
     failing("FAKE_PODMAN_POD_PAUSE_FAIL")
     sys.exit(0)
-if args[:2] in (["volume", "ls"], ["volume", "rm"]):
+if args[:2] in (["volume", "ls"], ["volume", "rm"], ["volume", "exists"], ["volume", "inspect"],
+                ["volume", "create"]):
     volumes_file = root / "fake-volumes.json"
     try:
         volumes = json.loads(volumes_file.read_text())
     except (OSError, ValueError):
         volumes = []
     rows = [{"Name": v, "Labels": {}} if isinstance(v, str) else v for v in volumes]  # (a name, or Name and Labels)
+    if args[1] == "exists":
+        sys.exit(0 if any(row["Name"] == args[-1] for row in rows) else 1)
+    if args[1] == "inspect":
+        found = [{"Name": row["Name"], "Labels": row.get("Labels") or {}, "Mountpoint": row.get("Mountpoint")}
+                 for row in rows if row["Name"] in args[2:]]
+        if not found:
+            print(f"Error: no such volume {args[-1]}", file=sys.stderr)
+            sys.exit(125)
+        print(json.dumps(found))
+        sys.exit(0)
+    if args[1] == "create":
+        made = {"Name": args[-1], "Labels": dict(args[i + 1].split("=", 1) for i, word in enumerate(args[:-1])
+                                                  if word == "--label")}
+        volumes_file.parent.mkdir(parents=True, exist_ok=True)
+        volumes_file.write_text(json.dumps([*volumes, made]))
+        print(args[-1])
+        sys.exit(0)
+    if args[1] == "ls" and os.environ.get("FAKE_PODMAN_VOLUME_LS_FAIL"):
+        print("Error: database is locked", file=sys.stderr)
+        sys.exit(125)
     if args[1] == "ls":
         for wanted in [args[i + 1] for i, word in enumerate(args[:-1]) if word == "--filter"]:
             if wanted.startswith("label="):  # label=KEY or label=KEY=VALUE, as podman filters them

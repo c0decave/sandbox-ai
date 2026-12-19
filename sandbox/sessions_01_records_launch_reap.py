@@ -244,14 +244,45 @@ def resolve(name):
 
 def new_key(name):
     """The id for a new session called NAME: NAME, or NAME-xxxx when a renamed session has that directory - or a
-    deleted one of that id left ARTEX's data kept (artex_kept: its volume is named by the id, and a new session must
-    not take over its findings)."""
+    deleted one of that id left ARTEX's data kept (artex_kept), or any volume of ARTEX's data is named by that id
+    (one without a record: its removal failed, its record was not written, another sandbox-ai state's): its volume is
+    named by the id, and a new session must not take over its findings."""
     import secrets
     key = name
-    kept = {entry.get("key") for entry in artex_kept().values()}
-    while (root() / key).exists() or (root() / key).is_symlink() or key in kept:
+    kept = {entry.get("key") for entry in artex_kept().values()} | artex_volume_keys()
+    while (root() / key).exists() or (root() / key).is_symlink() or key in kept or \
+            re.sub(r"[^A-Za-z0-9_.-]", "-", key)[:64] in kept:
         key = f"{name}-{secrets.token_hex(2)}"
     return key
+
+
+_artex_keys = None  # (when, keys): asked once for the few new_key calls of one start
+
+
+def artex_volume_keys():
+    """The keys that name a volume of ARTEX's data on this machine (services.artex_volume_names: any label, any
+    state); empty without Podman, or when it does not answer (a start then checks the volume's labels: never
+    another session's)."""
+    global _artex_keys
+    if _artex_keys is not None and time.monotonic() - _artex_keys[0] < 10:
+        return _artex_keys[1]
+    keys = set()
+    if shutil.which("podman"):
+        try:
+            services = services_module()
+            names = services.artex_volume_names() or ()
+            keys = {services.ARTEX_VOLUME.fullmatch(name).group("key") for name in names}
+        except Exception:  # noqa: BLE001 - not told: the start's own check of the volume holds
+            keys = set()
+    _artex_keys = (time.monotonic(), keys)
+    return keys
+
+
+def volume_id():
+    """A new session's "volume_id": its kept volumes carry it (services.OWNER_LABEL), so that a later session of the
+    same key never takes them over."""
+    import secrets
+    return secrets.token_hex(8)
 
 
 def rename(key, name):
@@ -716,7 +747,7 @@ def begin(a, argv):
         options, agent_args = split_argv(argv)
         pid = os.getpid()
         data = {"agent": a.agent, "options": options, "agent_args": agent_args, "backend": a.backend,
-                "podman_url": a.podman_url, "cwd": os.getcwd(), "created": now(),
+                "podman_url": a.podman_url, "cwd": os.getcwd(), "created": now(), "volume_id": volume_id(),
                 # A remote /work (sshfs://): its source, not the mount point of a run
                 "workspace": (getattr(a, "remote_given", None) or {}).get(a.workspace, a.workspace),
                 "cwd_project": getattr(a, "cwd_project", None),

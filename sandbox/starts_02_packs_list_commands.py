@@ -605,8 +605,14 @@ def leftover_service_volumes(result, dry_run):
     # ARTEX's data whose session is gone stays (its findings: the human removes it), but it is said, so that the
     # disk does not fill unnoticed: sandbox-ai artex data list | delete.
     if keys is not None:
-        result["artex_data_kept"] = [entry["volume"] for entry in services.artex_volumes()
-                                     if entry["key"] not in keys and entry.get("state") == services.state_id(root)]
+        sessions = module("sessions")
+        kept = [entry["volume"] for entry in services.artex_volumes(state=services.state_id(root))
+                if entry["key"] not in keys or (root / entry["key"] / "session.json").exists()
+                and sessions.artex_volume_session(entry) is None]  # (an earlier session's of that key)
+        sizes = services.volume_sizes(kept) if kept else {}
+        result["artex_data_kept"] = kept
+        result["artex_data_bytes"] = sum(size for size in sizes.values() if size is not None)
+        result["artex_data_sized"] = all(sizes.get(volume) is not None for volume in kept)
 
 
 def leftover_remote_mounts(result, dry_run):
@@ -663,9 +669,12 @@ def show_gc(result, out=print, as_json=False):
         out(f"{verb} the Cairn relay volume of {len(result['cairn_volumes'])} ended run(s): "
             f"{', '.join(map(printable, result['cairn_volumes']))}")
     if result.get("artex_data_kept"):
+        size = statedirs_human(result.get("artex_data_bytes") or 0) if result.get("artex_data_sized") else \
+            f"at least {statedirs_human(result.get('artex_data_bytes') or 0)}" if result.get("artex_data_bytes") else \
+            "size unknown"
         out(f"left alone: {len(result['artex_data_kept'])} volume(s) of ARTEX's data (findings) whose session was "
-            f"deleted: {', '.join(map(printable, result['artex_data_kept']))}; see them: sandbox-ai artex data list; "
-            "remove one: sandbox-ai artex data delete VOLUME")
+            f"deleted ({size} in all): {', '.join(map(printable, result['artex_data_kept']))}; see them: sandbox-ai "
+            "artex data list; remove one: sandbox-ai artex data delete VOLUME")
     if result.get("service_volumes"):
         out(f"{verb} {len(result['service_volumes'])} data volume(s) of starts that are gone: "
             f"{', '.join(map(printable, result['service_volumes']))}")

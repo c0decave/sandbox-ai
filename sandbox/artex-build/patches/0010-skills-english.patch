@@ -1,4 +1,4 @@
-sandbox-ai's patch 10 of 11 to ARTEX v0.3.31: skills/ - the skills the built-in agents read, in English
+sandbox-ai's patch 10 of 14 to ARTEX v0.3.31: skills/ - the skills the built-in agents read, in English
 skills/api-recon/SKILL.md, skills/api-recon/reference.md, skills/scopesentry/SKILL.md (the image copies skills/ as patched
 into the agents' skills folder at the first start). Prose, headings, table cells and the front matter's description
 (how an agent picks a skill) translated; commands, flags, paths, JSON and code blocks, the file structure and the line

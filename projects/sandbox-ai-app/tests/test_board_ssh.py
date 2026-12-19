@@ -149,10 +149,17 @@ def test_a_host_without_ssh_keys_commands_is_told_to_update_and_a_host_with_none
     assert "kept on ct1, where the start runs" in " ".join(texts(board))
 
 
-def test_the_artex_part_of_a_start_on_another_host_says_its_console_is_there_behind_an_ssh_tunnel(board):
+def test_the_artex_part_of_a_start_on_another_host_says_its_console_is_there_behind_an_ssh_tunnel(board, monkeypatch):
+    monkeypatch.setattr(board.sai, "artex_ssh_hint", lambda host, port: None)  # (a host sandbox-ai cannot say)
     node = inspect(board, "artex")
     shown = " ".join(texts(board))
-    assert "console is on ct1's 127.0.0.1, not this computer's" in shown and "ssh -L 8787:127.0.0.1:8787" in shown
+    assert "console is on ct1's 127.0.0.1, not this computer's" in shown and "-L 8787:127.0.0.1:8787" in shown
     node.props["--artex-port"] = "9000"
     inspect(board, "artex")
-    assert "ssh -L 9000:127.0.0.1:9000" in " ".join(texts(board))
+    assert "-L 9000:127.0.0.1:9000" in " ".join(texts(board))
+    # Review round 4 of 0.2.84, finding 6: the host's real command (its address, port, key), not USER@ADDRESS.
+    monkeypatch.setattr(board.sai, "artex_ssh_hint",
+                        lambda host, port: f"ssh -N -L {port}:127.0.0.1:{port} -p 2222 tester@192.0.2.10")
+    inspect(board, "artex")
+    shown = " ".join(texts(board))
+    assert "ssh -N -L 9000:127.0.0.1:9000 -p 2222 tester@192.0.2.10" in shown and "USER@ADDRESS" not in shown, shown

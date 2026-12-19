@@ -1,4 +1,4 @@
-sandbox-ai's patch 11 of 11 to ARTEX v0.3.31: traffic/traffic.go, traffic/connect_dial_test.go
+sandbox-ai's patch 11 of 14 to ARTEX v0.3.31: traffic/traffic.go, traffic/connect_dial_test.go
 - the recording proxy (:8788, go-mitmproxy v1.9.5) answers a CONNECT with 200 only once the connection to the target
   exists, and with 502 when it does not (RFC 9110 9.3.6): go-mitmproxy does so by default (UpstreamCert true, which
   dials first); with it false it answers 200 first and dials after the client's first bytes. The proxy's addon now

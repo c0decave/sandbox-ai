@@ -751,9 +751,6 @@ TEXTS = {
     "port {port} on this sandbox's loopback": {
         'en': "port {port} on this sandbox's loopback",
         'de': 'Port {port} auf dem Loopback dieser Sandbox'},
-    "its console on this sandbox's loopback": {
-        'en': "its console on this sandbox's loopback",
-        'de': 'seine Konsole auf dem Loopback dieser Sandbox'},
     'mounted into the sandbox': {
         'en': 'mounted into the sandbox',
         'de': 'in die Sandbox eingehängt'},
@@ -2279,7 +2276,7 @@ TEXTS = {
         'de': 'Passwort: {password}'},
     "ARTEX's data (its findings) of these sessions is kept unless you delete it too. Kept, sandbox-ai artex data lists it; back it up with: podman volume export VOLUME --output artex-data.tar": {
         'en': "ARTEX's data (its findings) of these sessions is kept unless you delete it too. Kept, sandbox-ai artex data lists it; back it up with: podman volume export VOLUME --output artex-data.tar",
-        'de': 'Die Daten von ARTEX (seine Funde) dieser Sitzungen bleiben, wenn Sie sie nicht mitlöschen. Behalten listet sie sandbox-ai artex data; sichern Sie sie mit: podman volume export VOLUME --output artex-data.tar'},
+        'de': 'Die Daten von ARTEX (seine Funde) dieser Sitzungen bleiben, wenn Sie sie nicht mitlöschen. Behaltene Daten listet sandbox-ai artex data auf; sichern Sie sie mit: podman volume export VOLUME --output artex-data.tar'},
     "Delete ARTEX's data too": {
         'en': "Delete ARTEX's data too",
         'de': 'Daten von ARTEX mitlöschen'},
@@ -2291,13 +2288,10 @@ TEXTS = {
         'de': 'Seine Daten (Funde, Datenbank, Skills) bleiben mit der Sitzung im Podman-Volume {volume}. Sichern: {command}'},
     'Its data is new at every start (gone with the run).': {
         'en': 'Its data is new at every start (gone with the run).',
-        'de': 'Seine Daten sind bei jedem Start neu (mit dem Lauf fort).'},
+        'de': 'Seine Daten sind bei jedem Start neu (gehen mit dem Lauf verloren).'},
     'It opens in your browser: log in with this user and password. The password is new at every start of ARTEX.': {
         'en': 'It opens in your browser: log in with this user and password. The password is new at every start of ARTEX.',
         'de': 'Sie öffnet sich in Ihrem Browser: Melden Sie sich mit diesem Benutzer und Passwort an. Das Passwort ist bei jedem Start von ARTEX neu.'},
-    "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.": {
-        'en': "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.",
-        'de': 'Dieser Start läuft auf {host}: Die Konsole ist auf 127.0.0.1 von {host}. Von hier erreichen Sie sie über einen SSH-Tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS); öffnen Sie dann die Adresse oben.'},
     'Parsed': {
         'en': 'Parsed',
         'de': 'Geparst'},

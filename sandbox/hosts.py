@@ -68,6 +68,7 @@ from pathlib import Path
 import re
 import shlex
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -92,6 +93,21 @@ def launch_log():
 
 LOG = launch_log()
 LOCAL = "local"
+
+
+def _hosts_artex():
+    """hosts_artex.py beside this file (ARTEX's words of `hosts run`), loaded once."""
+    loaded = sys.modules.get("sandbox_ai_hosts_artex")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_hosts_artex", HERE / "hosts_artex.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        loaded = sys.modules.setdefault("sandbox_ai_hosts_artex", module)
+    return loaded
+
+
+artex_tunnel_option, artex_start, artex_port_of, local_port_for = (
+    getattr(_hosts_artex(), name) for name in ("artex_tunnel_option", "artex_start", "artex_port_of", "local_port_for"))
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 TARGET = re.compile(r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}@)?(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])")
 COMMAND = re.compile(r"[A-Za-z0-9_./~-]{1,200}")
@@ -2522,11 +2538,16 @@ def cli(argv_, out=print):
     running.add_argument("--llm-tunnel", choices=("yes", "no", "ask"), default=None,
                          help="a start whose --llm server the host cannot reach but this machine can: a tunnel from "
                               "here (yes), none (no), or asked on the terminal (ask, the default); also after NAME")
+    running.add_argument("--artex-tunnel", action="store_true",
+                         help="with -- artex console RUN: an SSH tunnel from this computer's 127.0.0.1 to the console "
+                              "of ARTEX on the host, until Ctrl+C; also after NAME")
     running.add_argument("name")
     running.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args(argv_)
     if a.command == "run" and a.llm_tunnel:  # (given before NAME: as if it led the words after it)
         a.args = ["--llm-tunnel", a.llm_tunnel, *a.args]
+    if a.command == "run" and a.artex_tunnel:
+        a.args = ["--artex-tunnel", *a.args]
     if a.command in ("test", "set") or a.command == "list" and not a.cached:  # (--cached asks no host)
         shares_pending(getattr(a, "json", False), out)
     if a.command == "list":
@@ -2726,17 +2747,41 @@ def cli(argv_, out=print):
                     out(f"  {check_['status'].upper():<4}  {printable(check_.get('check'))}: "
                         f"{printable(check_.get('detail'))}")
         return 0 if result["ssh"] and not result["error"] else 1
-    tunnel_mode, words = tunnel_option(a.args)
+    artex_tunnel, words = artex_tunnel_option(a.args)
+    tunnel_mode, words = tunnel_option(words)
     args = words[1:] if words[:1] == ["--"] else words
     if not args:
-        raise ValueError("sandbox-ai hosts run NAME [--llm-tunnel yes|no|ask] -- ARGS...")
+        raise ValueError("sandbox-ai hosts run NAME [--llm-tunnel yes|no|ask] [--artex-tunnel] -- ARGS...")
+    console = args[:2] == ["artex", "console"]
+    if artex_tunnel and not console:
+        raise ValueError("--artex-tunnel goes with: sandbox-ai hosts run NAME --artex-tunnel -- artex console RUN")
+    if artex_tunnel and a.name == LOCAL:
+        raise ValueError("--artex-tunnel: this machine's ARTEX console is on its own 127.0.0.1 and needs no tunnel")
     tunnel = None
     if a.name != LOCAL and tunnel_mode != "no" and any(w in ("--llm", "-lm") or w.startswith("--llm=") for w in args):
         args, tunnel = start_tunnel(a.name, args, tunnel_mode)  # (a shared server the host cannot reach: asked first)
+    if a.name != LOCAL and not console and artex_start(args):
+        # The start there says "the console is at http://127.0.0.1:PORT": that host's loopback, not this one's.
+        print(artex_start_hint(a.name, args), file=sys.stderr)
     command = argv(a.name, args, tty=sys.stdin.isatty())
     begun = time.monotonic()
     try:
-        status = subprocess.run(command).returncode
+        if a.name != LOCAL and console:
+            # Its answer is read for the console's port (and passed on as it was): the tunnel's command with it.
+            done = subprocess.run(command, stdout=subprocess.PIPE, text=True, errors="replace")
+            status = done.returncode
+            sys.stdout.write(done.stdout or "")
+            sys.stdout.flush()
+            ports = sorted(set(re.findall(r"http://127\.0\.0\.1:([0-9]{1,5})\b", done.stdout or "")), key=int)
+            if status == 0 and artex_tunnel:
+                if len(ports) != 1:
+                    raise ValueError("--artex-tunnel: name the start whose console it is (artex console RUN)")
+                status = artex_console_tunnel(a.name, int(ports[0]))
+            elif status == 0:
+                for port in ports:
+                    print(artex_console_hint(a.name, int(port)), file=sys.stderr)
+        else:
+            status = subprocess.run(command).returncode
     finally:
         if tunnel is not None:
             tunnel.close("the start ended")
@@ -2827,6 +2872,55 @@ def tunnel_option(words):
         if mode not in ("yes", "no", "ask"):
             raise ValueError(f"--llm-tunnel is yes, no or ask: {printable(mode)!r}")
     return mode, words
+
+
+def artex_ssh_hint(name, port, local=None):
+    """`ssh -N -L LOCAL:127.0.0.1:PORT [-p P] [-i KEY] -o UserKnownHostsFile=... USER@ADDRESS` for host NAME (its
+    entry), as the app says it: the host's key checked against sandbox-ai's own known_hosts too, as ssh_base does."""
+    entry = load().get(name) or {}
+    words = ["ssh", "-N", "-L", f"{local or port}:127.0.0.1:{port}"]
+    if str(entry.get("port", 22)) != "22":
+        words += ["-p", str(entry["port"])]
+    if entry.get("identity"):
+        words += ["-i", str(entry["identity"])]
+    if entry.get("ssh") and '"' not in str(known_hosts_file()):
+        words += ["-o", f'UserKnownHostsFile="{known_hosts_file()}" "~/.ssh/known_hosts"']
+    return shlex.join(words + [str(entry.get("ssh") or "USER@ADDRESS")])
+
+
+def artex_start_hint(name, args):
+    """What `hosts run NAME -- ... --artex` says first: the console is on NAME's loopback, and how to reach it."""
+    port = artex_port_of(args)
+    return (f"note: ARTEX's console will be on {name}'s 127.0.0.1:{port or 8787}"
+            + ("" if port else " (or the next free port)") + ", not this computer's. From here: "
+            + artex_ssh_hint(name, port or 8787) + f" - then open http://127.0.0.1:{port or 8787}. Its port and "
+            f"password: sandbox-ai hosts run {name} -- artex console NAME (--artex-tunnel opens the tunnel too)")
+
+
+def artex_console_hint(name, port):
+    """What `hosts run NAME -- artex console` says after the console's answer: how to reach it from here."""
+    return (f"note: this console is on {name}'s 127.0.0.1:{port}, not this computer's. From here: "
+            f"{artex_ssh_hint(name, port)} - then open http://127.0.0.1:{port} (or: sandbox-ai hosts run {name} "
+            "--artex-tunnel -- artex console RUN)")
+
+
+def artex_console_tunnel(name, port):
+    """An SSH tunnel from this computer's 127.0.0.1 to ARTEX's console on host NAME's 127.0.0.1:PORT, in the
+    foreground until Ctrl+C (the host's own SSH settings: its key, port and known hosts). Its exit status."""
+    entry = load().get(name)
+    if entry is None:
+        raise ValueError(f"no host {printable(name)}")
+    local = local_port_for(port)
+    base = list(ssh_base(entry, tty=False))
+    cut = base.index("--")
+    command = [*base[:cut], "-N", "-o", "ExitOnForwardFailure=yes", "-L", f"127.0.0.1:{local}:127.0.0.1:{port}",
+               *base[cut:]]
+    print(f"ARTEX's console from here: http://127.0.0.1:{local} (user and password above; Ctrl+C ends the tunnel)",
+          file=sys.stderr, flush=True)
+    try:
+        return subprocess.run(command).returncode
+    except KeyboardInterrupt:
+        return 0
 
 
 def start_tunnel(name, args, mode):

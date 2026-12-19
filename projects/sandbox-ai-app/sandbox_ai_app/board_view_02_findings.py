@@ -844,12 +844,13 @@ class BoardFindingsMixin:
         if kind == "artex" and self.host() != LOCAL:  # (its console is on the 127.0.0.1 of the computer the start runs on)
             port = str(node.props.get("--artex-port") or "").strip()
             port = port if port.isdigit() and 1 <= int(port) <= 65535 else "8787"
+            from .session_components import artex_tunnel_command
             self.inspector.addRow(plain_label(tr(
                 "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from "
-                "here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS, the address of {host} in "
-                "sandbox-ai hosts list); its address (the next free port, if {port} is taken), user and password: "
-                "sandbox-ai artex console there.", host=printable(self.host()), port=port), role="notice-warn",
-                selectable=True))
+                "here through an SSH tunnel: {command}; its address (the next free port, if {port} is taken), user and "
+                "password: sandbox-ai artex console there (sandbox-ai hosts run {host} --artex-tunnel -- artex console "
+                "NAME opens the tunnel too).", host=printable(self.host()), port=port,
+                command=artex_tunnel_command(self.sai, self.host(), int(port))), role="notice-warn", selectable=True))
         if kind == "llm":
             self.use_case_row()
             self.llm_profile_rows(node)

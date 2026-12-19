@@ -100,7 +100,13 @@ def test_every_address_is_accepted_where_it_was_and_nowhere_else():
     """The big firewall's verdicts, by packets (nft_sim): the listed addresses at port 443, the pairs at their port, the
     networks at any port, the nameservers at 53 - and no address next to them."""
     addresses = many_addresses(5000)
-    table = nft_sim.Ruleset(big_firewall())
+    # (dial first, review of ARTEX r2: a pair's or a network's port is held until the proxy's own dial answered it -
+    # held here, open once the dial found it open; an allowed name's HTTPS and the nameservers are never held)
+    held = nft_sim.Ruleset(big_firewall())
+    assert held.verdict(nft_sim.Packet(TCP[0][0], "tcp", TCP[0][1])) == "drop"
+    dialed = [(address, port, "open") for address, port in (TCP[0], TCP[499], TCP[-1])]
+    dialed += [(address, 1, "open") for address in ("198.51.100.77", "2001:db8:ff00:1::5")]
+    table = nft_sim.Ruleset(big_firewall() + rt.probe_script(dialed))
     for address in (addresses[0], addresses[383], addresses[384], addresses[2500], addresses[-1]):
         assert table.verdict(nft_sim.Packet(address, "tcp", 443)) == "accept", address
         assert table.verdict(nft_sim.Packet(address, "tcp", 80)) == "drop", address
@@ -187,8 +193,11 @@ PROBE_PORTS = (443, 80, 53, 22, 8080, 8081, 8082)
 @pytest.mark.parametrize("gate", [False, True])
 def test_the_sets_judge_every_packet_as_a_rule_for_each_address_did(gate):
     options = {"proxy": {"port": 3128, "loopback": []}, "gate": {"ask": False}} if gate else {}
+    # (dial first: with the gate, every destination as the proxy's dial found it open - what the old table let through)
+    dialed = rt.probe_script([(address, port, "open") for address in PROBE_ADDRESSES for port in PROBE_PORTS]) \
+        if gate else ""
     new = nft_sim.Ruleset(s.firewall_rules(SMALL["networks"], SMALL["addresses"], dns=SMALL["dns"],
-                                           tcp=SMALL["tcp"], **options))
+                                           tcp=SMALL["tcp"], **options) + dialed)
     old = nft_sim.Ruleset(legacy_table(**SMALL, gate=gate))
     judged = 0
     for address in PROBE_ADDRESSES:

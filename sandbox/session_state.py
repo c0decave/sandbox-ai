@@ -472,6 +472,8 @@ def export_state(s, name, out, include_secrets=False, with_workspace=False, chec
     if progress is not None:
         progress.flush()
     result["snapshot"] = state.get("state")
+    if in_sessions and not light:
+        result["artex_data"] = s.artex_not_exported(key)  # (not in the archive: said, with how to take it)
     return result
 
 
@@ -496,6 +498,7 @@ def export_lines(result):
     lines += regenerable_lines(result.get("regenerable"), "left out")
     if result.get("snapshot") == "running":
         lines.append("it was paused for the snapshot and runs on")
+    lines += [f"warning: {printable(line)}" for line in result.get("artex_data") or []]
     return lines
 
 
@@ -1261,7 +1264,8 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
                                  "here (--map LOCAL=REMOTE), or take its files along (export --with-workspace)")
         result["cwd"] = cwd_here
         data = {"agent": agent, "options": options_here, "agent_args": agent_args, "backend": None,
-                "podman_url": None, "cwd": cwd_here, "created": s.now(), "workspace": workspace_here,
+                "podman_url": None, "cwd": cwd_here, "created": s.now(), "volume_id": s.volume_id(),
+                "workspace": workspace_here,
                 "ready": True, "name": name, "project": project_label(parts), "keep": True, "mode": "tmux",
                 "imported": {"from": printable(manifest.get("name"))[:80], "at": s.now(),
                              "sandbox_ai": printable(manifest.get("sandbox_ai"))[:40]}}
@@ -1528,6 +1532,9 @@ def duplicate(s, name, new_name, maps=(), with_workspace=False, include_secrets=
         raise
     if made:
         result["created_folder"] = made[0]
+    behind = s.artex_left_behind(key, new_name)  # (ARTEX's data, its findings: not copied, said)
+    if behind:
+        result.setdefault("notes", []).extend(behind)
     if choice in ("copy", "other"):
         own_project_file(s, workspace, s.load(result["id"]).get("workspace") if result.get("id") else None, result)
     return result
@@ -1958,6 +1965,8 @@ def transfer_locked(s, key, data, shown, there, target, command, host, maps, mov
             return status or 1
         out(f"sandbox-ai session {command}: {shown} runs on {there} as {printable(target)}, its conversation "
             f"continued (attach: sandbox-ai hosts run {there} -- session attach {printable(target)})")
+        for line in s.artex_left_behind(key, target, host, move):
+            out(f"sandbox-ai session {command}: warning: {line}")
         progress.phase("cleaning", "taking the pause away and removing what was made")
         if move:
             moved = True

@@ -612,6 +612,18 @@ class SandboxAIFeatures:
             return 2, "", "choose the lists"
         return self.dns_lists_run(host, "mute" if muted else "unmute", "--", *ids, timeout=60)
 
+    def artex_ssh_hint(self, host, port):
+        """The ssh command that tunnels this computer's 127.0.0.1:PORT to ARTEX's console on HOST's
+        (hosts.artex_ssh_hint: the host's address, port, key and sandbox-ai's own known_hosts), or None: an older
+        sandbox-ai, a host it does not know (review round 4 of 0.2.84: the app said USER@ADDRESS)."""
+        try:
+            hosts = self.module("hosts")
+            hint = hosts.artex_ssh_hint(host, int(port)) if callable(getattr(hosts, "artex_ssh_hint", None)) else None
+        except Exception as _exc:  # noqa: BLE001 - the placeholder is said then
+            applog.swallowed("backend", "SandboxAI.artex_ssh_hint: the placeholder is said", _exc)
+            return None
+        return hint if isinstance(hint, str) and hint.startswith("ssh ") and "USER@ADDRESS" not in hint else None
+
     def artex_console(self, host, start):
         """`sandbox-ai artex console START --json` on HOST: {"url", "user", "password", "container", "run", "name"} of
         the console of the start's ARTEX (--artex), forwarded to that host's 127.0.0.1. ValueError: none there (no
@@ -619,14 +631,36 @@ class SandboxAIFeatures:
         if not valid_run(start):
             raise ValueError("invalid start")
         status, out, err = self.host_run(host or "local", "artex", "console", start, "--json", timeout=60)
+        # Its output holds the password: never in a message (review round 1 of 0.2.84: a list was shown raw, every
+        # password in it). What fails is said in sandbox-ai's own words on stderr, or without the output.
+        if status != 0:
+            raise ValueError(printable_text((err or "").strip())[-500:]
+                             or f"sandbox-ai artex console answered no console (exit status {status})")
         try:
-            document = json.loads(out) if status == 0 else None
+            document = json.loads(out)
         except (ValueError, RecursionError):
             document = None
+        if isinstance(document, list):
+            # An older sandbox-ai on the host printed a list for a name several starts have (or a list of one); a
+            # newer one refuses that name (exit status 2). Only the start asked for, by its run first.
+            entries = [entry for entry in document if isinstance(entry, dict)]
+            chosen = [entry for entry in entries if entry.get("run") == start] or \
+                [entry for entry in entries if entry.get("name") == start]
+            if len(chosen) > 1:
+                runs = ", ".join(printable(str(entry.get("run"))) for entry in chosen)
+                raise ValueError(f"several starts are named {printable(start)}; name one by its run: {runs}")
+            document = chosen[0] if chosen else None
+        if isinstance(document, dict) and document.get("state") == "ended":
+            # (an older sandbox-ai on the host answered exit status 0 for an ARTEX that ended: never its dead address)
+            log = document.get("log")
+            raise ValueError(printable(f"error: {start}: ARTEX ended (exit {document.get('exit')})"
+                                       + (f"; its output: {log}" if isinstance(log, str) and log else "")
+                                       + "; restart the session for a new ARTEX"))
         if not isinstance(document, dict) or not all(isinstance(document.get(key), str) and document.get(key)
                                                       for key in ("url", "user", "password")) \
                 or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", document["url"]):
-            raise ValueError(printable_text((err or out).strip())[-500:] or f"exit status {status}")
+            raise ValueError("sandbox-ai artex console gave no console of this start"
+                             + (f" ({printable_text(err.strip())[-300:]})" if (err or "").strip() else ""))
         return document
 
     def dns_hits(self, host, run):

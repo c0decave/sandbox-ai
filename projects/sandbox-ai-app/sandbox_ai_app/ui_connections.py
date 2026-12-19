@@ -435,7 +435,7 @@ class ConnectionsPage(QWidget):
                     selections.append(selection)
                     self.search_found.append((edit, cursor))
             edit.setExtraSelections(selections)
-        self.search_count.setToolTip(printable(error) if error else "")
+        self.search_count.setToolTip(widgets.safe_tooltip(printable_text(error)) if error else "")
         if error:
             self.search_count.setText(tr("not a regular expression"))
         elif search is None:

@@ -1,5 +1,5 @@
 """The entries of a terminal tab's right-click menu that act on its session (TerminalsPage.tab_actions): Show on the
-Board, Operator mode, Browser, File manager, Notes, Edit project file, New from this sandbox, Logs, Open shell, Session
+Board, Operator mode, Browser, ARTEX console, File manager, Notes, Edit project file, New from this sandbox, Logs, Open shell, Session
 HOST Shell, Add folder, While it runs, Security mode. Each is (text, enabled, why, callback) - greyed out with its reason
 where the session or the window cannot do it. A mixin of TerminalsPage, moved out of terminal.py to keep it under
 the size limit; no behaviour of its own."""
@@ -33,6 +33,14 @@ class TabEntries:
         if instance is None or page is None or not hasattr(page, "browser_group"):
             return None
         return page.browser_group(instance)
+
+    def artex_entry(self, instance):
+        """The tab menu's "ARTEX console…" (review round 4 of 0.2.84): the Sessions page's own (artex_entry), for a
+        session with ARTEX; None otherwise, or when the app does not know the start."""
+        page = self.sessions_page() if self.sessions_page is not None else None
+        if instance is None or page is None or not hasattr(page, "artex_entry"):
+            return None
+        return page.artex_entry(instance)
 
     def files_entry(self, instance):
         """The tab menu's "File manager": the session's folders (its workspaces, HOME, run directory), each opening the

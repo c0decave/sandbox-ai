@@ -224,6 +224,12 @@ written as `~` - paste that into a report. `sandbox-ai-app --debug` (or
    and `--gui-wayland` are refused; MCP servers from catalog images and
    `sandbox-ai mcp attach --live` are not supported on macOS yet; a toolchain is given at a start only
    (`toolchain attach` keeps it for `sandbox-ai resume NAME --restart`).
+   ARTEX (`--artex`) on a Mac: its data volume lives in podman machine's VM, so
+   `podman machine rm` or `podman machine reset` deletes its findings (back them
+   up first: `podman volume export VOLUME --output artex-data.tar`, or ARTEX's own
+   backup); it needs 4 GB of the VM's memory on top of the agent's `--memory`
+   (the start warns when the machine has less), and its build
+   (`sandbox-ai build artex`) about 5 GB.
 3. **P2 — Host coverage:** the `e2e` workflow runs the live tests on Ubuntu
    24.04 with both backends; other distributions and kernels, and hardware
    (devices, GPUs, Wayland), are covered by unit and contract tests only.

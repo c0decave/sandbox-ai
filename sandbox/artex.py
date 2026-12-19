@@ -35,7 +35,9 @@ what the allow-list opens (--allow-tcp, --allow-host ...: the scope).
 
 Standard library only.
 """
+import base64
 import contextlib
+import hashlib
 import importlib.util
 import json
 import os
@@ -75,15 +77,31 @@ MOUNT = "/sandbox-artex"  # in its container: the runtime, its configuration, th
 DATA = "/var/lib/artex"
 CONFIG_FILE = "artex.json"  # in the run's session folder, mounted at MOUNT/config.json
 CA_FOLDER = "artex-ca"  # in the run's session folder: the run's CA certificate, mounted at MOUNT/ca
+POLICY_FOLDER = "artex-policy"  # in the run's session folder: Chromium's managed policy with the run's CA
+POLICY_MOUNT = "/etc/chromium/policies/managed"  # where Debian's Chromium reads it (its NSS store ignores the env)
+POLICY_FILE = "sandbox-ai-ca.json"
 CA_FILE = "browser-ca.pem"  # what the supervisor puts into the run's directory (runtime.share_browser_ca)
 PASSWORD_ENV = "SANDBOX_AI_ARTEX_PASSWORD"  # artex_runtime.PASSWORD_ENV
 CONSOLE_USER = "ARTEX"  # ARTEX's one user name (server/auth.go)
 CONSOLE_FILE = "console.json"  # in the run's ARTEX folder (console_dir): the console's address and password
+STATE_FILE = "state.json"  # in the run's ARTEX folder: {"state": starting|forwarded|not forwarded, "why"}
+BUILD_HASH_LABEL = "sandbox-ai.build-hash"  # the image's label: build_hash() of what it was built from
+MAX_CONNECTIONS = 64  # console connections at once (each is a podman exec); the rest are answered BUSY
+BUSY_TEXT = b"ARTEX's console has too many connections open (each is a podman exec); try again in a moment.\n"
+BUSY = (b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: "
+        + str(len(BUSY_TEXT)).encode() + b"\r\nRetry-After: 2\r\nConnection: close\r\n\r\n" + BUSY_TEXT)
+GONE_TEXT = (b"ARTEX's console does not answer: its container cannot be reached (the session is paused - sandbox-ai "
+             b"resume NAME -, or ARTEX ended: sandbox-ai artex console says why).\n")
+GONE = (b"HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: "
+        + str(len(GONE_TEXT)).encode() + b"\r\nConnection: close\r\n\r\n" + GONE_TEXT)
 PRESET = "artex-pentest"
 OPTIONS = {"--artex-data": "artex_data", "--artex-port": "artex_port"}
 DATAS = ("fresh", "session")
 BACKUP = "podman volume export {volume} --output artex-data.tar"  # what the start and the console say
 TELEMETRY_OFF = ("NORMA_RIPGREP_NO_INSTALL", "NEXT_TELEMETRY_DISABLED", "DO_NOT_TRACK")  # artex_runtime.FIXED
+STOP_SECONDS = 25  # podman stop's time for ARTEX at the run's end (its runtime: ARTEX 10 s, then PostgreSQL 8 s)
+PG_ENDED_STATUS = 69  # artex_runtime.PG_ENDED_STATUS
+LOG_TAIL = "5000"  # lines of its output kept when it ends (services.collect_logs keeps as many)
 HERE = Path(__file__).resolve().parent
 
 _launcher = None
@@ -122,7 +140,8 @@ def check(a, l=None):
     l = l or launcher()
     if a.backend != "podman":
         raise ValueError("--artex needs the Podman backend: ARTEX is a container of its own in the sandbox's Podman "
-                         "pod, beside the agent; Bubblewrap has no pod and no container engine")
+                         "pod, beside the agent; Bubblewrap has no pod and no container engine: start with --backend "
+                         "podman")
     if a.podman_url:
         raise ValueError("--artex with --podman-url: its console would be forwarded from that machine's engine; start "
                          "it there (sandbox-ai hosts run HOST -- ...)")
@@ -185,22 +204,177 @@ def llm_environment(a, l=None):
     llm = (l or launcher()).load_llm_module()
     found, model = llm.selection(a)
     return {"ARTEX_LLM_PROVIDER": "openai", "ARTEX_LLM_BASE_URL": llm.agent_url(found),
-            "ARTEX_LLM_MODEL": model or "", "OPENAI_API_KEY": llm.PLACEHOLDER}
+            "ARTEX_LLM_MODEL": model or "",
+            # ARTEX's own (proxy_llm_entries): the proxy swaps it on ARTEX's inference calls only.
+            "OPENAI_API_KEY": ARTEX_PLACEHOLDER,
+            **llm_window(a, llm, found, model)}
+
+
+# ARTEX's placeholder for the --llm key (review round 3 of 0.2.84): ARTEX shares the agent's network, and the agent's
+# placeholder got the key on every path of the server. With its own the proxy knows ARTEX's model traffic: the key on
+# Chat Completions, Responses, Messages and the model list only (runtime.ARTEX_LLM_PATHS), without the coding agent's
+# loop guard (ARTEX's workers run on their own and repeat a scan on purpose).
+ARTEX_PLACEHOLDER = "sandbox-ai-artex-llm-key-placeholder"
+
+
+def proxy_llm_entries(a, entries):
+    """proxy.json's "llm" for a start with ARTEX: ENTRIES (llm.proxy_entry, the agent's) and ARTEX's own - the same
+    server and key, ARTEX_PLACEHOLDER, "artex" true (runtime.llm_entries_for, llm_head), the loop guard off, no
+    OpenCode title. ENTRIES as they are without ARTEX."""
+    if not getattr(a, "artex_container", None) or not entries:
+        return entries
+    own = {key: value for key, value in entries[0].items() if key != "title"}
+    return [*entries, {**own, "placeholder": ARTEX_PLACEHOLDER, "artex": True,
+                       "loop": {**(own.get("loop") or {}), "enabled": False}}]
+
+
+def proxy_config(a):
+    """proxy.json's "artex" (runtime ProxyServer.artex_client): ARTEX's user, which its connections are told apart by
+    (the pod's user namespace is ARTEX's too: services.check_userns) - no Git login, no --api-key, the --llm key only
+    for its own placeholder. None without ARTEX."""
+    if not getattr(a, "artex_container", None):
+        return None
+    return {"uid": int(USER.split(":", 1)[0])}
+
+
+def loopback_refused(a, l=None):
+    """[(uid, port)]: ports of the pod's loopback the firewall refuses to ARTEX's user (launcher firewall_rules). ARTEX
+    shares the pod's loopback with the agent: its autonomous agents reached --browser's control port (DevTools/BiDi:
+    the whole browser, its logins too) - review of ARTEX r2. [] without ARTEX or without that port."""
+    if not getattr(a, "artex_container", None):
+        return []
+    browser = (l or launcher()).load_browser_module()
+    if not getattr(a, "browser", None) or not browser.agent_drives(a):
+        return []
+    return [(int(USER.split(":", 1)[0]), browser.CDP_PORT)]
+
+
+# ARTEX compacts as if a window were at least this many tokens (agent/provider.go minWindowK, 32 x 1000): below it
+# its own prompts and tools leave too little room, and it overflows before it compacts.
+ARTEX_MIN_WINDOW = 32768
+
+
+def llm_window(a, llm, found, model):
+    """ARTEX_LLM_CONTEXT_K and ARTEX_LLM_MAX_TOKENS (patch 0013: ARTEX's FromEnv reads them; review round 3 of 0.2.84,
+    it assumed 200K and never compacted for an 8K-32K local model): the window the agents are told (llm.start_context:
+    num_ctx, else what the server has the model loaded with or reports) in K tokens as ARTEX counts them (x 1000,
+    never above the real one), and the answer limit (the max_tokens ceiling, at most a quarter of the window, else
+    a quarter at most llm.OUTPUT_LIMIT). {} when the window is not known (ARTEX's own default then). A window below
+    ARTEX's floor is warned about."""
+    context = llm.context_value(llm.start_context(a, found, model)) if model else None
+    if not context:
+        return {}
+    ceiling = llm.effective_params(found, model, llm.start_params(a, found)[0])[0].get("max_tokens")
+    output = max(256, min(int(ceiling), context // 4)) if ceiling else llm.output_limit(context)
+    if context < ARTEX_MIN_WINDOW:
+        print(f"agent-sandbox: WARNING: --artex: {model} has a context window of {context} tokens; ARTEX needs "
+              f"{ARTEX_MIN_WINDOW} or more (its prompts and tools take most of a smaller one, and it compacts as if "
+              f"it had {ARTEX_MIN_WINDOW}): load the model with a larger context (LM Studio: Context Length)",
+              file=sys.stderr)
+    return {"ARTEX_LLM_CONTEXT_K": str(max(1, context // 1000)), "ARTEX_LLM_MAX_TOKENS": str(output)}
 
 
 def config(a, l=None):
-    """MOUNT/config.json of ARTEX's runtime (artex_runtime.py)."""
-    return {"port": PORT, "proxy_port": PROXY_PORT, "data": DATA, "llm": llm_environment(a, l)}
+    """MOUNT/config.json of ARTEX's runtime (artex_runtime.py). Its LLM is kept on A too (the forward's check of a
+    profile saved in ARTEX's console: warn_saved_profile)."""
+    a._artex_llm = llm_environment(a, l)
+    return {"port": PORT, "proxy_port": PROXY_PORT, "data": DATA, "llm": a._artex_llm}
 
 
-def notes(a):
-    """What a start with ARTEX says about it before it runs."""
+def saved_profile_warning(url, password, env, tries=10, wait=3.0, sleep=time.sleep):
+    """The line that says ARTEX uses a model profile saved in its console instead of --llm (review round 3 of 0.2.84:
+    its database's active profile wins over its environment, server/server.go; in a kept session it stays), or None:
+    no --llm (ENV, llm_environment's), no active profile, the active one is --llm's (its server, model and ARTEX's
+    placeholder: saved again through the console), or ARTEX's API at URL (the forwarded console) did not say. Asked
+    with the console's PASSWORD; TRIES times WAIT seconds apart while nothing answers."""
+    import urllib.error
+    import urllib.request
+    if not env.get("ARTEX_LLM_BASE_URL"):
+        return None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def call(path, body=None, token=None):
+        request = urllib.request.Request(url + path, data=json.dumps(body).encode() if body is not None else None,
+                                         headers={"Content-Type": "application/json",
+                                                  **({"Authorization": f"Bearer {token}"} if token else {})})
+        with opener.open(request, timeout=10) as answer:
+            return json.loads(answer.read(1 << 20))
+    for attempt in range(tries):
+        try:
+            token = call("/api/auth/login", {"username": CONSOLE_USER, "password": password}).get("token")
+            profiles = call("/api/llm/profiles", token=token).get("profiles") or []
+            break
+        except urllib.error.HTTPError:
+            return None  # (an answer: ARTEX refused, nothing to tell)
+        except (OSError, ValueError, AttributeError):
+            if attempt + 1 < tries:
+                sleep(wait)
+    else:
+        return None
+    active = next((p for p in profiles if isinstance(p, dict) and p.get("is_default")), None)
+    if not active:
+        return None
+    if str(active.get("base_url") or "").rstrip("/") == env["ARTEX_LLM_BASE_URL"].rstrip("/") and \
+            active.get("model") == env.get("ARTEX_LLM_MODEL") and active.get("api_key_hint") == "…" + \
+            ARTEX_PLACEHOLDER[-4:]:
+        return None
+    name, model, base = (shown(str(active.get(key) or "?"))[:80] for key in ("name", "model", "base_url"))
+    return (f'WARNING: artex: ARTEX uses the model profile "{name}" saved in its console ({model} at {base}), not '
+            "--llm: delete it in ARTEX's settings (LLM profiles) for --llm to apply")
+
+
+def warn_saved_profile(url, password, env, out):
+    """saved_profile_warning, said through OUT when there is something to say (the forward's thread)."""
+    text = saved_profile_warning(url, password, env)
+    if text:
+        out(text)
+
+
+MACHINE_OWN_MIB = 1024  # podman machine's VM itself (doctor's check_machine counts the same)
+
+
+def mebibytes(size):
+    """MiB of a --memory SIZE (4g, 512m, 1048576k, bytes), or None."""
+    match = re.fullmatch(r"([0-9]+)([kmg]?)", str(size or "").strip().lower())
+    if not match:
+        return None
+    return int(match[1]) * {"": 1, "k": 1 << 10, "m": 1 << 20, "g": 1 << 30}[match[2]] // (1 << 20)
+
+
+def machine_warning(a, l=None):
+    """macOS: a warning when podman machine's VM has less memory than the agent's limit, ARTEX's and the VM's own
+    (review round 4 of 0.2.84: `doctor` cannot know a start's options), else None. Never a refusal."""
+    if sys.platform != "darwin" or getattr(a, "podman_url", None):
+        return None
+    l = l or launcher()
+    try:
+        machine = l.podman_machine() or {}
+        limit = l.resource_limits(a).get("memory")
+    except (OSError, ValueError, AttributeError):
+        return None
+    memory = (machine.get("Resources") or {}).get("Memory")  # MiB
+    need = (mebibytes(limit) or 0) + mebibytes(LIMITS["memory"]) + MACHINE_OWN_MIB
+    if not isinstance(memory, int) or memory <= 0 or memory >= need:
+        return None
+    gib = -(-need // 1024)
+    return shown(f"artex: warning: podman machine {machine.get('Name') or 'default'} has {round(memory / 1024)} GiB; "
+                 f"this start needs about {gib} GiB (the agent's --memory {limit or 'none'}, ARTEX's "
+                 f"{LIMITS['memory']}, the VM's own): out of memory, ARTEX or the agent is killed. Give it more: "
+                 f"podman machine stop; podman machine set --memory {(gib + 1) * 1024}; podman machine start (or a "
+                 f"smaller --memory)")
+
+
+def notes(a, l=None):
+    """What a start with ARTEX says about it before it runs (a warning first)."""
     if not getattr(a, "artex_container", None):
         return []
-    found = [f"artex: ARTEX in its own container beside the agent, on the agent's network (firewall, allow-list, "
+    warning = machine_warning(a, l)
+    found = ([warning] if warning else []) + [f"artex: ARTEX in its own container beside the agent, on the agent's network (firewall, allow-list, "
              f"proxy, approvals, kill switch): its targets are only what this start's allow-list opens",
-             f"artex: its console is forwarded to this computer's 127.0.0.1:{a.artex_port or HOST_PORT} (or the next "
-             f"free port) once it runs; user {CONSOLE_USER}, its password: sandbox-ai artex console",
+             f"artex: its console is forwarded to this computer's 127.0.0.1:{a.artex_port} once it runs; user "
+             f"{CONSOLE_USER}, its password: sandbox-ai artex console" if a.artex_port else
+             f"artex: its console is forwarded to this computer's 127.0.0.1:{HOST_PORT} (or the next free port) once "
+             f"it runs; user {CONSOLE_USER}, its password: sandbox-ai artex console",
              "artex: ARTEX's agents run shell commands, scanners and a browser on their own, without asking (its "
              "design): this sandbox's firewall, proxy and approvals hold, and nothing of your project is in its "
              "container",
@@ -211,6 +385,13 @@ def notes(a):
     else:
         found.append("artex: no --llm: configure ARTEX's model in its console; its provider is reached only if the "
                      "allow-list opens it, and a key you type there is stored in ARTEX's database")
+    if os.environ.get("SSH_CONNECTION"):
+        # Started over SSH (hosts run, the app's or the web's start on a host): "this computer" is this host, whatever
+        # turned ARTEX on - the start's words, its project file, a preset (review round 4 of 0.2.84).
+        port = a.artex_port or HOST_PORT
+        found.append(f"artex: you are connected over SSH: its console is on this host's 127.0.0.1:{port}, not your "
+                     f"computer's. From yours: ssh -N -L {port}:127.0.0.1:{port} (this host), or sandbox-ai hosts run "
+                     f"HOST --artex-tunnel -- artex console NAME")
     kept = volume(a)
     if kept:
         found.append(f"artex: its data (PostgreSQL with its findings, its skills) is kept with the session in the "
@@ -236,52 +417,120 @@ def prepare_folders(a, l=None, token=None):
     folder = console_dir(a, l)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder.chmod(0o700)
+    # A start that crashed left its console.json (the address and password of a console that is gone): never shown
+    # again (review round 1 of 0.2.84).
+    with contextlib.suppress(FileNotFoundError):
+        (folder / CONSOLE_FILE).unlink()
     a.artex_password = (token or secrets.token_urlsafe)(24)
+    write_state(folder, "starting")
     return folder
 
 
-def write_console(folder, url, password, container, port):
-    """FOLDER/console.json (0600): what `sandbox-ai artex console` shows."""
-    path = Path(folder) / CONSOLE_FILE
-    temporary = path.with_name(f".{CONSOLE_FILE}.{os.getpid()}.tmp")
+def write_private(path, document):
+    """PATH (0600), replaced whole: never half written."""
+    path = Path(path)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w") as handle:
-        json.dump({"url": url, "user": CONSOLE_USER, "password": password, "container": container, "port": port},
-                  handle)
+        json.dump(document, handle)
     os.replace(temporary, path)
     return path
 
 
-def image_id(a, l=None, run=None):
-    """The ID of sandbox-ai's ARTEX image in this machine's Podman, or None (not there, or not sandbox-ai's: its
-    label sandbox-ai.role must be artex)."""
+def write_console(folder, url, password, container, port):
+    """FOLDER/console.json (0600): what `sandbox-ai artex console` shows."""
+    return write_private(Path(folder) / CONSOLE_FILE, {"url": url, "user": CONSOLE_USER, "password": password,
+                                                       "container": container, "port": port})
+
+
+def write_state(folder, state, why=None):
+    """FOLDER/state.json: where the console's forward is - "starting" (ARTEX starts: its database, then its console),
+    "forwarded", or "not forwarded" with WHY - so that a failure never looks like "not running" (`sandbox-ai artex
+    console` and the app say it). Never fails the forward (the folder may be gone with the run)."""
+    with contextlib.suppress(OSError):
+        write_private(Path(folder) / STATE_FILE, {"state": state, "why": why})
+
+
+def build_hash(root=None):
+    """The SHA-256 of what `sandbox-ai build artex` builds ARTEX's image from: Containerfile.artex and every file of
+    artex-build/ (its patches, its removals, its pinned tools), each with its name. The build labels the image with it
+    (BUILD_HASH_LABEL); a start refuses an image of another hash: its security patches may not be this version's."""
+    root = Path(root) if root else HERE
+    digest = hashlib.sha256()
+    files = [root / "Containerfile.artex"]
+    files += sorted((path for path in (root / "artex-build").rglob("*") if path.is_file()
+                     and "__pycache__" not in path.parts and path.suffix != ".pyc"),
+                    key=lambda path: path.relative_to(root).as_posix())
+    for path in files:
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+INSPECT_FORMAT = '{{.Id}} {{index .Labels "sandbox-ai.role"}} {{index .Labels "%s"}}' % BUILD_HASH_LABEL
+
+
+def read_image(words):
+    """(ID, build hash or None) of `podman image inspect --format INSPECT_FORMAT`'s words, or None when they are not
+    sandbox-ai's ARTEX image (its label sandbox-ai.role must be artex)."""
+    if len(words) not in (2, 3) or words[1] != ROLE or not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", words[0]):
+        return None
+    built = words[2].strip() if len(words) == 3 else ""  # (Podman's "<no value>": built before the label)
+    built = built if re.fullmatch(r"[0-9a-f]{64}", built) else None
+    return words[0][len("sha256:"):] if words[0].startswith("sha256:") else words[0], built
+
+
+def image_state(a, l=None, run=None):
+    """(ID, build hash or None: built before the label) of sandbox-ai's ARTEX image in this machine's Podman, or None
+    (not there, or not sandbox-ai's)."""
     l = l or launcher()
     run = run or subprocess.run
     try:
-        done = run(l.podman_command(a, "image", "inspect", "--format",
-                                    '{{.Id}} {{index .Labels "sandbox-ai.role"}}', IMAGE),
+        done = run(l.podman_command(a, "image", "inspect", "--format", INSPECT_FORMAT, IMAGE),
                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
         raise ValueError("Required tool missing: podman") from None
-    words = (done.stdout or "").split()
-    if done.returncode != 0 or len(words) != 2 or words[1] != ROLE or \
-            not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", words[0]):
+    return read_image((done.stdout or "").split(None, 2)) if done.returncode == 0 else None
+
+
+def image_id(a, l=None, run=None):
+    """The ID of sandbox-ai's ARTEX image in this machine's Podman, or None (not there, or not sandbox-ai's)."""
+    found = image_state(a, l, run)
+    return found[0] if found else None
+
+
+def image_outdated(run=None):
+    """sandbox-ai outdated: the ID of this machine's ARTEX image when it was built from other files than this
+    version's (build_hash), else None (current, or not built)."""
+    run = run or subprocess.run
+    try:
+        done = run(["podman", "image", "inspect", "--format", INSPECT_FORMAT, IMAGE], stdin=subprocess.DEVNULL,
+                   capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
         return None
-    return words[0][len("sha256:"):] if words[0].startswith("sha256:") else words[0]
+    found = read_image((done.stdout or "").split(None, 2)) if done.returncode == 0 else None
+    return found[0] if found and found[1] != build_hash() else None
 
 
 def prepare(a, l=None, run=None):
-    """At a real start: ARTEX's image is there; its ID is what the container is made of. ValueError naming the build
-    otherwise."""
+    """At a real start: ARTEX's image is there and built from this version's files (its security patches); its ID is
+    what the container is made of. ValueError naming the build otherwise: an image without this version's patch
+    fixes never runs silently (review round 1 of 0.2.84)."""
     container = getattr(a, "artex_container", None)
     if not container:
         return None
-    found = image_id(a, l, run)
+    found = image_state(a, l, run)
+    # Over SSH (hosts run, the app's or the web's start on a host) the build is this host's (review round 4 of
+    # 0.2.84: `sandbox-ai build artex` alone, typed on the user's computer, builds there).
+    build = (f"{BUILD} on this host (from your computer: sandbox-ai hosts run HOST -- build artex)"
+             if os.environ.get("SSH_CONNECTION") else BUILD)
     if found is None:
         raise ValueError(f"--artex: sandbox-ai's ARTEX image {IMAGE} is not there (nothing is pulled at a start); "
-                         f"build it once: {BUILD}")
-    container["record"]["id"] = found
-    return found
+                         f"build it once: {build}")
+    if found[1] != build_hash():
+        raise ValueError("--artex: ARTEX's image is outdated (built from other files than this sandbox-ai's: its "
+                         f"security patches may differ); build it again: {build}")
+    container["record"]["id"] = found[0]
+    return found[0]
 
 
 def read_ca(control_dir):
@@ -292,7 +541,40 @@ def read_ca(control_dir):
     return browser.read_ca(control_dir)
 
 
-def mounts(a, session, ca=None):
+def write_shared(path, data):
+    """PATH (0644) replaced whole with DATA."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary.write_bytes(data)
+    temporary.chmod(0o644)
+    os.replace(temporary, path)
+
+
+def trust_files(data, ca, policy):
+    """The run's CA (DATA, PEM) for ARTEX's container: CA/ca.pem and CA/<subject hash>.0 (OpenSSL's lookup in
+    SSL_CERT_DIR: curl, Python, nmap), and POLICY/POLICY_FILE (Chromium's managed policy CACertificates: its NSS store
+    takes no environment). Files of an earlier CA go. (CA folder, POLICY folder or None when DATA is no certificate.)"""
+    ca, policy = Path(ca), Path(policy)
+    ca.mkdir(mode=0o755, parents=True, exist_ok=True)
+    ca.chmod(0o755)
+    for stale in ca.iterdir():
+        if stale.name != "ca.pem":
+            stale.unlink()
+    write_shared(ca / "ca.pem", data)
+    spec = importlib.util.spec_from_file_location("artex_runtime_for_artex", HERE / "artex_runtime.py")
+    runtime = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime)
+    try:
+        link, der = runtime.subject_hash(data), runtime.certificate_der(data)
+    except ValueError:
+        return ca, None
+    write_shared(ca / f"{link}.0", data)
+    policy.mkdir(mode=0o755, parents=True, exist_ok=True)
+    policy.chmod(0o755)
+    write_shared(policy / POLICY_FILE, json.dumps({"CACertificates": [base64.b64encode(der).decode()]}).encode())
+    return ca, policy
+
+
+def mounts(a, session, ca=None, policy=None):
     """[(host path, container path, mode)] of ARTEX's container: read-only files only (its data apart)."""
     session = Path(session)
     found = [(session / "resolv.conf", "/etc/resolv.conf", "ro"), (session / "hosts", "/etc/hosts", "ro"),
@@ -301,6 +583,8 @@ def mounts(a, session, ca=None):
              (session / CONFIG_FILE, f"{MOUNT}/config.json", "ro")]
     if ca is not None:
         found.append((ca, f"{MOUNT}/ca", "ro"))
+    if policy is not None:
+        found.append((policy, POLICY_MOUNT, "ro"))
     return found
 
 
@@ -317,7 +601,8 @@ def data_option(a, service, l=None):
 def create_command(a, pod, service, session, l=None, limits=None):
     """(podman create command, its environment) of ARTEX's container in POD: created only (services.launch proves its
     namespaces before it starts it). The admin password goes in podman's environment (--env NAME), never on the
-    command line. The run's CA, when the proxy made one, is copied into SESSION/artex-ca and mounted read-only."""
+    command line. The run's CA, when the proxy made one, is copied into SESSION/artex-ca with its hash link, and
+    Chromium's policy with it into SESSION/artex-policy (trust_files), both mounted read-only."""
     l = l or launcher()
     services = l.load_services_module()
     limits = services.enforceable(a, l) if limits is None else limits
@@ -327,13 +612,10 @@ def create_command(a, pod, service, session, l=None, limits=None):
     password = getattr(a, "artex_password", None)
     if not password:
         raise ValueError("ARTEX's admin password was not made (artex.prepare_folders)")
-    ca = None
+    ca = policy = None
     data = read_ca(a.control_dir) if getattr(a, "control_dir", None) else None
     if data is not None:
-        ca = Path(session) / CA_FOLDER
-        ca.mkdir(mode=0o755, exist_ok=True)
-        (ca / "ca.pem").write_bytes(data)
-        (ca / "ca.pem").chmod(0o644)
+        ca, policy = trust_files(data, Path(session) / CA_FOLDER, Path(session) / POLICY_FOLDER)
     argv = l.podman_command(a, "create", "--pull=never", "--pod", pod, "--name", services.container_name(pod, service),
                             "--label", f"{l.RUN_LABEL}={a.run_id}", "--label", f"{services.SERVICE_LABEL}={NAME}",
                             "--user", USER, "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -353,7 +635,7 @@ def create_command(a, pod, service, session, l=None, limits=None):
         argv += ["--cpus", str(service["cpus"])]
     if "pids" in limits:
         argv += ["--pids-limit", str(service["pids"])]
-    for source, target, mode in mounts(a, session, ca):
+    for source, target, mode in mounts(a, session, ca, policy):
         argv += l.mount_option(source, target, mode)
     return argv + ["--entrypoint", "/usr/bin/python3", image, "-I", f"{MOUNT}/pid1.py", "/usr/bin/python3", "-I",
                    f"{MOUNT}/artex_runtime.py", "serve"], {PASSWORD_ENV: password}
@@ -404,6 +686,15 @@ def agent_environment(a):
 
 # -- the console's forward to this computer's loopback --
 
+def answers(port, connect=socket.create_connection):
+    """Something accepts connections on 127.0.0.1:PORT."""
+    try:
+        connect(("127.0.0.1", port), timeout=0.5).close()
+    except OSError:
+        return False
+    return True
+
+
 def bind(port=None, tries=HOST_TRIES, make=socket.socket):
     """A listening socket on 127.0.0.1 (never another address): PORT, or HOST_PORT or one of the TRIES after it."""
     candidates = [port] if port else list(range(HOST_PORT, HOST_PORT + tries + 1))
@@ -411,6 +702,13 @@ def bind(port=None, tries=HOST_TRIES, make=socket.socket):
     for candidate in candidates:
         listener = make(socket.AF_INET, socket.SOCK_STREAM)
         try:
+            # A start again at once (a restart, a resume) finds the last forward's closed connections in TIME_WAIT:
+            # without this its port was taken, the console moved to the next port (another origin: its login lost)
+            # or, with --artex-port, was not forwarded at all. A port another program listens on stays refused (on
+            # Linux by bind; macOS lets it bind beside a listener on 0.0.0.0, so it is asked there first).
+            if sys.platform == "darwin" and answers(candidate):
+                raise OSError(f"127.0.0.1:{candidate} is in use")
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", candidate))
             listener.listen(32)
             return listener
@@ -447,8 +745,21 @@ def relay(connection, argv, popen=subprocess.Popen):
         connection.close()
         return
 
+    sent = []
+
+    def counted(data):
+        sent.append(len(data))
+        connection.sendall(data)
+
     def down():
-        pump(child.stdout.read, connection.sendall)
+        pump(child.stdout.read, counted)
+        # Not a byte, and podman exec failed (the pod paused by sandbox-ai pause, the container gone): said, never an
+        # empty answer (review round 4 of 0.2.84).
+        if not sent:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                if child.wait(timeout=10) not in (0, None):
+                    with contextlib.suppress(OSError):
+                        connection.sendall(GONE)
         with contextlib.suppress(OSError):
             connection.shutdown(socket.SHUT_WR)
     reader = threading.Thread(target=down, daemon=True)
@@ -490,12 +801,34 @@ def started(control_dir, l):
     return True if isinstance(ready, dict) and NAME in (ready.get("ready") or []) else None
 
 
-def forward(a, pod, alive, l=None, popen=subprocess.Popen, sleep=time.sleep, out=None, make=socket.socket):
+def start_error(control_dir, l):
+    """What the launcher's answer (SERVICES_STARTED) says of a start that failed, or ''."""
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        answer = json.loads((Path(control_dir) / l.RUNTIME.SERVICES_STARTED).read_text())
+        if isinstance(answer, dict) and isinstance(answer.get("error"), str):
+            return answer["error"].strip()[:500]
+    return ""
+
+
+def refuse(connection):
+    """A connection beyond MAX_CONNECTIONS: answered BUSY and closed, no podman exec started for it."""
+    with contextlib.suppress(OSError):
+        connection.settimeout(2)
+        connection.sendall(BUSY)
+        connection.shutdown(socket.SHUT_WR)
+    with contextlib.suppress(OSError):
+        connection.close()
+
+
+def forward(a, pod, alive, l=None, popen=subprocess.Popen, sleep=time.sleep, out=None, make=socket.socket,
+            limit=MAX_CONNECTIONS):
     """The console's forward, for as long as the run lives (ALIVE()): once ARTEX accepts connections, this computer's
-    127.0.0.1:PORT, each connection to ARTEX's console through its own podman exec. Writes console.json; says where.
-    Returns the port, or None (the run ended first, ARTEX did not start, or no port was free)."""
+    127.0.0.1:PORT, each connection to ARTEX's console through its own podman exec (at most LIMIT at once; the rest
+    are answered 503). Writes console.json; says where. Keeps its state in ARTEX's folder (write_state). Returns the
+    port, or None (the run ended first, ARTEX did not start, or no port was free)."""
     l = l or launcher()
     out = out or (lambda text: print(f"agent-sandbox: {text}", file=sys.stderr))
+    folder = console_dir(a, l)
     while True:
         state = started(a.control_dir, l)
         if state is not None:
@@ -504,85 +837,313 @@ def forward(a, pod, alive, l=None, popen=subprocess.Popen, sleep=time.sleep, out
             return None
         sleep(0.2)
     if not state:
+        said = start_error(a.control_dir, l)
+        write_state(folder, "not forwarded", "ARTEX's container did not start" + (f": {said}" if said else ""))
         return None
     try:
         listener = bind(getattr(a, "artex_port", None), make=make)
     except OSError as exc:
-        out(f"artex: the console is not forwarded: {exc}; start again with --artex-port PORT")
+        write_state(folder, "not forwarded", str(exc))
+        out(f"error: ARTEX's console is not forwarded: {exc}; start again with --artex-port PORT (a free one)")
         return None
     port = listener.getsockname()[1]
     container = l.load_services_module().container_name(pod, a.artex_container)
     url = f"http://127.0.0.1:{port}"
-    write_console(console_dir(a, l), url, a.artex_password, container, port)
+    write_console(folder, url, a.artex_password, container, port)
+    write_state(folder, "forwarded")
     out(f"artex: the console is at {url} (user {CONSOLE_USER}; the password: sandbox-ai artex console)")
+    if getattr(a, "llm", None) and getattr(a, "_artex_llm", None):  # (a profile saved in its console wins: said)
+        threading.Thread(target=warn_saved_profile, args=(url, a.artex_password, a._artex_llm, out), daemon=True).start()
     argv = exec_command(a, container, l)
+    slots = threading.BoundedSemaphore(limit)
+
+    def serve(connection):
+        try:
+            relay(connection, argv, popen)
+        finally:
+            slots.release()
     listener.settimeout(0.5)
     try:
-        while alive():
+        while alive() and not getattr(a, "artex_ended", None):  # (ended: no connection it can only drop)
             try:
                 connection, _ = listener.accept()
             except socket.timeout:
                 continue
             except OSError:
                 break
+            if not slots.acquire(blocking=False):
+                threading.Thread(target=refuse, args=(connection,), daemon=True).start()
+                continue
             connection.settimeout(None)
-            threading.Thread(target=relay, args=(connection, argv, popen), daemon=True).start()
+            threading.Thread(target=serve, args=(connection,), daemon=True).start()
     finally:
         listener.close()
     return port
 
 
+# -- ARTEX watched: its end in the middle of a run said, its output kept; its clean stop at the run's end --
+
+ENDED_WHY = {PG_ENDED_STATUS: "its database, PostgreSQL, ended", 137: "killed: out of memory, or by Podman",
+             143: "stopped from outside"}
+
+
+def ended_text(status, log):
+    """What the start says when ARTEX ended with STATUS (its output kept in LOG, or None)."""
+    why = ENDED_WHY.get(status)
+    return (f"error: ARTEX ended (exit {status}{': ' + why if why else ''})"
+            + (f"; its output: {log}" if log else "; its output was not kept"))
+
+
+def save_log(a, container, l=None, run=None):
+    """CONTAINER's output (its last LOG_TAIL lines) into the start's log folder (services.collect_logs' file:
+    service-artex-RUN.log), or into the run's ARTEX folder without one: its path, or None."""
+    l = l or launcher()
+    run = run or subprocess.run
+    try:
+        done = run(l.podman_command(a, "logs", "--tail", LOG_TAIL, container), stdin=subprocess.DEVNULL,
+                   capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    data = (done.stdout or b"") + (done.stderr or b"")
+    data = data if isinstance(data, bytes) else str(data).encode()
+    folder = Path(a.log_dir).expanduser() if getattr(a, "log_dir", None) else console_dir(a, l)
+    target = folder / f"service-{NAME}-{a.run_id}.log"
+    try:
+        l.load_services_module().images_module().write_private(target, data[-(4 << 20):])
+    except OSError:
+        return None
+    return str(target)
+
+
+def mark_ended(folder, status, log):
+    """console.json (when there is one) marked "state": "ended", with the exit status and the kept output."""
+    path = Path(folder) / CONSOLE_FILE
+    try:
+        entry = json.loads(path.read_text())
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(entry, dict):
+        return False
+    entry.update({"state": "ended", "exit": status, "log": log})
+    temporary = path.with_name(f".{CONSOLE_FILE}.{os.getpid()}.ended.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as handle:
+        json.dump(entry, handle)
+    os.replace(temporary, path)
+    return True
+
+
+def watch(a, pod, alive, l=None, run=None, sleep=time.sleep, out=None):
+    """For as long as the run lives (ALIVE()): once ARTEX's container started, `podman wait` for its end. When it
+    ends while the run goes on (not at the run's end, nor when the launcher stops it: a.artex_stopping), its output
+    is kept at once (save_log), the start says so (ended_text), console.json is marked ended, the forward stops
+    (a.artex_ended), and the supervisor is told (SERVICES_ENDED in the run's directory: a start still waiting for
+    its console fails at once). Returns {"exit", "log"}, or None."""
+    l = l or launcher()
+    run = run or subprocess.run
+    out = out or (lambda text: print(f"agent-sandbox: {text}", file=sys.stderr))
+    directory = Path(a.control_dir)
+    while True:
+        try:
+            answer = json.loads((directory / l.RUNTIME.SERVICES_STARTED).read_text())
+        except (OSError, ValueError, RecursionError):
+            answer = None
+        if isinstance(answer, dict):
+            break
+        if not alive():
+            return None
+        sleep(0.2)
+    if not answer.get("ok") or NAME not in (answer.get("services") or []):
+        return None
+    container = l.load_services_module().container_name(pod, a.artex_container)
+    try:
+        done = run(l.podman_command(a, "wait", container), stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    words = (done.stdout or "").split()
+    sleep(0.5)  # (the run's own end: its agent's container ends first; a moment for the launcher to notice)
+    if done.returncode != 0 or not words or not words[-1].lstrip("-").isdigit() or not alive() or \
+            getattr(a, "artex_stopping", False):
+        return None  # (no such container: the pod went; or the run's own end)
+    status = int(words[-1])
+    log = save_log(a, container, l, run)
+    found = {"exit": status, "log": log}
+    a.artex_ended = found
+    out(ended_text(status, log))
+    with contextlib.suppress(Exception):  # (launcher.log: the end kept beside the start's other events)
+        l.LOG.error(NAME, f"{getattr(a, 'run_id', None) or pod}: {ended_text(status, log)}")
+    out("artex: its console is no longer forwarded; the agent runs on. A new ARTEX: start the session again (its "
+        "kept data stays)")
+    with contextlib.suppress(OSError):
+        mark_ended(console_dir(a, l), status, log)
+    target = directory / l.RUNTIME.SERVICES_ENDED
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    with contextlib.suppress(OSError):
+        temporary.write_text(json.dumps({NAME: found}))
+        os.replace(temporary, target)
+    return found
+
+
+def stop_container(a, pod, l=None, run=None):
+    """At the run's end, before its pod is removed (with --time 0, which kills at once): ARTEX's container stopped
+    cleanly (`podman stop --time STOP_SECONDS`: its runtime ends ARTEX, then PostgreSQL's fast shutdown). True when
+    it was stopped; False without ARTEX."""
+    container = getattr(a, "artex_container", None)
+    if not container:
+        return False
+    l = l or launcher()
+    run = run or subprocess.run
+    a.artex_stopping = True  # (watch: no error for this end)
+    name = l.load_services_module().container_name(pod, container)
+    try:
+        done = run(l.podman_command(a, "stop", "--time", str(STOP_SECONDS), name), stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=STOP_SECONDS + 30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return getattr(done, "returncode", 1) == 0
+
+
 # -- sandbox-ai artex console --
 
-def consoles(runs=None):
-    """[{"run", "name", "url", "user", "password", "container", "data", "volume"}] of the running starts with ARTEX's
-    console forwarded (their run.json and their ARTEX folder's console.json): "data" session or fresh, "volume" the
-    Podman volume its data is kept in (None: fresh)."""
+_net = None
+
+
+def run_alive(record):
+    """The launcher of run.json's RECORD still runs (net.alive: its PID and that process's start time; unknown counts
+    as alive)."""
+    global _net
+    if _net is None:
+        spec = importlib.util.spec_from_file_location("net_for_artex", HERE / "net.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _net = loaded
+    return bool(_net.alive(record.get("pid"), record.get("pid_start")))
+
+
+def artex_runs(runs=None, alive=None):
+    """[(run, run.json's record, the run's ARTEX folder)] of the running starts with ARTEX (their launcher alive: a
+    run that crashed left its files, never shown)."""
     runs = Path(runs) if runs is not None else launcher().runs_dir()
+    alive = alive or run_alive
     found = []
     for record_path in sorted(runs.glob("*/run.json")):
         try:
             record = json.loads(record_path.read_text())
-            entry = json.loads((record_path.parent.with_name(record_path.parent.name + ".artex") /
-                                CONSOLE_FILE).read_text())
         except (OSError, ValueError, RecursionError):
             continue
-        if not isinstance(record, dict) or not record.get("artex") or not isinstance(entry, dict):
+        if not isinstance(record, dict) or not record.get("artex") or not alive(record):
+            continue
+        found.append((record_path.parent.name, record,
+                      record_path.parent.with_name(record_path.parent.name + ".artex")))
+    return found
+
+
+def read_json(path):
+    try:
+        found = json.loads(Path(path).read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def consoles(runs=None, alive=None):
+    """[{"run", "name", "url", "user", "password", "container", "data", "volume"}] of the running starts with ARTEX's
+    console forwarded (their run.json and their ARTEX folder's console.json): "data" session or fresh, "volume" the
+    Podman volume its data is kept in (None: fresh)."""
+    found = []
+    for run, record, folder in artex_runs(runs, alive):
+        entry = read_json(folder / CONSOLE_FILE)
+        if entry is None:
             continue
         artex = record["artex"] if isinstance(record["artex"], dict) else {}
         kept = artex.get("volume") if isinstance(artex.get("volume"), str) else None
-        found.append({"run": record_path.parent.name, "name": record.get("name") or record_path.parent.name,
+        found.append({"run": run, "name": record.get("name") or run,
                       **{key: entry.get(key) for key in ("url", "user", "password", "container")},
+                      **({"state": "ended", "exit": entry.get("exit"), "log": entry.get("log")}
+                         if entry.get("state") == "ended" else {}),
                       "data": artex.get("data") if artex.get("data") in DATAS else "session" if kept else "fresh",
                       "volume": kept})
     return found
 
 
+def pending(runs=None, alive=None):
+    """[{"run", "name", "state", "why"}] of the running starts with ARTEX whose console is not forwarded (yet): state
+    "starting" or "not forwarded" (WHY), as the forward keeps it (write_state)."""
+    found = []
+    for run, record, folder in artex_runs(runs, alive):
+        if (folder / CONSOLE_FILE).exists():
+            continue
+        state = read_json(folder / STATE_FILE) or {}
+        found.append({"run": run, "name": record.get("name") or run,
+                      "state": "not forwarded" if state.get("state") == "not forwarded" else "starting",
+                      "why": str(state.get("why") or "")[:500] or None})
+    return found
+
+
+def ended_console_text(entry):
+    """What `artex console` says of a start whose ARTEX ended (consoles' ENTRY, "state" ended): the error first, its
+    output's file, how to get a new ARTEX (review round 4 of 0.2.84: it looked usable, its error last, exit 0)."""
+    name = entry["name"]
+    return shown(f"error: {name}: {ended_text(entry.get('exit'), entry.get('log'))[len('error: '):]}; restart the "
+                 f"session for a new ARTEX (sandbox-ai stop {name}, then sandbox-ai resume {name})"
+                 + ("; its kept data stays" if entry.get("volume") else ""))
+
+
+def shown(text):
+    """TEXT on one line of printable characters."""
+    return "".join(character if character.isprintable() else " " for character in str(text))
+
+
+def pending_text(entry):
+    """What `artex console` says of a start whose console is not there (pending's ENTRY)."""
+    if entry["state"] == "not forwarded":
+        return shown(f"error: {entry['name']}: ARTEX's console is not forwarded: {entry['why'] or 'see the start'}")
+    return shown(f"{entry['name']}: ARTEX is starting (its database, then its console); ask again in a moment")
+
+
 # -- sandbox-ai artex data: ARTEX's data kept in Podman volumes --
 
-def data_volumes(l=None, run=None):
-    """[{"volume", "key", "session", "state", "deleted"}] of the volumes of ARTEX's data on this machine: "session"
-    the name of the session it belongs to (None: none is there), "state" "in use" (its session is there) or "kept"
-    (its session was deleted, ARTEX's data kept: "deleted" says when, "session" its name then) or "left" (no record
-    of its session)."""
+def data_volumes(l=None, run=None, sizes=False):
+    """[{"volume", "key", "session", "state", "deleted", "bytes"}] of the volumes of ARTEX's data of this sandbox-ai
+    state (never another installation's: services.STATE_LABEL): "session" the name of the session it belongs to
+    (None: none is there), "state" "in use" (its session is there and made it) or "kept" (its session was deleted,
+    ARTEX's data kept: "deleted" says when, "session" its name then) or "left" (no record of its session, or one an
+    earlier session of that key left); "bytes" its size with SIZES (None: not told). ValueError when Podman does not
+    answer (never "none" then)."""
     l = l or launcher()
-    sessions = l.load_sessions_module()
+    sessions, services = l.load_sessions_module(), l.load_services_module()
     kept = sessions.artex_kept()
+    try:
+        listed = services.artex_volumes(run=run, state=services.state_id(sessions.root()), strict=True)
+    except services.VolumesUnknown as exc:
+        raise ValueError(f"Podman did not answer ({exc}): which volumes of ARTEX's data there are cannot be told; "
+                         "try again once it answers") from None
+    measured = services.volume_sizes([entry["volume"] for entry in listed], run=run) if sizes else {}
     found = []
-    for entry in l.load_services_module().artex_volumes(run=run):
+    for entry in listed:
         key, record = entry["key"], kept.get(entry["volume"]) or {}
-        try:
-            directory = sessions.session_dir(key)
-            data = sessions.load(key) if (directory / "session.json").exists() else None
-        except (OSError, ValueError):
-            data = None
+        data = sessions.artex_volume_session(entry)
         if data is not None:
-            found.append({"volume": entry["volume"], "key": key, "session": sessions.display(key, data),
-                          "state": "in use", "deleted": None})
+            item = {"volume": entry["volume"], "key": key, "session": sessions.display(key, data),
+                    "state": "in use", "deleted": None}
         else:
-            found.append({"volume": entry["volume"], "key": key, "session": record.get("name"),
-                          "state": "kept" if record else "left", "deleted": record.get("deleted")})
+            item = {"volume": entry["volume"], "key": key, "session": record.get("name"),
+                    "state": "kept" if record else "left", "deleted": record.get("deleted")}
+        found.append({**item, "bytes": measured.get(entry["volume"])})
     return found
+
+
+def size_words(size):
+    """A volume's size in words, as 1.2 GiB, 340 MiB, 12 KiB or 5 B (None: not told here)."""
+    if size is None:
+        return "size unknown"
+    for unit, shift in (("TiB", 40), ("GiB", 30), ("MiB", 20), ("KiB", 10)):
+        if size >= 1 << shift:
+            value = size / (1 << shift)
+            return f"{value:.1f} {unit}" if value < 100 else f"{value:.0f} {unit}"
+    return f"{size} B"
 
 
 def data_command(args, out=print, l=None, run=None, ask=None):
@@ -590,7 +1151,7 @@ def data_command(args, out=print, l=None, run=None, ask=None):
     and their sessions; one kept after its session was deleted removed (never one whose session is there: that goes
     with sandbox-ai delete SESSION --artex-data delete)."""
     l = l or launcher()
-    found = data_volumes(l, run)
+    found = data_volumes(l, run, sizes=args.action == "list")
     if args.action == "list":
         if args.json:
             out(json.dumps(found, indent=2))
@@ -602,7 +1163,7 @@ def data_command(args, out=print, l=None, run=None, ask=None):
             whose = {"in use": f"of the session {entry['session']}",
                      "kept": f"kept after the session {entry['session']} was deleted ({entry['deleted']})",
                      "left": "its session is gone"}[entry["state"]]
-            out(f"{entry['volume']}  {whose}")
+            out(f"{entry['volume']}  {size_words(entry['bytes'])}  {whose}")
         if any(entry["state"] != "in use" for entry in found):
             out(f"back one up: {BACKUP.format(volume='VOLUME')}; remove one: sandbox-ai artex data delete VOLUME")
         return 0
@@ -631,11 +1192,15 @@ def data_command(args, out=print, l=None, run=None, ask=None):
     for volume in args.volume:
         removed, said = services.remove_volume(volume, run=run)
         if removed:
-            l.load_sessions_module().forget_artex_record([volume])
             out(f"removed ARTEX's data: {volume}")
+            try:
+                l.load_sessions_module().forget_artex_record([volume])
+            except ValueError as exc:
+                print(f"sandbox-ai artex: error: {exc}", file=sys.stderr)
+                failed += 1
         else:
             failed += 1
-            print(f"sandbox-ai artex: {volume} not removed: {said or 'Podman refused it'}", file=sys.stderr)
+            print(f"sandbox-ai artex: error: {volume} not removed: {said or 'Podman refused it'}", file=sys.stderr)
     return 1 if failed else 0
 
 
@@ -644,9 +1209,16 @@ def console_command(argv, out=print, runs=None):
     parser = argparse.ArgumentParser(prog="sandbox-ai artex", description="ARTEX beside an agent (--artex): its "
                                      "console's address, user and password; its kept data")
     commands = parser.add_subparsers(dest="command", required=True)
-    show = commands.add_parser("console", help="The console of a running ARTEX: its address, user and password")
+    show = commands.add_parser("console", help="The console of a running ARTEX: its address, user and password",
+                               description="The console of a running ARTEX: its address, user and password. With "
+                               "--json: RUN named, its object {run, name, url, user, password, container, data, "
+                               "volume} (a name several starts have: exit status 2, naming their runs); no RUN, a "
+                               "list of those objects, [] when none runs. Not forwarded (yet): exit status 1, what "
+                               "it is said on stderr (starting, or not forwarded and why); ARTEX ended: exit "
+                               "status 1, the error and its output's file on stderr (the object of RUN still has "
+                               "\"state\": \"ended\").")
     show.add_argument("run", nargs="?", metavar="RUN", help="the start (its name or run); default: the only one")
-    show.add_argument("--json", action="store_true", help="as JSON")
+    show.add_argument("--json", action="store_true", help="as JSON: RUN named, its object; no RUN, a list")
     data = commands.add_parser("data", help="ARTEX's kept data (findings): list its volumes, remove one of a "
                                             "deleted session")
     actions = data.add_subparsers(dest="action", required=True)
@@ -662,21 +1234,50 @@ def console_command(argv, out=print, runs=None):
         except ValueError as exc:
             print(f"sandbox-ai artex: {exc}", file=sys.stderr)
             return 2
-    found = consoles(runs)
+    # The shapes of --json stay as they are for scripts (review round 1 of 0.2.84): RUN named, always its object;
+    # no RUN, always a list ([] when none). A name several starts have is refused naming their runs: never a list
+    # for a name, never silently the first.
+    found, waiting = consoles(runs), pending(runs)
     if args.run:
         found = [entry for entry in found if args.run in (entry["run"], entry["name"])]
-    if not found:
-        print("sandbox-ai artex: no running start with ARTEX's console" + (f" named {args.run}" if args.run else "")
-              + " (start one with --artex)", file=sys.stderr)
-        return 1
-    if len(found) > 1 and not args.run and not args.json:
-        print("sandbox-ai artex: several starts run ARTEX; name one: " + ", ".join(e["name"] for e in found),
-              file=sys.stderr)
-        return 2
-    if args.json:
-        out(json.dumps(found if len(found) > 1 or not args.run else found[0], indent=2))
+        waiting = [entry for entry in waiting if args.run in (entry["run"], entry["name"])]
+        matches = [entry["run"] for entry in found + waiting]
+        if len(matches) > 1:
+            print(shown(f"sandbox-ai artex: error: several starts are named {args.run}; name one by its run: "
+                        + ", ".join(sorted(matches))), file=sys.stderr)
+            return 2
+    elif args.json:
+        for entry in waiting:
+            print(f"sandbox-ai artex: {pending_text(entry)}", file=sys.stderr)
+        for entry in found:
+            if entry.get("state") == "ended":
+                print(f"sandbox-ai artex: {ended_console_text(entry)}", file=sys.stderr)
+        out(json.dumps(found, indent=2))
         return 0
+    elif len(found) + len(waiting) > 1:
+        # Several starts with ARTEX, one still starting (or not forwarded) among them: never the one forwarded taken
+        # silently (review round 4 of 0.2.84).
+        print(shown("sandbox-ai artex: error: several starts run ARTEX; name one: "
+                    + ", ".join(f"{e['name']} ({e['run']}" + (f", {e['state']})" if e.get("state") else ")")
+                                for e in sorted(found + waiting, key=lambda e: e["run"]))), file=sys.stderr)
+        return 2
+    if not found:
+        for entry in waiting:
+            print(f"sandbox-ai artex: {pending_text(entry)}", file=sys.stderr)
+        if not waiting:
+            print(shown("sandbox-ai artex: no running start with ARTEX's console"
+                        + (f" named {args.run}" if args.run else "") + " (start one with --artex)"), file=sys.stderr)
+        return 1
     entry = found[0]
+    if entry.get("state") == "ended":
+        # The error alone, first, exit status 1 (a named --json: still its object, for scripts).
+        print(f"sandbox-ai artex: {ended_console_text(entry)}", file=sys.stderr)
+        if args.json:
+            out(json.dumps(entry, indent=2))
+        return 1
+    if args.json:
+        out(json.dumps(entry, indent=2))
+        return 0
     data = (f"kept with the session in the Podman volume {entry['volume']} (back it up: "
             f"{BACKUP.format(volume=entry['volume'])})" if entry["volume"] else
             "kept with the session (its Podman volume)" if entry["data"] == "session" else
@@ -687,7 +1288,11 @@ def console_command(argv, out=print, runs=None):
 
 
 def main(argv=None):
-    return console_command(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv == ["build-hash"]:  # (build_image.sh: the image's label sandbox-ai.build-hash)
+        print(build_hash())
+        return 0
+    return console_command(argv)
 
 
 if __name__ == "__main__":

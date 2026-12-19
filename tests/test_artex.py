@@ -67,7 +67,9 @@ PROMPT_PATCHES = ["0008-agent-prompts-english.patch", "0009-tool-texts-english.p
 PATCH_NAMES = ["0001-main-no-self-update-loopback-password.patch", "0002-server-admin-password-same-origin.patch",
                "0003-enrich-system-resolvers.patch", "0004-browser-mcp-pinned.patch", "0005-egress-no-public-probe.patch",
                "0006-web-english-default.patch", "0007-web-no-update-ui.patch", *PROMPT_PATCHES,
-               "0010-skills-english.patch", "0011-connect-dial-first.patch"]
+               "0010-skills-english.patch", "0011-connect-dial-first.patch",
+               "0012-auth-cookie-per-console.patch", "0013-llm-context-from-env.patch",
+               "0014-auth-no-url-token-own-page.patch"]
 PINNED_ON = datetime.date(2026, 12, 10)  # when these pins were last chosen (each at least 14 days old then)
 
 
@@ -309,6 +311,9 @@ def test_9_3_only_the_console_is_forwarded_to_this_computer_s_loopback(config):
         def __init__(self, *_):
             pass
 
+        def setsockopt(self, *_):
+            pass
+
         def bind(self, address):
             bound.append(address)
 
@@ -542,11 +547,13 @@ def test_9_6_the_llm_is_sandbox_ai_s_server_with_a_placeholder(monkeypatch):
     assert artex.llm_environment(a, s.launcher_namespace()) == {}
     a.llm = "lab"
     fake = argparse.Namespace(selection=lambda a: ({"name": "lab"}, "qwen3"),
-                              agent_url=lambda found: "http://127.0.0.1:11434/v1", PLACEHOLDER="placeholder")
+                              agent_url=lambda found: "http://127.0.0.1:11434/v1",
+                              placeholder_for=lambda a, found: "placeholder",
+                              context_value=lambda value: value, start_context=lambda a, found, model: None)
     monkeypatch.setattr(s, "load_llm_module", lambda: fake)
     assert artex.config(a, s.launcher_namespace())["llm"] == {
         "ARTEX_LLM_PROVIDER": "openai", "ARTEX_LLM_BASE_URL": "http://127.0.0.1:11434/v1", "ARTEX_LLM_MODEL": "qwen3",
-        "OPENAI_API_KEY": "placeholder"}
+        "OPENAI_API_KEY": artex.ARTEX_PLACEHOLDER}  # (its own: tests/test_artex_llm.py)
 
 
 def test_9_6_it_shares_the_agent_s_network_and_the_run_s_ca(config):
@@ -584,6 +591,9 @@ def test_the_patches_are_sandbox_ai_s_own_described_and_add_no_host():
         if name in PROMPT_PATCHES or name == "0010-skills-english.patch":
             continue  # the prompts' and the skills' text is prose (it names hosts as examples); own tests below
         new = "\n".join(added_code(text))
+        if name == "0013-llm-context-from-env.patch":  # (it reads its two numbers: tests/test_artex_llm.py)
+            assert new.count("Getenv") == 1
+            new = new.replace("os.Getenv(name)", "")
         assert not re.search(r"https?://|exec\.Command|os/exec|Getenv|http\.Get|net\.Dial", new), name
 
 
@@ -1133,7 +1143,8 @@ def test_the_runtime_starts_postgres_on_a_socket_only_then_artex(tmp_path, monke
         def wait(self, timeout=None):
             return self.returncode
     environ = {runtime.PASSWORD_ENV: "secret-password-1"}
-    assert runtime.serve(cfg, environ=environ, popen=Process, run=run, sleep=lambda _: None) == 0
+    assert runtime.serve(cfg, environ=environ, popen=Process, run=run, sleep=lambda _: None,
+                         opened=lambda port: False) == 0
     assert runtime.PASSWORD_ENV not in environ
     postgres, server = started
     assert postgres.argv[postgres.argv.index("-k") + 1] == str(tmp_path / "sock")
@@ -1151,7 +1162,7 @@ def test_the_runtime_starts_postgres_on_a_socket_only_then_artex(tmp_path, monke
     started.clear()
     (data / "skills" / "recon" / "SKILL.md").unlink()
     assert runtime.serve(cfg, environ={runtime.PASSWORD_ENV: "secret-password-2"}, popen=Process, run=run,
-                         sleep=lambda _: None) == 0
+                         sleep=lambda _: None, opened=lambda port: False) == 0
     assert not any(argv[0].endswith("initdb") for argv in ran)
     assert not (data / "skills" / "recon" / "SKILL.md").exists()
 
@@ -1194,7 +1205,7 @@ def test_the_runtime_starts_artex_again_when_it_ends_for_a_restored_backup_and_o
             def wait(self, timeout=None):
                 return self.returncode
         code = runtime.serve(cfg, environ={runtime.PASSWORD_ENV: "secret-password-1"}, popen=Process, run=run,
-                             sleep=lambda _: None)
+                             sleep=lambda _: None, opened=lambda port: False)
         return code, [p for p in started if not p.argv[0].endswith("postgres")]
     assert runtime.RESTART_STATUS == 75
     code, artexes = serve([75, 0])
@@ -1276,3 +1287,53 @@ def test_what_artex_s_container_gets_mounted_needs_nothing_beside_it(tmp_path):
                   if isinstance(node, ast.ImportFrom) and node.module}
         assert not names - stdlib_module_names(), (path, names - stdlib_module_names())
         assert "spec_from_file_location" not in text, path
+
+
+def test_r4_11_the_bubblewrap_refusal_names_the_option_that_helps():
+    """Review round 4 of 0.2.84, finding 11: --artex with Bubblewrap was refused without naming --backend podman."""
+    a = start("--artex")
+    a.backend = "bwrap"
+    with pytest.raises(ValueError) as caught:
+        s.check_artex(a)
+    assert "--artex needs the Podman backend" in str(caught.value) and "--backend podman" in str(caught.value)
+
+
+# --- ARTEX never drives the agent's browser (review of ARTEX r2: the pod's loopback) -----------------------------------
+
+def test_artexs_user_cannot_reach_the_browsers_control_port():
+    """Review r2 (a suspicion, real): ARTEX shares the pod's loopback, so its autonomous agents reached --browser's
+    control port (127.0.0.1:9222: DevTools/BiDi, the whole browser with its logins). The firewall refuses that port to
+    ARTEX's user (a reset); the agent (the sandbox's root) and ARTEX's own ports stay as they were."""
+    import nft_sim
+    driven = start("--artex", "--browser", "chromium", "--browser-control", "agent")
+    driven.artex_container = {"name": "artex"}
+    assert artex.loopback_refused(driven) == [(1000, 9222)]
+    shown = start("--artex", "--browser", "chromium")  # (control human: no control port)
+    shown.artex_container = {"name": "artex"}
+    assert artex.loopback_refused(shown) == []
+    alone = start("--browser", "chromium", "--browser-control", "both")
+    assert artex.loopback_refused(alone) == []
+    table = nft_sim.Ruleset(s.firewall_rules([], [], loopback_refused=[(1000, 9222)]))
+    assert table.verdict(nft_sim.Packet("127.0.0.1", "tcp", 9222, oif="lo", uid=1000), detail=True) == "reject"
+    assert table.verdict(nft_sim.Packet("::1", "tcp", 9222, oif="lo", uid=1000), detail=True) == "reject"
+    assert table.verdict(nft_sim.Packet("127.0.0.1", "tcp", 9222, oif="lo", uid=0)) == "accept"
+    assert table.verdict(nft_sim.Packet("127.0.0.1", "tcp", 8787, oif="lo", uid=1000)) == "accept"
+    with pytest.raises(ValueError):
+        s.firewall_rules([], [], loopback_refused=[("1000; flush ruleset", 9222)])
+
+
+def test_a_whole_start_with_artex_and_the_agents_browser_refuses_artex_the_control_port(tmp_path, monkeypatch, capsys):
+    """The same through main() (the backend a recorder): the firewall.nft a start with --artex and --browser-control
+    agent writes refuses 127.0.0.1:9222 to ARTEX's user, not to the agent's."""
+    import nft_sim
+    import test_feature_matrix as F
+    m = F.make_matrix("claude", "podman", tmp_path, monkeypatch, capsys)
+    browser, own = F.s.load_browser_module(), F.s.load_artex_module()
+    monkeypatch.setattr(browser, "image_id", lambda a, l=None, run=None: "sha256:" + "a" * 64)
+    monkeypatch.setattr(own, "image_state", lambda a, l=None, run=None: ("b" * 64, own.build_hash()))
+    monkeypatch.setattr(F.s, "load_browser_module", lambda: browser)
+    monkeypatch.setattr(F.s, "load_artex_module", lambda: own)
+    table = nft_sim.Ruleset(m.run("--artex", "--browser", "chromium", "--browser-control", "agent").firewall)
+    assert table.verdict(nft_sim.Packet("127.0.0.1", "tcp", 9222, oif="lo", uid=1000), detail=True) == "reject"
+    assert table.verdict(nft_sim.Packet("127.0.0.1", "tcp", 9222, oif="lo", uid=0)) == "accept"
+    assert table.verdict(nft_sim.Packet("127.0.0.1", "tcp", own.PORT, oif="lo", uid=1000)) == "accept"

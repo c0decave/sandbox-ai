@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import ssl
 import threading
 import time
 
@@ -311,7 +310,7 @@ def test_a_domain_released_while_the_question_waits_lets_the_connection_go_on_by
 
 def test_a_name_claimed_at_an_address_its_certificate_does_not_prove_does_not_pass(tmp_path, host, pki):
     """Released meanwhile, but the server there has a certificate for another name: the proxy closes the connection
-    (fail closed) - a release never lets a connection pass on the agent's claim."""
+    (fail closed, said with a 403) - a release never lets a connection pass on the agent's claim."""
     wildcards = set()
     broker, network, _ = supervisor(tmp_path, host)
     broker.names.wildcards = lambda: set(wildcards)
@@ -323,10 +322,8 @@ def test_a_name_claimed_at_an_address_its_certificate_does_not_prove_does_not_pa
         wildcards.add("example.com")
     threading.Thread(target=release, daemon=True).start()
     run = tb.Run(tmp_path, pki, upstream, asker=broker.ask, names=broker.names)
-    try:
-        answer = tb.https(run.port, pki["ca"], tb.get())
-    except (ssl.SSLError, OSError):
-        answer = b""
-    assert not answer  # closed before anything reached the agent
+    answer = tb.https(run.port, pki["ca"], tb.get())
+    # nothing of the server reached the agent: the sandbox's refusal, said (ARTEX review r2, finding 9)
+    assert answer.startswith(b"HTTP/1.1 403") and b"sandbox-ai: refused:" in answer and b"other" not in answer
     record = run.record("tls-upstream-failed")
     assert record["by_name"]["name"] == NAME and record["failure"] == "certificate"

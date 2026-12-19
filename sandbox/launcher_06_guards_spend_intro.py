@@ -1127,6 +1127,9 @@ def proxy_config(a, hosts, log_name):
             # What the model requests cost and the budgets that stop the run (sandbox-ai spend).
             "spend": spend_config(a),
             "no_inspect": [value.lower() for value in a.no_inspect], "allow": proxy_allow(a, hosts),
+            # dial first (runtime.SynProbe): the firewall's SYN gate holds a connection to an address range or an
+            # address and port until the proxy dialed it itself, so the client gets the destination's own answer
+            **({"dial_first": True} if syn_gate(a, log_name) else {}),
             # --upstream-ca, your defaults' upstream_ca: {HOST: the CA's certificates}, checked in addition to the system's
             **({"upstream_ca": upstream_ca_given(a)[0]} if upstream_ca_given(a)[0] else {}),
             "ssh": {"block": a.privacy_check != "off", "allowed": explicit, "allowed_tcp": explicit_tcp,
@@ -1158,7 +1161,10 @@ def proxy_config(a, hosts, log_name):
                            for credential, token in proxied_git_tokens(a)],
             # --llm: the endpoint's key and header secrets, added on the wire; its own CA.
             # OpenCode's session title: the name this start runs under (sandbox-ai list), never the model's answer.
-            "llm": load_llm_module().proxy_entry(a, title=run_name(a)) if a.llm else [],
+            # ARTEX (--artex): its own placeholder beside the agent's, and its user (no credential of the agent's).
+            "llm": ((load_artex_module().proxy_llm_entries if getattr(a, "artex_container", None) else lambda a, e: e)(
+                a, load_llm_module().proxy_entry(a, title=run_name(a))) if a.llm else []),
+            **({"artex": load_artex_module().proxy_config(a)} if getattr(a, "artex_container", None) else {}),
             # --api-key: the keys, added on the wire in place of the agent's placeholder.
             "api_keys": (api_key_entries(a) if a.api_key else [])
             + (load_publish_logins_module().proxy_entries(publish_kinds(a), load_secret_store_module().get,

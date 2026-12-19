@@ -566,3 +566,26 @@ def test_log_debug_is_an_option_and_a_project_key(tmp_path, monkeypatch):
     s.trust_config(config)
     with pytest.raises(ValueError, match="log_debug is true or false"):
         s.load_project_config(s.parse_args(["claude", "--workspace", str(tmp_path / "work")]))
+
+
+# --- ARTEX beside the agent (--artex): its connections are its own, not the agent's (review round 2, finding 6) ------
+
+ARTEX_UID = 1000
+
+
+def test_a_connection_of_artex_is_labelled_artex_not_the_agents(proc):
+    """ARTEX's processes are in a container of their own (another PID namespace): /proc shows its sockets (the pod's
+    network) but not its processes. Its socket's owner (ARTEX's user, proxy.json "artex") tells it apart: the record and
+    the SYN gate's question name ARTEX, never "a process not identified" in the agent's sandbox."""
+    fake_socket(proc, "tcp", ("10.0.2.100", 41000), ("203.0.113.9", 443), 8001, state=1, uid=ARTEX_UID)
+    fake_socket(proc, "tcp", ("10.0.2.100", 41001), ("198.51.100.7", 22), 8002, state=2, uid=ARTEX_UID)
+    who = attribution(proc, artex_uid=ARTEX_UID)
+    found = who.lookup("tcp", "10.0.2.100", 41000)
+    assert found["process"]["artex"] is True and "ARTEX" in found["process"]["unknown"]
+    assert found["sandbox"] == {**SANDBOX, "agent": "artex", "role": "artex"}
+    dropped = who.by_remote("tcp", "198.51.100.7", 22)
+    assert dropped["process"]["artex"] is True and dropped["sandbox"]["agent"] == "artex"
+    assert dropped["state"] == "SYN_SENT"
+    # The agent's own connection is the agent's, as before; without ARTEX (no uid) nothing is labelled so.
+    assert who.lookup("tcp", "10.0.2.100", 40000)["process"]["comm"] == "curl"
+    assert "artex" not in attribution(proc).lookup("tcp", "10.0.2.100", 41000)["process"]

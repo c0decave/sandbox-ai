@@ -716,6 +716,48 @@ async function whyCard(main, s) {
   } catch (e) { clear(body).append(errorNotice(e)); }
 }
 
+// ARTEX's console of running start S (--artex; sandbox-ai artex console NAME --json on its host): its address and
+// user; its password only when asked for (Show password: a POST of its own), hidden again on request and gone with the
+// card. The console is on that host's 127.0.0.1: from another computer through an SSH tunnel.
+async function artexCard(main, s) {
+  const old = document.getElementById("artex-card");
+  if (old) dropCard(old);
+  const body = el("div", {}, el("p", { class: "hint" }, t("Loading…")));
+  const card = el("div", { class: "card", id: "artex-card" }, el("h2", {}, t("ARTEX's console: {name} ({host})", { name: s.name, host: s.host })), body,
+    el("button", { onclick: () => dropCard(card) }, t("Close")));
+  openCard(main, card, s);
+  let found;
+  try { found = await api("GET", hostPath(`/starts/${encodeURIComponent(s.name)}/artex`, s.host)); }
+  catch (e) { clear(body).append(errorNotice(e)); return; }
+  const c = found && found.console;
+  if (!c) {
+    // (ARTEX ended, or its console not forwarded: the host's error, shown as one; starting: a warning)
+    const said = String((found && found.said) || t("No console of ARTEX for this start."));
+    clear(body).append(el("div", { class: /\berror:/.test(said) ? "notice error" : "notice warn" }, said));
+    return;
+  }
+  const port = String(c.url || "").split(":").pop();
+  const secret = el("code", { class: "mono" }, "••••••••");
+  let shown = false;
+  const reveal = el("button", { onclick: async () => {
+    if (shown) { shown = false; secret.textContent = "••••••••"; reveal.textContent = t("Show password"); return; }
+    try {
+      const r = await api("POST", hostPath(`/starts/${encodeURIComponent(s.name)}/artex/password`, s.host), {});
+      if (!card.isConnected) return;
+      secret.textContent = String((r && r.password) || "");
+      shown = true;
+      reveal.textContent = t("Hide password");
+    } catch (e) { failed(t("ARTEX's console"))(e); }
+  } }, t("Show password"));
+  clear(body).append(
+    el("p", {}, t("Address: {url}", { url: String(c.url || "") })),
+    el("p", {}, t("User: {user}", { user: String(c.user || "") })),
+    el("p", {}, t("Password:"), " ", secret, " ", reveal),
+    c.volume ? el("p", { class: "hint" }, t("Its data (findings, database, skills) is kept with the session in the Podman volume {volume}.", { volume: String(c.volume) })) : null,
+    s.host === "local" ? el("p", { class: "hint" }, t("The console is on 127.0.0.1 of the computer sandbox-ai's web interface runs on: open the address above there. From another computer: an SSH tunnel to that computer (ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.", { port })) :
+    el("p", { class: "hint" }, t("The console is on {host}'s 127.0.0.1. From another computer: an SSH tunnel to {host} (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above; or sandbox-ai hosts run {host} --artex-tunnel -- artex console {name}.", { host: s.host, port, name: s.name })));
+}
+
 // What runs for running start S now (sandbox-ai session parts NAME --json on its host): each part - its agent's
 // container, the proxy, the VPN or Tor, the browser, Cairn, services, MCP servers, toolchains ... - with its state, one
 // fact and the option that names it; one that runs and that no option names is marked (it should never happen).
@@ -1546,6 +1588,7 @@ function startRow(s, starts, main, all) {
     actions.append(iconRowButton("resume-with", t("More…"), s.name, host, { title: s.keep ? t("resume with folders, mounts or MCP servers added, restart, stop with a longer wait") : t("stop with a longer wait"), onclick: () => moreCard(main, s) }));
   actions.append(rowButton(t("History"), s.name, host, { onclick: () => historyCard(main, s) }));
   // what runs for it now (sandbox-ai session parts NAME): its proxy, VPN, browser, Cairn, services, ...
+  if (!mcp && s.artex && s.state === "running") actions.append(rowButton(t("ARTEX console…"), s.name, host, { title: t("ARTEX's console of this start: its address and user; its password when you ask (sandbox-ai artex console)"), onclick: () => artexCard(main, s) }));
   if (!mcp && ["running", "paused"].includes(s.state)) actions.append(rowButton(t("Parts…"), s.name, host, { title: t("what runs for it now - its agent's container, the proxy, a VPN, the browser, Cairn, services, MCP servers - each with its state and the option that names it (sandbox-ai session parts)"), onclick: () => partsCard(main, s) }));
   // why it ended (sandbox-ai why NAME): by what, its last lines, what to do
   if (!mcp && ["stopped", "orphaned"].includes(s.state)) actions.append(rowButton(t("Why…"), s.name, host, { title: t("Why the selected start ended: by what, its last lines, what to do - asked on its host (sandbox-ai why)"), onclick: () => whyCard(main, s) }));

@@ -864,6 +864,8 @@ FREE_TEXT = {
     ("approvals", "save", "name"): "the name of the profile you keep (letters, digits, spaces and . _ : ( ) + -)",
     # where another agent's model runs in a run with --llm: an agent and a model of the server, or "provider"
     "--llm-for": "AGENT=MODEL (a model of --llm's server: sandbox-ai llm models NAME) or AGENT=provider",
+    # logs --connections --id: a request of the log, as its === line names it (the log is not read on a Tab)
+    "--id": "a request's CONNECTION.N, as the === line of sandbox-ai logs --connections names it",
     # a search in a start's session files: a pattern and a text you type (session files --search, --text)
     **dict.fromkeys(("--search", "--text"), "a pattern or a text of yours"),
     # sizes, counts, times and numbers you choose
@@ -976,6 +978,10 @@ FREE_TEXT = {
 
 # Secrets are not listed: reading their names may ask the keyring to unlock, which a Tab must never do.
 VALUES = {"--groups": lambda: ["images", "mcp", "toolchains", "data"],  # install --all, --plan (comma-separated)
+          # logs --connections' filters (conn_filter: its outcomes; a method and a status class - any status is taken)
+          "--method": lambda: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE"],
+          "--status": lambda: ["1xx", "2xx", "3xx", "4xx", "5xx", "none", "refused"],
+          "--outcome": lambda: list(module("conn_filter").OUTCOMES),
           "--size": lambda: browser_sizes(),  # browser start: its display (any WxH is taken)
           "--home": start_names, "--unpack": start_names, "--detail": start_names,  # gc: a kept start
           "--hide": lambda: hide_globs(),  # the suggested globs (any other is yours)

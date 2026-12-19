@@ -1042,6 +1042,10 @@ VOLUME_LABEL = "sandbox-ai.service-volume"
 # volumes of its own state whose start is gone - never those of another XDG_STATE_HOME (a test's, another setup's),
 # whose starts it cannot see.
 STATE_LABEL = "sandbox-ai.service-volume-state"
+# Which session made a kept volume (its session.json "volume_id", new for every session): a start never takes over a
+# volume of ARTEX's data an earlier session of the same key left (its findings: another engagement's).
+OWNER_LABEL = "sandbox-ai.service-volume-owner"
+RESERVED_SERVICES = ("artex",)  # (--artex's own: ARTEX_VOLUME)
 
 
 def default_service(name):
@@ -1072,6 +1076,9 @@ def parse_spec(value):
     name, _, rest = value.partition(":")
     if not re.fullmatch(SERVICE_NAME, name):
         raise ValueError(f"--service {value!r}: a service name is lower-case letters, digits and '-' (up to 24)")
+    if name in RESERVED_SERVICES:
+        # (its kept volume would be named as ARTEX's data - sandbox-ai-svc-KEY_artex-0 - and be taken for its findings)
+        raise ValueError(f"--service {name}: that name is ARTEX's (--artex); name it otherwise")
     service = default_service(name)
     for item in rest.split(",") if rest else []:
         key, sep, item_value = item.partition("=")
@@ -1908,6 +1915,9 @@ def prepare_member(a, pod, service, session, l, run, limits, readlink=None):
     (user namespace, VPN) - nothing of it runs yet. Independent of every other member's (their own containers and
     volumes), so launch does them at once. ValueError when one fails (a half-made container removed)."""
     for path, kind, volume in data_mounts(a, service):
+        if kind == "volume" and service.get("artex"):
+            artex_volume(a, volume, l, run)  # (made, or proven to be this session's: never another's findings)
+            continue
         if kind == "volume" and run(l.podman_command(a, "volume", "exists", volume), stdin=subprocess.DEVNULL,
                                     capture_output=True, timeout=60).returncode != 0:
             made = run(volume_create_command(a, volume, l), stdin=subprocess.DEVNULL, capture_output=True,
@@ -1940,6 +1950,72 @@ def prepare_member(a, pod, service, session, l, run, limits, readlink=None):
         remove_container(a, pod, service, l, run)
         raise ValueError(f"{step} ({exc}); it was removed" if step.startswith("it ") else
                          f"{exc} ({step}); it was removed") from None
+
+
+def artex_volume(a, volume, l, run):
+    """ARTEX's data volume VOLUME of the start A (its findings): made with its labels (key, state, owner) when it is
+    not there; one that is there is used only when its labels say it is this session's - one an earlier session of
+    the same key left (its delete kept it, or failed to remove it; another sandbox-ai state's) may hold another
+    engagement's findings: a ValueError that says what to do. The session's folder notes that it has one
+    (ARTEX_MARK: its delete in the app and the web page asks about it)."""
+    exists = run(l.podman_command(a, "volume", "exists", volume), stdin=subprocess.DEVNULL, capture_output=True,
+                 timeout=60).returncode
+    sessions = l.load_sessions_module()
+    if exists == 0:
+        done = run(l.podman_command(a, "volume", "inspect", "--format", "json", volume), stdin=subprocess.DEVNULL,
+                   capture_output=True, text=True, timeout=60)
+        try:
+            rows = json.loads(done.stdout or "") if done.returncode == 0 else None
+            labels = rows[0].get("Labels") or {}
+        except (ValueError, RecursionError, TypeError, IndexError, AttributeError):
+            labels = None
+        if not isinstance(labels, dict):
+            raise ValueError(f"Podman did not answer about ARTEX's data volume {volume}: it is not used unchecked "
+                             f"({(done.stderr or '').strip()[-200:] or 'no answer'}); try again once Podman answers")
+        why = artex_volume_mismatch(labels, volume_key(a), state_id(sessions.root()), volume_owner(a, l))
+        if why:
+            raise ValueError(f"ARTEX's data volume {volume} is not this session's ({why}): it may hold another "
+                             f"engagement's findings, so it is not used. See it: sandbox-ai artex data list; back it "
+                             f"up: podman volume export {volume} --output artex-data.tar; remove it then: sandbox-ai "
+                             f"artex data delete {volume}; or start under another session name")
+    elif exists == 1:
+        made = run(volume_create_command(a, volume, l), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                   timeout=60)
+        if made.returncode != 0:
+            raise ValueError(f"the volume {volume} for ARTEX's data: {(made.stderr or '').strip()[-300:]}")
+    else:
+        raise ValueError(f"Podman did not answer whether ARTEX's data volume {volume} is there; try again once it "
+                         "answers")
+    with contextlib.suppress(OSError, ValueError):
+        (sessions.session_dir(volume_key(a)) / ARTEX_MARK).write_text(volume + "\n")
+
+
+ARTEX_MARK = "artex-volume"  # (in the session's folder: it has ARTEX's data in that volume)
+
+
+def artex_volume_mismatch(labels, key, state, owner):
+    """Why the ARTEX data volume of LABELS is not the one of the session KEY (OWNER: its session.json "volume_id",
+    None for a session made before it was) of the sandbox-ai state STATE; None when it is."""
+    if labels.get(STATE_LABEL) != state:
+        return "it was made by another sandbox-ai state (another XDG_STATE_HOME, or a version before 0.2.84)"
+    if labels.get(VOLUME_LABEL) != key:
+        return f"it was made for the session key {labels.get(VOLUME_LABEL)}"
+    if labels.get(OWNER_LABEL) != owner:
+        return "an earlier session of that name left it"
+    return None
+
+
+def volume_owner(a, l=None):
+    """The "volume_id" of the session whose kept volumes the start A uses (OWNER_LABEL), None without one."""
+    key = volume_key(a)
+    if not key:
+        return None
+    try:
+        data = json.loads(((l or launcher()).load_sessions_module().session_dir(key) / "session.json").read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+    owner = data.get("volume_id") if isinstance(data, dict) else None
+    return owner if isinstance(owner, str) and re.fullmatch(r"[0-9a-f]{16}", owner) else None
 
 
 def begin_member(a, pod, service, l, run):
@@ -2083,25 +2159,99 @@ def collect_logs(a, pod, l=None, run=None):
 ARTEX_VOLUME = re.compile(r"sandbox-ai-svc-(?P<key>[A-Za-z0-9_.-]{1,64})_artex-[0-9]+")  # (artex.NAME's data)
 
 
-def artex_volumes(key=None, podman=None, run=None):
-    """[{"volume", "key", "state"}] of the kept volumes of ARTEX's data (volume_name of the service artex) - of the
-    start KEY, or of every start - as Podman lists them; [] when it does not answer. A delete asks before it removes
-    one (its findings), and `sandbox-ai artex data` lists and removes those kept after their session went."""
+class VolumesUnknown(ValueError):
+    """Podman did not answer which volumes there are (a timeout, a locked store, an error)."""
+
+
+def artex_volumes(key=None, podman=None, run=None, state=None, strict=False):
+    """[{"volume", "key", "state", "owner"}] of the kept volumes of ARTEX's data (volume_name of the service artex) -
+    of the start KEY, or of every start; of the sandbox-ai state STATE only (STATE_LABEL: never another
+    installation's), or of every state - as Podman lists them. When Podman does not answer: [] - or, STRICT,
+    VolumesUnknown (a delete must not take an empty answer for "none": it would remove them). A delete asks before it
+    removes one (its findings), and `sandbox-ai artex data` lists and removes those kept after their session went."""
     podman = podman or images_module().podman()
     label = VOLUME_LABEL if key is None else f"{VOLUME_LABEL}={re.sub(r'[^A-Za-z0-9_.-]', '-', str(key))[:64]}"
     try:
         listed = run_podman([*podman, "volume", "ls", "--format", "json", "--filter", f"label={label}"], run,
                             timeout=60)
-        rows = json.loads(listed.stdout or "[]") if listed.returncode == 0 else []
-    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        if listed.returncode != 0:
+            raise VolumesUnknown((listed.stderr or "").strip()[-200:] or f"exit status {listed.returncode}")
+        rows = json.loads(listed.stdout or "[]")
+        if not isinstance(rows, list):
+            raise VolumesUnknown("its answer is not understood")
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError) as exc:
+        if strict:
+            raise VolumesUnknown(str(exc) or type(exc).__name__) from None
         return []
     found = []
-    for row in rows if isinstance(rows, list) else []:
+    for row in rows:
         name = row.get("Name") if isinstance(row, dict) else None
         labels = row.get("Labels") if isinstance(row, dict) and isinstance(row.get("Labels"), dict) else {}
-        if isinstance(name, str) and ARTEX_VOLUME.fullmatch(name) and isinstance(labels.get(VOLUME_LABEL), str):
-            found.append({"volume": name, "key": labels[VOLUME_LABEL], "state": labels.get(STATE_LABEL)})
+        if isinstance(name, str) and ARTEX_VOLUME.fullmatch(name) and isinstance(labels.get(VOLUME_LABEL), str) and \
+                (state is None or labels.get(STATE_LABEL) == state):
+            found.append({"volume": name, "key": labels[VOLUME_LABEL], "state": labels.get(STATE_LABEL),
+                          "owner": labels.get(OWNER_LABEL)})
     return found
+
+
+def artex_volume_names(podman=None, run=None):
+    """The names of every volume named as ARTEX's data (ARTEX_VOLUME), whatever its labels or state - a new session's
+    key never names one of them (sessions.new_key) -; None when Podman does not answer."""
+    podman = podman or images_module().podman()
+    try:
+        listed = run_podman([*podman, "volume", "ls", "--quiet"], run, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if listed.returncode != 0:
+        return None
+    return {line.strip() for line in (listed.stdout or "").splitlines() if ARTEX_VOLUME.fullmatch(line.strip())}
+
+
+def volume_sizes(names, podman=None, run=None):
+    """{name: bytes, or None where it cannot be told} of the volumes NAMES: their files under the mount point Podman
+    names (podman volume inspect), counted here - and, where a folder of them is not readable here (rootless Podman:
+    the container's users), by `podman unshare du`. None for each on a machine whose volumes are elsewhere (macOS:
+    Podman's VM)."""
+    names = list(names)
+    if not names:
+        return {}
+    podman = podman or images_module().podman()
+    sizes = {name: None for name in names}
+    try:
+        done = run_podman([*podman, "volume", "inspect", "--format", "json", *names], run, timeout=60)
+        rows = json.loads(done.stdout or "[]") if done.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        rows = []
+    for row in rows if isinstance(rows, list) else []:
+        name = row.get("Name") if isinstance(row, dict) else None
+        point = row.get("Mountpoint") if isinstance(row, dict) else None
+        if name not in sizes or not isinstance(point, str) or not os.path.isabs(point) or not os.path.isdir(point):
+            continue
+        total, unreadable = folder_bytes(point)
+        if unreadable:
+            total = None
+            with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, IndexError):
+                counted = run_podman([*podman, "unshare", "du", "-s", "-B1", "--", point], run, timeout=120)
+                if counted.returncode == 0:
+                    total = int((counted.stdout or "").split()[0])
+        sizes[name] = total
+    return sizes
+
+
+def folder_bytes(folder):
+    """(bytes of the files under FOLDER, whether a part of it could not be read)."""
+    total, unreadable = 0, False
+
+    def failed(_error):
+        nonlocal unreadable
+        unreadable = True
+    for top, _, files in os.walk(folder, onerror=failed):
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(top, name)).st_size
+            except OSError:
+                unreadable = True
+    return total, unreadable
 
 
 def remove_volume(name, podman=None, run=None):
@@ -2114,25 +2264,35 @@ def remove_volume(name, podman=None, run=None):
     return done.returncode == 0, (done.stderr or done.stdout or "").strip()[-300:]
 
 
-def forget_volumes(key, podman=None, run=None, keep=()):
-    """Remove the kept data volumes of the start KEY (sandbox-ai delete) but those named in KEEP (ARTEX's data the
-    human keeps). The names of those removed."""
+def forget_volumes(key, podman=None, run=None, keep=(), delete=(), state=None, failed=None):
+    """Remove the kept data volumes of the start KEY (sandbox-ai delete) but those named in KEEP - of the sandbox-ai
+    state STATE (STATE_LABEL; one without it, made before 0.2.84, too), never one of another state's. Never a volume
+    of ARTEX's data (ARTEX_VOLUME: its findings) unless DELETE names it: those named there are removed by their name
+    (the human said so), whatever a listing says. The names of those removed; FAILED (a list) gets (name, Podman's
+    words) of each that was not."""
     podman = podman or images_module().podman()
     key = re.sub(r"[^A-Za-z0-9_.-]", "-", str(key))[:64]
-    try:
-        listed = run_podman([*podman, "volume", "ls", "--quiet", "--filter", f"label={VOLUME_LABEL}={key}"], run,
-                            timeout=60)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    names = [line.strip() for line in (listed.stdout or "").splitlines() if line.strip()] \
-        if listed.returncode == 0 else []
+    failed = [] if failed is None else failed
     removed = []
-    for name in names:
+    try:
+        listed = run_podman([*podman, "volume", "ls", "--format", "json", "--filter", f"label={VOLUME_LABEL}={key}"],
+                            run, timeout=60)
+        rows = json.loads(listed.stdout or "[]") if listed.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        rows = []  # (left for gc: leftover_volumes)
+    for row in rows if isinstance(rows, list) else []:
+        name = row.get("Name") if isinstance(row, dict) else None
+        labels = row.get("Labels") if isinstance(row, dict) and isinstance(row.get("Labels"), dict) else {}
+        if not isinstance(name, str) or name in keep or name in delete or ARTEX_VOLUME.fullmatch(name) or \
+                labels.get(VOLUME_LABEL) != key or (state and labels.get(STATE_LABEL) not in (None, state)):
+            continue
+        done, said = remove_volume(name, podman, run)
+        (removed.append(name) if done else failed.append((name, said)))
+    for name in delete:
         if name in keep:
             continue
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            if run_podman([*podman, "volume", "rm", name], run, timeout=60).returncode == 0:
-                removed.append(name)
+        done, said = remove_volume(name, podman, run)
+        (removed.append(name) if done else failed.append((name, said or "Podman refused it")))
     return removed
 
 
@@ -2143,9 +2303,12 @@ def state_id(folder):
 
 def volume_create_command(a, volume, l):
     """podman volume create of the kept volume VOLUME of the start A: labelled with its key (VOLUME_LABEL: what
-    sandbox-ai delete removes it by) and its sandbox-ai state (STATE_LABEL: what gc judges it by)."""
+    sandbox-ai delete removes it by), its sandbox-ai state (STATE_LABEL: what gc judges it by) and its session
+    (OWNER_LABEL: a later session of the same key never takes it over)."""
+    owner = volume_owner(a, l)
     return l.podman_command(a, "volume", "create", "--label", f"{VOLUME_LABEL}={volume_key(a)}", "--label",
-                            f"{STATE_LABEL}={state_id(l.load_sessions_module().root())}", volume)
+                            f"{STATE_LABEL}={state_id(l.load_sessions_module().root())}",
+                            *(["--label", f"{OWNER_LABEL}={owner}"] if owner else []), volume)
 
 
 def leftover_volumes(keys, podman=None, run=None, remove=True, state=None):

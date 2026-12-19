@@ -3,6 +3,7 @@ tests/test_agent_sandbox_contracts.py finds them in this file too): the revoke t
 decision of the pentest presets (canaries=report, user 2026-12-18). Same module objects as there: `s` the launcher,
 `rt` the runtime with its parts. The kernel's netlink socket is test_revoke_ends_direct_flows' stand-in."""
 import errno
+import json
 import ipaddress
 import socket
 import struct
@@ -187,3 +188,358 @@ def test_firewall_call_part(scenario):
         assert rt.firewall_call_part("flush set inet sandbox s\n\nadd rule inet sandbox output accept\n") == "2 lines"
         assert rt.firewall_call_part("add element inet\n") == "1 lines"
         assert rt.firewall_call_part("") == "0 lines"
+
+
+def test_profile_everything(scenario):
+    def profile(**more):
+        return rt.profile_check({"format": rt.PROFILE_FORMAT, "version": rt.PROFILE_VERSION, "name": "lab-all",
+                                 "decide": {}, **more})
+    if scenario == "happy":  # "all" with an empty scope: every host, now; its name is the answer
+        assert rt.profile_everything(profile(all=True, scope=[]), "app.example") == "lab-all"
+        assert rt.profile_everything(profile(all=True, scope=["192.0.2.0/24"]), "other.example", "192.0.2.7") \
+            == "lab-all"  # (bare hosts: the proxy server strips the port first)
+    elif scenario == "sad":  # no profile, a profile without "all", a host outside its scope, a closed window
+        assert rt.profile_everything(None, "app.example") is None
+        assert rt.profile_everything(profile(scope=[]), "app.example") is None
+        assert rt.profile_everything(profile(all=True, scope=["*.example.org"]), "app.example") is None
+        assert rt.profile_everything(profile(all=True, scope=[], window={"from": "2001-01-01T00:00:00+00:00",
+                                                                        "until": "2001-01-02T00:00:00+00:00"}),
+                                       "app.example") is None
+    else:  # no host to judge (empty names): nothing lifted
+        assert rt.profile_everything(profile(all=True, scope=[]), "", None) is None
+        assert rt.profile_everything(profile(all=True, scope=[])) is None
+
+
+def test_service_ended(scenario, tmp_path):
+    ended = tmp_path / rt.SERVICES_ENDED
+    if scenario == "happy":  # the launcher found ARTEX ended: its exit and saved log
+        ended.write_text(json.dumps({"artex": {"exit": 3, "log": "/logs/service-artex.log"}}))
+        assert rt.service_ended(tmp_path, "artex") == {"exit": 3, "log": "/logs/service-artex.log"}
+    elif scenario == "sad":  # no file, a damaged one, another service's entry only
+        assert rt.service_ended(tmp_path, "artex") is None
+        ended.write_text("{not json")
+        assert rt.service_ended(tmp_path, "artex") is None
+        ended.write_text(json.dumps({"browser": {"exit": 1}}))
+        assert rt.service_ended(tmp_path, "artex") is None
+    else:  # a file of another shape: a list, an entry that is no object
+        ended.write_text("[]")
+        assert rt.service_ended(tmp_path, "artex") is None
+        ended.write_text(json.dumps({"artex": "ended"}))
+        assert rt.service_ended(tmp_path, "artex") is None
+
+
+def test_wire_head(scenario, monkeypatch):
+    monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", False)
+    head = b"POST /x HTTP/1.1\r\nHost: api.example\r\nX-Key: sekret-value\r\nx-dup: 1\r\nx-dup: 2\r\n\r\n"
+    if scenario == "happy":  # byte for byte (order, spelling, duplicates), the blank line left to the view
+        assert rt.wire_head(head) == (head[:-4].decode("latin-1"), [])
+    elif scenario == "sad":  # a credential the proxy put in: stars of the same length, its header named
+        text, names = rt.wire_head(head, secrets=(b"sekret-value",))
+        assert "X-Key: ************" in text and "sekret-value" not in text and names == ["X-Key"]
+    else:  # a too short "secret" is not masked; bytes outside ASCII stay one character each
+        text, names = rt.wire_head(b"GET /\xe4 HTTP/1.1\r\nA: b\r\n", secrets=(b"b",))
+        assert text == "GET /\xe4 HTTP/1.1\r\nA: b\r\n" and names == []
+
+
+def test_wire_record(scenario, monkeypatch):
+    monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", False)
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"
+    if scenario == "happy":  # the head, what of the body the record kept
+        assert rt.wire_record(head, kept=2) == {"head": "HTTP/1.1 200 OK\r\nContent-Length: 2", "kept": 2}
+    elif scenario == "sad":  # a masked credential is named
+        found = rt.wire_record(b"GET / HTTP/1.1\r\nAuthorization: Bearer tok-1234\r\n\r\n", secrets=(b"tok-1234",))
+        assert found["masked"] == ["Authorization"] and "tok-1234" not in found["head"]
+    else:  # interim 1xx heads, at most 8 of them
+        found = rt.wire_record(head, interim=[b"HTTP/1.1 100 Continue\r\n\r\n"] * 10)
+        assert found["interim"] == ["HTTP/1.1 100 Continue"] * 8 and "kept" not in found
+
+
+# --- ARTEX beside the agent (review round 3 of 0.2.84): its placeholder's paths, its entries, its socket's owner ---
+
+ARTEX_LLM = {"name": "gpu", "placeholder": "sandbox-ai-artex-llm-key-placeholder", "artex": True}
+AGENT_LLM = {"name": "gpu", "placeholder": "sandbox-ai-llm-key-placeholder"}
+
+
+def test_artex_llm_path(scenario):
+    if scenario == "happy":  # its inference calls, with or without /v1, below the prefix
+        assert rt.artex_llm_path("/v1/chat/completions") and rt.artex_llm_path("/team/v1/models", "/team")
+        assert rt.artex_llm_path("/responses") and rt.artex_llm_path("/v1/messages/")
+    elif scenario == "sad":  # another API of the server, or outside the prefix
+        assert not rt.artex_llm_path("/v1/files") and not rt.artex_llm_path("/v1/chat/completions/x")
+        assert not rt.artex_llm_path("/other/v1/models", "/team") and not rt.artex_llm_path("/team", "/team")
+    else:  # nothing, a query, a prefix that is a mere start of a segment
+        assert not rt.artex_llm_path("") and not rt.artex_llm_path(None)
+        assert rt.artex_llm_path("/v1/models?x=1") and not rt.artex_llm_path("/teamx/v1/models", "/team")
+
+
+def test_llm_entries_for(scenario):
+    entries = [AGENT_LLM, ARTEX_LLM]
+    if scenario == "happy":  # ARTEX's placeholder: its entry only; the agent's: the agent's only
+        assert rt.llm_entries_for(entries, [("Authorization", f"Bearer {ARTEX_LLM['placeholder']}")]) == [ARTEX_LLM]
+        assert rt.llm_entries_for(entries, [("x-api-key", AGENT_LLM["placeholder"])]) == [AGENT_LLM]
+    elif scenario == "sad":  # ARTEX's connection: its entry whatever it sends; without one (no --llm) none
+        assert rt.llm_entries_for(entries, [("Authorization", f"Bearer {AGENT_LLM['placeholder']}")], True) == \
+            [ARTEX_LLM]
+        assert rt.llm_entries_for([AGENT_LLM], [], artex=True) == [] and rt.llm_entries_for(None, [], True) == []
+    else:  # the placeholder outside a credential header counts for nothing; no ARTEX: every entry as before
+        assert rt.llm_entries_for(entries, [("X-Note", ARTEX_LLM["placeholder"])]) == [AGENT_LLM]
+        assert rt.llm_entries_for([AGENT_LLM], None) == [AGENT_LLM]
+
+
+def test_socket_owner_uid(scenario, tmp_path):
+    (tmp_path / "net").mkdir()
+    header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+    row = "   0: 0F02000A:9C40 0100007F:3A99 01 00000000:00000000 00:00000000 00000000  1000        0 4242 1\n"
+    if scenario == "happy":  # 10.0.2.15:40000 to 127.0.0.1:15001: uid 1000
+        (tmp_path / "net" / "tcp").write_text(header + row)
+        assert rt.socket_owner_uid(("10.0.2.15", 40000), [("127.0.0.1", 15001)], proc=tmp_path) == 1000
+        assert rt.socket_owner_uid(("::ffff:10.0.2.15", 40000, 0, 0), [("127.0.0.1", 15001)], proc=tmp_path) == 1000
+    elif scenario == "sad":  # another remote end, another local port, no table at all
+        (tmp_path / "net" / "tcp").write_text(header + row)
+        assert rt.socket_owner_uid(("10.0.2.15", 40000), [("127.0.0.1", 1)], proc=tmp_path) is None
+        assert rt.socket_owner_uid(("10.0.2.15", 40001), [("127.0.0.1", 15001)], proc=tmp_path) is None
+        assert rt.socket_owner_uid(("10.0.2.15", 40000), [("127.0.0.1", 15001)], proc=tmp_path / "none") is None
+    else:  # a malformed line is skipped, an address that is none is None
+        (tmp_path / "net" / "tcp").write_text(header + "   1: garbage\n" + row)
+        assert rt.socket_owner_uid(("10.0.2.15", 40000), [("127.0.0.1", 15001)], proc=tmp_path) == 1000
+        assert rt.socket_owner_uid(("not-an-address", 1), [("127.0.0.1", 15001)], proc=tmp_path) is None
+
+
+# --- ARTEX review round 2: the targets' TLS (runtime_05, runtime_11) ---------------------------------------------------
+
+def test_address_matches(scenario):
+    if scenario == "happy":  # the same address in any form: IPv6 in brackets, written out, IPv4 mapped
+        assert rt.address_matches("127.0.0.1", ["example.test", "127.0.0.1"])
+        assert rt.address_matches("2001:db8::1", ["[2001:db8:0:0:0:0:0:1]"])
+        assert rt.address_matches("192.0.2.7", ["::ffff:192.0.2.7"])
+    elif scenario == "sad":  # another address, a name, a wildcard, a network: never
+        assert not rt.address_matches("192.0.2.7", ["192.0.2.8", "*.example.test", "192.0.2.0/24", "example.test"])
+    else:  # no address at all, junk, no patterns
+        assert not rt.address_matches(None, ["127.0.0.1"]) and not rt.address_matches("x", ["x"])
+        assert not rt.address_matches("127.0.0.1", [])
+
+
+# --- ARTEX: the run's session CA in its container (artex_runtime.py, artex.py) -----------------------------------------
+
+def _artex_module(name, relative):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().parents[1] / relative)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+artex_rt = _artex_module("artex_runtime_contracts_084", "sandbox/artex_runtime.py")
+artex_mod = _artex_module("artex_contracts_084", "sandbox/artex.py")
+# A CA whose subject OpenSSL canonicalises (two spaces, leading and trailing ones): `openssl x509 -hash` says f4c1f6c7.
+CONTRACT_CA = b"""-----BEGIN CERTIFICATE-----
+MIIBszCCAVmgAwIBAgIUXnlzJwwuD3KU3v6ZOedzXxRoM5UwCgYIKoZIzj0EAwIw
+LjEUMBIGA1UECgwLU2FuZGJveCAgQUkxFjAUBgNVBAMMDSBDb250cmFjdCBDQSAw
+IBcNMjYxMjE5MTQwNzU0WhgPMjEyNjExMjUxNDA3NTRaMC4xFDASBgNVBAoMC1Nh
+bmRib3ggIEFJMRYwFAYDVQQDDA0gQ29udHJhY3QgQ0EgMFkwEwYHKoZIzj0CAQYI
+KoZIzj0DAQcDQgAEQ1gdvHxMSB9PnXdU9KvzFFOX65iiU0jHmMTFimw92rFH5pUl
+FlLX46vwNHcpDREANldgtD/es9N37JWqgUnERqNTMFEwHQYDVR0OBBYEFNm7oO52
+rTed1RW5e1LwHiCS2H6KMB8GA1UdIwQYMBaAFNm7oO52rTed1RW5e1LwHiCS2H6K
+MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgCui7ywGbXeOpdaJB
+zwFq5Oz5+qkVDqkUc6PxrTmT4MsCIQDS/PlXIQMzR3ZsPgqi0y5ogY4o1AMt4RyD
+figPz7NTRA==
+-----END CERTIFICATE-----
+"""
+CONTRACT_HASH = "f4c1f6c7"
+
+
+def test_der_items(scenario):
+    if scenario == "happy":  # two items, the long form of a length too
+        long = bytes([0x04, 0x81, 0x80]) + b"x" * 0x80
+        assert artex_rt.der_items(b"\x02\x01\x05" + long) == [(0x02, b"\x02\x01\x05", b"\x05"), (0x04, long, b"x" * 0x80)]
+    elif scenario == "sad":  # cut short, a length past the end, a multi-byte tag
+        for junk in (b"\x30", b"\x30\x05ab", b"\x1f\x01\x00", b"\x30\x85\x00\x00\x00\x00\x01"):
+            with pytest.raises(ValueError):
+                artex_rt.der_items(junk)
+    else:  # nothing: no items; a window of the data only
+        assert artex_rt.der_items(b"") == []
+        assert artex_rt.der_items(b"\xff\x02\x01\x05\xff", 1, 4) == [(0x02, b"\x02\x01\x05", b"\x05")]
+
+
+def test_der(scenario):
+    if scenario == "happy":
+        assert artex_rt.der(0x0c, b"ab") == b"\x0c\x02ab"
+    elif scenario == "sad":  # 128 bytes and more: the long form
+        assert artex_rt.der(0x04, b"x" * 200)[:3] == b"\x04\x81\xc8"
+    else:
+        assert artex_rt.der(0x05, b"") == b"\x05\x00" and artex_rt.der(0x04, b"x" * 300)[:4] == b"\x04\x82\x01\x2c"
+
+
+def test_canonical_value(scenario):
+    if scenario == "happy":  # trimmed, one space, lowercase, a UTF8String
+        assert artex_rt.canonical_value(0x13, b"  Sandbox \t AI  ") == b"\x0c\x0asandbox ai"
+    elif scenario == "sad":  # not a string type: as it is
+        assert artex_rt.canonical_value(0x02, b"\x05") == b"\x02\x01\x05"
+    else:  # BMPString to UTF-8, non-ASCII kept as it is; only white space: empty
+        assert artex_rt.canonical_value(0x1e, "Ä B".encode("utf-16-be")) == b"\x0c\x04" + "Ä b".encode()
+        assert artex_rt.canonical_value(0x0c, b" \t ") == b"\x0c\x00"
+
+
+def test_certificate_der(scenario):
+    if scenario == "happy":
+        assert artex_rt.certificate_der(CONTRACT_CA)[:2] == b"\x30\x82"
+    elif scenario == "sad":  # no PEM, an empty one, not base64
+        for junk in (b"cert", b"-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----", b"-----BEGIN CERTIFICATE-----\n"
+                     b"!!\n-----END CERTIFICATE-----"):
+            with pytest.raises(ValueError):
+                artex_rt.certificate_der(junk)
+    else:  # text, with something before it: the first certificate
+        assert artex_rt.certificate_der("note\n" + CONTRACT_CA.decode()) == artex_rt.certificate_der(CONTRACT_CA)
+
+
+def test_subject_hash(scenario):
+    if scenario == "happy":
+        assert artex_rt.subject_hash(CONTRACT_CA) == CONTRACT_HASH
+    elif scenario == "sad":  # base64 of something that is no certificate
+        with pytest.raises(ValueError):
+            artex_rt.subject_hash(b"-----BEGIN CERTIFICATE-----\nAgEF\n-----END CERTIFICATE-----\n")
+    else:  # a second certificate after it does not count
+        assert artex_rt.subject_hash(CONTRACT_CA + b"junk\n" + CONTRACT_CA) == CONTRACT_HASH
+
+
+def test_trust_store(scenario, tmp_path):
+    (tmp_path / "ca").mkdir()
+    (tmp_path / "ca" / "ca.pem").write_bytes(CONTRACT_CA)
+    (tmp_path / "system.crt").write_bytes(b"SYSTEM")
+    if scenario == "happy":  # the system's, then the run's
+        bundle = artex_rt.trust_store(tmp_path / "ca", tmp_path / "t", tmp_path / "system.crt")
+        assert bundle == tmp_path / "t" / "ca-bundle.pem" and bundle.read_bytes() == b"SYSTEM\n" + CONTRACT_CA
+    elif scenario == "sad":  # no run's CA: none
+        assert artex_rt.trust_store(tmp_path / "none", tmp_path / "t", tmp_path / "system.crt") is None
+        assert not (tmp_path / "t").exists()
+    else:  # no system bundle: the run's alone; made again: replaced
+        artex_rt.trust_store(tmp_path / "ca", tmp_path / "t", tmp_path / "system.crt")
+        bundle = artex_rt.trust_store(tmp_path / "ca", tmp_path / "t", tmp_path / "none")
+        assert bundle.read_bytes() == CONTRACT_CA and [p.name for p in (tmp_path / "t").iterdir()] == ["ca-bundle.pem"]
+
+
+def test_write_shared(scenario, tmp_path):
+    (tmp_path / "w").mkdir()
+    path = tmp_path / "w" / "f"
+    if scenario == "happy":
+        artex_mod.write_shared(path, b"x")
+        assert path.read_bytes() == b"x" and path.stat().st_mode & 0o777 == 0o644
+    elif scenario == "sad":  # no folder: OSError
+        with pytest.raises(OSError):
+            artex_mod.write_shared(tmp_path / "none" / "f", b"x")
+    else:  # replaced whole, no temporary file left
+        artex_mod.write_shared(path, b"long text")
+        artex_mod.write_shared(path, b"")
+        assert path.read_bytes() == b"" and [p.name for p in path.parent.iterdir()] == ["f"]
+
+
+def test_trust_files(scenario, tmp_path):
+    ca, policy = tmp_path / "artex-ca", tmp_path / "artex-policy"
+    if scenario == "happy":  # ca.pem, its hash link, Chromium's policy
+        assert artex_mod.trust_files(CONTRACT_CA, ca, policy) == (ca, policy)
+        assert sorted(p.name for p in ca.iterdir()) == ["ca.pem", f"{CONTRACT_HASH}.0"]
+        assert json.loads((policy / artex_mod.POLICY_FILE).read_text())["CACertificates"][0].startswith("MIIB")
+    elif scenario == "sad":  # no certificate: ca.pem as given, no link, no policy
+        assert artex_mod.trust_files(b"junk", ca, policy) == (ca, None) and not policy.exists()
+        assert [p.name for p in ca.iterdir()] == ["ca.pem"]
+    else:  # a link of an earlier CA goes
+        ca.mkdir()
+        (ca / "0badc0de.0").write_text("old")
+        artex_mod.trust_files(CONTRACT_CA, ca, policy)
+        assert not (ca / "0badc0de.0").exists() and (ca / f"{CONTRACT_HASH}.0").read_bytes() == CONTRACT_CA
+
+
+# --- dial first: a connect scan sees each allowed port's own state (review of ARTEX r2, finding 1) -------------------
+
+def test_gate_lines(scenario):
+    if scenario == "happy":  # an address range and an address and port: dialed first; an allowed name's HTTPS: at once
+        lines = rt.gate_lines([("gate", False)], probe=True)
+        assert any(line.endswith("@gate_nets4 jump probe") for line in lines)
+        assert any(line.endswith("@gate_tcp6 jump probe") for line in lines)
+        assert any("@gate_https4" in line and line.endswith("accept") for line in lines)
+        assert lines.index(next(line for line in lines if "@gate_https4" in line)) < \
+            lines.index(next(line for line in lines if "@gate_nets4" in line))
+    elif scenario == "sad":  # without dial first: every match accepted, as gate_matches has them
+        assert rt.gate_lines([("gate", False)], ports=[8080]) == \
+            [f"{match} accept" for match in rt.gate_matches([("gate", False)], ports=[8080])]
+        with pytest.raises(KeyError):
+            rt.gate_lines([("no such source", False)], probe=True)
+    else:  # every destination allowed: dialed first, after the names' HTTPS and the host's ports
+        lines = rt.gate_lines([("start", True)], allow_all=True, ports=[8080], probe=True)
+        assert lines[-1] == "jump probe" and any("proto-dst { 8080 }" in line and line.endswith("accept")
+                                                 for line in lines)
+        assert any("@start_dns4" in line and line.endswith("accept") for line in lines)
+
+
+def test_probe_script(scenario):
+    if scenario == "happy":  # out of the other sets, into its own with its time
+        text = rt.probe_script([("198.51.100.7", 22, "closed")])
+        assert text.splitlines()[-1] == "add element inet agent_sandbox probe_closed4 { 198.51.100.7 . 6 . 22 timeout 30s }"
+        assert "delete element inet agent_sandbox probe_open4 { 198.51.100.7 . 6 . 22 }" in text
+    elif scenario == "sad":  # no answer, no port, no address: refused before nft sees it
+        for bad in ([("198.51.100.7", 22, "filtered")], [("198.51.100.7", 0, "open")], [("x", 22, "open")]):
+            with pytest.raises(ValueError):
+                rt.probe_script(bad)
+    else:  # nothing: nothing to do; an IPv6 address in the sets of IPv6
+        assert rt.probe_script([]) == ""
+        assert "probe_unreachable6 { 2001:db8::1 . 6 . 80 timeout 30s }" in \
+            rt.probe_script([("2001:db8::1", 80, "unreachable")])
+
+
+# --- ARTEX never reaches the agent's browser's control port (review of ARTEX r2: the pod's loopback) -------------------
+
+def test_refused_loopback(scenario):
+    if scenario == "happy":  # a user and a port: as they are
+        assert s.refused_loopback([(1000, 9222)]) == [(1000, 9222)]
+    elif scenario == "sad":  # anything but two whole numbers in range never reaches a rule
+        for bad in ([("1000", 9222)], [(1000, 0)], [(-1, 9222)], [(True, 9222)], [(1000, 70000)]):
+            with pytest.raises(ValueError):
+                s.refused_loopback(bad)
+    else:  # nothing: no rule
+        assert s.refused_loopback(()) == [] and s.refused_loopback(None) == []
+
+
+def test_loopback_refused(scenario):
+    import argparse
+    artex = s.load_artex_module()
+    a = argparse.Namespace(artex_container={"name": "artex"}, browser="chromium", browser_control="agent")
+    if scenario == "happy":  # ARTEX and a browser the agent drives: its control port, for ARTEX's user
+        assert artex.loopback_refused(a, s) == [(1000, 9222)]
+    elif scenario == "sad":  # no ARTEX: nothing refused
+        assert artex.loopback_refused(argparse.Namespace(browser="chromium", browser_control="both"), s) == []
+    else:  # a browser only the human uses has no control port; no browser at all
+        assert artex.loopback_refused(argparse.Namespace(**{**vars(a), "browser_control": None}), s) == []
+        assert artex.loopback_refused(argparse.Namespace(**{**vars(a), "browser": None}), s) == []
+
+
+# --- an --allow range that holds an address of this computer is said at the start (review of ARTEX r2) -----------------
+
+def test_host_addresses(scenario, tmp_path):
+    fib, six = tmp_path / "fib_trie", tmp_path / "if_inet6"
+    if scenario == "happy":  # the LOCAL /32 entries and the IPv6 addresses
+        fib.write_text("  |-- 192.0.2.10\n     /32 host LOCAL\n  |-- 192.0.2.0\n     /24 link UNICAST\n")
+        six.write_text("20010db8000000000000000000000001 02 40 00 82   eth0\n")
+        assert s.host_addresses((fib, six)) == ["192.0.2.10", "2001:db8::1"]
+    elif scenario == "sad":  # neither file nor ifconfig: nothing known
+        def missing(argv, **kwargs):
+            raise FileNotFoundError(argv[0])
+        assert s.host_addresses((tmp_path / "x", tmp_path / "y"), run=missing) == []
+    else:  # only loopback and link-local: none of them counts
+        fib.write_text("  |-- 127.0.0.1\n     /32 host LOCAL\n")
+        six.write_text("00000000000000000000000000000001 01 80 10 80 lo\nfe800000000000000000000000000001 02 40 20 80 e\n")
+        assert s.host_addresses((fib, six)) == []
+
+
+def test_warn_own_addresses(scenario):
+    import argparse
+    said = []
+    if scenario == "happy":  # the range and the address, once per address
+        s.warn_own_addresses(argparse.Namespace(allow=["192.0.2.0/24"]), ["192.0.2.10"], warn=said.append)
+        assert len(said) == 1 and "192.0.2.0/24 holds 192.0.2.10" in said[0]
+    elif scenario == "sad":  # an address outside every range, another IP version: nothing said
+        s.warn_own_addresses(argparse.Namespace(allow=["192.0.2.0/24"]), ["198.51.100.1", "2001:db8::1"],
+                             warn=said.append)
+        assert said == []
+    else:  # no --allow at all: this computer's addresses are not even read
+        s.warn_own_addresses(argparse.Namespace(allow=[]), None, warn=said.append)
+        assert said == []

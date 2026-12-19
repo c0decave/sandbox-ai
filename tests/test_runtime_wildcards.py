@@ -242,3 +242,36 @@ def test_a_subtree_its_service_runs_itself_may_be_a_wildcard():
             rt.wildcard_suffix(value)
     for subtree in rt.OPERATED_SUBTREES:  # each is below a shared suffix (else it needs no entry) and named exactly
         assert "*" not in subtree and subtree.count(".") >= 2
+
+
+# --- past the wildcard's budget a lookup fails, it is not "no such name" (review of ARTEX r2, finding 4) -------------
+
+class CappedBroker(Broker):
+    def ask(self, kind, details, wait=True):
+        self.asked.append((kind, dict(details), wait))
+        return {"decision": "deny", "scope": "once", "reason": "too many lookups below the wildcard"}
+
+
+def test_past_the_wildcards_budget_a_lookup_is_a_failure_not_a_name_that_does_not_exist(tmp_path, monkeypatch):
+    """Subdomain enumeration below an allowed wildcard: past WILDCARD_QUESTIONS the host is no longer asked. NXDOMAIN
+    there said the name does not exist - a tool counted real names as absent; SERVFAIL says the lookup failed, and the
+    run's log says once why (egress-denied.jsonl)."""
+    monkeypatch.setattr(rt, "LOG_DIR", tmp_path)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    stop = threading.Event()
+    thread = threading.Thread(target=rt.dns_logger, args=(set(), port, stop, CappedBroker(), (), None, None, None, 53,
+                                                         lambda: {"example.com"}), daemon=True)
+    thread.start()
+    time.sleep(0.2)
+    try:
+        assert query(port, "a.example.com")[3] & 0xF == 2  # SERVFAIL
+        assert query(port, "b.example.com")[3] & 0xF == 2
+        time.sleep(0.2)
+        records = [json.loads(line) for line in (tmp_path / "egress-denied.jsonl").read_text().splitlines()]
+        assert [r.get("reason") for r in records if "lookups below" in str(r.get("reason"))] == [
+            rt.WILDCARD_FULL_REASON.format(wildcard="example.com", limit=rt.WILDCARD_QUESTIONS)]
+    finally:
+        stop.set()
+        thread.join(3)

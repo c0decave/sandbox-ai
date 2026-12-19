@@ -8,8 +8,12 @@ ARTEX's worker fetches the target's page (its shell, curl) and stores a finding 
 lists; the target saw the request and the connection proxy's log names it (event http, GET, the URL); the model got
 the key on the wire and never the placeholder, ARTEX's process holds the placeholder and no process or data file in
 its container holds the key; a second target, not on the allow-list, is not reached from ARTEX's container (the
-firewall's refusal names it); the session stopped and resumed: a new password, the old one refused, the finding still
-listed (--artex-data session); the session deleted, ARTEX's data volume is gone.
+firewall's refusal names it); ARTEX's own requests (its container's curl) get no key off its inference calls - not
+for the agent's placeholder, not for none sent - and its model requests ask for the answer limit it was told
+(num_ctx 32768: max_tokens 8192); the session stopped and resumed: a new password, the old one refused, the finding still
+listed (--artex-data session); the session deleted with --artex-data delete, ARTEX's data volume is gone. The report
+lists every request of the scripted model (ARTEX's agent, the tools offered, its answer) and, without a finding, what
+ARTEX and sandbox-ai saw.
 
 Needs Podman and the images localhost/sandbox-ai-artex (sandbox-ai build artex) and localhost/codex-sandbox (sandbox-ai
 build codex). Run: python -m pytest -v --agent-live tests/test_artex_flow_live.py (CI: agents-live, artex)."""
@@ -40,10 +44,11 @@ def test_artex_fetches_the_target_stores_a_finding_and_keeps_it_through_a_resume
         report = flow.run({"model": "scripted"})
         L.report("artex-flow", {"ok": report.ok, "failed": report.failed(),
                                 "steps": {step["step"]: step["ok"] for step in report.steps},
-                                "seen": flow.model.seen() if flow.model else None})
+                                "seen": flow.model.seen() if flow.model else None,
+                                "asked": flow.model.kinds() if flow.model else None})
         print(report.text())
         assert report.ok, report.text()
         names = [step["step"] for step in report.steps]
-        assert len(names) == 13 and all(step["ok"] is True for step in report.steps), report.text()
+        assert len(names) == 14 and all(step["ok"] is True for step in report.steps), report.text()
     finally:
         shutil.rmtree(root, ignore_errors=True)

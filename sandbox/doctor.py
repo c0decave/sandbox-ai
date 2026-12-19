@@ -405,6 +405,37 @@ def check_dns(podman_url=None, backend="podman", look_up=None, pod_lookup=None, 
     return "ok", title, f"this host and Podman's network resolve {', '.join(DNS_NAMES)}", ""
 
 
+def check_artex_image(podman_url=None, found=False):
+    """ARTEX's image (--artex), once built: built from this version's files (artex.build_hash: its Containerfile and
+    its patches), else a start with --artex refuses it. FOUND: its labels' words (role, build hash), None when it is
+    not there; asked of Podman when not given."""
+    title = "Image artex"
+    artex = artex_module()
+    if found is False:
+        if podman_url:
+            return "skip", title, "remote engine: --artex runs on this machine's Podman", ""
+        if not shutil.which("podman"):
+            return "skip", title, "no podman", ""
+        if not podman_answers(podman_url):
+            return "skip", title, "Podman does not answer", ""
+        code, text = run([*podman_base(podman_url), "image", "inspect", artex.IMAGE, "--format",
+                          '{{index .Labels "sandbox-ai.role"}} {{index .Labels "%s"}}' % artex.BUILD_HASH_LABEL])
+        found = text.split(None, 1) if code == 0 else None
+    if not found or found[0] != artex.ROLE:
+        return "skip", title, f"not built (only --artex needs it: {artex.BUILD})", ""
+    if (found[1].strip() if len(found) > 1 else "") != artex.build_hash():
+        return ("warn", title, f"{artex.IMAGE}: built from other files than this sandbox-ai's (ARTEX's patches): "
+                "--artex refuses it", artex.BUILD)
+    return "ok", title, f"{artex.IMAGE}, built from this version's files", ""
+
+
+def artex_module():
+    spec = importlib.util.spec_from_file_location("sandbox_ai_artex_for_doctor", HERE / "artex.py")
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
 def images_module():
     spec = importlib.util.spec_from_file_location("sandbox_ai_images_for_doctor", HERE / "images.py")
     loaded = importlib.util.module_from_spec(spec)
@@ -1324,7 +1355,8 @@ def checks(backend="podman", podman_url=None, cwd=None):
         result = [check_installation(), check_path_order(), check_updates(), check_packages(), check_user(),
                   check_python(), check_machine(),
                   check_podman(podman_url)]
-        result += [check_image(agent, podman_url) for agent in AGENTS] + [check_vpn(podman_url), check_dns(podman_url)]
+        result += [check_image(agent, podman_url) for agent in AGENTS] + [check_artex_image(podman_url),
+                                                                          check_vpn(podman_url), check_dns(podman_url)]
         result += [check_login(agent) for agent in AGENTS]
         result += [check_kit(agent) for agent in AGENTS] + [check_kits(), check_plugins(), check_memory(cwd)]
         result += [check_git_identity(), check_secrets(), check_project(cwd), check_mode(cwd), check_privacy_rules(cwd),
@@ -1338,7 +1370,8 @@ def checks(backend="podman", podman_url=None, cwd=None):
         result += [check_podman(podman_url), check_pasta(podman_url), check_init(podman_url)]
         if not podman_url:
             result += [check_subids(backend=backend), check_newuidmap()]
-        result += [check_image(agent, podman_url) for agent in AGENTS] + [check_vpn(podman_url)]
+        result += [check_image(agent, podman_url) for agent in AGENTS] + [check_artex_image(podman_url),
+                                                                          check_vpn(podman_url)]
     result.append(check_dns(podman_url, backend))
     if backend in ("bwrap", "both"):
         result += [check_bwrap_tools(), check_tiocsti()]

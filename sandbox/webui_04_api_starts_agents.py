@@ -53,6 +53,10 @@ class Api(ApiChanges, ApiSettings):
             # what a stopped session's last run released for the run: its Resume offers it again (asked)
             ("GET", H + r"/starts/(?P<name>[^/]+)/again", self.again_list, ()),
             ("GET", H + r"/starts/(?P<name>[^/]+)/kept", self.kept_list, ()),
+            # ARTEX's console of a running start (--artex): its address and user; its password only on request (a
+            # POST of its own, so a link or a poll never fetches it)
+            ("GET", H + r"/starts/(?P<name>[^/]+)/artex", self.artex_console, ()),
+            ("POST", H + r"/starts/(?P<name>[^/]+)/artex/password", self.artex_password, ()),
             ("POST", H + r"/starts/(?P<name>[^/]+)/rename", self.rename, ()),
             # a session as one self-sufficient file (sandbox-ai board export), and such a file taken in (board import)
             ("POST", H + r"/starts/(?P<name>[^/]+)/export", self.export_bundle, ()),
@@ -852,6 +856,60 @@ class Api(ApiChanges, ApiSettings):
         that reads no project file lacks what the file kept: resume --take-kept adds it)."""
         return self.json_of(params["host"], ["keep", start_name(params["name"]), "--kept-always", "--json"], 60,
                             ok=(0,))
+
+    def artex_console_of(self, host, name):
+        """(console or None, what the host said): `sandbox-ai artex console NAME --json` on HOST. Its answer holds the
+        password: never in a refusal or a log line. An older sandbox-ai's list (a name several starts have): the
+        start's own entry, by its run first."""
+        status, out, err = self.run(host, ["artex", "console", name, "--json"], 60)
+        said = printable((err or "").strip())[-600:] or None
+        if status != 0:
+            if status == 255 or status == 124:
+                raise self.failed(host, ["artex"], status, "", err)
+            return None, said or f"sandbox-ai artex console: exit status {status}"
+        try:
+            found = json.loads(out)
+        except (ValueError, RecursionError):
+            found = None
+        if isinstance(found, list):
+            entries = [entry for entry in found if isinstance(entry, dict)]
+            chosen = [entry for entry in entries if entry.get("run") == name] or \
+                [entry for entry in entries if entry.get("name") == name]
+            if len(chosen) > 1:
+                return None, (f"several starts are named {name}; name one by its run: "
+                              + ", ".join(printable(str(entry.get("run")))[:64] for entry in chosen))
+            found = chosen[0] if chosen else None
+        if isinstance(found, dict) and found.get("state") == "ended":
+            # (an older sandbox-ai on the host answered exit status 0 for an ARTEX that ended: never its dead address)
+            log = found.get("log")
+            return None, printable(f"error: {name}: ARTEX ended (exit {found.get('exit')})"
+                                   + (f"; its output: {log}" if isinstance(log, str) and log else "")
+                                   + "; restart the session for a new ARTEX")[:600]
+        if not isinstance(found, dict) or not isinstance(found.get("url"), str) \
+                or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", found["url"]) \
+                or not isinstance(found.get("password"), str) or not found["password"]:
+            return None, "sandbox-ai artex console gave no console of this start"
+        return found, said
+
+    def artex_console(self, params, body):
+        """{"console": {run, name, url, user, data, volume} or null, "said"}: ARTEX's console of the running start
+        (--artex) on its host's 127.0.0.1 - never its password (POST .../artex/password: shown only on request). With
+        no console, "said" is the host's own words (starting, not forwarded and why, none running)."""
+        name = start_name(params["name"])
+        found, said = self.artex_console_of(params["host"], name)
+        if found is None:
+            return {"console": None, "said": said}
+        return {"console": {key: printable(str(found[key]))[:200] if found.get(key) is not None else None
+                            for key in ("run", "name", "url", "user", "data", "volume")}, "said": None}
+
+    def artex_password(self, params, body):
+        """{"password"}: the admin password of ARTEX's console of the running start, asked for on its own (the page's
+        Show password). Refused (404) when it has none now."""
+        name = start_name(params["name"])
+        found, said = self.artex_console_of(params["host"], name)
+        if found is None:
+            raise Refused(404, said or "no ARTEX console for this start")
+        return {"password": found["password"]}
 
     def start_action(self, params, body):
         """pause, resume, stop or delete a start; stop (it ends what runs, and a HOME that is not kept with it) and

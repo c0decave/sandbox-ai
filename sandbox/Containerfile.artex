@@ -6,10 +6,12 @@
 #   each a file beside this one: artex-build/REMOVE (the self-update: the selfupdate package, its routes, its network
 #   settings, its tests) and artex-build/patches/*.patch (the start-time self-update install gone, loopback-only
 #   listeners, the admin password set by sandbox-ai before ARTEX listens, no first-caller setup, no cross-origin
-#   access, a token in the URL only for event streams, the system's DNS instead of public resolvers, no public
+#   access, no token in a URL, the system's DNS instead of public resolvers, no public
 #   exit-IP service asked, no update UI, the pinned browser MCP, English as the console's default language, the
 #   built-in agents' prompts, tool texts and skills in English, the recording proxy's CONNECT answered 200 only after
-#   the connection to the target exists). Checked after they apply, and again in the built binary.
+#   the connection to the target exists, the model's context window and answer limit from the environment, the
+#   login token only from a header or the console's own cookie). Checked after they apply, and again in the built
+#   binary.
 # - Its console: `npm ci --ignore-scripts` of its own package-lock.json (every package's integrity checked by npm),
 #   Next.js's telemetry off, a static export embedded into the binary.
 # - Its server: Go modules downloaded through proxy.golang.org, checked against go.sum and the checksum database
@@ -63,7 +65,11 @@ RUN cd /src \
     && grep -q 'func RestartRequested' server/restart.go && grep -q "'playwright-mcp'" db/db.go \
     && grep -q 'DEFAULT_LOCALE = "en"' web/src/i18n/config.ts && grep -q 'lang="en"' web/src/app/layout.tsx \
     && grep -q 'var defaultEgressProbes = \[\]string{}' server/egress_probe.go \
-    && grep -q 'func (s \*sink) ClientConnected' traffic/traffic.go && grep -q 'c.UpstreamCert = true' traffic/traffic.go
+    && grep -q 'func (s \*sink) ClientConnected' traffic/traffic.go && grep -q 'c.UpstreamCert = true' traffic/traffic.go \
+    && grep -q 'func tokenCookieName' server/auth.go && ! grep -q 'document.cookie = `${TOKEN_KEY}=${' web/src/lib/auth.ts \
+    && grep -q 'positiveEnv("ARTEX_LLM_CONTEXT_K")' agent/provider.go \
+    && grep -q 'func cookieFetchAllowed' server/auth.go && ! grep -q 'Query().Get("token")' server/auth.go \
+    && ! grep -q 'token=${encodeURIComponent(token)}' web/src/lib/api.ts
 
 # -- the console: its own lock, no install scripts, no telemetry; a static export --
 FROM ${NODE_IMAGE} AS web
@@ -88,8 +94,9 @@ RUN go telemetry off \
     && go mod download && go mod verify \
     && go vet ./cmd/artex ./server ./enrich ./db ./traffic \
     && go test -count=1 -run 'TestLoopbackOnly' ./cmd/artex && go test -count=1 -run 'TestSystemResolvers' ./enrich \
-    && go test -count=1 -run 'TestLoopbackHost|TestSameOrigin|TestSandboxOrigin|TestCorsAddsNoHeader|TestExtractToken|TestAuthInitAlwaysRefuses|TestSetAdminPassword' ./server \
+    && go test -count=1 -run 'TestLoopbackHost|TestSameOrigin|TestSandboxOrigin|TestCorsAddsNoHeader|TestExtractToken|TestAuthInitAlwaysRefuses|TestSetAdminPassword|TestTokenCookie|TestLoginSetsTheCookie|TestEventStreamAuthenticatesWithTheCookieAlone|TestCookieFetchSite|TestTaskFilesAuthAndHead|TestVersionRequiresAuthentication' ./server \
     && go test -count=1 -run 'TestConnectDialFirst' ./traffic \
+    && go test -count=1 -run 'TestFromEnvContextWindowAndMaxTokens' ./agent \
     && go build -trimpath -tags embedui -ldflags "-s -w -X main.version=v0.3.31+sandbox-ai" -o /out/artex ./cmd/artex \
     && test -z "$(go list -deps ./cmd/artex | grep -e '/selfupdate$')" \
     && ! grep -aq -e 'GET /api/update/' -e 'POST /api/update/' -e 'POST /api/auth/init' /out/artex \

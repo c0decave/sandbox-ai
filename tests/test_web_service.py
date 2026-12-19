@@ -971,6 +971,9 @@ SAFE_POSTS = {r"/api/hosts/(?P<host>[^/]+)/connections",  # (reads the proxy's l
               r"/api/hosts/(?P<host>[^/]+)/mcp-check",
               r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/export",
               r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/session-files-search",  # (a search: read only)
+              # ARTEX's console password of a running start, on the page's Show password only (a POST: never in a
+              # URL, a cache or a log of GETs): read only, as `sandbox-ai artex console` says it - nothing changes
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/artex/password",
               r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/checkpoints",
               r"/api/hosts/(?P<host>[^/]+)/update", r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/rename",
               r"/api/hosts/(?P<host>[^/]+)/uninstall-plan",  # (the host's uninstall --dry-run: read only)

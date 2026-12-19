@@ -3,6 +3,37 @@
 class ProxyServerExchange:
     """ProxyServer's methods from `intercept` on (the TLS interception, the request's exchange with the server): its own
     class so that no file passes 3000 lines (ProxyServer is `class ProxyServer(ProxyServerExchange)`); only self is shared."""
+    def upstream_hint(self, exc, failure, address, port, name, by_name=None):
+        """What the log says of a TLS connection to the server that failed with EXC (FAILURE: upstream_failure's): its
+        cause - the certificate, or the protocol and ciphers it speaks - and how the human lifts it. BY_NAME: the
+        connection passed by that name (address_by_name), which only a certificate that verifies proves."""
+        target = name or address
+        strict = self.strict_upstream(target.lower(), port)
+        if failure == "certificate" and isinstance(by_name, dict):
+            plain = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+            return (f"{address} is not allowed itself: the connection passed because it was to prove to be "
+                    f"{printable_text(by_name.get('name') or target, 253)}, and the server's certificate is not trusted "
+                    f"({certificate_failure(exc)}), so it proves nothing and is not mirrored; the human can lift it: "
+                    f"--upstream-ca {target}=FILE (the CA that signed it, or the certificate itself: then it proves the "
+                    f"name), or allow the address: --allow-tcp {plain} (sandbox-ai net allow RUN --allow-tcp {plain})")
+        unopened = (f"--no-inspect {target} passes this connection through unopened (the program then speaks TLS with "
+                    "the server itself)")
+        why, tried = printable_text(getattr(exc, "reason", None) or str(exc), 300), getattr(exc, "legacy_tried", False)
+        if failure == "certificate" and getattr(exc, "unverified_failed", None):
+            # (it did not verify, and the second connection, which checks nothing, failed on the TLS itself)
+            failure, why, tried = "tls", exc.unverified_failed, True
+        if failure == "certificate":
+            return (f"the server's certificate is not trusted; the human can lift it: --upstream-ca {target}=FILE (verified "
+                    f"against that CA), --no-inspect {target} (passes this connection through unopened)"
+                    + ("" if strict else f", or untrusted-certs@{target}=allow"))
+        if failure == "tls":
+            return (f"the server's TLS could not be negotiated (protocol or cipher: {why})"
+                    + ("; the model provider, an --llm endpoint and a host the proxy holds a key for get modern TLS only"
+                       if strict else ", also not with the legacy settings the proxy tries for a target (TLS 1.0, every "
+                       "cipher, short keys)" if tried else "")
+                    + f"; {unopened}")
+        return "the server ended the TLS handshake or did not answer (the host's network, not a rule of the sandbox)"
+
     def intercept(self, client, upstream, name, address, record, started, port=443):
         import ssl
         carried = None  # (an untrusted certificate the proxy carries on with: unverified_upstream)
@@ -15,9 +46,20 @@ class ProxyServerExchange:
                 context = self.upstream_context(name or address, port)
                 with self.lock:
                     kept = self.__dict__.setdefault("sessions", {}).get(key)
+                    legacy = key in self.__dict__.setdefault("legacy_targets", {})
+                legacy = legacy and not self.strict_upstream(key[2], port)
+                if legacy:  # (an old target already met: legacy_handshake)
+                    context = self.legacy_context(key[2])
                 cas = tuple(self.upstream_cas((name or address).lower()))
-                server = context.wrap_socket(upstream, server_hostname=name or address,
-                                             session=kept[1] if kept and kept[0] is context else None)
+                try:
+                    server = context.wrap_socket(upstream, server_hostname=name or address,
+                                                 session=kept[1] if kept and kept[0] is context else None)
+                    server.legacy = legacy
+                except (ssl.SSLError, ConnectionResetError) as modern:
+                    # An old target (TLS 1.0, old ciphers, a short key): once more with what it speaks, still verified
+                    server = self.legacy_handshake(modern, address, port, name, record)
+                    if server is None:
+                        raise
                 server.cas = cas  # (the CAs of yours it was verified against: pool_take)
             if self.config.get("tls_debug") is True:  # (the debug record: what the proxy negotiated with the server)
                 with contextlib.suppress(Exception):
@@ -46,17 +88,15 @@ class ProxyServerExchange:
                 if isinstance(exc, ssl.SSLCertVerificationError) else None
             if carried is None:
                 certificate = failed["failure"] == "certificate"
-                self.log({**record, "event": "tls-upstream-failed", "error": str(exc), **failed,
-                          **({"why": certificate_failure(exc)} if certificate else {}),
-                          "hint": (f"the server's certificate is not trusted; the human can lift it: --upstream-ca "
-                                   f"{name or address}=FILE (verified against that CA), --no-inspect {name or address} "
-                                   "(passes this connection through unopened)"
-                                   + ("" if self.strict_upstream((name or address).lower(), port) else
-                                      f", or untrusted-certs@{name or address}=allow") if certificate else
-                                   f"the server's TLS failed; --no-inspect {name or address} passes this connection "
-                                   "through unopened") if failed["failure"] in ("certificate", "tls") else
-                          "the server ended the TLS handshake or did not answer (the host's network, not a rule "
-                          "of the sandbox)"})
+                entry = {**record, "event": "tls-upstream-failed", "error": str(exc), **failed,
+                         **({"why": certificate_failure(exc)} if certificate else {}),
+                         "hint": self.upstream_hint(exc, failed["failure"], address, port, name, record.get("by_name"))}
+                if certificate and isinstance(record.get("by_name"), dict):
+                    # (it passed by a name its certificate does not prove: never mirrored - the program is told why, in
+                    # a handshake of the session CA, never left with a bare end it takes for the target's)
+                    self.refuse_said(client, b"\x16", name or address, {**entry, "reason": entry["hint"]})
+                    return
+                self.log(entry)
                 return
             server = carried[0]
         else:
@@ -224,6 +264,24 @@ class ProxyServerExchange:
             elif scheme == "https" and not is_address_origin(origin) and entry["host"] == origin.lower():
                 return base64.b64encode(f"{entry['user']}:{entry['token']}".encode())
         return None
+
+    def artex_client(self, client, record):
+        """Whether CLIENT's connection is ARTEX's (--artex: proxy.json's "artex" names its user): its socket's owner, read
+        from the kernel's table (socket_owner_uid) by its two ends - the peer and the destination it meant (RECORD),
+        or the proxy's own end. ARTEX shares the agent's network: its connections get no Git login, no --api-key and
+        the --llm key only for its own placeholder (llm_entries_for). False when it cannot be told."""
+        uid = (self.config.get("artex") or {}).get("uid") if isinstance(self.config.get("artex"), dict) else None
+        if not isinstance(uid, int) or isinstance(uid, bool):
+            return False
+        try:
+            peer, own = client.getpeername(), client.getsockname()
+        except OSError:
+            return False
+        remotes = [own]
+        address, _, port = str(record.get("destination", "")).rpartition(":")
+        if port.isdigit():
+            remotes.append((address.strip("[]"), int(port)))
+        return socket_owner_uid(peer, remotes) == uid
 
     def credential_host_refusal(self, scheme, origin, port, headers, token, llm, keys):
         """Why a request the proxy would add a credential to (a Git login TOKEN, the --llm endpoint LLM, the
@@ -499,6 +557,8 @@ class ProxyServerExchange:
         answer_media = self.config.get("response_media") is True
         debug = self.config.get("tls_debug") is True
         served = 0
+        # ARTEX's connection (--artex): no credential of the agent's (artex_client), told once for the connection.
+        artex = self.artex_client(client, record) if self.config.get("artex") else False
         while True:
             current = {}
             try:
@@ -851,7 +911,7 @@ class ProxyServerExchange:
                         self.linger(client)
                         current.pop("entry", None)
                         return
-                token = self.git_token(scheme, origin, record, method, path, target, headers)
+                token = None if artex else self.git_token(scheme, origin, record, method, path, target, headers)
                 if token and head.endswith(b"\r\n\r\n"):
                     # Added on the wire only: the log keeps the agent's headers, the token never appears there.
                     head = head[:-2] + b"Authorization: Basic " + token + b"\r\n\r\n"
@@ -860,8 +920,10 @@ class ProxyServerExchange:
                 # What the agent sent, kept while the steps below change it (SentBody): the record tells the changes.
                 sent_body = SentBody()
                 parts = sent_body.watch(parts)
+                # The --llm entries of this request: ARTEX's own for ARTEX's traffic, the agent's otherwise.
+                llm_entries = llm_entries_for(self.config.get("llm"), headers, artex)
                 # The --llm server's requests (only those): its sampling parameters and the loop guard.
-                llm_target = llm_endpoint(self.config.get("llm"), scheme, origin, port, path, target) \
+                llm_target = llm_endpoint(llm_entries, scheme, origin, port, path, target) \
                     if method.upper() == "POST" else None
                 llm_kind = llm_api(path) if llm_target is not None else None
                 stream_guard, hold, tool_answer = None, None, None
@@ -869,7 +931,7 @@ class ProxyServerExchange:
                         path.split("?", 1)[0].rstrip("/").endswith("/models"):
                     # Claude Code's model list (it names the Anthropic API version) at a server that translates its
                     # API: the server's listing as Anthropic lists models (llm_xlate_models)
-                    listed = llm_endpoint(self.config.get("llm"), scheme, origin, port, path, target)
+                    listed = llm_endpoint(llm_entries, scheme, origin, port, path, target)
                     if listed is not None and llm_translation(listed, "messages"):
                         tool_answer = LlmModelsAnswer()
                         head = identity_head(head)
@@ -884,7 +946,7 @@ class ProxyServerExchange:
                 if not llm_kind and method.upper() not in ("GET", "HEAD", "OPTIONS"):
                     # Any other request with a body to the server (its native APIs: Ollama's /api/generate, LM
                     # Studio's /api/v1/chat and /models/load ...) is held to the models the start offers as well.
-                    limited = llm_target or llm_endpoint(self.config.get("llm"), scheme, origin, port, path, target,
+                    limited = llm_target or llm_endpoint(llm_entries, scheme, origin, port, path, target,
                                                          anywhere=True)
                     if limited is not None:
                         head, parts, done = llm_limited_body(head, parts, headers, limited)
@@ -1014,13 +1076,13 @@ class ProxyServerExchange:
                                                            url, headers, done, started)
                     head = identity_head(head)  # an answer in br or zstd could not be read for the record
                 before = head
-                head, llm = llm_head(self.config.get("llm"), scheme, origin, port, path, head, target)
+                head, llm = llm_head(llm_entries, scheme, origin, port, path, head, target)
                 if llm:
                     entry["llm"] = llm  # its key went in on the wire; the log keeps the agent's headers
                 llm_added = bool(llm) and head != before
                 # Those given during the run first: a key given again under a name of the start replaces it.
-                head, keys = api_key_head(added_api_keys() + (self.config.get("api_keys") or []), scheme, origin,
-                                          port, head)
+                head, keys = (head, []) if artex else api_key_head(
+                    added_api_keys() + (self.config.get("api_keys") or []), scheme, origin, port, head)
                 if keys:
                     entry["api_keys"] = keys  # the keys went in on the wire; the log keeps the placeholders
                 refusal = self.credential_host_refusal(scheme, origin, port, headers, bool(token),

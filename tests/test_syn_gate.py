@@ -234,3 +234,91 @@ def test_allow_once_at_the_gate_opens_the_gate_and_the_proxy_asks_about_the_conn
         time.sleep(0.02)
     asked = [json.loads(path.read_text()) for path in sorted((tmp_path / "approvals").glob("*.json"))]
     assert [entry.get("host") for entry in asked] == [None, "other.example.test"] and not got
+
+
+# --- a scan floods no questions (review of ARTEX r2, finding 4) ----------------------------------------------------
+
+def test_a_scan_of_one_address_is_one_question_for_its_waiting_ports(network):
+    """nmap against an address nobody allowed: one question per address, naming every port waiting at that moment
+    (one answer covers them), counted once - not a question per port, which flooded the human and used up the run's
+    questions. A port that comes while the question is open waits for its answer, then is asked about with the rest."""
+    who, broker = Who([("1.1.1.1", port, "SYN_SENT") for port in (8080, 22, 443, 80)]), Broker()
+    look = watch(network, who, broker)
+    look.look()
+    [(kind, details, wait)] = broker.questions
+    assert (kind, wait, details["destination"], details["port"], details["ports"]) == \
+        ("connect", False, "1.1.1.1:22", 22, [22, 80, 443, 8080])
+    who.sockets_now.append(("1.1.1.1", 9000, "SYN_SENT"))
+    look.look()
+    assert len(broker.questions) == 1  # (its question is open: 9000 waits for it)
+    # A single port is asked as before: no "ports".
+    single = Broker()
+    watch(network, Who([("8.8.8.8", 53, "SYN_SENT")]), single).look()
+    assert "ports" not in single.questions[0][1]
+
+
+def test_the_gate_leaves_room_for_the_runs_other_questions(network):
+    """A sweep of many addresses opens at most SYN_OPEN_QUESTIONS gate questions at a time: a request the run's rules
+    ask about (destructive-http=ask), a push, still get a question."""
+    who = Who([(f"198.51.100.{n}", 22, "SYN_SENT") for n in range(1, 30)])
+    broker = Broker()
+    watch(network, who, broker).look()
+    assert len(broker.questions) == rt.SYN_OPEN_QUESTIONS < rt.OPEN_QUESTIONS
+
+
+def test_a_denied_group_resets_every_port_it_asked_about(network):
+    who = Who([("1.1.1.1", port, "SYN_SENT") for port in (22, 80)])
+    broker = Broker()
+    look = watch(network, who, broker)
+    look.look()
+    broker.decided = {("connect", "1.1.1.1:22"): {"decision": "deny", "scope": "run"}}
+    look.look()
+    assert network.refused == {("1.1.1.1", 22), ("1.1.1.1", 80)}
+    # Blocked always for the project (the broker refuses the question outright): that port alone; the others are
+    # asked about on their own at the next look.
+    blocked = Broker({"1.1.1.1:22": {"decision": "deny", "scope": "always", "reason": "blocked always"}})
+    other = rt.RuntimeNetwork(START, None, [].append)
+    other.gated = True
+    look = watch(other, Who([("1.1.1.1", port, "SYN_SENT") for port in (22, 80)]), blocked)
+    look.look()
+    assert other.refused == {("1.1.1.1", 22)}
+    look.look()
+    assert blocked.questions[-1][1]["destination"] == "1.1.1.1:80" and "ports" not in blocked.questions[-1][1]
+
+
+def test_the_humans_answer_to_a_group_opens_the_ports_it_named_and_no_other(network, tmp_path):
+    broker = rt.ApprovalBroker(tmp_path / "approvals", network, timeout=30.0, poll=0.02)
+    rt.SynWatch(network, broker, Who([("1.1.1.1", port, "SYN_SENT") for port in (22, 80, 443)])).look()
+    [question] = [json.loads(path.read_text()) for path in sorted((tmp_path / "approvals").glob("*.json"))]
+    assert question["ports"] == [22, 80, 443] and question["destination"] == "1.1.1.1:22"
+    (tmp_path / "approvals" / f"{question['id']}.answer").write_text(json.dumps({"decision": "allow", "scope": "run"}))
+    deadline = time.monotonic() + 5
+    while broker.pending and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert all(network.allows("1.1.1.1", port) for port in (22, 80, 443))
+    assert not network.allows("1.1.1.1", 8080)
+    # (what the question named is all the answer covers: a list it never showed is refused)
+    for bad in ([22, "80"], [22] * 2000, [0], [True]):
+        with pytest.raises((ValueError, TypeError)):
+            broker._apply("connect", {"address": "1.1.1.2", "port": 22, "ports": bad}, {"scope": "run"})
+    assert not network.allows("1.1.1.2", 22)
+
+
+APPROVALS_SPEC = importlib.util.spec_from_file_location("approvals_syn_gate_groups", ROOT / "sandbox/approvals.py")
+approvals = importlib.util.module_from_spec(APPROVALS_SPEC)
+APPROVALS_SPEC.loader.exec_module(approvals)
+
+
+def test_the_human_sees_every_port_a_group_covers_and_always_remembers_each():
+    question = {"kind": "connect", "destination": "1.1.1.1:22", "address": "1.1.1.1", "port": 22,
+                "ports": list(range(22, 40))}
+    text = approvals.what(question)
+    assert "18 ports of this address wait (22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33 and 6 more): the answer " \
+           "covers them all" in text
+    assert approvals.group_destinations(question)[:2] == ["1.1.1.1:22", "1.1.1.1:23"]
+    assert len(approvals.group_destinations(question)) == 18
+    assert approvals.group_destinations({"address": "2001:db8::1", "port": 22}) == ["[2001:db8::1]:22"]
+    for bad in ({**question, "ports": [23, 24]}, {**question, "ports": [22, "x"]}, {**question, "address": "x"},
+                {**question, "ports": list(range(1, 2000))}):
+        assert approvals.group_destinations(bad) == []
+    assert "ports of this address" not in approvals.what({**question, "ports": [22]})

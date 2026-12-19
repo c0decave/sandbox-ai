@@ -774,7 +774,8 @@ def test_kept_data_volumes(config, tmp_path):
         podman.calls.append(argv)
         if argv[1:3] == ["volume", "ls"]:
             assert "label=sandbox-ai.service-volume=brisk-otter-1" in argv
-            return subprocess.CompletedProcess(argv, 0, "sandbox-ai-svc-brisk-otter-1_db-0\n", "")
+            rows = [{"Name": "sandbox-ai-svc-brisk-otter-1_db-0", "Labels": {sv.VOLUME_LABEL: "brisk-otter-1"}}]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(rows), "")
         return subprocess.CompletedProcess(argv, 0, "", "")
     assert sv.forget_volumes("brisk-otter-1", ["podman"], volumes) == ["sandbox-ai-svc-brisk-otter-1_db-0"]
 
@@ -865,13 +866,14 @@ def test_gc_removes_the_kept_data_volumes_of_starts_that_are_gone(config):
     assert sv.leftover_volumes(keys, ["podman"], silent, state=state) == []
     # ARTEX's data volumes, as a delete and sandbox-ai artex data see them.
     assert sv.artex_volumes(None, ["podman"], podman) == [{"volume": "sandbox-ai-svc-kept_artex-0", "key": "kept",
-                                                          "state": state}]
+                                                          "state": state, "owner": None}]
     # A delete removes the start's volumes but those the human keeps.
     calls.clear()
 
     def two(argv, **kwargs):
         calls.append(argv)
-        out = "sandbox-ai-svc-lab_db-0\nsandbox-ai-svc-lab_artex-0\n" if argv[1:3] == ["volume", "ls"] else ""
+        out = json.dumps([{"Name": name, "Labels": own("lab")} for name in (
+            "sandbox-ai-svc-lab_db-0", "sandbox-ai-svc-lab_artex-0")]) if argv[1:3] == ["volume", "ls"] else ""
         return subprocess.CompletedProcess(argv, 0, out, "")
     assert sv.forget_volumes("lab", ["podman"], two, keep=("sandbox-ai-svc-lab_artex-0",)) == ["sandbox-ai-svc-lab_db-0"]
     # The volume a start makes carries both labels.

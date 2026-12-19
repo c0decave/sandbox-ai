@@ -15,7 +15,8 @@ What counts:
   toolchain       the catalog has a newer version of a line you installed (jdk 17.0.20 -> 17.0.21), or rebuilt
                   the one you have (a recipe changed): sandbox-ai toolchain update
   image           an agent image built from another Containerfile of sandbox-ai than this version's (its base, its
-                  pinned tools or its guards changed), or whose extension or base changed: sandbox-ai build AGENT
+                  pinned tools or its guards changed), or whose extension or base changed: sandbox-ai build AGENT;
+                  ARTEX's image built from other files (its patches) than this version's: sandbox-ai build artex
   Burp extension  the jar your Burp loaded is of the image before the server's update: sandbox-ai mcp burp extension
 
 The modes (defaults.json, also in the app's and the web's settings): mcp_update_mode and toolchain_update_mode
@@ -275,6 +276,21 @@ def image_items(run=subprocess.run):
     return found
 
 
+def artex_items(run=subprocess.run):
+    """ARTEX's image (--artex) when it was built from other files than this version's (its patches): a start with
+    --artex refuses it until it is built again. [] when it is current or not built."""
+    try:
+        artex = load_module("artex")
+        stale = artex.image_outdated(run=run)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    if not stale:
+        return []
+    return [item("image", "artex", "built from other files than this version's (ARTEX's security patches or its "
+                 "pinned build changed): --artex refuses it until it is built again", artex.BUILD,
+                 f"image:artex:rebuild:{stale}", status="rebuild")]
+
+
 def podman_there():
     import shutil
     return shutil.which("podman") is not None
@@ -294,7 +310,7 @@ def collect(with_images=True, run=subprocess.run, chosen=None, quiet_off=False):
     if chosen["toolchain"] != "off" or not quiet_off:
         items += toolchain_items(chosen["security_mode"])
     if with_images and podman_there():
-        items += image_items(run)
+        items += image_items(run) + artex_items(run)
     for entry in items:
         if entry["auto"] is None:
             entry["auto"] = auto_verdict(entry, chosen)

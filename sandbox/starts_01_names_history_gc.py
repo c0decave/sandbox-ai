@@ -623,8 +623,10 @@ def start_entries(prune=True):
                       "expired": bool(expires and state == "stopped" and expires < now()),
                       "workspace": text(data.get("workspace")), "project": text(data.get("project")),
                       "mcp": mcp_names(data["options"]), "llm": llm_choice(data["options"]),
-                      # ARTEX beside it (--artex, or its preset's): its delete asks about ARTEX's data (the app, the web)
-                      "artex": artex_in(data["options"]),
+                      # ARTEX's data with it - its options run ARTEX (--artex, or its preset's), or a start of it made
+                      # or used ARTEX's volume (services.ARTEX_MARK: whatever its options say now) -: its delete asks
+                      # about ARTEX's data (the app, the web)
+                      "artex": artex_in(data["options"]) or (directory / "artex-volume").is_file(),
                       # the browser the session predefines (its --browser, or the kind chosen at a browser start):
                       # None - the app and the web ask which browser opens now
                       "browser_preset": browser_preset(data),
@@ -1607,6 +1609,7 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
     sessions = module("sessions")
     result = {"days": days, "dry_run": dry_run, "removed": [], "leftovers": [], "histories": [], "damaged": [],
               "skipped": [], "pods": [], "orphaned_pods": [], "lends": [], "cairn_volumes": [], "service_volumes": [], "artex_data_kept": [],
+              "artex_data_bytes": 0, "artex_data_sized": True,
               "servers": [],
               "compacted": None,
               "caches": [], "images": [], "images_kept": {}, "log_folders": [], "expiring": [], "rootfs": [],

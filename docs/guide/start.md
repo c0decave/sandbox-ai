@@ -712,18 +712,30 @@ sandbox-ai claude --preset artex-pentest --preset-value target=10.10.10.5 --pres
 
 - Its data is the session's Podman volume `sandbox-ai-svc-KEY_artex-0`: there again when you resume or restart the session (`sandbox-ai resume NAME`, `--session NAME` again), never shared with another session.
 - Find them in ARTEX's console; the start and `sandbox-ai artex console` (`--json`: `volume`) name the volume. Back it up: `podman volume export VOLUME --output artex-data.tar`.
-- Deleting the session asks whether ARTEX's data goes too, and keeps it unless you say so (`--artex-data keep|delete` answers without a question; the app and the web page ask too; the expiry of unused kept starts keeps it). Kept data: `sandbox-ai artex data list` shows it, `sandbox-ai artex data delete VOLUME` removes it, `sandbox-ai gc` names it. A new session never takes over a kept volume.
-- `--artex-data fresh`: new at every start. A start that keeps nothing (`--no-keep`) is always fresh. A copy of the session (another host too) starts with empty data; on another host (`hosts run`) the volume is that host's.
+- Get them out: in the console, *Findings*, *Export* (Markdown as one file or a zip of one per finding, CSV, JSON) and *System*, *Settings*, *Backup and migration* (everything, restored in another session's console); from a script with the login's token, `GET /api/exploration/findings/export?scope=all&format=md-single` (or `md-zip`, `csv`, `json`) and `GET /api/system/backup/export` ([docs/ARTEX.md](../../docs/ARTEX.md#getting-its-findings-out)).
+- Deleting the session asks whether ARTEX's data goes too, and keeps it unless you say so (`--artex-data keep|delete` answers without a question; the app and the web page ask whenever the session has ARTEX's volume; the expiry of unused kept starts keeps it). If Podman does not answer, the delete stops and nothing is removed. Kept data: `sandbox-ai artex data list` shows it with its size, `sandbox-ai artex data delete VOLUME` removes it, `sandbox-ai gc` names it and the total size. A new session never takes over another session's volume: a start refuses one its session did not make.
+- `--artex-data fresh`: new at every start. A start that keeps nothing (`--no-keep`) is always fresh. A copy, move or duplicate of the session does not take ARTEX's data along and says how (ARTEX's own backup, or `podman volume export`, then `podman volume import` into the new session's volume while it is stopped and after you empty it: an import adds to what is there); on another host (`hosts run`) the volume is that host's.
 
-**In the app:** the ARTEX row below the running start (Sessions), right-click *Open its console…*: its address, user and password, and on this computer it opens in your browser.
+**If it ends while the session runs:**
 
-On **another host** (`sandbox-ai hosts run HOST -- claude --artex`, or the Board with that host chosen) "this computer" is that host: the console is on *its* 127.0.0.1, and from here it is reached through an SSH tunnel (`ssh -L 8787:127.0.0.1:8787 USER@ADDRESS`); `sandbox-ai hosts run HOST -- artex console` prints its address and password there.
+- A crash of ARTEX is started again (three times, after 2, 4 and 8 s). If it ends for good, or its PostgreSQL ends, the start says `error: ARTEX ended (exit N)` with the file of its output, `sandbox-ai artex console` says so too, and the agent runs on: restart the session for a new ARTEX (its data stays).
+- A crash at its start fails the start at once, naming that file.
+- A stop ends ARTEX and PostgreSQL cleanly (up to 25 s) before the pod goes.
+
+**In the app:** the ARTEX row below the running start (Sessions), right-click *Open its console…*: its address, user and password, and on this computer it opens in your browser. **In the web interface:** *ARTEX console…* of a running start shows its address and user; the password only after *Show password*.
+
+**`sandbox-ai artex console`:** while ARTEX starts it says *starting*; when the console could not be forwarded it says why (`error: ... not forwarded: ...`), never just "not running". `--json` with a name prints that start's object (a name several starts have: exit status 2, naming their runs); without a name always a list (`[]` when none runs). A restart takes the same port again at once (the same address); log in again: the password and the login's token key are new at every start. At most 64 connections to the console at once; more are answered *503*.
+
+**Its image** is labelled with the hash of what it is built from (`Containerfile.artex` and `artex-build/`, sandbox-ai's patches): a start refuses an image built from other files (`--artex: ARTEX's image is outdated ... sandbox-ai build artex`), and `sandbox-ai outdated` and `sandbox-ai doctor` name it.
+
+On **another host** (`sandbox-ai hosts run HOST -- claude --artex`, or the Board with that host chosen) "this computer" is that host: the console is on *its* 127.0.0.1, and from here it is reached through an SSH tunnel. `hosts run` says the tunnel's command with the real port (`ssh -N -L PORT:127.0.0.1:PORT USER@ADDRESS`); `sandbox-ai hosts run HOST -- artex console NAME` prints its address and password there, and `sandbox-ai hosts run HOST --artex-tunnel -- artex console NAME` opens the tunnel itself until Ctrl+C.
 
 **sandbox-ai's patches** (`sandbox/artex-build/`, also in the image at `/opt/artex/sandbox-ai`):
 
 - Remove the self-update (it downloaded and ran new releases).
 - Keep its console and recording proxy on the loopback only (the binary refuses another address).
 - Replace the first-caller setup of the admin password by one sandbox-ai chooses at every start and sets before ARTEX listens.
+- Keep the console's login cookie to its own console (its port in the name, not readable by scripts, 12 hours); a new token key at every start ends older logins.
 
 **Isolation:**
 
@@ -889,7 +901,7 @@ sandbox-ai mcp add mcp:imap --env IMAP_HOST=imap.example.org --env IMAP_USER=me@
 - A preset never holds a secret (options only name them), may not copy a login in (`--copy-auth`, `--auth-file`, ...) and may not carry `--rules` (a `"rules"` file beside it is passed for it).
 - Only your own presets may name workspaces (`--workspace {folder}`: yours alone, never passed on); a built-in preset or one from a further directory may not.
 - A folder, file or device that is a value's default and does not exist here is left out with a note when the value is optional; a required one stops the start and names the `--preset-value NAME=PATH` to give (a start never creates an empty workspace in its place).
-- A value of kind `choice` offers a few named choices, each one flag without a value or none: `{"kind": "choice", "default": "fine-grained", "choices": {"fine-grained": {"label": "...", "value": ""}, "all": {"label": "...", "value": "--pentest-all"}}}`, its `"{mode}"` a token of its own in the options (the app and the web interface show a choice, not a field to type).
+- A value of kind `choice` offers a few named choices, each one flag without a value or none: `{"kind": "choice", "default": "fine-grained", "choices": {"fine-grained": {"label": "...", "value": ""}, "all": {"label": "...", "value": "--pentest-all"}}}`, its `"{mode}"` a token of its own in the options (the app and the web interface show a choice, not a field to type). A choice with a flag may carry `"options"` too: tokens added after its flag when it is chosen, only `--pentest-scope`, `--pentest-rate` and `--pentest-window` with their values (`"options": ["--pentest-scope", "{target}"]`; a `--pentest-scope` given more than once adds up).
 
 **Further preset directories** (a private collection or a team's checkout) are added with `sandbox-ai presets dirs add DIR` (listed with `presets dirs`, removed with `presets dirs remove DIR`; kept as `"preset_dirs"` in `~/.config/sandbox-ai/defaults.json`, also in the app under Settings > sandbox-ai).
 

@@ -3304,5 +3304,18 @@ addLanguage("fi", {
   "kind|CDN": "CDN",
   "kind|OS update": "järjestelmäpäivitys",
   "kind|sign-in": "kirjautuminen",
-  "kind|web search API": "verkkohaun rajapinta"
+  "kind|web search API": "verkkohaun rajapinta",
+  "ARTEX's console: {name} ({host})": "ARTEXin konsoli: {name} ({host})",
+  "No console of ARTEX for this start.": "Tällä käynnistyksellä ei ole ARTEXin konsolia.",
+  "Show password": "Näytä salasana",
+  "Hide password": "Piilota salasana",
+  "ARTEX's console": "ARTEXin konsoli",
+  "Address: {url}": "Osoite: {url}",
+  "User: {user}": "Käyttäjä: {user}",
+  "Password:": "Salasana:",
+  "Its data (findings, database, skills) is kept with the session in the Podman volume {volume}.": "Sen tiedot (löydökset, tietokanta, taidot) säilyvät istunnon mukana Podman-taltiossa {volume}.",
+  "The console is on {host}'s 127.0.0.1. From another computer: an SSH tunnel to {host} (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above; or sandbox-ai hosts run {host} --artex-tunnel -- artex console {name}.": "Konsoli on koneen {host} osoitteessa 127.0.0.1. Toiselta tietokoneelta: SSH-tunneli koneeseen {host} (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), sitten avaa yllä oleva osoite; tai sandbox-ai hosts run {host} --artex-tunnel -- artex console {name}.",
+  "ARTEX console…": "ARTEX-konsoli…",
+  "The console is on 127.0.0.1 of the computer sandbox-ai's web interface runs on: open the address above there. From another computer: an SSH tunnel to that computer (ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.": "Konsoli on sen koneen osoitteessa 127.0.0.1, jolla sandbox-ain verkkokäyttöliittymä toimii: avaa yllä oleva osoite siellä. Toiselta tietokoneelta: SSH-tunneli siihen koneeseen (ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS), sitten avaa yllä oleva osoite.",
+  "ARTEX's console of this start: its address and user; its password when you ask (sandbox-ai artex console)": "Tämän käynnistyksen ARTEX-konsoli: osoite ja käyttäjä; salasana, kun pyydät sitä (sandbox-ai artex console)"
 });

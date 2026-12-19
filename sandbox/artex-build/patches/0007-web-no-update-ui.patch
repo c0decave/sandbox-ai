@@ -1,4 +1,4 @@
-sandbox-ai's patch 7 of 11 to ARTEX v0.3.31: web/src (app/(main)/_components/main-content.tsx, app/(main)/system/settings/page.tsx)
+sandbox-ai's patch 7 of 14 to ARTEX v0.3.31: web/src (app/(main)/_components/main-content.tsx, app/(main)/system/settings/page.tsx)
 - no update UI: the top bar's update badge asked /api/update/check at every page load, and the settings page's
   "version and update" card offered the one-click update; the routes are not in this build (patch 2), so neither
   is shown

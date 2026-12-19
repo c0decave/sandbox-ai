@@ -13,12 +13,17 @@ with its password, by `sandbox-ai artex console`; that password logs in, the con
 and the self-update are gone, another origin is refused; the agent reaches ARTEX's API at $SANDBOX_AI_ARTEX; ARTEX
 reaches no host by name; the run's end takes the console along. Needs localhost/codex-sandbox too (sandbox-ai build
 codex)."""
+import http.server
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
+import socket
+import ssl
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -251,6 +256,10 @@ def test_its_data_survives_a_restart_of_the_session_and_goes_with_it(tmp_path):
         assert started.returncode == 0, started.stderr[-4000:]
         first = console_of(live, name)
         assert first["data"] == "session" and first["volume"] == volume, first
+        login = {"username": "ARTEX"}
+        status, body = ask(first["url"], "/api/auth/login", "POST", {**login, "password": first["password"]})
+        assert status == 200, body
+        old_token = json.loads(body)["token"]
         made = psql(live, first["container"], "CREATE TABLE sandbox_ai_live_kept (v text); "
                                               "INSERT INTO sandbox_ai_live_kept VALUES ('kept')")
         assert made.returncode == 0, made.stderr
@@ -262,8 +271,29 @@ def test_its_data_survives_a_restart_of_the_session_and_goes_with_it(tmp_path):
         assert second["volume"] == volume, second
         found = psql(live, second["container"], "SELECT v FROM sandbox_ai_live_kept")
         assert found.returncode == 0 and found.stdout.strip() == "kept", (found.stdout, found.stderr)
-        login = {"username": "ARTEX"}
         assert ask(second["url"], "/api/auth/login", "POST", {**login, "password": first["password"]})[0] == 401
+        # review round 1 (finding 18): the token signing key is new at every start - the last run's login is refused
+        assert ask(second["url"], "/api/stats", headers={"Authorization": f"Bearer {old_token}"})[0] == 401
+        # (finding 11): the stop ended PostgreSQL cleanly - no crash recovery at this start
+        logs = subprocess.run(["podman", "logs", second["container"]], env=live.env, capture_output=True, text=True,
+                              timeout=120)
+        assert "not properly shut down" not in logs.stdout + logs.stderr, (logs.stdout + logs.stderr)[-3000:]
+        # (finding 5): ARTEX killed in the middle of the run is started again by its runtime, its data still there
+        killed = subprocess.run(["podman", "exec", second["container"], "/usr/bin/python3", "-I", "-c",
+                                 "import os, signal\nfor p in os.listdir('/proc'):\n    if p.isdigit():\n        try:\n"
+                                 "            comm = open(f'/proc/{p}/comm').read().strip()\n        except OSError:\n"
+                                 "            continue\n        if comm == 'artex':\n            os.kill(int(p), signal.SIGKILL)"],
+                                env=live.env, capture_output=True, text=True, timeout=120)
+        assert killed.returncode == 0, killed.stderr
+        for _ in range(60):
+            try:
+                if ask(second["url"], "/api/health")[0] == 200:
+                    break
+            except OSError:
+                pass
+            time.sleep(2)
+        assert ask(second["url"], "/api/health")[0] == 200, "ARTEX was not started again after its crash"
+        assert psql(live, second["container"], "SELECT v FROM sandbox_ai_live_kept").stdout.strip() == "kept"
         status, body = ask(second["url"], "/api/auth/login", "POST", {**login, "password": second["password"]})
         assert status == 200 and json.loads(body).get("token"), body
         stopped = live.sandbox_ai("session", "stop", name, timeout=300)
@@ -277,3 +307,112 @@ def test_its_data_survives_a_restart_of_the_session_and_goes_with_it(tmp_path):
         live.close()
     assert subprocess.run(["podman", "volume", "exists", volume], env=live.env).returncode == 1, \
         "--artex-data delete: the volume goes with the session"
+
+
+# -- review round 2 of 0.2.84: ARTEX's tools trust the run's session CA (artex.trust_files, artex_runtime.trust_store) --
+
+TLS_PROBE = r"""
+import json, os, subprocess, sys
+url = sys.argv[1]
+env = None
+for pid in os.listdir("/proc"):  # ARTEX's own environment (artex_runtime.environment): what its agents' shell gets
+    if pid.isdigit():
+        try:
+            if os.readlink(f"/proc/{pid}/exe") == "/opt/artex/bin/artex":
+                raw = open(f"/proc/{pid}/environ", "rb").read().decode()
+                env = dict(item.split("=", 1) for item in raw.split("\0") if "=" in item)
+                break
+        except OSError:
+            continue
+if env is None:
+    print(json.dumps({"error": "no ARTEX process"}))
+    sys.exit(0)
+# ARTEX's traffic capture on (agent/worker.go proxyEnv): its own CA in these; here the image's bundle stands in for it.
+capture = {**env, **{name: "/etc/ssl/certs/ca-certificates.crt" for name in
+                     ("SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO")}}
+python = "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=30).read().decode())"
+checks = {
+    "curl": (["curl", "-sS", "--max-time", "30", url], env),
+    "python": (["python3", "-I", "-c", python, url], env),
+    "python_capture": (["python3", "-I", "-c", python, url], capture),
+    "chromium": (["timeout", "90", "/usr/lib/chromium/chromium", "--headless=new", "--no-sandbox", "--disable-gpu",
+                  "--user-data-dir=/tmp/sandbox-ai-live-chromium", "--dump-dom", url], env),
+}
+found = {"env": {k: env.get(k) for k in ("SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS")},
+         "ca": sorted(os.listdir("/sandbox-artex/ca")) if os.path.isdir("/sandbox-artex/ca") else None}
+for name, (argv, environment) in checks.items():
+    done = subprocess.run(argv, env=environment, capture_output=True, text=True, timeout=120)
+    found[name] = {"exit": done.returncode, "out": done.stdout[-600:], "err": done.stderr[-600:]}
+print(json.dumps(found))
+"""
+
+
+@pytest.mark.skipif(START_SKIP is not None, reason=START_SKIP or "")
+def test_artex_s_tools_trust_the_session_ca_through_the_proxy(tmp_path):
+    """A TLS target on this host's address (its certificate of a CA of the test's, given with --upstream-ca, so that
+    the proxy verifies it and opens it): from ARTEX's container, with ARTEX's own environment, curl and Python's
+    urllib fetch it without -k (the proxy's certificate, of the run's CA), Python also with the environment ARTEX's
+    traffic capture gives its worker (only SSL_CERT_DIR names the run's CA then), and Chromium (its managed policy)."""
+    openssl = shutil.which("openssl")
+    if not openssl:
+        pytest.skip("no openssl to make the target's certificate")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))
+        address = probe.getsockname()[0]
+    assert not address.startswith("127."), "this host has no address of its own to test with"
+    certs = tmp_path / "certs"
+    certs.mkdir()
+
+    def run(*argv):
+        subprocess.run([openssl, *argv], check=True, capture_output=True)
+    run("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj",
+        "/CN=artex live target CA", "-days", "2", "-keyout", str(certs / "ca.key"), "-out", str(certs / "ca.pem"),
+        "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign")
+    run("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", f"/CN={address}",
+        "-keyout", str(certs / "leaf.key"), "-out", str(certs / "leaf.csr"))
+    (certs / "ext").write_text(f"subjectAltName=IP:{address}\n")
+    run("x509", "-req", "-in", str(certs / "leaf.csr"), "-CA", str(certs / "ca.pem"), "-CAkey", str(certs / "ca.key"),
+        "-CAcreateserial", "-days", "2", "-extfile", str(certs / "ext"), "-out", str(certs / "leaf.pem"))
+
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            body = b"artex-trusts-the-session-ca"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Answer)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certs / "leaf.pem", certs / "leaf.key")
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    target = f"{address}:{server.server_address[1]}"
+    live = L.Live(tmp_path)
+    name = L.start_name("live-artex-ca")
+    work = Path(tempfile.mkdtemp(prefix="artex-ca-", dir=tmp_path))
+    try:
+        started = live.sandbox_ai("codex", "--workspace", str(work), "--no-config", "--no-auth", "--ask", "off",
+                                  "--session", name, "--artex", "--artex-data", "fresh", "--llm", L.LLM,
+                                  "--no-provider-defaults", "--allow-tcp", target,
+                                  "--upstream-ca", f"{address}={certs / 'ca.pem'}",
+                                  "--binary", "/usr/bin/python3", "--", "-I", "-c", "import time; time.sleep(3600)",
+                                  timeout=900)
+        assert started.returncode == 0, started.stderr[-4000:]
+        console = console_of(live, name)
+        probed = subprocess.run(["podman", "exec", console["container"], "/usr/bin/python3", "-I", "-c", TLS_PROBE,
+                                 f"https://{target}/"], env=live.env, capture_output=True, text=True, timeout=600)
+        assert probed.returncode == 0, probed.stderr[-3000:]
+        found = json.loads(probed.stdout.strip().splitlines()[-1])
+        L.report("artex-ca", found)
+        assert found.get("ca") and any(entry.endswith(".0") for entry in found["ca"]), found
+        for check in ("curl", "python", "python_capture", "chromium"):
+            assert found[check]["exit"] == 0 and "artex-trusts-the-session-ca" in found[check]["out"], (check, found)
+    finally:
+        live.sandbox_ai("session", "stop", name, timeout=300)
+        live.sandbox_ai("session", "delete", name, "--yes", "--artex-data", "delete", timeout=300)
+        live.close()
+        server.shutdown()

@@ -1,0 +1,302 @@
+sandbox-ai's patch 12 of 14 to ARTEX v0.3.31: server/ (auth.go, server.go, token_cookie_test.go, upstream's tests of
+  the cookie: task_files_test.go, health_test.go, basic_auth_test.go), web/src/lib/auth.ts
+- the login token's cookie is the console's own: upstream's console wrote artex_token from script for 127.0.0.1 (every
+  port: cookies know none), for 7 days, readable by any script of the page; two consoles overwrote each other's.
+  It is needed - the backup's export, a task's file downloads and its image previews are plain links the browser
+  fetches with it - so it stays, set by the server at the login: artex_token_PORT (the port the browser reaches the
+  console at), HttpOnly, SameSite=Strict, Path=/api/, as long as the token; read under that name only (the old
+  artex_token and another console's are not taken); POST /api/auth/logout drops it (the console's logout calls it)
+- tokens live 12 hours, not 7 days; sandbox-ai's runtime (artex_runtime.py) writes a new signing key at every
+  start, so a token of an earlier run - and its cookie - is refused with the new password
+- the console's script writes no cookie (this static build has no Next.js middleware that read it)
+- server/token_cookie_test.go: the cookie's name per port, only that cookie read, the login's cookie and the
+  logout's removal; upstream's tests that send the cookie send the console's own (their request's port; the
+  version's test at the loopback, which patch 2 asks for)
+
+diff --git a/server/auth.go b/server/auth.go
+--- a/server/auth.go
++++ b/server/auth.go
+@@ -5,6 +5,7 @@
+ 	"fmt"
+ 	"log"
+ 	"math/big"
++	"net"
+ 	"net/http"
+ 	"os"
+ 	"path/filepath"
+@@ -19,7 +20,7 @@
+ const (
+ 	jwtKeyFilename = "jwt.key"
+ 	authPassKey    = "auth.password_hash"
+-	jwtTTL         = 7 * 24 * time.Hour
++	jwtTTL         = 12 * time.Hour // sandbox-ai: 12 hours, not 7 days (the token's cookie as long)
+ 	keyChars       = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+ 
+ 	// 下限与 setup 页的前端校验一致——校验只放在前端等于没放，直接打 API 就能
+@@ -104,15 +105,17 @@
+ }
+ 
+ // extractToken reads the JWT from Authorization: Bearer header,
+-// artex_token cookie, or ?token= query param (for SSE connections).
++// the console's own cookie (sandbox-ai: tokenCookieName), or ?token= query param (for SSE connections).
+ // sandbox-ai: the query param only for an EventSource's GET (Accept: text/event-stream), which cannot
+ // send a header; on any other request a token in the URL is ignored.
+ func extractToken(r *http.Request) string {
+ 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+ 		return strings.TrimPrefix(h, "Bearer ")
+ 	}
+-	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
+-		return c.Value
++	if name := tokenCookieName(r); name != "" {
++		if c, err := r.Cookie(name); err == nil && c.Value != "" {
++			return c.Value
++		}
+ 	}
+ 	if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+ 		return r.URL.Query().Get("token")
+@@ -120,6 +123,63 @@
+ 	return ""
+ }
+ 
++// sandbox-ai: the token's cookie is the console's own. Upstream's console wrote artex_token from script for its
++// host, every port, for 7 days: two consoles on 127.0.0.1 overwrote each other's, any script of the page could read
++// it. It is needed (the backup's export, a task's file downloads and image previews are plain links the browser
++// fetches with it), so the server sets it at the login: named with the port the browser reaches the console at
++// (cookies know no port), HttpOnly, SameSite=Strict, under /api/ only, as long as the token (12 h); the logout
++// drops it. sandbox-ai's runtime makes a new signing key at every start: a cookie of an earlier run is refused.
++const tokenCookie = "artex_token_"
++
++// tokenCookieName is the token cookie's name for the console r was sent to, or "" when r's Host names no port.
++func tokenCookieName(r *http.Request) string {
++	port := "80"
++	if r.TLS != nil {
++		port = "443"
++	}
++	if _, p, err := net.SplitHostPort(r.Host); err == nil {
++		port = p
++	}
++	if port == "" || len(port) > 5 || strings.Trim(port, "0123456789") != "" {
++		return ""
++	}
++	return tokenCookie + port
++}
++
++// setTokenCookie sets (maxAge > 0) or drops (maxAge < 0) the token's cookie of the console r was sent to.
++func setTokenCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
++	name := tokenCookieName(r)
++	if name == "" {
++		return
++	}
++	http.SetCookie(w, &http.Cookie{
++		Name:     name,
++		Value:    value,
++		Path:     "/api/",
++		MaxAge:   maxAge,
++		HttpOnly: true,
++		Secure:   r.TLS != nil,
++		SameSite: http.SameSiteStrictMode,
++	})
++}
++
++// answerToken answers a login: a new token, and its cookie for this console (sandbox-ai).
++func (s *Server) answerToken(w http.ResponseWriter, r *http.Request) {
++	tok, err := signJWT(s.jwtKey)
++	if err != nil {
++		writeProductError(w, 500, "token_failed", "token 生成失败", nil)
++		return
++	}
++	setTokenCookie(w, r, tok, int(jwtTTL/time.Second))
++	writeJSON(w, 200, map[string]any{"token": tok})
++}
++
++// POST /api/auth/logout (sandbox-ai) — drops the token's cookie, which no script can (HttpOnly).
++func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
++	setTokenCookie(w, r, "", -1)
++	writeJSON(w, 200, map[string]any{"ok": true})
++}
++
+ // requireAuth wraps h with JWT validation.
+ // /api/auth/*, /api/health and the Basic Auth gate check are exempt.
+ func (s *Server) requireAuth(h http.Handler) http.Handler {
+@@ -267,12 +327,7 @@
+ 		writeProductError(w, 401, "invalid_credentials", "用户名或密码错误", nil)
+ 		return
+ 	}
+-	tok, err := signJWT(s.jwtKey)
+-	if err != nil {
+-		writeProductError(w, 500, "token_failed", "token 生成失败", nil)
+-		return
+-	}
+-	writeJSON(w, 200, map[string]any{"token": tok})
++	s.answerToken(w, r)
+ }
+ 
+ func passwordValidationCode(password string) (string, map[string]any) {
+diff --git a/server/server.go b/server/server.go
+--- a/server/server.go
++++ b/server/server.go
+@@ -800,6 +800,7 @@
+ 	mux.HandleFunc("GET /api/auth/status", s.authStatus)
+ 	// sandbox-ai: no POST /api/auth/init - the admin password is set at the start (SetAdminPassword).
+ 	mux.HandleFunc("POST /api/auth/login", s.authLogin)
++	mux.HandleFunc("POST /api/auth/logout", s.authLogout) // sandbox-ai: drops the token's cookie
+ 	mux.HandleFunc("POST /api/auth/change-password", s.authChangePassword)
+ 	mux.HandleFunc("GET /api/basic-auth/check", func(w http.ResponseWriter, r *http.Request) {
+ 		w.Header().Set("Cache-Control", "no-store")
+diff --git a/server/token_cookie_test.go b/server/token_cookie_test.go
+new file mode 100644
+--- /dev/null
++++ b/server/token_cookie_test.go
+@@ -0,0 +1,75 @@
++package server
++
++import (
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++)
++
++// sandbox-ai's tests of the console's own token cookie (patch 12).
++
++func TestTokenCookieIsTheConsolesOwn(t *testing.T) {
++	for host, want := range map[string]string{
++		"127.0.0.1:8790": "artex_token_8790",
++		"127.0.0.1:8787": "artex_token_8787",
++		"[::1]:8791":     "artex_token_8791",
++		"127.0.0.1":      "artex_token_80",
++		"127.0.0.1:x1":   "",
++	} {
++		r := httptest.NewRequest("GET", "/api/stats", nil)
++		r.Host = host
++		if got := tokenCookieName(r); got != want {
++			t.Errorf("%s: cookie %q, want %q", host, got, want)
++		}
++	}
++}
++
++func TestExtractTokenReadsOnlyTheConsolesCookie(t *testing.T) {
++	for _, c := range []struct {
++		name, value, want string
++	}{
++		{"artex_token_8790", "own", "own"},
++		{"artex_token", "upstream", ""},
++		{"artex_token_8791", "another-console", ""},
++	} {
++		r := httptest.NewRequest("GET", "http://127.0.0.1:8790/api/tasks/1/files/preview?path=a.png", nil)
++		r.AddCookie(&http.Cookie{Name: c.name, Value: c.value})
++		if got := extractToken(r); got != c.want {
++			t.Errorf("cookie %s: token %q, want %q", c.name, got, c.want)
++		}
++	}
++}
++
++func TestLoginSetsTheCookieAndLogoutDropsIt(t *testing.T) {
++	s := &Server{jwtKey: []byte(strings.Repeat("k", 32))}
++	r := httptest.NewRequest("POST", "http://127.0.0.1:8790/api/auth/login", nil)
++	w := httptest.NewRecorder()
++	s.answerToken(w, r)
++	var body struct {
++		Token string `json:"token"`
++	}
++	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Token == "" {
++		t.Fatalf("no token in %q", w.Body.String())
++	}
++	cookies := w.Result().Cookies()
++	if len(cookies) != 1 {
++		t.Fatalf("cookies: %v", cookies)
++	}
++	c := cookies[0]
++	if c.Name != "artex_token_8790" || c.Value != body.Token || c.Path != "/api/" || !c.HttpOnly ||
++		c.SameSite != http.SameSiteStrictMode || c.MaxAge != int(12*time.Hour/time.Second) {
++		t.Errorf("cookie %+v", c)
++	}
++	if !verifyJWT(c.Value, s.jwtKey) || verifyJWT(c.Value, []byte(strings.Repeat("n", 32))) {
++		t.Error("the cookie's token is valid with its key only (a new key at every start refuses it)")
++	}
++	w = httptest.NewRecorder()
++	s.authLogout(w, httptest.NewRequest("POST", "http://127.0.0.1:8790/api/auth/logout", nil))
++	cookies = w.Result().Cookies()
++	if len(cookies) != 1 || cookies[0].Name != "artex_token_8790" || cookies[0].MaxAge >= 0 || cookies[0].Value != "" {
++		t.Errorf("logout: %v", cookies)
++	}
++}
+diff --git a/web/src/lib/auth.ts b/web/src/lib/auth.ts
+--- a/web/src/lib/auth.ts
++++ b/web/src/lib/auth.ts
+@@ -1,5 +1,4 @@
+ const TOKEN_KEY = "artex_token";
+-const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 天（秒）
+ 
+ export interface CurrentUser {
+   id: string;
+@@ -19,13 +18,15 @@
+ 
+   setToken(token: string): void {
+     localStorage.setItem(TOKEN_KEY, token);
+-    // 同步写 cookie，供 Next.js middleware 服务端读取
+-    document.cookie = `${TOKEN_KEY}=${encodeURIComponent(token)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax`;
++    // sandbox-ai: no cookie from script. The server sets the console's own at the login (HttpOnly, SameSite=Strict,
++    // its port in the name); this static build has no Next.js middleware that would read one.
+   },
+ 
+   clearToken(): void {
+     localStorage.removeItem(TOKEN_KEY);
+-    document.cookie = `${TOKEN_KEY}=; path=/; max-age=0`;
++    document.cookie = `${TOKEN_KEY}=; path=/; max-age=0`; // (an older build's)
++    // sandbox-ai: the server drops the console's cookie, which no script can (HttpOnly).
++    void fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => undefined);
+   },
+ 
+   // 从 JWT payload 的 sub 字段解析当前用户，仅用于展示，不做签名验证。
+diff --git a/server/basic_auth_test.go b/server/basic_auth_test.go
+index d9be8a6..8200598 100644
+--- a/server/basic_auth_test.go
++++ b/server/basic_auth_test.go
+@@ -550,7 +550,7 @@ func TestBasicAuthExpiredSessionRecovery(t *testing.T) {
+ 	// Reloading the current document can use Basic authorization, while the
+ 	// admin JWT stays in its cookie for subsequent API requests.
+ 	r := httptest.NewRequest("GET", "/function/tasks/", nil)
+-	r.AddCookie(&http.Cookie{Name: "artex_token", Value: adminJWT})
++	r.AddCookie(&http.Cookie{Name: "artex_token_80", Value: adminJWT}) // sandbox-ai: the console's own cookie
+ 	w = httptest.NewRecorder()
+ 	h.ServeHTTP(w, r)
+ 	if w.Code != 401 || w.Header().Get("WWW-Authenticate") == "" {
+diff --git a/server/health_test.go b/server/health_test.go
+index c643e88..3d9823a 100644
+--- a/server/health_test.go
++++ b/server/health_test.go
+@@ -108,7 +108,8 @@ func TestVersionRequiresAuthentication(t *testing.T) {
+ 					t.Fatalf("enable gate: %d %s", w.Code, w.Body.String())
+ 				}
+ 			}
+-			r := httptest.NewRequest(http.MethodGet, "/api/version", nil)
++			// sandbox-ai: the console answers on the loopback only, its cookie named with the port.
++			r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8787/api/version", nil)
+ 			if tc.basic {
+ 				r.SetBasicAuth("entry", "test-pass")
+ 			}
+@@ -122,7 +123,7 @@ func TestVersionRequiresAuthentication(t *testing.T) {
+ 			}
+ 			if token != "" {
+ 				if tc.cookie {
+-					r.AddCookie(&http.Cookie{Name: "artex_token", Value: token})
++					r.AddCookie(&http.Cookie{Name: "artex_token_8787", Value: token})
+ 				} else {
+ 					r.Header.Set("Authorization", "Bearer "+token)
+ 				}
+diff --git a/server/task_files_test.go b/server/task_files_test.go
+index 7b06411..ac8185a 100644
+--- a/server/task_files_test.go
++++ b/server/task_files_test.go
+@@ -305,7 +305,7 @@ func TestTaskFilesAuthAndHead(t *testing.T) {
+ 			path = ""
+ 		}
+ 		req := httptest.NewRequest("HEAD", "/api/tasks/313/files/"+action+"?path="+path, nil)
+-		req.AddCookie(&http.Cookie{Name: "artex_token", Value: token})
++		req.AddCookie(&http.Cookie{Name: "artex_token_80", Value: token}) // sandbox-ai: the console's own (port 80 here)
+ 		rec := httptest.NewRecorder()
+ 		handler.ServeHTTP(rec, req)
+ 		if rec.Code != 200 || rec.Body.Len() != 0 {

@@ -969,6 +969,10 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
             if result.get("decision") == ("deny" if later.get("blocked") else "allow"):
                 try:
                     remember(record["workspace"], **later, details=details)
+                    if kind == "connect" and later.get("tcp"):  # (the SYN gate's question for an address: each port)
+                        for each in group_destinations(question)[1:]:
+                            remember(record["workspace"], **{**later, "tcp": each},
+                                     details={**details, "destination": each})
                     # No confirmation before an "always" (a click acts): its line says what outlives the run.
                     notes.append("refused at every later start of this project without a question" if
                                  later.get("blocked") else
@@ -1212,6 +1216,24 @@ def auto_answer(question, record, answer_with=None, out=None):
 
 
 VERIFY_WAIT = 30  # seconds: an "always" for a name waits for the sandbox's certificate check (15 s at most)
+GROUP_PORTS = 1024  # ports one question of the SYN gate covers at most (runtime.SYN_GROUP_PORTS)
+
+
+def group_destinations(question):
+    """["ADDRESS:PORT", ...] a connection QUESTION covers: its own destination first, then the other ports of the SYN
+    gate's question for an address ("ports": what waited there when it was asked; an answer covers them all). [] for
+    one that names no address and port."""
+    address, port = question.get("address"), question.get("port")
+    ports = question.get("ports") if isinstance(question.get("ports"), list) else [port]
+    try:
+        ip = ipaddress.ip_address(str(address))
+    except ValueError:
+        return []
+    if not isinstance(port, int) or isinstance(port, bool) or port not in ports or len(ports) > GROUP_PORTS or any(
+            not isinstance(each, int) or isinstance(each, bool) or not 0 < each < 65536 for each in ports):
+        return []
+    return [f"[{ip}]:{each}" if ip.version == 6 else f"{ip}:{each}"
+            for each in [port, *sorted(set(ports) - {port})]]
 
 
 def proven(question, result, later, details):

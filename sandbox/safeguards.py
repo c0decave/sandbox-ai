@@ -725,6 +725,17 @@ def from_connection(entry, run, redact):
                       source="proxy", when=when, redact=redact)
     if event not in ("denied", "tls-refused"):
         return None
+    if event == "denied" and isinstance(entry.get("connections"), int) and not isinstance(entry["connections"], bool):
+        # The proxy's places were full (ProxyServer.refuse_many): its first such record of the run is the human's one
+        # warning; the next ones (every 10 s while it lasts) stay in the connection log.
+        if entry.get("notice") != "proxy-slots":
+            return None
+        return record("resources", "connections through the connection proxy",
+                      str(entry.get("reason") or "the proxy's places were full"),
+                      "a process of the sandbox opens connections faster than they end (a scanner: nmap -sT -Pn with "
+                      "--max-parallelism 64 or fewer; ffuf/gobuster with fewer threads); the run's model connection and "
+                      "named hosts keep places of their own. Scan only what --allow-net allows: the rest stays refused",
+                      run, entry.get("process"), "connection proxy", source="proxy", when=when, redact=redact)
     reason = str(entry.get("reason") or entry.get("error") or "")
     approval = entry.get("approval")
     rule, ruleset = entry.get("rule"), entry.get("ruleset")

@@ -27,7 +27,7 @@ und gefragt, bevor etwas hinausgeht.**
 6. **Sie sehen alles.** Verbindungen mit dem Prozess dahinter, Prompts, Tool-Aufrufe und Dateien, live; Köder-Dateien melden einen Agenten, der nach Zugangsdaten sucht.
 7. **Board oder Text.** Ein Setup mit Sicherheitswert zusammenziehen oder die genaue Kommandozeile schreiben; beide Ansichten bleiben im Gleichschritt.
 8. **Viele Rechner, ein Fenster.** Andere Hosts und LXC-Container über SSH verwalten, aus der App oder der Weboberfläche (Passwort und TOTP).
-9. **Teams und lange Läufe.** Lösbare Sitzungen, Agenten-Teams, lokale oder entfernte LLMs, Tor und VPN, GPUs und USB-Geräte nach Regel.
+9. **Teams und lange Läufe.** Lösbare Sitzungen, Agenten-Teams, lokale oder entfernte LLMs, Tor und VPN, GPUs und USB-Geräte nach Regel, ARTEX neben einem Agenten für Pentests.
 10. **Sicher als Vorgabe, streng auf Wunsch.** Sicherheitsmodi von `lax` bis `paranoid`, Regelsätze, Taint des Laufs und die Richtlinie des Administrators.
 
 | | | |

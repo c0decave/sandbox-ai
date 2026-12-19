@@ -1,4 +1,4 @@
-sandbox-ai's patch 8 of 11 to ARTEX v0.3.31: agent/ and sidequestion/ - the built-in agents' prompts in English
+sandbox-ai's patch 8 of 14 to ARTEX v0.3.31: agent/ and sidequestion/ - the built-in agents' prompts in English
 Text only: the inside of string literals of the prompts, no line added or removed, no logic, name or placeholder changed.
 - the seeded default prompts (BuiltinPromptSeeds: the table agent_prompts is seeded from them, and "reset to default"
   and the one-time reseeds of the orchestration use them): Auto, asset mapping, solo pentest, the default assistant,

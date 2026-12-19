@@ -2824,6 +2824,7 @@ class TerminalsPage(TabEntries, QWidget):
                 self.board_entry(instance),
                 self.operator_entry(instance),
                 self.browser_entry(instance),
+                self.artex_entry(instance),
                 self.files_entry(instance),
                 self.logs_entry(instance),
                 self.new_from_entry(instance),

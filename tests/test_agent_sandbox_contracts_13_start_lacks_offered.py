@@ -1018,9 +1018,10 @@ def test_gate_parts(scenario):
     elif scenario == "sad":
         with pytest.raises(ValueError):
             rt.gate_parts({}, [], [("192.0.2.1; accept", 80)])
-    else:  # every destination: the gate's one rule accepts, its sets stay empty
+    else:  # every destination: dialed first (an allowed name's HTTPS at once); its sets are kept as they are
         rules, sets = rt.gate_parts({"all": True, "nets": ["192.0.2.0/24"]})
-        assert "add rule inet agent_sandbox gate accept" in rules and sets["gate_nets4"] == ["192.0.2.0/24"]
+        assert "add rule inet agent_sandbox gate jump probe" in rules and sets["gate_nets4"] == ["192.0.2.0/24"]
+        assert "add rule inet agent_sandbox gate accept" in rt.gate_parts({"all": True}, probe=False)[0]
 
 
 def test_mode_parts(scenario):

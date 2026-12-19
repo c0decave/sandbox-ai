@@ -3304,5 +3304,18 @@ addLanguage("pl", {
   "kind|CDN": "CDN",
   "kind|OS update": "aktualizacja systemu",
   "kind|sign-in": "logowanie",
-  "kind|web search API": "API wyszukiwania w sieci"
+  "kind|web search API": "API wyszukiwania w sieci",
+  "ARTEX's console: {name} ({host})": "Konsola ARTEX: {name} ({host})",
+  "No console of ARTEX for this start.": "Brak konsoli ARTEX dla tego uruchomienia.",
+  "Show password": "Pokaż hasło",
+  "Hide password": "Ukryj hasło",
+  "ARTEX's console": "Konsola ARTEX",
+  "Address: {url}": "Adres: {url}",
+  "User: {user}": "Użytkownik: {user}",
+  "Password:": "Hasło:",
+  "Its data (findings, database, skills) is kept with the session in the Podman volume {volume}.": "Jego dane (znaleziska, baza danych, umiejętności) są zachowane z sesją w woluminie Podmana {volume}.",
+  "The console is on {host}'s 127.0.0.1. From another computer: an SSH tunnel to {host} (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above; or sandbox-ai hosts run {host} --artex-tunnel -- artex console {name}.": "Konsola jest na 127.0.0.1 hosta {host}. Z innego komputera: tunel SSH do {host} (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), potem otwórz adres powyżej; albo sandbox-ai hosts run {host} --artex-tunnel -- artex console {name}.",
+  "ARTEX console…": "Konsola ARTEX…",
+  "The console is on 127.0.0.1 of the computer sandbox-ai's web interface runs on: open the address above there. From another computer: an SSH tunnel to that computer (ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.": "Konsola jest na 127.0.0.1 komputera, na którym działa interfejs WWW sandbox-ai: otwórz tam adres powyżej. Z innego komputera: tunel SSH do tego komputera (ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS), potem otwórz adres powyżej.",
+  "ARTEX's console of this start: its address and user; its password when you ask (sandbox-ai artex console)": "Konsola ARTEX tego uruchomienia: adres i użytkownik; hasło, gdy o nie poprosisz (sandbox-ai artex console)"
 });

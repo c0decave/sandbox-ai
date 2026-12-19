@@ -2437,10 +2437,10 @@ TEXTS = {
         'de': 'ARTEX'},
     "ARTEX, an AI penetration-testing platform, in its own container beside the agent (Podman), on the agent's network: its targets only what the allow-list opens; its console on this computer's 127.0.0.1 (sandbox-ai artex console)": {
         'en': "ARTEX, an AI penetration-testing platform, in its own container beside the agent (Podman), on the agent's network: its targets only what the allow-list opens; its console on this computer's 127.0.0.1 (sandbox-ai artex console)",
-        'de': 'ARTEX, eine KI-Plattform für Penetrationstests, in einem eigenen Container neben dem Agenten (Podman), im Netz des Agenten: ihre Ziele nur, was die Erlaubnisliste öffnet; ihre Konsole auf 127.0.0.1 dieses Rechners (sandbox-ai artex console)'},
+        'de': 'ARTEX, eine KI-Plattform für Penetrationstests, in einem eigenen Container neben dem Agenten (Podman), im Netz des Agenten: seine Ziele nur, was die Erlaubnisliste öffnet; seine Konsole auf 127.0.0.1 dieses Rechners (sandbox-ai artex console)'},
     "ARTEX's own agents run shell commands, scanners and a browser without asking; its targets are only what the allow-list opens": {
         'en': "ARTEX's own agents run shell commands, scanners and a browser without asking; its targets are only what the allow-list opens",
-        'de': "ARTEX' eigene Agenten führen Shell-Befehle, Scanner und einen Browser ohne Rückfrage aus; ihre Ziele sind nur, was die Erlaubnisliste öffnet"},
+        'de': "ARTEX' eigene Agenten führen Shell-Befehle, Scanner und einen Browser ohne Rückfrage aus; seine Ziele sind nur, was die Erlaubnisliste öffnet"},
     "ARTEX beside the agent (its image: sandbox-ai build artex); its console on this computer's 127.0.0.1, its password: sandbox-ai artex console.": {
         'en': "ARTEX beside the agent (its image: sandbox-ai build artex); its console on this computer's 127.0.0.1, its password: sandbox-ai artex console.",
         'de': 'ARTEX neben dem Agenten (sein Image: sandbox-ai build artex); seine Konsole auf 127.0.0.1 dieses Rechners, ihr Passwort: sandbox-ai artex console.'},

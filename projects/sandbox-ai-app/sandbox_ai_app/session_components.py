@@ -57,8 +57,8 @@ def browser_name(kind):
     return KIND_NAMES.get(str(kind), printable(kind))
 
 
-def fact(item):
-    """One short fact of the part ITEM (session parts' "components"), in the app's language."""
+def fact(item, host=None):
+    """One short fact of the part ITEM (session parts' "components") of a start of HOST, in the app's language."""
     kind, detail = item.get("kind"), item.get("detail") if isinstance(item.get("detail"), dict) else {}
     if kind == "agent":
         return tr("a process of its own (Bubblewrap)") if detail.get("backend") == "bubblewrap" else \
@@ -75,8 +75,12 @@ def fact(item):
                   who=tr(CONTROLS[control])) if control in CONTROLS else browser_name(item.get("name"))
     if kind == "cairn":
         return tr("port {port} on this sandbox's loopback", port=printable(detail.get("port") or "8000"))
-    if kind == "artex":
-        return tr("its console on this sandbox's loopback")
+    if kind == "artex":  # (forwarded to its host's 127.0.0.1, at the port its forward took: session parts)
+        port = str(detail.get("port") or "")
+        if not port.isdigit():
+            return tr("its console on its host's 127.0.0.1, once it started")
+        return tr("its console on this computer's 127.0.0.1:{port}", port=port) if (host or LOCAL) == LOCAL else \
+            tr("its console on {host}'s 127.0.0.1:{port}", host=printable(host), port=port)
     if kind == "service":
         ports = ", ".join(printable(p) for p in detail.get("ports") or [])
         image = printable(detail.get("image") or "?")
@@ -101,8 +105,31 @@ def fact(item):
     return printable(item.get("fact") or "")
 
 
-def artex_console_text(console, host=LOCAL):
-    """What the window of ARTEX's console says: its address, user and password; on another host how to reach it."""
+SECRET_FIELD = re.compile(r'("?password"?\s*[:=]\s*)("[^"]*"|\S+)', re.IGNORECASE)
+
+
+def without_secrets(text):
+    """TEXT for a message: an answer that is JSON (the console's own, with its password) is never shown; a password
+    named in it is masked."""
+    stripped = text.strip()
+    if stripped[:1] in ("[", "{"):
+        return tr("sandbox-ai artex console gave no usable answer.")
+    return SECRET_FIELD.sub(lambda match: match.group(1) + "…", text)
+
+
+def artex_tunnel_command(sai, host, port):
+    """The ssh command of a tunnel to ARTEX's console on HOST's 127.0.0.1:PORT: sandbox-ai's (the host's address,
+    port, key and known_hosts), else with USER@ADDRESS (an older sandbox-ai, a host it does not know)."""
+    try:
+        hint = sai.artex_ssh_hint(host, port) if callable(getattr(sai, "artex_ssh_hint", None)) else None
+    except Exception:  # noqa: BLE001 - the placeholder then
+        hint = None
+    return printable(hint) if hint else f"ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS"
+
+
+def artex_console_text(console, host=LOCAL, tunnel=None):
+    """What the window of ARTEX's console says: its address, user and password; on another host how to reach it
+    (TUNNEL: the ssh command, artex_tunnel_command)."""
     lines = [tr("Address: {url}", url=printable(console.get("url"))),
              tr("User: {user}", user=printable(console.get("user"))),
              tr("Password: {password}", password=printable(console.get("password"))), ""]
@@ -120,8 +147,10 @@ def artex_console_text(console, host=LOCAL):
         port = str(console.get("url") or "").rpartition(":")[2]
         port = port if port.isdigit() else "8787"
         lines.append(tr("This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through "
-                        "an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS), then open the address above.",
-                        host=printable(host), port=port))
+                        "an SSH tunnel: {command}, then open the address above; or: sandbox-ai hosts run {host} "
+                        "--artex-tunnel -- artex console {start}.", host=printable(host),
+                        command=tunnel or f"ssh -N -L {port}:127.0.0.1:{port} USER@ADDRESS",
+                        start=printable(console.get("name") or console.get("run") or "NAME")))
     return "\n".join(lines)
 
 
@@ -152,7 +181,7 @@ def row_fields(host, item, tor=None):
     state = str(item.get("state") or "")
     color = "warn" if not item.get("expected", True) else "muted" if state == "not running" else None
     name = browser_name(item.get("name")) if item.get("kind") == "browser" else printable(item.get("name"))
-    said = fact(item)
+    said = fact(item, host)
     if item.get("kind") == "tor" and tor and (tor[0] is not None or tor[1]):
         said = f"{said} - {tor_view.summary(*tor)}"
         color = color or {"warn": "warn", "bad": "warn"}.get(tor_view.COLOUR.get(tor_view.state_of(tor[0])))
@@ -435,15 +464,27 @@ class SessionComponents:
         def done(result, error):
             from .widgets import show_text, warn
             if error is not None:
-                warn(self, tr("ARTEX's console"), printable_text(str(error))[:500])
+                warn(self, tr("ARTEX's console"), without_secrets(printable_text(str(error))[:500]))
                 return
             if host == LOCAL:
                 from .terminal_tools import system_browser
                 (opener or system_browser)(result["url"])
+            port = str(result.get("url") or "").rpartition(":")[2]
+            tunnel = artex_tunnel_command(self.sai, host, int(port)) if host != LOCAL and port.isdigit() else None
             show_text(self, tr("ARTEX's console: {run}", run=printable(target)),
-                      artex_console_text(result, host), modal=False)
+                      artex_console_text(result, host, tunnel), modal=False)
         background(lambda: self.sai.artex_console(host, target), owner=self, timeout=90, work=False,
                    what="sandbox-ai artex console (the Sessions page)", done=done)
+
+    def artex_entry(self, instance):
+        """"ARTEX console…" of a start with ARTEX (sandbox-ai list: "artex") - on the right click of its row and of its
+        terminal tab (review round 4 of 0.2.84: every command of a list on its right click too); greyed with why while
+        it does not run. None without ARTEX."""
+        record = getattr(instance, "record", None)
+        if not (isinstance(record, dict) and record.get("artex") is True):
+            return None
+        why = None if getattr(instance, "state", "") == "running" else tr("Only while the session runs.")
+        return (tr("ARTEX console…"), why is None, why, lambda: self.open_artex_console(instance))
 
     # -- a part's row: its right-click --
 
@@ -566,7 +607,9 @@ class SessionComponents:
             entries.append((tr("Open its board in the sandbox's browser"), True, None,
                             lambda: self.open_browser(instance)))
         elif kind == "artex":
-            entries.append((tr("Open its console…"), True, None, lambda: self.open_artex_console(instance)))
+            ended = None if part.get("state") in (None, "running") else \
+                printable(part.get("why") or "") or tr("Only while the session runs.")
+            entries.append((tr("Open its console…"), ended is None, ended, lambda: self.open_artex_console(instance)))
         elif kind == "tor":
             from . import run_logs
             start = tor_view.start_of(instance)[1]
@@ -607,6 +650,13 @@ class SessionComponents:
         instance, part = found
         if part.get("kind") == "dns-lists":
             self.show_dns_hits(instance)
+            return True
+        if part.get("kind") == "artex":  # its console, not the Board (review round 4 of 0.2.84); not running: why
+            if part.get("state") in (None, "running"):
+                self.open_artex_console(instance)
+            else:
+                from .widgets import inform
+                inform(self, tr("ARTEX's console"), printable(part.get("why") or "") or tr("Only while the session runs."))
             return True
         from . import board_follow
         if board_follow.why_not(instance) is not None:

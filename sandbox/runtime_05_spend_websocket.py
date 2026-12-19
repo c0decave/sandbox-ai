@@ -2016,6 +2016,19 @@ def host_matches(host, patterns):
     return any(host == p or (p.startswith("*.") and host.endswith(p[1:])) for p in patterns)
 
 
+def address_matches(address, patterns):
+    """True if the destination ADDRESS (IPv4 or IPv6) is one of PATTERNS written as an address: any form of the same one
+    (::1, [0:0::1]; an IPv4 address also as ::ffff:a.b.c.d). Names and anything else among PATTERNS never match."""
+    def parsed(text):
+        try:
+            found = ipaddress.ip_address(str(text or "").strip().strip("[]").split("%", 1)[0])
+        except ValueError:
+            return None
+        return getattr(found, "ipv4_mapped", None) or found
+    wanted = parsed(address)
+    return wanted is not None and any(parsed(pattern) == wanted for pattern in patterns)
+
+
 REQUEST_LINE = LazyRegex(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,20} [!-~]{1,8000} HTTP/1\.[01]")
 
 
@@ -2275,11 +2288,42 @@ def model_api_endpoint(entries, scheme, origin, port, path, headers, target=None
     return entry if host_header_problem(headers, scheme, port, names) is None else None
 
 
+# ARTEX (--artex) beside the agent: its model traffic carries a placeholder of its own (artex.ARTEX_PLACEHOLDER), whose
+# --llm entry ("artex": true; artex.proxy_llm_entries) gets the key only on the calls ARTEX makes - Chat Completions,
+# Responses, Messages and the model list - with or without /v1 below the endpoint's prefix (review round 3 of 0.2.84: a
+# prompt-injected ARTEX worker could use the key for the server's other APIs, /v1/files ...).
+ARTEX_LLM_PATHS = ("/chat/completions", "/responses", "/messages", "/models")
+
+
+def artex_llm_path(path, prefix=""):
+    """Whether PATH (a request's normal path) is one of ARTEX_LLM_PATHS below the --llm endpoint's PREFIX."""
+    rest = str(path or "").split("?", 1)[0].rstrip("/")
+    if prefix:
+        if not rest.startswith(prefix + "/"):
+            return False
+        rest = rest[len(prefix):]
+    if rest.startswith("/v1/"):
+        rest = rest[3:]
+    return rest in ARTEX_LLM_PATHS
+
+
+def llm_entries_for(entries, headers, artex=False):
+    """The --llm ENTRIES one request goes by: ARTEX's own ("artex": true) for a connection of ARTEX's (ARTEX) or a
+    request whose credential header (HEADERS, [(name, value)]) carries its placeholder - only those; every other
+    request the others, as before ARTEX had one. A connection of ARTEX's without its entry (no --llm) gets none."""
+    own = [entry for entry in entries or [] if entry.get("artex")]
+    if artex or any(entry["placeholder"] in str(value) for name, value in headers or ()
+                    if str(name).lower() in LLM_KEY_HEADERS for entry in own):
+        return own
+    return [entry for entry in entries or [] if not entry.get("artex")]
+
+
 def llm_head(entries, scheme, origin, port, path, head, target=None):
     """--llm: (HEAD, endpoint name) with the endpoint's key where the agent sent the placeholder (or as a Bearer token
     where it sent no credentials) and its header secrets in place of the agent's own; (HEAD, None) unchanged for
     every other request. Only over the endpoint's scheme and port, to its verified name (HTTPS) or one of its
-    pinned addresses (plain http), below its path prefix."""
+    pinned addresses (plain http), below its path prefix. ARTEX's entry ("artex": true): only where ARTEX sent its
+    placeholder, on ARTEX_LLM_PATHS - never added to a request without it."""
     for entry in (entries or []) if head.endswith(b"\r\n\r\n") else []:
         if scheme != entry["scheme"] or port != entry["port"]:
             continue
@@ -2290,6 +2334,8 @@ def llm_head(entries, scheme, origin, port, path, head, target=None):
         prefix = entry.get("prefix", "")
         if prefix and (path != prefix and not path.startswith(prefix + "/") or ambiguous_path(target or path)):
             continue  # below the prefix only as every server reads the path (ambiguous_path)
+        if entry.get("artex") and (not artex_llm_path(path, prefix) or ambiguous_path(target or path)):
+            continue  # ARTEX's placeholder: its inference calls only
         lines = head[:-4].split(b"\r\n")
         own = {name.lower().encode() for name, _ in entry["headers"]}
         placeholder, key = entry["placeholder"].encode(), (entry.get("key") or "").encode()
@@ -2306,7 +2352,7 @@ def llm_head(entries, scheme, origin, port, path, head, target=None):
                     line = line[:len(name)] + b":" + value.replace(placeholder, key)
                 credentials = True
             kept.append(line)
-        if key and not credentials:
+        if key and not credentials and not entry.get("artex"):
             kept.append(b"Authorization: Bearer " + key)
         kept += [f"{name}: {value}".encode("latin-1") for name, value in entry["headers"]]
         return b"\r\n".join(kept) + b"\r\n\r\n", entry["name"]

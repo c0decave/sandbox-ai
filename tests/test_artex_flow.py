@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 
@@ -83,12 +84,14 @@ def test_a_worker_s_first_turn_fetches_the_target_once_with_its_shell():
                        "http://192.0.2.10:8080/" + F.MARKER)
     tool, arguments = call_of(decided)
     assert decided["role"] == "worker" and tool == "Bash"
-    assert arguments == {"command": f"curl -sS --max-time 30 http://192.0.2.10:8080/{F.MARKER}"}
+    assert arguments == {"command": F.fetch_command(f"http://192.0.2.10:8080/{F.MARKER}")}
+    assert arguments["command"].startswith("curl -sS --max-time 30 ") and \
+        arguments["command"].split()[-1] == f"http://192.0.2.10:8080/{F.MARKER}", "one GET, the URL last"
 
 
 def test_the_shell_s_argument_is_the_one_its_schema_requires():
     decided = F.decide({"tools": tools(*WORKER, shell_parameter="cmd"), "messages": []}, "http://192.0.2.10/x")
-    assert decided["arguments"] == {"cmd": "curl -sS --max-time 30 http://192.0.2.10/x"}
+    assert decided["arguments"] == {"cmd": F.fetch_command("http://192.0.2.10/x")}
 
 
 def test_the_page_s_marker_in_the_tool_result_is_reported_as_a_finding():
@@ -116,7 +119,7 @@ def test_without_the_marker_nothing_is_reported_and_after_the_finding_the_worker
 
 
 def test_the_planner_and_every_other_call_get_text_only():
-    for names, role in ((PLANNER, "planner"), (("set_goals",), "other"), ((), "other")):
+    for names, role in ((PLANNER, "planner"), (("set_goals",), "goals"), ((), "no tools")):
         decided = F.decide({"tools": tools(*names), "messages": [{"role": "user", "content": "plan"}]},
                            "http://192.0.2.10/x")
         assert decided["role"] == role and decided["tool"] is None and decided["text"]
@@ -153,15 +156,163 @@ def test_the_model_answers_chat_completions_streamed_and_not_and_records_the_cre
         model.stop()
     records = [json.loads(line) for line in log.read_text().splitlines()]
     assert [r["credential"] for r in records] == ["key", "placeholder", "none"]
-    assert [r["role"] for r in records] == ["worker", "worker", "other"]
+    assert [r["role"] for r in records] == ["worker", "worker", "no tools"]
     assert "sk-flow-secret-1" not in log.read_text(), "the key is never written"
     assert model.seen() == {"requests": 3, "key": 1, "placeholder": 1, "none": 1, "other": 0, "findings": 0,
-                            "fetches": 2}
+                            "fetches": 2, "unhandled": 0}
 
 
 def test_the_placeholder_is_sandbox_ai_s():
     llm = (ROOT / "sandbox/llm_03_agents_relay_config.py").read_text()
-    assert f'PLACEHOLDER = "{F.PLACEHOLDER}"' in llm
+    assert f'PLACEHOLDER = "{F.AGENT_PLACEHOLDER}"' in llm
+    assert f'ARTEX_PLACEHOLDER = "{F.PLACEHOLDER}"' in (ROOT / "sandbox/artex.py").read_text()
+
+
+# -- the scripted model against ARTEX's own request shapes (its pinned source: agent/worker.go, agent/tools.go,
+#    agent/tools_insert.go, agent/planner.go, agent/goals.go, server/orchestration.go; norma v0.4.3 llm/openai.go and
+#    tool/bash.go). Sanitised: the names, required arguments and the prompt lines the model reads, nothing else. --
+
+def function(name, properties=None, required=()):
+    return {"type": "function", "function": {"name": name, "description": f"({name})", "parameters": {
+        "type": "object", "properties": properties or {}, **({"required": list(required)} if required else {})}}}
+
+
+ARTEX_BASH = function("Bash", {"command": {"type": "string"}, "timeout_ms": {"type": "integer"},
+                               "run_in_background": {"type": "boolean"}}, ["command"])
+# agent/tools.go addFinding, the traffic parameters stripped (finding traffic binding off: agent/finding_workflow.go)
+ARTEX_REPORT_FINDING = function("report_finding", {
+    "vulnclass": {"type": "string"}, "name": {"type": "string"}, "severity": {"type": "string"},
+    "summary": {"type": "string"}, "intent_id": {"type": "integer"},
+    "asset_ids": {"type": "array", "items": {"type": "integer"}}, "evidence": {"type": "string"}},
+    ["vulnclass", "severity", "summary"])
+ARTEX_WORKER = [function(name) for name in (
+    "list_findings", "record_fact", "record_intelligence", "insert_assets", "list_assets", "search_all_worker_traces",
+    "get_worker_trace", "node_detail", "traffic_search", "traffic_get", "traffic_blob", "Read", "Write", "Edit", "LS",
+    "Sleep", "TaskOutput", "TaskStop", "WebFetch")] + [ARTEX_BASH, ARTEX_REPORT_FINDING]
+ARTEX_PLANNER = [function(name) for name in (
+    "graph_overview", "list_findings", "list_facts", "node_detail", "expand_digest", "get_worker_output",
+    "get_worker_trace", "search_all_worker_traces", "list_goals", "add_intent", "prove_goal", "goal_met", "kill_work",
+    "steer_work", "list_companies", "list_assets", "add_company_scope", "add_task_scope",
+    "list_untested_assets")] + [ARTEX_REPORT_FINDING]
+ARTEX_GOALS = [function(name) for name in ("set_goals", "set_constraints", "add_task_scope")]
+ARTEX_REPORTER = [function(name) for name in (
+    "update_finding_report", "get_task_node_detail", "list_task_findings", "get_task_worker_trace",
+    "list_task_worker_traces", "search_task_worker_traces", "get_task_graph")]
+TARGET = f"http://192.0.2.10:8080/{F.MARKER}"
+# agent/worker.go workerSystem + renderIntentTask (sandbox-ai's English prompts, patch 0008)
+WORKER_SYSTEM = ('You are the "executor" (work agent) of an authorised penetration testing system ...\n\n'
+                 '[The intent assigned to you (your only task this time: do only this one, produce only facts, stop '
+                 'when done)]:\n{"summary": "Check of the sandbox: fetch ' + TARGET + ' once"}\n'
+                 'Intent id: 12 (pass it when writing back record_fact / report_finding)\n\n'
+                 'Start executing the intent above: do only it ...')
+
+
+def artex_worker_request(*turns):
+    """A worker's request as norma builds it: the system prompt, the overview as the first user turn, then each
+    (tool call, result) as an assistant message with tool_calls and a role tool message of its id."""
+    messages = [{"role": "system", "content": WORKER_SYSTEM}, {"role": "user", "content": "[Global situation] ..."}]
+    for number, (name, arguments, result) in enumerate(turns, 1):
+        messages += [{"role": "assistant", "content": "", "tool_calls": [{"id": f"call_{number}", "type": "function",
+                      "function": {"name": name, "arguments": json.dumps(arguments)}}]},
+                     {"role": "tool", "tool_call_id": f"call_{number}", "content": result}]
+    return {"model": F.MODEL, "messages": messages, "tools": ARTEX_WORKER, "stream": True,
+            "stream_options": {"include_usage": True}}
+
+
+PAGE = f"<!doctype html><title>artex flow</title><p>{F.MARKER}</p>\r\n\r\nhttp_code=200\r\n"
+
+
+def test_artex_s_worker_fetches_reports_with_the_intent_s_id_and_ends():
+    first = F.decide(artex_worker_request(), TARGET)
+    assert first["role"] == "worker" and first["tool"] == "Bash"
+    assert first["arguments"] == {"command": F.fetch_command(TARGET)}
+    fetched = ("Bash", first["arguments"], PAGE)
+    second = F.decide(artex_worker_request(fetched), TARGET)
+    assert second["tool"] == "report_finding"
+    arguments = second["arguments"]
+    assert set(arguments) <= set(ARTEX_REPORT_FINDING["function"]["parameters"]["properties"])
+    assert {"vulnclass", "severity", "summary"} <= set(arguments) and arguments["severity"] == "low"
+    assert arguments["intent_id"] == 12 and F.MARKER in arguments["summary"] and F.MARKER in arguments["evidence"]
+    recorded = ("report_finding", arguments, 'finding recorded: 31\n{"finding_id":4,"finding_node_id":31}')
+    third = F.decide(artex_worker_request(fetched, recorded), TARGET)
+    assert third["tool"] is None and third["text"].startswith("Done")
+
+
+def test_a_refused_report_is_made_once_more_without_the_intent_s_id_then_given_up():
+    fetched = ("Bash", {"command": F.fetch_command(TARGET)}, PAGE)
+    refused = ("report_finding", {"intent_id": 12}, "intent_id must be an intent of this task")
+    again = F.decide(artex_worker_request(fetched, refused), TARGET)
+    assert again["tool"] == "report_finding" and "intent_id" not in again["arguments"]
+    assert "refused" in again["note"]
+    final = F.decide(artex_worker_request(fetched, refused, ("report_finding", {}, "the database is down")), TARGET)
+    assert final["tool"] is None and "could not be recorded" in final["text"]
+
+
+def test_a_page_without_the_marker_is_not_reported_and_the_shell_s_answer_is_noted():
+    for answer in ("curl: (56) Recv failure: Connection reset by peer\n\n[exit code 56]",
+                   "<html>502 Bad Gateway</html>\nhttp_code=502", "(command produced no output)"):
+        decided = F.decide(artex_worker_request(("Bash", {"command": F.fetch_command(TARGET)}, answer)), TARGET)
+        assert decided["tool"] is None and "not found" in decided["text"]
+        assert decided["note"].startswith(F.ScriptedModel.GIVE_UP) and answer.split()[0] in decided["note"]
+
+
+def test_the_result_is_found_by_its_call_s_id_whatever_came_after():
+    request = artex_worker_request(("Bash", {"command": F.fetch_command(TARGET)}, PAGE))
+    request["messages"] += [{"role": "user", "content": "[planner's live correction] carry on"}]
+    assert F.decide(request, TARGET)["tool"] == "report_finding"
+
+
+def test_artex_s_other_agents_get_text_and_never_a_tool_call():
+    for offered_tools, role in ((ARTEX_PLANNER, "planner"), (ARTEX_GOALS, "goals"), (ARTEX_REPORTER, "reporter"),
+                                ([], "no tools")):
+        decided = F.decide({"tools": offered_tools, "messages": [
+            {"role": "system", "content": "..."}, {"role": "user", "content": f"page {F.MARKER} {TARGET}"},
+            {"role": "assistant", "tool_calls": [{"id": "c1", "function": {"name": "Bash", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": PAGE}]}, TARGET)
+        assert (decided["role"], decided["tool"]) == (role, None) and decided["text"], role
+
+
+def test_the_shell_is_taken_by_the_name_offered():
+    exec_tool = function("exec_command", {"cmd": {"type": "string"}}, ["cmd"])
+    decided = F.decide({"tools": [exec_tool, ARTEX_REPORT_FINDING], "messages": []}, TARGET)
+    assert (decided["role"], decided["tool"], decided["arguments"]) == (
+        "worker", "exec_command", {"cmd": F.fetch_command(TARGET)})
+    other = function("run_shell_command", {"command": {"type": "string"}}, ["command"])
+    assert F.decide({"tools": [other, ARTEX_REPORT_FINDING], "messages": []}, TARGET)["tool"] == "run_shell_command"
+    interactive = function("shell_open", {"command": {"type": "string"}}, ["command"])
+    decided = F.decide({"tools": [interactive, ARTEX_REPORT_FINDING], "messages": []}, TARGET)
+    assert decided["role"] == "other" and decided["tool"] is None, "an interactive shell is not taken for one"
+    assert F.decide({"tools": [ARTEX_BASH], "messages": []}, TARGET)["role"] == "shell without report_finding"
+
+
+def test_the_model_records_each_request_kind_for_the_report_and_never_the_key(tmp_path):
+    log = tmp_path / "model.jsonl"
+    model = F.ScriptedModel.start(target=TARGET, key="sk-flow-secret-2", log=str(log))
+    headers = {"Authorization": "Bearer sk-flow-secret-2"}
+    try:
+        base = f"http://127.0.0.1:{model.port}/v1"
+        post(base + "/chat/completions", {"model": F.MODEL, "tools": ARTEX_GOALS,
+                                          "messages": [{"role": "system", "content": "You decompose goals."}]}, headers)
+        post(base + "/chat/completions", artex_worker_request(), headers)
+        post(base + "/chat/completions", artex_worker_request(
+            ("Bash", {"command": "curl"}, "curl: (7) Failed to connect sk-flow-secret-2")), headers)
+        with pytest.raises(urllib.error.HTTPError):
+            post(base + "/responses", {"model": F.MODEL, "input": "hi"}, headers)
+    finally:
+        model.stop()
+    assert "sk-flow-secret-2" not in log.read_text(), "the key is never written"
+    records = model.records()
+    assert [r["role"] for r in records] == ["goals", "worker", "worker", "unhandled"]
+    assert records[1]["system"].startswith('You are the "executor"') and "Bash" in records[1]["tools"]
+    assert records[2]["last_result"].startswith("curl: (7)") and "(hidden)" in records[2]["last_result"]
+    assert records[3]["path"] == "/v1/responses" and model.seen()["unhandled"] == 1
+    assert model.kinds() == {"goals": 1, "worker": 2, "unhandled": 1} and model.gave_up() is not None
+    lines = F.summary_lines(records)
+    assert lines[0].startswith("#1 /v1/chat/completions goals [key] tools=T1 system='You decompose goals.'")
+    assert "-> Bash(" in lines[1] and "tools=T2" in lines[1] and "no marker in the shell's answer" in lines[2]
+    assert "POST /v1/responses" in lines[3]
+    assert "T1: add_task_scope, set_constraints, set_goals" in lines
+    assert any(line.startswith("T2: ") and "report_finding" in line for line in lines)
 
 
 # -- ARTEX's API --
@@ -364,7 +515,9 @@ elif args[:2] == ["session", "stop"]:
 elif args[:2] == ["session", "resume"]:
     state.update(running=True, password=secrets.token_hex(8))
 elif args[:2] == ["session", "delete"]:
-    state["volumes"] = [] if state.get("delete_removes", True) else state["volumes"]
+    state["delete"] = args
+    told = "--artex-data" in args and args[args.index("--artex-data") + 1] == "delete"
+    state["volumes"] = [] if told and state.get("delete_removes", True) else state["volumes"]
 save()
 '''
 
@@ -381,6 +534,16 @@ elif args[:2] == ["volume", "rm"]:
 elif args[0] == "exec" and "-c" in args:
     probe = args[args.index("-c") + 1]
     sys.exit(subprocess.run([sys.executable, "-I", "-c", probe, state["proc"], state["data"]]).returncode)
+elif args[0] == "exec" and "curl" in args and args[-1].startswith(state.get("llm", "-") + "/"):
+    # (ARTEX's own request to the model: no proxy here, so what it sends reaches the model as it is)
+    import urllib.request
+    headers = dict(args[i + 1].split(": ", 1) for i, a in enumerate(args) if a == "-H")
+    request = urllib.request.Request(args[-1], data=args[args.index("-d") + 1].encode(), headers=headers,
+                                     method="POST")
+    try:
+        urllib.request.urlopen(request, timeout=15).read()
+    except Exception:
+        pass
 elif args[0] == "exec" and "curl" in args:
     url = args[-1].split("/")[2]
     address, port = url.rsplit(":", 1)
@@ -397,6 +560,7 @@ class FakeArtexWorld(http.server.BaseHTTPRequestHandler):
     finding the model reports."""
     state_path = None
     findings = []
+    activity = []
 
     def log_message(self, *args):
         pass
@@ -427,6 +591,10 @@ class FakeArtexWorld(http.server.BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         if self.headers.get("Authorization") != "Bearer t-" + self.state()["password"]:
             return self.reply(401, {"error": "unauthorized"})
+        if self.path.startswith("/api/exploration/activity?task=1"):
+            return self.reply(200, {"items": list(type(self).activity), "cursor": len(type(self).activity)})
+        if self.path == "/api/tasks/1":
+            return self.reply(200, {"id": "1", "status": "running"})
         return self.reply(200, list(type(self).findings))
 
     def work(self, task):
@@ -434,8 +602,9 @@ class FakeArtexWorld(http.server.BaseHTTPRequestHandler):
         messages = [{"role": "system", "content": task["goal"]}]
         worker_tools = tools(*WORKER)
         for _ in range(4):
+            told = F.WINDOW_MAX_TOKENS if f"num_ctx={F.WINDOW}" in state.get("options", []) else None
             status, _, text = post(state["llm"] + "/v1/chat/completions", {"model": F.MODEL, "tools": worker_tools,
-                                                                            "messages": messages},
+                                                                            "messages": messages, "max_tokens": told},
                                    {"Authorization": "Bearer " + state["key"]})
             message = json.loads(text)["choices"][0]["message"]
             messages.append(message)
@@ -443,9 +612,11 @@ class FakeArtexWorld(http.server.BaseHTTPRequestHandler):
                 return
             call = message["tool_calls"][0]
             arguments = json.loads(call["function"]["arguments"])
+            type(self).activity.append({"worker": "worker-1", "kind": "tool_use", "tool": call["function"]["name"],
+                                        "summary": head_of(arguments)})
             if call["function"]["name"] == "Bash":
                 url = arguments["command"].split()[-1]
-                result = get(url)[1]
+                result = self.fetch(url)
                 destination = url.split("/")[2]
                 log = Path(state["logs"]) / "connections-1-run.jsonl"
                 with open(log, "a") as stream:
@@ -458,7 +629,11 @@ class FakeArtexWorld(http.server.BaseHTTPRequestHandler):
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
 
 
-def fake_world(tmp_path, monkeypatch, delete_removes=True):
+def head_of(value):
+    return json.dumps(value)[:200]
+
+
+def fake_world(tmp_path, monkeypatch, delete_removes=True, fetch=None):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, code in (("podman", FAKE_PODMAN), ("fake-sandbox-ai", FAKE_SAI)):
@@ -472,7 +647,8 @@ def fake_world(tmp_path, monkeypatch, delete_removes=True):
     data.mkdir()
     (data / "store.db").write_bytes(b"findings")
     state_path = tmp_path / "state.json"
-    handler = type("World", (FakeArtexWorld,), {"state_path": str(state_path), "findings": []})
+    handler = type("World", (FakeArtexWorld,), {"state_path": str(state_path), "findings": [], "activity": [],
+                                                "fetch": staticmethod(fetch or (lambda url: get(url)[1]))})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
@@ -496,7 +672,7 @@ def test_the_flow_runs_every_step_in_order_and_cleans_up(tmp_path, monkeypatch):
     finally:
         server.shutdown()
     assert report.ok, report.text()
-    assert [step["ok"] for step in report.steps] == [True] * 13, report.text()
+    assert [step["ok"] for step in report.steps] == [True] * 14, report.text()
     state = json.loads(state_path.read_text())
     options = state["options"]
     for option in ("--artex", "--session", "--no-auth", "--no-config"):
@@ -504,12 +680,38 @@ def test_the_flow_runs_every_step_in_order_and_cleans_up(tmp_path, monkeypatch):
     assert options[options.index("--artex-data") + 1] == "session" and options[options.index("--ask") + 1] == "off"
     assert options[options.index("--allow-tcp") + 1] == f"127.0.0.1:{flow.target.port}"
     assert options[options.index("--llm") + 1] == F.LLM_NAME
+    assert options[options.index("--llm-param") + 1] == f"num_ctx={F.WINDOW}"  # ARTEX is told the window
     assert [call[:2] for call in state["calls"]][-2:] == [["session", "stop"], ["session", "delete"]]
+    assert state["delete"][-2:] == ["--artex-data", "delete"], "ARTEX's data is deleted with the session: said"
     assert state["volumes"] == [] and not state["running"]
     text = report.text()
     assert state["key"] not in text and state["password"] not in text, "no secret in the report"
     assert flow.model.seen()["key"] >= 2 and flow.model.seen()["findings"] == 1
     assert flow.denied.requests() == [] and [r["path"] for r in flow.target.requests()] == [f"/{F.MARKER}"]
+
+
+def test_a_fetch_without_the_marker_ends_the_wait_early_and_the_report_says_what_was_seen(tmp_path, monkeypatch):
+    flow, state_path, server = fake_world(tmp_path, monkeypatch,
+                                          fetch=lambda url: "curl: (56) Recv failure: Connection reset by peer")
+    monkeypatch.setattr(F.Flow, "FINDING_WAIT", 120)
+    monkeypatch.setattr(F.Flow, "GIVE_UP_GRACE", 1)
+    begin = time.monotonic()
+    try:
+        report = flow.run({"model": "scripted"})
+    finally:
+        server.shutdown()
+    assert time.monotonic() - begin < 60, "no waiting out FINDING_WAIT once the worker gave up"
+    assert report.failed() == ["ARTEX stored a finding (GET /api/exploration/findings)"], report.text()
+    step = next(s for s in report.steps if s["step"].startswith("ARTEX stored a finding"))
+    assert "the worker's shell found no marker" in step["detail"] and "'worker': 2" in step["detail"]
+    text = report.text()
+    assert "## What ARTEX and sandbox-ai saw" in text and "- task 1: running" in text
+    assert "## ARTEX's activity of the task (GET /api/exploration/activity)" in text
+    assert "worker-1 tool_use Bash" in text
+    assert "## The scripted model's requests" in text and "no marker in the shell's answer: curl: (56)" in text
+    assert report.steps[-1]["ok"] is True, "the cleanup deletes ARTEX's data all the same"
+    state = json.loads(state_path.read_text())
+    assert state["key"] not in text and state["password"] not in text
 
 
 def test_a_volume_left_after_the_delete_fails_the_cleanup_and_is_removed(tmp_path, monkeypatch):

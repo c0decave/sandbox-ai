@@ -364,7 +364,7 @@ def test_a_pod_that_could_not_be_stopped_ends_no_server(podman, monkeypatch):
 def test_deleting_a_start_ends_the_servers_nothing_uses_any_more(podman, monkeypatch):
     make_session("claude-gone", keep=True)
     asked = watch_servers(monkeypatch, sessions.starts())
-    monkeypatch.setattr(sessions, "forget_service_volumes", lambda key: [])
+    monkeypatch.setattr(sessions, "forget_service_volumes", lambda key, keep=(), delete=(): [])  # (no volume)
     assert sessions.delete("claude-gone", yes=True) == 0
     assert asked == [(None, False)] and not sessions.session_dir("claude-gone").exists()
 

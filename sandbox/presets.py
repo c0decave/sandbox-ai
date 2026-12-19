@@ -97,8 +97,12 @@ KINDS = ("text", "folder", "file", "port", "device", "host", "secret", "llm", "v
 # A value of kind "choice" (0.2.84): one of a few named "choices" ({ID: {"label", "value"}}), its "default" one of them;
 # "{NAME}" stands as a token of its own in the options and becomes the chosen one's value - one flag without a value
 # (--pentest-all), or "" for none (the token is left out). The pentest presets: --preset-value mode=all.
+# A choice with a flag may bring "options" too: tokens that follow its flag when it is chosen - only the settings of the
+# pentest profile the flag names (CHOICE_OPTIONS), their values placeholders of other values (an optional one left empty
+# drops its pair, as in the options): `mode=all` lifts the proxy's restrictions for the preset's target and domain only.
 CHOICE_ID = LazyRegex(r"[a-z][a-z0-9-]{0,31}")
 CHOICE_VALUE = LazyRegex(r"(?:--[a-z][a-z0-9-]{1,40})?")
+CHOICE_OPTIONS = ("--pentest-scope", "--pentest-rate", "--pentest-window")
 # A preset's "bridge" (optional): a session bridge it PROPOSES between its start and another running session, the
 # value of kind session the human picks (never fixed in the file). Made only once the preset's own start runs, after
 # the human confirmed it on a terminal with what `bridge add --dry-run` warns about (propose_bridge), by bridge add's
@@ -429,6 +433,8 @@ def problems(document, where="preset", origin=None):
                 f"{{{name}}}" in option and option != f"{{{name}}}" for option in document.get("options", [])
                 if isinstance(option, str)):
             found.append(f"{where}: value {name!r}: a choice stands as a token of its own in the options (\"{{{name}}}\")")
+        elif spec.get("kind") == "choice" and choice_placeholders_problem(spec, values):
+            found.append(f"{where}: value {name!r}: {choice_placeholders_problem(spec, values)}")
         elif "vpn_type" in spec and (spec.get("kind") != "vpn" or not isinstance(spec["vpn_type"], str)
                                      or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", spec["vpn_type"])):
             found.append(f"{where}: value {name!r}: vpn_type (the type its VPN profile must have, e.g. tor) is for a "
@@ -968,17 +974,51 @@ def choice_problem(spec, origin=None):
         return "choices are for a value of kind choice"
     if not isinstance(choices, dict) or not 2 <= len(choices) <= 8 or not all(
             isinstance(key, str) and CHOICE_ID.fullmatch(key) and isinstance(choice, dict)
-            and set(choice) == {"label", "value"} and isinstance(choice["label"], str) and 0 < len(choice["label"]) <= 120
+            and {"label", "value"} <= set(choice) <= {"label", "value", "options"}
+            and isinstance(choice["label"], str) and 0 < len(choice["label"]) <= 120
             and isinstance(choice["value"], str) and CHOICE_VALUE.fullmatch(choice["value"])
+            and ("options" not in choice or choice["value"] and isinstance(choice["options"], list)
+                 and 0 < len(choice["options"]) <= 8 and all(isinstance(o, str) and 0 < len(o) <= 300
+                                                             for o in choice["options"]))
             for key, choice in choices.items()):
         return ("choices are 2 to 8 {ID: {\"label\": TEXT, \"value\": \"--flag\" or \"\"}} (ID: a-z, 0-9, -; one flag "
-                "without a value, or none)")
+                "without a value, or none), a flag's with \"options\": 1 to 8 texts that follow it")
     refused = sorted({choice["value"] for choice in choices.values() if choice["value"] in refused_flags(origin)})
     if refused:
         return f"{', '.join(refused)} is not allowed in a preset"
+    for choice in choices.values():
+        for option in choice.get("options", []):
+            if option.startswith("-") and option.split("=", 1)[0] not in CHOICE_OPTIONS:
+                return f"a choice's options are {', '.join(CHOICE_OPTIONS)} with their values (not {option})"
     if spec.get("default") not in choices:
         return f"its default is one of the choices ({', '.join(choices)})"
     return None
+
+
+def choice_placeholders_problem(spec, values):
+    """What is wrong with the placeholders in the options of the choice SPEC's choices (VALUES: the preset's), or None:
+    each names a declared value that is no choice."""
+    for choice in (spec.get("choices") or {}).values():
+        for option in choice.get("options", []) if isinstance(choice, dict) else []:
+            for name in PLACEHOLDER.findall(str(option)):
+                if name not in values:
+                    return f"{{{name}}} in a choice's options is not declared in values"
+                if isinstance(values[name], dict) and values[name].get("kind") == "choice":
+                    return f"{{{name}}} in a choice's options is a choice itself"
+    return None
+
+
+def chosen_options(preset, given):
+    """PRESET's options with the "options" of each chosen choice (GIVEN, else its default) right after its token."""
+    options = []
+    for option in preset.get("options", []):
+        options.append(option)
+        name = PLACEHOLDER.fullmatch(str(option))
+        spec = preset.get("values", {}).get(name.group(1)) if name else None
+        if isinstance(spec, dict) and spec.get("kind") == "choice":
+            choice = (spec.get("choices") or {}).get(given.get(name.group(1), spec.get("default")))
+            options += list(choice.get("options", [])) if isinstance(choice, dict) else []
+    return options
 
 
 def checked_values(preset, given, notes=None):
@@ -1076,7 +1116,7 @@ def expand(preset, given=None, extras=True):
     """The launcher options of PRESET with its values filled in. An option whose placeholders are all optional and
     empty is left out, with the flag before it (["--mount", "{extra}"] goes when extra is not given)."""
     values = resolved_values(preset, given or {})
-    options, result = list(preset.get("options", [])), []
+    options, result = chosen_options(preset, given or {}), []
     index = 0
     while index < len(options):
         option = options[index]

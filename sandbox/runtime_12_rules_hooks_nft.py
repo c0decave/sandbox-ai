@@ -1667,15 +1667,17 @@ def set_rules(prefix, verdict):
     return rules
 
 
-def original_matches(sources, version=None):
+def original_matches(sources, version=None, kinds=None):
     """The matches (of ct original: where the agent MEANT the connection to go) of the connections the sets of SOURCES
-    [(prefix, with_dns)] let through, without a verdict; VERSION 4 or 6: of that family only. WITH_DNS: the TCP port 53
-    of the prefix's nameservers (dns) too. Each source's stub and DNS sets are no connection of the agent's."""
+    [(prefix, with_dns)] let through, without a verdict; VERSION 4 or 6: of that family only; KINDS: of the sets of
+    those kinds only (nets, https, tcp, dns). WITH_DNS: the TCP port 53 of the prefix's nameservers (dns) too. Each
+    source's stub and DNS sets are no connection of the agent's."""
     matches = []
     for prefix, with_dns in sources:
         for kind in set_kinds(prefix):
             for v in (4, 6):
-                if version not in (None, v) or kind == "stub" or kind == "dns" and not with_dns:
+                if version not in (None, v) or kind == "stub" or kind == "dns" and not with_dns or \
+                        kinds is not None and kind not in kinds:
                     continue
                 family, name = ("ip" if v == 4 else "ip6"), f"@{set_name(prefix, kind, v)}"
                 if kind == "nets":
@@ -1867,14 +1869,14 @@ def gate_record_less(text):
     return "".join(keep) if len(keep) != len(lines) else None
 
 
-def gate_matches(sources, allow_all=False, ports=(), version=None):
+def gate_matches(sources, allow_all=False, ports=(), version=None, kinds=None):
     """The matches (of ct original: the destination the agent meant) of the connections the sets of SOURCES
-    [(prefix, with_dns)] let through (original_matches), and the host's PORTS (pasta's forwards, the supervisor's relays:
-    on its loopback addresses only); [""] (a match of everything) when ALLOW_ALL (every destination is allowed).
-    VERSION 4 or 6: of that family only."""
+    [(prefix, with_dns)] let through (original_matches; KINDS: of those kinds of sets only), and the host's PORTS
+    (pasta's forwards, the supervisor's relays: on its loopback addresses only); [""] (a match of everything) when
+    ALLOW_ALL (every destination is allowed). VERSION 4 or 6: of that family only."""
     if allow_all:
         return [""]
-    matches = original_matches(sources, version)
+    matches = original_matches(sources, version, kinds)
     if ports:
         port_set = nft_set(sorted({int(port) for port in ports}))
         for v, address in ((4, "ip daddr 127.0.0.1"), (6, "ip6 daddr ::1")):
@@ -1883,13 +1885,157 @@ def gate_matches(sources, allow_all=False, ports=(), version=None):
     return matches
 
 
-def gate_parts(allow, relays=(), refused=()):
-    """(rules, sets) of the chains "gate" (what ALLOW and RELAYS allow now, gate_matches) and "refused" (REFUSED)."""
+# Dial first (review of ARTEX r2, finding 1): the handshake with the proxy completed for every port of an allowed
+# address, so a connect scan (nmap -sT) saw each one open - a closed port only reset after connect() succeeded - and a
+# filtered one held a proxy connection for 30 s. Now the SYN of a connection to what an address range or an address and
+# port let through (DIALED_KINDS; not HTTPS of an allowed name, a nameserver or a host port: the agent's own work, never
+# a scan) goes to the chain "probe": the connection proxy dials the destination itself first (SynProbe: it sees the
+# client's socket waiting in SYN_SENT), the supervisor puts the answer into the probe sets (ProbeResults), and the
+# client's next SYN gets it - open: the redirect to the proxy (which uses the connection it dialed); closed: a reset
+# (ECONNREFUSED); unreachable: ICMP host unreachable; no answer: dropped, as the target's own firewall does. Each answer
+# is kept PROBE_SECONDS (the proxy's own dial corrects an open one that closed meanwhile).
+DIALED_KINDS = ("nets", "tcp")
+PROBE_STATES = ("open", "closed", "unreachable")
+PROBE_VERDICTS = {"open": "accept", "closed": GATE_RESET, "unreachable": "reject with icmpx type host-unreachable"}
+PROBE_SECONDS = {"open": 3600, "closed": 30, "unreachable": 30, "filtered": 30}
+PROBE_SET_SIZE = 65536
+# The probe sets: (address, protocol, port), each element with its own timeout. In the table when the SYN gate is.
+PROBE_DECLARATIONS = tuple(f" set {set_name('probe', state, v)} {{ type ipv{v}_addr . inet_proto . inet_service; "
+                           f"flags timeout; size {PROBE_SET_SIZE}; }}" for state in PROBE_STATES for v in (4, 6))
+# The chain "probe" (before "proxied", which jumps to it): what the probe sets say, else dropped while the proxy dials.
+PROBE_CHAIN = (" chain probe {",
+               *(f"  meta nfproto ipv{v} meta l4proto tcp ct original {'ip' if v == 4 else 'ip6'} daddr . meta l4proto . "
+                 f"ct original proto-dst @{set_name('probe', state, v)} {PROBE_VERDICTS[state]}"
+                 for state in PROBE_STATES for v in (4, 6)),
+               "  drop", " }")
+# Dial first switched off for the rest of the run (the proxy cannot see the sockets, nft refused the probe sets): every
+# connection the chain "proxied" lets through reaches the proxy at once, as before dial first.
+PROBE_OFF = f"flush chain {SET_TABLE} probe\nadd rule {SET_TABLE} probe accept\n"
+
+
+def gate_lines(sources, allow_all=False, ports=(), probe=False):
+    """The rules (each with its verdict, no "add rule") of the connections the sets of SOURCES [(prefix, with_dns)] and
+    the host's PORTS let through (gate_matches), for the chain "proxied" or "gate": `accept`, or with PROBE `jump probe`
+    for what DIALED_KINDS (an address range, an address and port) or ALLOW_ALL let through - dial first. HTTPS of the
+    allowed names, the nameservers and the host's ports come first and are accepted as they are."""
+    if not probe:
+        return [f"{match + ' ' if match else ''}accept" for match in gate_matches(sources, allow_all, ports)]
+    direct = gate_matches(sources, False, ports, kinds=("https", "dns"))
+    dialed = [""] if allow_all else original_matches(sources, kinds=DIALED_KINDS)
+    return [f"{match} accept" for match in direct] + [f"{match + ' ' if match else ''}jump probe" for match in dialed]
+
+
+def probe_script(results):
+    """The nft commands that put RESULTS [(address, port, state)] (PROBE_STATES; the last one of a destination counts)
+    into the probe sets, each for its PROBE_SECONDS: taken out of the other two first (added for a second and deleted:
+    deleting an element that is not there fails the whole call)."""
+    latest = {}
+    for address, port, state in results:
+        if state not in PROBE_STATES:
+            raise ValueError(f"not a probe result: {state!r}")
+        port = int(port)
+        if not 0 < port < 65536:
+            raise ValueError(f"not a port: {port}")
+        latest[(ipaddress.ip_address(str(address)), port)] = state
+    lines = []
+    for (ip, port), state in latest.items():
+        key = f"{ip} . {TCP_PROTOCOL} . {port}"
+        for other in PROBE_STATES:
+            name = f"{SET_TABLE} {set_name('probe', other, ip.version)}"
+            lines += [f"add element {name} {{ {key} timeout 1s }}", f"delete element {name} {{ {key} }}"]
+        lines.append(f"add element {SET_TABLE} {set_name('probe', state, ip.version)} "
+                     f"{{ {key} timeout {PROBE_SECONDS[state]}s }}")
+    return "".join(line + "\n" for line in lines)
+
+
+PROBE_BATCH = 32            # answers in one call to nft (7 element changes each: far below ELEMENTS_PER_CALL)
+PROBE_FLUSH_SECONDS = 0.05  # answers that come within this are put into the firewall together
+PROBE_QUEUE = 65536         # answers waiting at most (one per destination: the latest)
+PROBE_OFF_TEXT = ("dial first is off for the rest of this run ({why}): an allowed address's every port completes a "
+                  "handshake with the proxy again, so a connect scan sees closed ports open - restart the run to have "
+                  "it back")
+
+
+class ProbeResults:
+    """Dial first, the supervisor's side (PROBE_CHAIN): the proxy's answers (serve_asks "probed": {"address", "port",
+    "state"}, SynProbe) into the firewall's probe sets - those that come within PROBE_FLUSH_SECONDS in one call to nft
+    (probe_script, PROBE_BATCH at a time). A result opens nothing: the chain "probe" is reached only by what the run
+    allows. Should nft refuse them, or the proxy say it cannot dial first ("probe-off"), the chain lets every such SYN
+    through from then on (PROBE_OFF) - said once, on standard error and as a safeguard. NETWORK: the RuntimeNetwork
+    (its apply_rules, or APPLY)."""
+
+    def __init__(self, network, apply=None, wait=PROBE_FLUSH_SECONDS):
+        self.apply = apply or network.apply_rules
+        self.wait, self.lock, self.wake = wait, threading.Lock(), threading.Event()
+        self.queue, self.off, self.thread = {}, None, None
+
+    def put(self, details):
+        """One answer of the proxy; False when it is not taken (no answer, dial first off, too many waiting)."""
+        if not isinstance(details, dict):
+            return False
+        port, state = details.get("port"), details.get("state")
+        try:
+            address = str(ipaddress.ip_address(str(details.get("address"))))
+        except ValueError:
+            return False
+        if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536 or state not in PROBE_STATES:
+            return False
+        with self.lock:
+            if self.off is not None or (len(self.queue) >= PROBE_QUEUE and (address, port) not in self.queue):
+                return False
+            self.queue[(address, port)] = state
+            if self.thread is None:
+                self.thread = threading.Thread(target=self.run, name="dial-first", daemon=True)
+                self.thread.start()
+        self.wake.set()
+        return True
+
+    def run(self):
+        while self.off is None:
+            self.wake.wait()
+            time.sleep(self.wait)
+            self.wake.clear()
+            self.flush()
+
+    def flush(self):
+        """Put what waits into the firewall; True when it was (or nothing waited)."""
+        with self.lock:
+            batch, self.queue = list(self.queue.items()), {}
+        try:
+            for at in range(0, len(batch), PROBE_BATCH):
+                self.apply(probe_script([(a, p, state) for (a, p), state in batch[at:at + PROBE_BATCH]]))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.switch_off(f"nft refused the answers: {nft_words(exc)}")
+            return False
+        return True
+
+    def switch_off(self, why):
+        """Dial first off for the rest of the run (WHY): the chain "probe" lets everything through. Said once."""
+        with self.lock:
+            if self.off is not None:
+                return
+            self.off, self.queue = printable_text(str(why), 200), {}
+        self.wake.set()
+        failed = None
+        try:
+            self.apply(PROBE_OFF)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            failed = nft_words(exc)
+        text = PROBE_OFF_TEXT.format(why=self.off) if failed is None else \
+            (f"dial first failed ({self.off}) and could not be switched off ({failed}): a connection to an allowed "
+             "address and port a dial has not answered stays held - restart the run")
+        with contextlib.suppress(Exception):
+            print(f"agent-sandbox: warning: {text}", file=sys.stderr, flush=True)
+        safeguard_event("guard", "dial first", text)
+
+
+def gate_parts(allow, relays=(), refused=(), probe=True):
+    """(rules, sets) of the chains "gate" (what ALLOW and RELAYS allow now, gate_lines: dial first with PROBE) and
+    "refused" (REFUSED)."""
     gate, deny = f"{SET_TABLE} gate", f"{SET_TABLE} refused"
     ports = [*allow.get("loopback", []), *relays]
     rules = [f"flush chain {gate}",
-             *[f"add rule {gate} {match + ' ' if match else ''}accept"
-               for match in gate_matches([("gate", False)], bool(allow.get("all")), ports)],
+             *[f"add rule {gate} {line}" for line in gate_lines([("gate", False)], bool(allow.get("all")), ports, probe)],
              f"flush chain {deny}"]
     rules += [f"add rule {deny} meta nfproto ipv{v} meta l4proto tcp ct original {'ip' if v == 4 else 'ip6'} daddr . "
               f"meta l4proto . ct original proto-dst @{set_name('refused', 'tcp', v)} {GATE_RESET}" for v in (4, 6)]

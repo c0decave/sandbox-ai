@@ -1,0 +1,184 @@
+sandbox-ai's patch 14 of 14 to ARTEX v0.3.31: server/ (auth.go, sandbox_origin_test.go, auth_cookie_only_test.go),
+  web/src/lib/api.ts
+- no token in a URL: extractToken takes the Authorization header or the console's own cookie (patch 12), no longer
+  ?token= for an event stream (patch 2 had kept upstream's there); the console's sseUrl appends none - its
+  EventSource is of the same origin and sends the cookie (Path=/api/). A token in a URL ended up in logs and the
+  browser's history
+- the cookie only on a request of the console's own page: one whose Sec-Fetch-Site is another than same-origin or
+  none (a page of another port of 127.0.0.1 is the same site for SameSite=Strict) is not authenticated by it; a
+  request without the header (not a browser's) as before; the Authorization header as before
+- server/auth_cookie_only_test.go: an event stream with the cookie alone is let in, with only ?token= refused; the
+  cookie with Sec-Fetch-Site same-origin, none or none sent works, same-site and cross-site do not; patch 2's test
+  of the URL token now says it is never taken
+
+diff --git a/server/auth.go b/server/auth.go
+index c7f05c0..7bbf1d2 100644
+--- a/server/auth.go
++++ b/server/auth.go
+@@ -104,25 +104,32 @@ func verifyJWT(tokenStr string, key []byte) bool {
+ 	return err == nil && t.Valid
+ }
+ 
+-// extractToken reads the JWT from Authorization: Bearer header,
+-// the console's own cookie (sandbox-ai: tokenCookieName), or ?token= query param (for SSE connections).
+-// sandbox-ai: the query param only for an EventSource's GET (Accept: text/event-stream), which cannot
+-// send a header; on any other request a token in the URL is ignored.
++// extractToken reads the JWT from Authorization: Bearer header or the console's own cookie (sandbox-ai:
++// tokenCookieName). sandbox-ai: never from the URL (?token=, upstream's for event streams: an EventSource of the
++// same origin sends the cookie), and the cookie only on a request of the console's own page (cookieFetchAllowed).
+ func extractToken(r *http.Request) string {
+ 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
+ 		return strings.TrimPrefix(h, "Bearer ")
+ 	}
+-	if name := tokenCookieName(r); name != "" {
++	if name := tokenCookieName(r); name != "" && cookieFetchAllowed(r) {
+ 		if c, err := r.Cookie(name); err == nil && c.Value != "" {
+ 			return c.Value
+ 		}
+ 	}
+-	if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+-		return r.URL.Query().Get("token")
+-	}
+ 	return ""
+ }
+ 
++// cookieFetchAllowed (sandbox-ai): the request's Sec-Fetch-Site, where the browser sends one, is same-origin or
++// none (typed, a bookmark). The cookie is SameSite=Strict, but every port of 127.0.0.1 is the same site: a page of
++// another console or server on the loopback would make the browser send it.
++func cookieFetchAllowed(r *http.Request) bool {
++	switch r.Header.Get("Sec-Fetch-Site") {
++	case "", "same-origin", "none":
++		return true
++	}
++	return false
++}
++
+ // sandbox-ai: the token's cookie is the console's own. Upstream's console wrote artex_token from script for its
+ // host, every port, for 7 days: two consoles on 127.0.0.1 overwrote each other's, any script of the page could read
+ // it. It is needed (the backup's export, a task's file downloads and image previews are plain links the browser
+diff --git a/server/auth_cookie_only_test.go b/server/auth_cookie_only_test.go
+new file mode 100644
+index 0000000..3de3481
+--- /dev/null
++++ b/server/auth_cookie_only_test.go
+@@ -0,0 +1,65 @@
++package server
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"testing"
++)
++
++// sandbox-ai's tests of its patch 14: an event stream authenticates with the console's cookie alone, never with a
++// token in its URL; the cookie only on a request of the console's own page (Sec-Fetch-Site).
++
++func cookieOnlyServer(t *testing.T) (http.Handler, string) {
++	t.Helper()
++	s := &Server{jwtKey: []byte("cookie-only-test-signing-key-32-chars")}
++	token, err := signJWT(s.jwtKey)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return s.requireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })), token
++}
++
++func TestEventStreamAuthenticatesWithTheCookieAlone(t *testing.T) {
++	handler, token := cookieOnlyServer(t)
++	stream := httptest.NewRequest("GET", "http://127.0.0.1:8790/api/logs/stream", nil)
++	stream.Header.Set("Accept", "text/event-stream")
++	stream.AddCookie(&http.Cookie{Name: "artex_token_8790", Value: token})
++	w := httptest.NewRecorder()
++	handler.ServeHTTP(w, stream)
++	if w.Code != 204 {
++		t.Errorf("the stream with the console's cookie: status %d, want 204", w.Code)
++	}
++	url := httptest.NewRequest("GET", "http://127.0.0.1:8790/api/logs/stream?token="+token, nil)
++	url.Header.Set("Accept", "text/event-stream")
++	w = httptest.NewRecorder()
++	handler.ServeHTTP(w, url)
++	if w.Code != 401 {
++		t.Errorf("the stream with a token in its URL only: status %d, want 401", w.Code)
++	}
++}
++
++func TestCookieFetchSiteOnlyTheConsolesOwnPage(t *testing.T) {
++	handler, token := cookieOnlyServer(t)
++	for site, want := range map[string]int{
++		"": 204, "same-origin": 204, "none": 204, "same-site": 401, "cross-site": 401,
++	} {
++		r := httptest.NewRequest("GET", "http://127.0.0.1:8790/api/tasks/1/files/download?path=a", nil)
++		r.AddCookie(&http.Cookie{Name: "artex_token_8790", Value: token})
++		if site != "" {
++			r.Header.Set("Sec-Fetch-Site", site)
++		}
++		w := httptest.NewRecorder()
++		handler.ServeHTTP(w, r)
++		if w.Code != want {
++			t.Errorf("Sec-Fetch-Site %q with the cookie: status %d, want %d", site, w.Code, want)
++		}
++	}
++	bearer := httptest.NewRequest("GET", "http://127.0.0.1:8790/api/tasks", nil)
++	bearer.Header.Set("Authorization", "Bearer "+token)
++	bearer.Header.Set("Sec-Fetch-Site", "cross-site")
++	w := httptest.NewRecorder()
++	handler.ServeHTTP(w, bearer)
++	if w.Code != 204 {
++		t.Errorf("a bearer token (no page of another site can set it): status %d, want 204", w.Code)
++	}
++}
+diff --git a/server/sandbox_origin_test.go b/server/sandbox_origin_test.go
+index c99dbc9..cda2b1f 100644
+--- a/server/sandbox_origin_test.go
++++ b/server/sandbox_origin_test.go
+@@ -84,20 +84,16 @@ func TestCorsAddsNoHeader(t *testing.T) {
+ 	}
+ }
+ 
+-func TestExtractTokenTakesAURLTokenOnlyForAnEventStream(t *testing.T) {
++func TestExtractTokenNeverTakesAURLToken(t *testing.T) {
++	// sandbox-ai (patch 14): not for an event stream either - its EventSource sends the console's cookie.
+ 	plain := httptest.NewRequest("GET", "/api/tasks?token=abc", nil)
+ 	if got := extractToken(plain); got != "" {
+ 		t.Errorf("a plain GET's URL token was taken: %q", got)
+ 	}
+-	posted := httptest.NewRequest("POST", "/api/tasks?token=abc", nil)
+-	posted.Header.Set("Accept", "text/event-stream")
+-	if got := extractToken(posted); got != "" {
+-		t.Errorf("a POST's URL token was taken: %q", got)
+-	}
+ 	stream := httptest.NewRequest("GET", "/api/logs/stream?token=abc", nil)
+ 	stream.Header.Set("Accept", "text/event-stream")
+-	if got := extractToken(stream); got != "abc" {
+-		t.Errorf("an event stream's URL token: %q, want abc", got)
++	if got := extractToken(stream); got != "" {
++		t.Errorf("an event stream's URL token was taken: %q", got)
+ 	}
+ 	bearer := httptest.NewRequest("GET", "/api/tasks?token=abc", nil)
+ 	bearer.Header.Set("Authorization", "Bearer xyz")
+diff --git a/web/src/lib/api.ts b/web/src/lib/api.ts
+index 18b012e..8c497ac 100644
+--- a/web/src/lib/api.ts
++++ b/web/src/lib/api.ts
+@@ -290,7 +290,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
+ // to the Go backend on :8787, whose CORS is open.
+ //
+ // Override either default with NEXT_PUBLIC_SSE_BASE (set it to "" to force same-origin).
+-// Token is appended as ?token= because SSE can't carry cookies cross-origin.
++// sandbox-ai: no ?token= - the console's cookie authenticates its same-origin streams.
+ // mockReport returns a canned Markdown report for the demo.
+ function mockReport(_task?: string): string {
+   return `# ARTEX 渗透测试报告 — Acme Corp
+@@ -320,9 +320,9 @@ export function sseUrl(path: string): string {
+     (process.env.NODE_ENV !== "production" && typeof window !== "undefined"
+       ? `${window.location.protocol}//${window.location.hostname}:8787`
+       : "");
+-  const token = getToken();
+-  const sep = path.includes("?") ? "&" : "?";
+-  return token ? `${base}${path}${sep}token=${encodeURIComponent(token)}` : `${base}${path}`;
++  // sandbox-ai: no token in the URL (it ends up in logs and the history); the same-origin EventSource sends the
++  // console's own cookie, which the server sets at the login.
++  return `${base}${path}`;
+ }
+ 
+ export function openSSE(path: string): EventSource {

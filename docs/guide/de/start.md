@@ -712,18 +712,32 @@ sandbox-ai claude --preset artex-pentest --preset-value target=10.10.10.5 --pres
 
 - Seine Daten sind das Podman-Volume der Sitzung `sandbox-ai-svc-KEY_artex-0`: wieder da, wenn Sie die Sitzung fortsetzen oder neu starten (`sandbox-ai resume NAME`, erneut `--session NAME`), nie mit einer anderen Sitzung geteilt.
 - Sie finden sie in der Konsole von ARTEX; der Start und `sandbox-ai artex console` (`--json`: `volume`) nennen das Volume. Sichern: `podman volume export VOLUME --output artex-data.tar`.
-- Das Löschen der Sitzung fragt, ob die Daten von ARTEX mitgehen, und behält sie, wenn Sie es nicht sagen (`--artex-data keep|delete` antwortet ohne Frage; App und Webseite fragen ebenso; der Ablauf ungenutzter behaltener Starts behält sie). Behaltene Daten: `sandbox-ai artex data list` zeigt sie, `sandbox-ai artex data delete VOLUME` entfernt sie, `sandbox-ai gc` nennt sie. Eine neue Sitzung übernimmt nie ein behaltenes Volume.
-- `--artex-data fresh`: bei jedem Start neu. Ein Start, der nichts behält (`--no-keep`), ist immer neu. Eine Kopie der Sitzung (auch auf einen anderen Host) beginnt mit leeren Daten; auf einem anderen Host (`hosts run`) ist das Volume das jenes Hosts.
+- Herausholen: in der Konsole *Findings*, *Export* (Markdown als eine Datei oder als Zip mit einer je Fund, CSV, JSON) und *System*, *Settings*, *Backup and migration* (alles, in der Konsole einer anderen Sitzung wiederhergestellt); aus einem Skript mit dem Token der Anmeldung `GET /api/exploration/findings/export?scope=all&format=md-single` (oder `md-zip`, `csv`, `json`) und `GET /api/system/backup/export` ([docs/ARTEX.md](../../../docs/ARTEX.md#getting-its-findings-out)).
+- Das Löschen der Sitzung fragt, ob die Daten von ARTEX mitgehen, und behält sie, wenn Sie es nicht sagen (`--artex-data keep|delete` antwortet ohne Frage; App und Webseite fragen, sobald die Sitzung ein Volume von ARTEX hat; der Ablauf ungenutzter behaltener Starts behält sie). Antwortet Podman nicht, bricht das Löschen ab und nichts wird entfernt. Behaltene Daten: `sandbox-ai artex data list` zeigt sie mit ihrer Größe, `sandbox-ai artex data delete VOLUME` entfernt sie, `sandbox-ai gc` nennt sie und ihre Gesamtgröße. Eine neue Sitzung übernimmt nie das Volume einer anderen: ein Start verweigert eines, das seine Sitzung nicht angelegt hat.
+- `--artex-data fresh`: bei jedem Start neu. Ein Start, der nichts behält (`--no-keep`), ist immer neu. Kopieren, Verschieben oder Duplizieren der Sitzung nimmt die Daten von ARTEX nicht mit und sagt, wie es geht (das eigene Backup von ARTEX, oder `podman volume export`, dann `podman volume import` in das Volume der neuen Sitzung, während sie gestoppt ist und nachdem Sie es leeren: ein Import ergänzt, was da ist); auf einem anderen Host (`hosts run`) ist das Volume das jenes Hosts.
+
+**Wenn es endet, während die Sitzung läuft:**
+
+- Ein Absturz von ARTEX wird neu gestartet (dreimal, nach 2, 4 und 8 s). Endet es endgültig oder endet sein PostgreSQL, sagt der Start `error: ARTEX ended (exit N)` mit der Datei seiner Ausgabe, `sandbox-ai artex console` sagt es auch, und der Agent läuft weiter: starten Sie die Sitzung neu für ein neues ARTEX (seine Daten bleiben).
+- Ein Absturz beim Start lässt den Start sofort scheitern und nennt diese Datei.
+- Ein Stopp beendet ARTEX und PostgreSQL sauber (bis zu 25 s), bevor der Pod geht.
 
 **In der App:** die Zeile ARTEX unter dem laufenden Start (Sitzungen), Rechtsklick *Seine Konsole öffnen…*: ihre Adresse, Benutzer und Passwort; auf diesem Rechner öffnet sie sich in Ihrem Browser.
 
-Auf einem **anderen Host** (`sandbox-ai hosts run HOST -- claude --artex` oder das Board mit diesem Host) ist „dieser Rechner“ dieser Host: die Konsole liegt auf *dessen* 127.0.0.1 und ist von hier über einen SSH-Tunnel erreichbar (`ssh -L 8787:127.0.0.1:8787 USER@ADRESSE`); `sandbox-ai hosts run HOST -- artex console` zeigt dort ihre Adresse und das Passwort.
+**In der Weboberfläche:** *ARTEX-Konsole…* eines laufenden Starts zeigt Adresse und Benutzer; das Passwort erst nach *Passwort zeigen*.
+
+**`sandbox-ai artex console`:** solange ARTEX startet, sagt es *starting*; konnte die Konsole nicht weitergeleitet werden, sagt es warum (`error: ... not forwarded: ...`), nie nur „läuft nicht“. `--json` mit einem Namen gibt das Objekt dieses Starts aus (ein Name, den mehrere Starts haben: Exit-Status 2 mit ihren Runs); ohne Namen immer eine Liste (`[]`, wenn keiner läuft). Ein Neustart bekommt sofort denselben Port wieder (dieselbe Adresse); melden Sie sich neu an: Passwort und Schlüssel der Anmeldung sind bei jedem Start neu. Höchstens 64 Verbindungen zur Konsole gleichzeitig; weitere bekommen *503*.
+
+**Sein Image** trägt den Hash dessen, woraus es gebaut ist (`Containerfile.artex` und `artex-build/`, die Patches von sandbox-ai): ein Start verweigert ein Image aus anderen Dateien (`--artex: ARTEX's image is outdated ... sandbox-ai build artex`), `sandbox-ai outdated` und `sandbox-ai doctor` nennen es.
+
+Auf einem **anderen Host** (`sandbox-ai hosts run HOST -- claude --artex` oder das Board mit diesem Host) ist „dieser Rechner“ dieser Host: die Konsole liegt auf *dessen* 127.0.0.1 und ist von hier über einen SSH-Tunnel erreichbar. `hosts run` nennt den Befehl des Tunnels mit dem echten Port (`ssh -N -L PORT:127.0.0.1:PORT USER@ADRESSE`); `sandbox-ai hosts run HOST -- artex console NAME` zeigt dort Adresse und Passwort, und `sandbox-ai hosts run HOST --artex-tunnel -- artex console NAME` öffnet den Tunnel selbst, bis Strg+C.
 
 **sandbox-ais Patches** (`sandbox/artex-build/`, auch im Image unter `/opt/artex/sandbox-ai`):
 
 - Entfernen das Selbst-Update (es lud neue Releases herunter und führte sie aus).
 - Halten Konsole und Aufzeichnungs-Proxy nur auf dem Loopback (die Binärdatei lehnt eine andere Adresse ab).
 - Ersetzen die Einrichtung des Admin-Passworts durch den ersten Aufrufer durch ein Passwort, das sandbox-ai bei jedem Start wählt und setzt, bevor ARTEX lauscht.
+- Binden das Login-Cookie der Konsole an ihre eigene Konsole (ihr Port im Namen, für Skripte nicht lesbar, 12 Stunden); ein neuer Token-Schlüssel bei jedem Start beendet ältere Logins.
 
 **Isolation:**
 
@@ -890,7 +904,7 @@ sandbox-ai mcp add mcp:imap --env IMAP_HOST=imap.example.org --env IMAP_USER=me@
 - Ein Preset enthält nie ein Secret (Optionen nennen sie nur), darf kein Login hineinkopieren (`--copy-auth`, `--auth-file`, ...) und kein `--rules` tragen (eine `"rules"`-Datei daneben wird für es übergeben).
 - Nur eigene Presets dürfen Workspaces nennen (`--workspace {folder}`: allein Ihre, nie weitergegeben); ein eingebautes Preset oder eines aus einem weiteren Verzeichnis darf es nicht.
 - Ein Ordner, eine Datei oder ein Gerät, das Vorgabe eines Wertes ist und hier nicht existiert, wird bei optionalem Wert mit einem Hinweis weggelassen; ein verlangter hält den Start an und nennt das `--preset-value NAME=PATH`, das zu geben ist (ein Start legt nie einen leeren Workspace an seiner Stelle an).
-- Ein Wert der Art `choice` bietet wenige benannte Auswahlen, jede eine Option ohne Wert oder keine: `{"kind": "choice", "default": "fine-grained", "choices": {"fine-grained": {"label": "...", "value": ""}, "all": {"label": "...", "value": "--pentest-all"}}}`, sein `"{mode}"` ein eigenes Token in den Optionen (die App und die Weboberfläche zeigen eine Auswahl, kein Feld zum Tippen).
+- Ein Wert der Art `choice` bietet wenige benannte Auswahlen, jede eine Option ohne Wert oder keine: `{"kind": "choice", "default": "fine-grained", "choices": {"fine-grained": {"label": "...", "value": ""}, "all": {"label": "...", "value": "--pentest-all"}}}`, sein `"{mode}"` ein eigenes Token in den Optionen (die App und die Weboberfläche zeigen eine Auswahl, kein Feld zum Tippen). Eine Auswahl mit Option darf auch `"options"` mitbringen: Tokens, die bei dieser Wahl nach ihrer Option folgen, nur `--pentest-scope`, `--pentest-rate` und `--pentest-window` mit ihren Werten (`"options": ["--pentest-scope", "{target}"]`; mehrmals angegebenes `--pentest-scope` zählt zusammen).
 
 **Weitere Preset-Verzeichnisse** (eine private Sammlung oder der Checkout eines Teams) werden mit `sandbox-ai presets dirs add DIR` hinzugefügt (aufgelistet mit `presets dirs`, entfernt mit `presets dirs remove DIR`; als `"preset_dirs"` in `~/.config/sandbox-ai/defaults.json` behalten, auch in der App unter Einstellungen > sandbox-ai).
 

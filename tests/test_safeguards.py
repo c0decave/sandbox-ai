@@ -81,6 +81,19 @@ def test_proxy_refusals_are_told_apart():
     assert S.from_connection({"event": "http", "url": "https://ok.example/"}, "run1", r) is None
 
 
+def test_the_proxys_full_places_are_told_once_as_a_resource_warning():
+    """Review r2, finding 5: the proxy's first refusal for want of places says "notice" - one resource warning with what
+    to do; the later ones (every 10 s while it lasts) stay in the connection log only."""
+    r = redact()
+    first = S.from_connection({"event": "denied", "connections": 3, "notice": "proxy-slots",
+                               "reason": "more than 512 connections through the proxy at once: 3 refused (a process "
+                                         "of the sandbox opens them faster than they end)"}, "run1", r)
+    assert first["kind"] == "resources" and first["level"] == "warning" and not first["stays"]
+    assert first["target"] == "connection proxy" and "--allow-net" in first["fix"] and "nmap" in first["fix"]
+    assert S.from_connection({"event": "denied", "connections": 9, "reason": "more than 512 connections through "
+                              "the proxy at once: 9 refused"}, "run1", r) is None
+
+
 def test_a_refused_push_a_canary_push_and_the_taint():
     r = redact()
     push = S.from_connection({"event": "http", "url": "https://github.com/me/repo.git/git-receive-pack",

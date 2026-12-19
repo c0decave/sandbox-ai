@@ -902,6 +902,15 @@ CERTIFICATE_SIGNATURE = LazyRegex(r"^\s*Signature Algorithm: (\S+)", re.M)
 CERTIFICATE_KEY = LazyRegex(r"Public Key Algorithm: (\S+)(?:\s+(?:RSA )?Public-Key: \((\d+) bit\))?")
 OCSP_STATUS = LazyRegex(r"^leaf\.pem: (good|revoked|unknown)\s*$", re.M)
 WEAK_CIPHER = LazyRegex(r"RC4|3DES|DES-CBC|NULL|EXPORT|MD5|anon", re.I)
+# What a target whose TLS is old gets on the proxy's second handshake (ProxyServer.legacy_settings): TLS 1.0 on, every
+# cipher with authentication (SECLEVEL 0: short keys, SHA-1), legacy renegotiation (SSL_OP_LEGACY_SERVER_CONNECT: the
+# ssl module names it from Python 3.12 on). Never for the model provider, an --llm endpoint, a host the proxy holds a key for.
+LEGACY_CIPHERS = "ALL:!aNULL:!eNULL:@SECLEVEL=0"
+OP_LEGACY_SERVER_CONNECT = 0x4
+# The verify codes of a certificate refused for its strength alone (EE key, CA key too small; CA digest too weak):
+# the legacy handshake takes them for a target.
+WEAK_KEY_CODES = (66, 67, 68)
+LEGACY_TARGETS = 1024  # (address, port, name) of targets the legacy handshake reached, which a run remembers
 
 
 class RevocationUnknown(Exception):
@@ -1565,6 +1574,221 @@ def by_name_allowed(allow, address, port, name):
                    for entry in allow.get("by_name", []) if isinstance(entry, list) and len(entry) == 3)
     except (ValueError, TypeError):
         return False
+
+
+# Dial first, the proxy's side (runtime.PROBE_CHAIN): the SYN of a client's connection to what an address range or an
+# address and port let through waits in the firewall until the proxy dialed the destination itself.
+PROBE_LOOK = 0.2      # seconds between two looks at the sockets that wait for a dial (/proc/net/tcp, tcp6)
+PROBE_TIMEOUT = 5.0   # a dial without an answer this long: filtered (the client's SYN stays dropped, as a firewall's)
+PROBE_AT_ONCE = 256   # dials at once (non-blocking: one thread, a poll)
+PROBE_KEEP = 10.0     # an open dial waits this long for the connection it was made for (its client's next SYN)
+PROBE_KEPT = 512      # open dials kept at once
+PROBE_FAILURES = {errno.ECONNREFUSED: "closed", errno.EHOSTUNREACH: "unreachable", errno.ENETUNREACH: "unreachable",
+                  errno.EHOSTDOWN: "unreachable", errno.ENETDOWN: "unreachable"}
+
+
+class SynProbe:
+    """Dial first, the connection proxy's side (review of ARTEX r2, finding 1: a connect scan saw every port of an
+    allowed address open). The sandbox's sockets waiting in SYN_SENT for what the firewall holds for a dial (wanted: an
+    address range, an address and port, every destination, an answer "once", a name proven there - not HTTPS of an
+    allowed name) are dialed from here, without blocking, PROBE_AT_ONCE at a time; REPORT(kind, details) tells the
+    supervisor the answer ("probed": open, closed, unreachable; ProbeResults puts it into the firewall), which the
+    client's next SYN gets. An open dial is kept PROBE_KEEP seconds and is the connection the proxy then uses (take):
+    the destination sees one connection, not a dial and then another. A dial without an answer is "filtered": nothing
+    is reported, the SYN stays dropped. Each answer holds PROBE_SECONDS (the proxy's own dial corrects an open one:
+    correct). One record per dial in the connection log (SERVER.log). PROC: where /proc is; OWN: the users whose
+    sockets are the proxy's own (never dialed for). Neither /proc/net/tcp nor tcp6 readable: REPORT("probe-off") once
+    and the supervisor lets every such SYN through to the proxy, as before dial first."""
+
+    def __init__(self, server, report, proc=Path("/proc"), clock=time.monotonic, own=(PROXY_UID,)):
+        self.server, self.report, self.proc, self.clock, self.own = server, report, Path(proc), clock, set(own)
+        self.lock = threading.Lock()
+        # KNOWN {(address, port): (state, until)}: answered, not dialed again before UNTIL; FLIGHT {(address, port):
+        # (socket, started)}: dialing; KEPT {(address, port): [(socket, since)]}: open, for the connections that follow.
+        self.known, self.flight, self.kept, self.poller, self.fds, self.off = {}, {}, {}, select.poll(), {}, False
+
+    def waiting(self):
+        """{(address, port)} the sandbox's TCP sockets wait for in SYN_SENT, not the proxy's own (OWN), outside its
+        loopback (the redirect leaves that alone); None when neither table can be read."""
+        found, read = set(), False
+        for name in ("tcp", "tcp6"):
+            try:
+                lines = (self.proc / "net" / name).read_text().splitlines()[1:]
+            except OSError:
+                continue
+            read = True
+            for line in lines:
+                fields = line.split()
+                if len(fields) < 8 or fields[3] != "02":  # (SYN_SENT)
+                    continue
+                try:
+                    if int(fields[7]) in self.own:
+                        continue
+                    address, port = Attribution.endpoint(fields[2])
+                    ip = ipaddress.ip_address(address)
+                except (ValueError, IndexError):
+                    continue
+                if not (ip.is_loopback or ip.is_unspecified or ip.is_multicast):
+                    found.add((address, port))
+        return found if read else None
+
+    @staticmethod
+    def wanted(address, port, allow):
+        """Whether the firewall holds a SYN to ADDRESS:PORT for a dial (runtime.gate_lines) by ALLOW (the proxy's
+        allow-list): allowed (an address range, an address and port, everything), "once", or by a proven name - not
+        HTTPS of an allowed name, which goes to the proxy at once."""
+        try:
+            ip = ipaddress.ip_address(address)
+            if port == 443 and any(ip in ipaddress.ip_network(net, strict=False) for net in allow.get("https", [])):
+                return False
+            if allowed_destination(allow, address, port):
+                return True
+            pairs = [*allow.get("once", []), *(entry[:2] for entry in allow.get("by_name", []) if isinstance(entry, list))]
+            return any(ip == ipaddress.ip_address(str(a)) and port == int(p) for a, p in pairs)
+        except (ValueError, TypeError):
+            return False
+
+    def look(self):
+        """One look: drop what expired, dial what waits and nobody dialed yet. False once dial first cannot work."""
+        now = self.clock()
+        stale = []
+        with self.lock:
+            self.known = {key: entry for key, entry in self.known.items() if entry[1] > now}
+            for key in list(self.kept):
+                fresh = [(sock, since) for sock, since in self.kept[key] if now - since < PROBE_KEEP]
+                stale += [sock for sock, since in self.kept[key] if now - since >= PROBE_KEEP]
+                if fresh:
+                    self.kept[key] = fresh
+                else:
+                    del self.kept[key]
+        for sock in stale:  # (nobody came for it: ended cleanly, a FIN)
+            self.close(sock)
+        waiting = self.waiting()
+        if waiting is None:
+            if not self.off:
+                self.off = True
+                self.report("probe-off", {"why": "the proxy cannot read /proc/net/tcp"})
+            return False
+        allow = self.server.allow() if waiting else {}
+        for key in sorted(waiting):
+            if len(self.flight) >= PROBE_AT_ONCE:
+                break
+            with self.lock:
+                if key in self.known or key in self.flight:
+                    continue
+            if self.wanted(*key, allow):
+                self.dial(key)
+        return True
+
+    def dial(self, key):
+        """Start the dial of KEY (address, port), without waiting."""
+        address, port = key
+        sock = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET, socket.SOCK_STREAM)
+        sock.setblocking(False)
+        code = sock.connect_ex((address, port))
+        if code in (errno.EINPROGRESS, errno.EAGAIN, errno.EALREADY):
+            with self.lock:
+                self.flight[key] = (sock, self.clock())
+            self.fds[sock.fileno()] = key
+            self.poller.register(sock, select.POLLOUT)
+            return
+        self.finish(key, code, sock, self.clock())
+
+    def settle(self, wait=PROBE_LOOK):
+        """Wait up to WAIT seconds for the dials under way; finish those that answered and those past PROBE_TIMEOUT."""
+        if not self.fds:
+            time.sleep(wait)
+        else:
+            for fd, _ in self.poller.poll(wait * 1000):
+                key = self.fds.get(fd)
+                entry = self.flight.get(key) if key is not None else None
+                if entry is not None:
+                    self.finish(key, entry[0].getsockopt(socket.SOL_SOCKET, socket.SO_ERROR), entry[0], entry[1])
+        now = self.clock()
+        for key, (sock, started) in list(self.flight.items()):
+            if now - started >= PROBE_TIMEOUT:
+                self.finish(key, errno.ETIMEDOUT, sock, started)
+
+    def finish(self, key, code, sock, started):
+        """KEY's dial ended with CODE (0: open, an errno): kept or closed, known, reported, recorded once."""
+        address, port = key
+        with self.lock:
+            self.flight.pop(key, None)
+        if self.fds.pop(sock.fileno(), None) is not None:
+            with contextlib.suppress(KeyError, ValueError, OSError):
+                self.poller.unregister(sock)
+        state = "open" if code == 0 else PROBE_FAILURES.get(code, "filtered")
+        now = self.clock()
+        kept = False
+        with self.lock:
+            self.known[key] = (state, now + PROBE_SECONDS[state])
+            if state == "open" and sum(len(entries) for entries in self.kept.values()) < PROBE_KEPT:
+                self.kept.setdefault(key, []).append((sock, now))
+                kept = True
+        if not kept:
+            self.close(sock)
+        if state != "filtered":
+            self.report("probed", {"address": address, "port": port, "state": state})
+        destination = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+        record = {"destination": destination, "stage": "probe", "ms": int((now - started) * 1000)}
+        with contextlib.suppress(Exception):  # (a record is never worth the dial's thread)
+            if state == "open":
+                self.server.log({**record, "event": "probe", "state": "open"})
+            else:
+                failure = OSError(code, os.strerror(code)) if code != errno.ETIMEDOUT else socket.timeout()
+                self.server.log({**record, "event": "error", "error": f"probe: {state} ({failure})",
+                                 **upstream_failure(failure)})
+
+    def take(self, address, port):
+        """The open dial kept for ADDRESS:PORT (blocking again, as a connection the proxy made), or None: none kept, or
+        the destination closed it meanwhile."""
+        key = (str(address), int(port))
+        while True:
+            with self.lock:
+                entries = self.kept.get(key)
+                if not entries:
+                    return None
+                sock, _ = entries.pop(0)
+                if not entries:
+                    del self.kept[key]
+            try:
+                if sock.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b"":
+                    self.close(sock)  # (closed by the destination: the next one, or a dial of the proxy's own)
+                    continue
+            except (BlockingIOError, InterruptedError):
+                pass
+            except OSError:
+                self.close(sock)
+                continue
+            sock.settimeout(30)
+            return sock
+
+    def correct(self, address, port, state="closed"):
+        """The proxy's own dial to ADDRESS:PORT found STATE (a closed port, where dial first had found it open): known
+        and reported so, the client's next SYN gets it."""
+        key = (str(address), int(port))
+        with self.lock:
+            if self.known.get(key, (None,))[0] == state:
+                return
+            self.known[key] = (state, self.clock() + PROBE_SECONDS[state])
+        self.report("probed", {"address": key[0], "port": key[1], "state": state})
+
+    @staticmethod
+    def close(sock):
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_WR)
+        with contextlib.suppress(OSError):
+            sock.close()
+
+    def run(self, stop):
+        """Look and dial until STOP is set (a look that fails is made again) or dial first cannot work."""
+        while not stop.is_set():
+            try:
+                if not self.look():
+                    return
+                self.settle()
+            except Exception:  # noqa: BLE001 - the next look tries again; the client's SYN comes again meanwhile
+                time.sleep(PROBE_LOOK)
 
 
 # (responses/compact: the Responses API's compaction - Codex's remote compaction -, a model call that says its usage)

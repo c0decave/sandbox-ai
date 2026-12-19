@@ -211,9 +211,6 @@ TEXTS = {
     '{host} runs a sandbox-ai older than 0.2.76: it knows no such view, so the request is shown as recorded. Update the host (Hosts › Update sandbox-ai).': {
         'en': '{host} runs a sandbox-ai older than 0.2.76: it knows no such view, so the request is shown as recorded. Update the host (Hosts › Update sandbox-ai).',
         'de': '{host} hat ein sandbox-ai älter als 0.2.76: es kennt diese Ansicht nicht, die Anfrage wird daher wie aufgezeichnet gezeigt. Den Host aktualisieren (Hosts › sandbox-ai aktualisieren).'},
-    "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS, the address of {host} in sandbox-ai hosts list); its address (the next free port, if {port} is taken), user and password: sandbox-ai artex console there.": {
-        'en': "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS, the address of {host} in sandbox-ai hosts list); its address (the next free port, if {port} is taken), user and password: sandbox-ai artex console there.",
-        'de': 'Dieser Start läuft auf {host}: die Konsole von ARTEX ist auf 127.0.0.1 von {host}, nicht dieses Rechners. Von hier erreichen Sie sie über einen SSH-Tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADRESSE, die Adresse von {host} in sandbox-ai hosts list); ihre Adresse (der nächste freie Port, falls {port} belegt ist), Benutzer und Passwort: dort sandbox-ai artex console.'},
     'its sandbox-ai is older than 0.2.76 and has no SSH keys: update it (Hosts › Update sandbox-ai)': {
         'en': 'its sandbox-ai is older than 0.2.76 and has no SSH keys: update it (Hosts › Update sandbox-ai)',
         'de': 'sein sandbox-ai ist älter als 0.2.76 und kennt keine SSH-Schlüssel: aktualisieren Sie es (Hosts › sandbox-ai aktualisieren)'},
@@ -2874,4 +2871,25 @@ TEXTS = {
     'Done: no request filtering - every restriction of the connection proxy is lifted; each request is logged. Which targets the run reaches stays as it is.': {
         'en': 'Done: no request filtering - every restriction of the connection proxy is lifted; each request is logged. Which targets the run reaches stays as it is.',
         'de': 'Erledigt: keine Anfragefilterung - jede Beschränkung des Verbindungs-Proxys ist aufgehoben; jede Anfrage wird protokolliert. Welche Ziele der Lauf erreicht, bleibt, wie es ist.'},
+    'sandbox-ai artex console gave no usable answer.': {
+        'en': 'sandbox-ai artex console gave no usable answer.',
+        'de': 'sandbox-ai artex console gab keine verwendbare Antwort.'},
+    "its console on its host's 127.0.0.1, once it started": {
+        'en': "its console on its host's 127.0.0.1, once it started",
+        'de': 'seine Konsole auf 127.0.0.1 seines Hosts, sobald es gestartet ist'},
+    "its console on this computer's 127.0.0.1:{port}": {
+        'en': "its console on this computer's 127.0.0.1:{port}",
+        'de': 'seine Konsole auf 127.0.0.1:{port} dieses Rechners'},
+    "its console on {host}'s 127.0.0.1:{port}": {
+        'en': "its console on {host}'s 127.0.0.1:{port}",
+        'de': 'seine Konsole auf 127.0.0.1:{port} von {host}'},
+    'ARTEX console…': {
+        'en': 'ARTEX console…',
+        'de': 'ARTEX-Konsole…'},
+    "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel: {command}, then open the address above; or: sandbox-ai hosts run {host} --artex-tunnel -- artex console {start}.": {
+        'en': "This start runs on {host}: the console is on {host}'s 127.0.0.1. Reach it from here through an SSH tunnel: {command}, then open the address above; or: sandbox-ai hosts run {host} --artex-tunnel -- artex console {start}.",
+        'de': 'Dieser Start läuft auf {host}: Die Konsole ist auf 127.0.0.1 von {host}. Von hier erreichen Sie sie über einen SSH-Tunnel: {command}, öffnen Sie dann die Adresse oben; oder: sandbox-ai hosts run {host} --artex-tunnel -- artex console {start}.'},
+    "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from here through an SSH tunnel: {command}; its address (the next free port, if {port} is taken), user and password: sandbox-ai artex console there (sandbox-ai hosts run {host} --artex-tunnel -- artex console NAME opens the tunnel too).": {
+        'en': "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from here through an SSH tunnel: {command}; its address (the next free port, if {port} is taken), user and password: sandbox-ai artex console there (sandbox-ai hosts run {host} --artex-tunnel -- artex console NAME opens the tunnel too).",
+        'de': 'Dieser Start läuft auf {host}: Die Konsole von ARTEX ist auf 127.0.0.1 von {host}, nicht dieses Rechners. Von hier erreichen Sie sie über einen SSH-Tunnel: {command}; ihre Adresse (der nächste freie Port, falls {port} belegt ist), Benutzer und Passwort: dort sandbox-ai artex console (sandbox-ai hosts run {host} --artex-tunnel -- artex console NAME öffnet auch den Tunnel).'},
 }

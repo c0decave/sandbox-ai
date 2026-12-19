@@ -734,7 +734,8 @@ class SessionActionsMixin:
         return [
             self.board_button,  # (the ways to it: first the Board with this session's tab and project)
             self.operator_button,
-            *pick(session, "attach", "attach-app", "shell"), *pick(run, "browser"), None,
+            *pick(session, "attach", "attach-app", "shell"), *pick(run, "browser"),
+            *[entry for entry in [self.artex_entry(self.current())] if entry is not None], None,
             *pick(session, "resume"), self.resume_with_button, self.restart_button, *pick(session, "pause"),
             self.stop_button,
             self.cut_button, self.mode_menu(), None,

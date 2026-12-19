@@ -1675,8 +1675,10 @@ def guard_scope(decided, category, host=None, profile=None):
     within each the kind's own over test-actions (CATEGORY@HOST, test-actions@HOST, CATEGORY, test-actions), then the
     run's pentest PROFILE (profile_active: the one that applies to HOST now; its KEY is "profile:NAME"), else the
     kind's default (GUARD_DEFAULTS). The KEY is the setting that decided (what a refusal names). A PROFILE with "all"
-    (--pentest-all) wins over the run's own decisions: what holds then is a deliberate exclusion, not a decision."""
-    if profile is not None and profile.get("all") and category in profile["decide"]:
+    (--pentest-all) wins over the run's own decisions: what holds then is a deliberate exclusion, not a decision - except
+    proxy-requests, which decides which hosts a target that is a proxy takes the run on to (scope, never lifted by "all"):
+    there the run's own decision wins, and the profile's allow counts as allow-inner (ALL_PROXY_REQUESTS)."""
+    if profile is not None and profile.get("all") and category in profile["decide"] and category != "proxy-requests":
         return PROFILE_KEY + profile["name"], profile["decide"][category]
     for hosted in (True, False):
         for kind in (category, "test-actions"):
@@ -1693,7 +1695,10 @@ def guard_scope(decided, category, host=None, profile=None):
             if value is not None or decided[key] == "none":
                 return key, value or GUARD_DEFAULTS[category]
     if profile is not None and category in profile["decide"]:
-        return PROFILE_KEY + profile["name"], profile["decide"][category]
+        value = profile["decide"][category]
+        if profile.get("all") and category == "proxy-requests" and value == "allow":
+            value = ALL_PROXY_REQUESTS
+        return PROFILE_KEY + profile["name"], value
     return category, GUARD_DEFAULTS[category]
 
 
@@ -1716,6 +1721,9 @@ PROFILE_KEYS = frozenset({"format", "version", "name", "description", "decide", 
 PENTEST_ALL = "pentest-all"
 PENTEST_ALL_REASON = "allowed without a question: pentest-all"
 RAW_FIRST = 32  # bytes of each direction a raw relay's record shows (hex): what went through, for the report
+# A profile with "all" lets a target that is a proxy forward only to a host the run may reach anyway (the inner host is a
+# target too: ARTEX review r2, 2026-12-19); the human's own --decide proxy-requests@HOST=allow still opens more.
+ALL_PROXY_REQUESTS = "allow-inner"
 ALL_KEEPS_RULESETS = ("policy", "telemetry")  # the administrator's rules and the agents' telemetry: never lifted by "all"
 PROFILE_KINDS = tuple(kind for kind in GUARD_VALUES if kind != "revocation")  # the kinds a profile sets: the URL guard's and the attack patterns (never a push, never how a certificate is checked)
 PROFILE_NAME = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9 ._:()+-]{0,59}")
@@ -2905,6 +2913,12 @@ DNS_LIST_RULESET = "dns-blocklist"  # the "ruleset" of a connection the lists re
 # a browser hold together.
 PROXY_CONNECTIONS = 512
 PROXY_REFUSED_SECONDS = 10
+# Of those, PROXY_RESERVED only for the run's named destinations (ProxyServer.reserved_for: an allowed name's address
+# on 443 - the model provider's among them -, --allow-tcp, a host port, an address released for a name): a scan of an
+# allowed range can never take the model's connection's place (review r2, finding 5). And one destination address
+# holds PROXY_PER_ADDRESS at most (a named one excepted): a scan of one host leaves the rest to the others.
+PROXY_RESERVED = 32
+PROXY_PER_ADDRESS = 256
 
 
 RACY_NS = 2_000_000_000  # a file read less than this after it was written may be written again with the same time

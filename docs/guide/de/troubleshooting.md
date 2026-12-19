@@ -240,6 +240,12 @@ hinzu.
    Katalog-Images und `sandbox-ai mcp attach --live` gehen unter macOS noch
    nicht; eine Toolchain gibt es nur bei einem Start (`toolchain attach` behält sie für
    `sandbox-ai resume NAME --restart`).
+   ARTEX (`--artex`) auf einem Mac: Sein Daten-Volume liegt in der VM der podman
+   machine, daher löscht `podman machine rm` oder `podman machine reset` seine
+   Funde (vorher sichern: `podman volume export VOLUME --output artex-data.tar`
+   oder ARTEX' eigenes Backup); es braucht 4 GB Speicher der VM zusätzlich zum
+   `--memory` des Agenten (der Start warnt, wenn die Maschine weniger hat), sein
+   Build (`sandbox-ai build artex`) etwa 5 GB.
 3. **P2 – Host-Abdeckung:** Der Workflow `e2e` führt die Live-Tests unter
    Ubuntu 24.04 mit beiden Backends aus; andere Distributionen und Kernel sowie
    Hardware (Geräte, GPUs, Wayland) sind nur durch Unit- und Contract-Tests

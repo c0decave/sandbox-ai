@@ -50,9 +50,16 @@ def test_a_question_the_human_denied_stays_denied_not_a_guard_kind():
                            "url-guard") == "denied"
 
 
+# The proxy's methods that refuse what a client sent and log it with the REASON they are given (or, where parse safety is
+# off, relay it raw with that reason): a reason passed to one of them is logged as one written in a dict would be.
+REFUSING_METHODS = ("not_http", "raw_or_denied", "unsafe", "bad_request")
+
+
 def runtime_reasons():
     """Every refusal reason the proxy's code writes as a text (literal, or the start of an f-string), as the sandbox
-    would log it, and the ones it takes from an expression (not listed: their texts are tested where they are made)."""
+    would log it - in a record's "reason", or as the reason given to a method that refuses and logs (REFUSING_METHODS) -
+    and the ones it takes from an expression (not listed: their texts are tested where they are made). An answer that
+    allows ("decision": "allow", the pentest profiles' "all") is no refusal."""
     tree = ast.parse(runtime_source())
     found = []
 
@@ -62,13 +69,31 @@ def runtime_reasons():
         if isinstance(node, ast.JoinedStr):
             return "".join(part.value if isinstance(part, ast.Constant) else "example.org" for part in node.values)
         return None
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and node.name in ("ProxyServer", "ProxyServerExchange"):  # (its base: the split)
-            for inner in ast.walk(node):
-                if isinstance(inner, ast.Dict):
-                    for key, value in zip(inner.keys, inner.values):
-                        if isinstance(key, ast.Constant) and key.value == "reason" and text(value):
-                            found.append((inner.lineno, text(value)))
+
+    def allows(found_dict):
+        return any(isinstance(key, ast.Constant) and key.value == "decision" and isinstance(value, ast.Constant)
+                   and value.value == "allow" for key, value in zip(found_dict.keys, found_dict.values))
+    classes = [node for node in ast.walk(tree)
+               if isinstance(node, ast.ClassDef) and node.name in ("ProxyServer", "ProxyServerExchange")]  # (the split)
+    position = {}  # (method -> the place of its "reason" among the arguments a call passes)
+    for node in classes:
+        for method in node.body:
+            if isinstance(method, ast.FunctionDef) and method.name in REFUSING_METHODS:
+                position[method.name] = [arg.arg for arg in method.args.args].index("reason") - 1
+    assert set(position) == set(REFUSING_METHODS), position
+    for node in classes:
+        for inner in ast.walk(node):
+            if isinstance(inner, ast.Dict) and not allows(inner):
+                for key, value in zip(inner.keys, inner.values):
+                    if isinstance(key, ast.Constant) and key.value == "reason" and text(value):
+                        found.append((inner.lineno, text(value)))
+            if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute) and \
+                    isinstance(inner.func.value, ast.Name) and inner.func.value.id == "self" and inner.func.attr in position:
+                at = position[inner.func.attr]
+                given = inner.args[at] if len(inner.args) > at else \
+                    next((word.value for word in inner.keywords if word.arg == "reason"), None)
+                if given is not None and text(given):
+                    found.append((inner.lineno, text(given)))
     return found
 
 

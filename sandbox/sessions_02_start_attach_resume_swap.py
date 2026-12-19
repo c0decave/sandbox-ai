@@ -75,8 +75,12 @@ def discard_unready(key):
     if data.get("ready") or status(key, data) != "stopped":
         return False
     LOG.info("session", f"{display(key, data)}: not kept, its first start failed")
+    # ARTEX's data it made itself (OWNER_LABEL: never one an earlier session of that key left) goes too; one that
+    # cannot be listed stays (sandbox-ai artex data list shows it, and no new session takes it over).
+    own = [entry["volume"] for entry in artex_volumes_of(key)
+           if entry.get("owner") is not None and entry.get("owner") == data.get("volume_id")]
     remove_session_dir(key)
-    forget_service_volumes(key)
+    forget_service_volumes(key, delete=own)
     print(f"agent-sandbox: {launcher().printable(display(key, data))} was not kept: its first start failed (repeat "
           "the start once the reason is fixed)", file=sys.stderr)
     return True
@@ -181,7 +185,7 @@ def start_locked(a, argv, key=None):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.chmod(0o700)
     data = {"agent": a.agent, "options": options, "agent_args": agent_args, "backend": a.backend,
-            "podman_url": a.podman_url, "cwd": os.getcwd(), "created": now(),
+            "podman_url": a.podman_url, "cwd": os.getcwd(), "created": now(), "volume_id": volume_id(),
             # A remote /work (sshfs://): its source, not the mount point of a run
             "workspace": (getattr(a, "remote_given", None) or {}).get(a.workspace, a.workspace),
             "cwd_project": getattr(a, "cwd_project", None),

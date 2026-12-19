@@ -309,6 +309,16 @@ def option_of(found, option, value=None):
     return None
 
 
+def artex_console(record):
+    """The run's ARTEX console.json (beside the run's directory: artex.console_dir) without its password, or {}."""
+    try:
+        directory = Path(record["directory"])
+        found = json.loads((directory.with_name(directory.name + ".artex") / "console.json").read_text())
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return {}
+    return {key: found.get(key) for key in ("port", "state", "exit", "log")} if isinstance(found, dict) else {}
+
+
 def components(entry, record, found, notes):
     """What runs for the start ENTRY (its run RECORD; FOUND: its parts), see the module's text."""
     state = "paused" if entry.get("state") == "paused" else "running"
@@ -368,8 +378,19 @@ def components(entry, record, found, notes):
                                                      "workers": [str(w) for w in cairn.get("workers") or []]})
     artex = record.get("artex") if isinstance(record.get("artex"), dict) else None
     if artex:
-        add("artex", "ARTEX", "its console on this sandbox's loopback", option_of(found, "--artex"),
-            container=artex.get("container"), detail={k: artex.get(k) for k in ("console", "port") if k in artex})
+        console = artex_console(record)
+        port = str(console.get("port") or "")
+        port = port if port.isdigit() else ""
+        item = add("artex", "ARTEX", f"its console on this computer's 127.0.0.1:{port}" if port else
+                   "its console, forwarded to this computer's 127.0.0.1 once it started", option_of(found, "--artex"),
+                   container=artex.get("container"),
+                   detail={**{k: artex.get(k) for k in ("console", "port") if k in artex},
+                           **({"port": port} if port else {})})
+        if console.get("state") == "ended":  # (artex.watch: it ended in the middle of the run)
+            log = console.get("log")
+            item.update(state="not running", why=f"ARTEX ended (exit {console.get('exit')})"
+                        + (f"; its output: {log}" if isinstance(log, str) and log else "")
+                        + "; restart the session for a new ARTEX")
     for service in record.get("services") or []:
         if isinstance(service, dict) and isinstance(service.get("name"), str):
             ports = [str(p) for p in service.get("ports") or []]

@@ -640,3 +640,21 @@ def test_a_move_says_what_goes_along_and_that_the_next_resume_there_asks(tmp_pat
     manifest = json.loads(host.archives[1]["work/manifest.json"])
     assert [i["id"] for i in manifest["parts"]["released"]] == ["host:cdn.example.net", "dns:192.0.2.53"]
     assert any("released for the run" in line and "resume work" in line and "--again" in line for line in lines), lines
+
+
+def test_r4_3_an_export_says_artex_s_data_is_not_in_the_archive_and_how_to_take_it(tmp_path, st, monkeypatch):
+    """Review round 4 of 0.2.84, finding 3: `session export` of a session with ARTEX's data (its findings, a Podman
+    volume) neither took it nor said so. It says it now - not in the archive, where it is, the commands that take it
+    along - in its lines and its JSON (a copy, move and duplicate said it already)."""
+    make_session(tmp_path)
+    volume = "sandbox-ai-svc-work_artex-0"
+    monkeypatch.setattr(m, "artex_volumes_of", lambda key, strict=False: [{"volume": volume, "key": key}])
+    result, _ = export(st, tmp_path)
+    notes = result["artex_data"]
+    assert len(notes) == 1 and "not in the archive" in notes[0] and volume in notes[0], notes
+    assert f"podman volume export {volume} --output artex-data.tar" in notes[0], notes
+    text = "\n".join(st.export_lines(result))
+    assert f"warning: ARTEX's data of work (its findings) is not in the archive" in text, text
+    monkeypatch.setattr(m, "artex_volumes_of", lambda key, strict=False: [])
+    result, _ = export(st, tmp_path)
+    assert not result.get("artex_data") and "ARTEX" not in "\n".join(st.export_lines(result))

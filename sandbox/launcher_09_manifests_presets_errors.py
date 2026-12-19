@@ -1882,7 +1882,10 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                                                 check_mark=getattr(a, "vpn_check_mark", None),
                                                 lend_mark=getattr(a, "vpn_lend_mark", None),
                                                 machine_host=machine_host() if on_machine(a) else None,
-                                                gate=syn_gate(a, log_name))}
+                                                gate=syn_gate(a, log_name),
+                                                loopback_refused=load_artex_module().loopback_refused(
+                                                    a, launcher_namespace())
+                                                if getattr(a, "artex_container", None) else ())}
         if gui_config(a):
             files["gui.json"] = json.dumps(gui_config(a))
         if getattr(a, "browser_container", None) and not a.probe:

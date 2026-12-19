@@ -1045,7 +1045,8 @@ def secret_settings_for(**changes):
 
 def secret_server(asker=None, **changes):
     """A stand-in for the proxy with the secret guard: what it logs and asks is kept."""
-    server = SimpleNamespace(secret_guard=rt.SecretGuard(secret_settings_for(**changes)), logged=[], asked=[])
+    server = SimpleNamespace(secret_guard=rt.SecretGuard(secret_settings_for(**changes)), logged=[], asked=[],
+                             everything=lambda *hosts: None)  # (no pentest profile "all": the guard decides)
     server.log = server.logged.append
     server.asked_by = lambda record: {}
 
@@ -1220,7 +1221,7 @@ def test_secret_request(scenario):
         pushed = iter(body)
         assert rt.secret_request(server, {}, "/x", [], pushed, {"push": {"ok": True}}, {}, "h", "POST", "h", "/x") \
             is pushed
-        bare = SimpleNamespace(secret_guard=rt.SecretGuard({}))
+        bare = SimpleNamespace(secret_guard=rt.SecretGuard({}), everything=lambda *hosts: None)
         assert rt.secret_request(bare, {}, "/x", [], pushed, {}, {}, "h", "POST", "h", "/x") is pushed
         # allowed by the human: it passes, and the answer is kept with the record
         allowed = secret_server(lambda: {"decision": "allow", "scope": "run", "reason": "answered"}, on_send="ask")

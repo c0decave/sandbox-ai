@@ -363,7 +363,13 @@ def delete_locked(name, yes, artex_data=None, ask=None):
     if transfer_running(name):
         raise ValueError(f"A copy, move or duplicate of {shown} runs and reads its HOME: wait for it (or cancel it) "
                          "before deleting it")
-    artex = [entry["volume"] for entry in artex_volumes_of(name)]
+    try:
+        # Strict for a session that may be Podman's (only those have services; an imported one names no backend
+        # yet): an empty answer when Podman does not answer would be taken for "no ARTEX data" - its findings.
+        artex = [entry["volume"] for entry in artex_volumes_of(name, strict=data.get("backend") in (None, "podman"))]
+    except ValueError as exc:
+        raise ValueError(f"Podman did not answer ({exc}): whether {shown} has ARTEX's data (its findings) cannot be "
+                         "told, so it is not deleted; try again once Podman answers") from None
     if not yes:
         raise ValueError(f"Deleting removes {session_dir(name)}"
                          + (f", but not its HOME: that is your own folder ({launcher().printable(own_home(data))})"
@@ -373,19 +379,22 @@ def delete_locked(name, yes, artex_data=None, ask=None):
     decision = artex_data
     if artex and decision is None:
         decision = ask_artex_data(shown, artex, ask)
+    kept = artex if decision != "delete" else []
+    if kept:  # (recorded before anything goes: a new session never gets its key, whatever happens next)
+        keep_artex_record(name, display(name, data), kept, shown)
     home = home_dir(name, data)
     remove_session_dir(name)
     if not own_home(data):
         forget_canaries(home)  # (your own folder stays as it is, its canaries' record with it)
     forget_own_memory(data)
-    kept = artex if decision != "delete" else []
-    forget_service_volumes(name, keep=kept) if kept else forget_service_volumes(name)
-    if kept:
-        keep_artex_record(name, display(name, data), kept)
-        for volume in kept:
-            print(f"agent-sandbox: kept ARTEX's data of {shown} (its findings): the Podman volume {volume}; back it "
-                  f"up: podman volume export {volume} --output artex-data.tar; remove it: sandbox-ai artex data "
-                  f"delete {volume} (all kept: sandbox-ai artex data list)", file=sys.stderr)
+    failed = forget_service_volumes(name, keep=kept, delete=artex if decision == "delete" else ())
+    left = [volume for volume in artex if volume in failed]
+    if left:  # (not removed: kept, recorded and said - never silently left without a record)
+        keep_artex_record(name, display(name, data), left, shown)
+    for volume in kept + left:
+        print(f"agent-sandbox: kept ARTEX's data of {shown} (its findings): the Podman volume {volume}; back it "
+              f"up: podman volume export {volume} --output artex-data.tar; remove it: sandbox-ai artex data "
+              f"delete {volume} (all kept: sandbox-ai artex data list)", file=sys.stderr)
     starts().end_unused_servers()  # (the servers that were started for it and that nobody else uses)
     starts().record(display(name, data), "delete", name)
     print(f"agent-sandbox: session {shown} deleted", file=sys.stderr)
@@ -399,14 +408,70 @@ def services_module():
     return services
 
 
-def artex_volumes_of(key):
-    """[{"volume", "key", "state"}] of the ARTEX data volumes of the start KEY ([] without Podman)."""
+def artex_volumes_of(key, strict=False):
+    """[{"volume", "key", "state", "owner"}] of the ARTEX data volumes of the start KEY of this sandbox-ai state ([]
+    without Podman). When Podman does not answer: [] - or, STRICT, a ValueError that says so."""
     if not shutil.which("podman"):
         return []
     try:
-        return services_module().artex_volumes(key)
-    except Exception:  # noqa: BLE001 - none to ask about; a delete never fails for it
+        services = services_module()
+        return services.artex_volumes(key, state=services.state_id(root()), strict=strict)
+    except Exception as exc:  # noqa: BLE001 - none to ask about, unless it must be known
+        if strict:
+            raise ValueError(str(exc) or type(exc).__name__) from None
         return []
+
+
+def artex_volume_session(entry):
+    """The session.json of the session whose ARTEX data the volume ENTRY (artex_volumes) is - its key's, made by
+    it (OWNER_LABEL: not one an earlier session of that key left) -, else None."""
+    try:
+        directory = session_dir(entry["key"])
+        if not (directory / "session.json").exists():
+            return None
+        data = load(entry["key"])
+    except (OSError, ValueError, KeyError):
+        return None
+    owner = data.get("volume_id") if isinstance(data.get("volume_id"), str) else None
+    return data if entry.get("owner") == owner else None
+
+
+ARTEX_EMPTY = ("podman run --rm --network none --user 0 -v {volume}:/v --entrypoint find "
+               "localhost/sandbox-ai-artex:latest /v -mindepth 1 -delete")  # (artex.IMAGE: find of its Debian)
+
+
+def artex_left_behind(key, target, host=None, move=False):
+    """What a copy or move of the session KEY to HOST (as TARGET), or its duplicate TARGET here (HOST None), says
+    about ARTEX's data (its findings, a Podman volume of this machine): it does not go along - the volume holds a
+    live PostgreSQL and can be large; carried by hand, with the commands named: ARTEX's own backup, or the volume -
+    imported only into an emptied one (`podman volume import` adds to what is there: two PostgreSQL clusters' files
+    mixed; review round 4 of 0.2.84). [] without ARTEX's data."""
+    printable = launcher().printable
+    lines = []
+    for volume in [entry["volume"] for entry in artex_volumes_of(key)]:
+        there = f" on {printable(host)}" if host else ""
+        lines.append(f"ARTEX's data of {printable(display(key, load(key)))} (its findings) is not copied: it stays "
+                     f"here in the Podman volume {volume}"
+                     + (" until you delete the session here (its delete asks)" if move else "")
+                     + f"; {printable(target)}{there} has ARTEX's data of its own. To take it along: ARTEX's own "
+                     f"backup (its console's System, Settings, Backup and migration: download it here, restore it in "
+                     f"{printable(target)}'s), or the volume: podman volume export {volume} --output artex-data.tar"
+                     + (f", copy the file to {printable(host)}" if host else "")
+                     + f"; stop {printable(target)}{there} after its first start with ARTEX, empty its volume (an "
+                     f"import adds to what is there): {ARTEX_EMPTY.format(volume='VOLUME')}, then: podman volume "
+                     f"import VOLUME artex-data.tar (VOLUME: sandbox-ai artex data list"
+                     + (f" on {printable(host)})" if host else ")"))
+    return lines
+
+
+def artex_not_exported(key):
+    """What `session export` of the session KEY says about ARTEX's data (its findings, a Podman volume of this
+    machine): not in the archive, where it stays, how to take it along (review round 4 of 0.2.84). [] without it."""
+    printable = launcher().printable
+    return [f"ARTEX's data of {printable(display(key, load(key)))} (its findings) is not in the archive: it stays here "
+            f"in the Podman volume {volume}. To take it along: podman volume export {volume} --output "
+            f"artex-data.tar, or ARTEX's own backup (its console; docs/ARTEX.md, \"Getting its findings out\")"
+            for volume in [entry["volume"] for entry in artex_volumes_of(key)]]
 
 
 def ask_artex_data(shown, volumes, ask=None):
@@ -446,40 +511,79 @@ def artex_kept():
         if isinstance(found, dict) else {}
 
 
+def artex_kept_lock():
+    """The lock of a read-modify-write of artex-kept.json (filelock.py): deletes and `artex data delete` that run at
+    the same time (the CLI, the app, the web interface, gc) never lose each other's record."""
+    loaded = sys.modules.get("sandbox_ai_filelock")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_filelock", HERE / "filelock.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_filelock", loaded)
+    return loaded.locked(artex_kept_path())
+
+
 def write_artex_kept(found):
     path = artex_kept_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(found, indent=2) + "\n")
-    os.replace(temporary, path)
+    try:
+        temporary.write_text(json.dumps(found, indent=2) + "\n")
+        os.replace(temporary, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        raise
 
 
-def keep_artex_record(key, name, volumes):
-    found = artex_kept()
-    found.update({volume: {"key": key, "name": name, "deleted": now()} for volume in volumes})
-    with contextlib.suppress(OSError):
-        write_artex_kept(found)
+def keep_artex_record(key, name, volumes, shown=None):
+    """VOLUMES (ARTEX's data of the deleted session KEY, called NAME) recorded as kept; a record that cannot be
+    written is said (an error: sandbox-ai artex data list still shows the volume, new_key still avoids its key while
+    Podman answers). Whether it was written."""
+    try:
+        with artex_kept_lock():
+            found = artex_kept()
+            found.update({volume: {"key": key, "name": name, "deleted": now()} for volume in volumes})
+            write_artex_kept(found)
+        return True
+    except (OSError, ValueError) as exc:
+        print(f"agent-sandbox: error: the record of ARTEX's data kept of {shown or name} ({', '.join(volumes)}) was "
+              f"not written: {getattr(exc, 'strerror', None) or exc} ({artex_kept_path()})", file=sys.stderr)
+        return False
 
 
 def forget_artex_record(volumes):
-    found = artex_kept()
-    if any(volume in found for volume in volumes):
-        with contextlib.suppress(OSError):
-            write_artex_kept({volume: entry for volume, entry in found.items() if volume not in volumes})
-
-
-def forget_service_volumes(key, keep=()):
-    """The data a start's services kept (--service ...,keep=yes: Podman volumes labelled with its key; ARTEX's) goes
-    with it - but the volumes named in KEEP (ARTEX's data the human keeps)."""
-    if not shutil.which("podman"):
-        return []
+    """VOLUMES removed from the record of ARTEX's data kept; ValueError when it cannot be written."""
     try:
-        removed = services_module().forget_volumes(key, keep=tuple(keep))
-    except Exception:  # noqa: BLE001 - the start is deleted in any case; a volume left is podman volume rm's
-        return []
+        with artex_kept_lock():
+            found = artex_kept()
+            if any(volume in found for volume in volumes):
+                write_artex_kept({volume: entry for volume, entry in found.items() if volume not in volumes})
+    except OSError as exc:
+        raise ValueError(f"the record of ARTEX's data kept ({artex_kept_path()}) was not written: "
+                         f"{exc.strerror or exc}") from None
+
+
+def forget_service_volumes(key, keep=(), delete=()):
+    """The data a start's services kept (--service ...,keep=yes: Podman volumes labelled with its key and of this
+    sandbox-ai state) goes with it - but the volumes named in KEEP, and never ARTEX's data unless DELETE names it
+    (the human said so). Each one not removed is said (an error: Podman's words). The names of those not removed."""
+    if not shutil.which("podman"):
+        return [*delete]
+    failed = []
+    try:
+        services = services_module()
+        removed = services.forget_volumes(key, keep=tuple(keep), delete=tuple(delete),
+                                          state=services.state_id(root()), failed=failed)
+    except Exception as exc:  # noqa: BLE001 - the start is deleted in any case; a volume left is gc's or yours
+        print(f"agent-sandbox: error: its data volumes were not removed ({exc}): sandbox-ai gc removes those of a "
+              "--service later; ARTEX's data: sandbox-ai artex data list", file=sys.stderr)
+        return [*delete]
     for volume in removed:
         print(f"agent-sandbox: removed the data volume {volume} of its services", file=sys.stderr)
-    return removed
+    for volume, said in failed:
+        print(f"agent-sandbox: error: the data volume {volume} was not removed: {said}", file=sys.stderr)
+    return [volume for volume, _ in failed]
 
 
 def forget_own_memory(data):
@@ -952,6 +1056,8 @@ def copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replac
         return status or 1
     out(f"sandbox-ai session copy: {shown} runs on {launcher().printable(host)} as {launcher().printable(target)} "
         f"(attach: sandbox-ai hosts run {launcher().printable(host)} -- session attach {launcher().printable(target)})")
+    for line in artex_left_behind(name, target, host, move):
+        out(f"sandbox-ai session copy: warning: {line}")
     if move:
         stop(name)
         out(f"sandbox-ai session copy: {shown} stopped here; its HOME stays until: sandbox-ai session delete {shown}")

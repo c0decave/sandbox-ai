@@ -60,6 +60,18 @@ def list_items(value):
     return list(dict.fromkeys(item for item in re.split(r"[\s,]+", str(value)) if item))
 
 
+class ScopeOption(argparse.Action):
+    """argparse action of --pentest-scope: given more than once, the patterns add up (a preset's target and its domain,
+    each its own value); "none" (every host) goes with no pattern."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        current = getattr(namespace, self.dest, None)
+        if current is not None and "none" in (current, values) and current != values:
+            raise argparse.ArgumentError(self, "--pentest-scope none (every host) goes with no pattern")
+        setattr(namespace, self.dest, values if current in (None, values) else
+                ",".join(dict.fromkeys([*current.split(","), *values.split(",")])))
+
+
 class ListOption(argparse._AppendAction):
     """argparse action of a LIST_OPTIONS option: each item of the value (list_items) appended once, ITEM_TYPE applied
     to each (a bad one names itself); a value without any item is refused."""
@@ -452,11 +464,11 @@ def build_parser(agent=None):
                         "and its log, each pass recorded (pentest_all). On and off while it runs: sandbox-ai approvals all "
                         "RUN on|off, the app's Security test allowances. Only the administrator's policy holds it back "
                         "(forbid_decide pentest-all)")
-    p.add_argument("--pentest-scope", metavar="PATTERNS", default=None, type=pentest_option("scope"),
+    p.add_argument("--pentest-scope", metavar="PATTERNS", default=None, type=pentest_option("scope"), action=ScopeOption,
                    help="The hosts the --pentest-profile applies to, instead of its own: names (example.org: it and the "
                         "names below it), *.example.org (the names below it), addresses, networks (192.0.2.0/24, "
-                        "2001:db8::/32), address ranges (192.0.2.5-192.0.2.9), separated by commas; none: every host. "
-                        "Outside it the strict defaults stay")
+                        "2001:db8::/32), address ranges (192.0.2.5-192.0.2.9), separated by commas, the option given "
+                        "more than once adds up; none: every host. Outside it the strict defaults stay")
     p.add_argument("--pentest-rate", metavar="N", default=None, type=pentest_option("rate"),
                    help="At most N requests a second to each target host of the --pentest-profile's scope (a request over "
                         "it is delayed, never dropped silently; the log says so); none: no limit")

@@ -170,7 +170,12 @@ def test_stop_all_one_question_and_each_saved_before_its_hosts_stops(window, mon
     assert wait(lambda: any(args[:2] == ["stop", "--all"] for args in host.commands()), 20)
     commands = host.commands()
     save = commands.index(["keep", "web", "--yes", "--json", "--only=host:pypi.org", "--only=mcp:fetch"])
-    assert save < commands.index(["stop", "--all", "--yes"]) and len(widgets.SHOWN) == 1
+    assert save < commands.index(["stop", "--all", "--yes"])
+    # One question; after the stop, Stop all says what each host said (its own message, no question). Waited for, so
+    # that the count does not depend on whether the stop's answer came before the look (CI 12 of 0.2.84: it had).
+    assert wait(lambda: len(widgets.SHOWN) >= 2, 20), widgets.SHOWN
+    assert [text.startswith("Stop these 2 starts?") for _title, text, _details in widgets.SHOWN] == [True, False]
+    assert widgets.SHOWN[1][1].startswith("ct1:"), widgets.SHOWN
 
 
 def test_a_host_that_cannot_save_says_why_in_the_stop_question(window, monkeypatch, wait):

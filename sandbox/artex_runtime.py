@@ -21,18 +21,35 @@ serve, in this order:
   proxy adds it on the wire), the run's CA, the switches that keep its tools from installing anything, and nothing
   else of the container's.
 
-ARTEX's exit status 75 (the console's restore of a backup, applied by the next start) starts it again, up to five
-times in a run.
+Before PostgreSQL: a postmaster.pid a hard kill left on the kept data is removed unless a postgres of this data
+folder runs (clear_stale_lock). Before ARTEX: its token signing key (keys/jwt.key) is new at every start, so that the
+tokens of the last run die with its password (rotate_signing_key).
 
-SIGTERM (the run ends) stops ARTEX, then PostgreSQL (its fast shutdown). Either ending ends the container.
+ARTEX's exit status 75 (the console's restore of a backup, applied by the next start) starts it again, up to five
+times in a run. ARTEX ending otherwise once its console was up (a crash, out of memory) starts it again too, after
+CRASH_BACKOFF seconds, twice as long each time, at most CRASH_RESTARTS times (a run of CRASH_STABLE seconds starts a
+new count); ending before its console was up ends the run at once with its status (128 + N for signal N), so that the
+launcher fails the start with its output.
+
+PostgreSQL ending (out of memory, a full disk) stops ARTEX and ends the run with PG_ENDED_STATUS. It is not started
+again here: a postmaster that ended may leave its backends and their shared memory behind, and a new one on the same
+data is not safe then; the session's next start is (its data kept).
+
+SIGTERM (the run ends: podman stop, through pid1.py) stops ARTEX (ARTEX_STOP_WAIT seconds), then PostgreSQL (its fast
+shutdown, PG_STOP_WAIT seconds): both within artex.STOP_SECONDS, the stop's time. Any end of the runtime ends the
+container; the launcher watches it (artex.watch) and says why.
 
 Standard library only (Python 3.9 or later; the image's is Debian's 3.11).
 """
+import base64
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
+import string
 import signal
 import socket
 import subprocess
@@ -42,7 +59,10 @@ import time
 
 MOUNT = Path("/sandbox-artex")
 CONFIG = MOUNT / "config.json"
-CA = MOUNT / "ca"  # the run's CA certificate (ca.pem) when the connection proxy runs, mounted by artex.py
+CA = MOUNT / "ca"  # the run's CA certificate (ca.pem and its <subject hash>.0) when the proxy runs, mounted by artex.py
+SYSTEM_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt")  # the image's CAs (Debian's ca-certificates)
+SYSTEM_CERTS = "/etc/ssl/certs"  # their folder, with OpenSSL's hash links
+TRUST = Path("/tmp/sandbox-ai-trust")  # the bundle of both, made at the start (trust_store): the root is read-only
 BINARY = Path("/opt/artex/bin/artex")
 SKILLS = Path("/opt/artex/skills")
 POSTGRES = Path("/usr/lib/postgresql/15/bin")
@@ -54,6 +74,13 @@ PASSWORD_MIN = 8  # ARTEX's own (server/auth.go minPasswordRunes)
 PG_WAIT = 90
 RESTART_STATUS = 75  # ARTEX's exit status after the console's restore of a backup (EX_TEMPFAIL): started again to apply it
 RESTARTS = 5  # at most this many such restarts in a run
+CRASH_RESTARTS = 3  # ARTEX ending otherwise once its console was up: started again at most this often in a row
+CRASH_BACKOFF = 2  # seconds before the first such start, doubled for each further one
+CRASH_STABLE = 600  # a run of ARTEX this long (seconds) starts a new count
+PG_ENDED_STATUS = 69  # the runtime's status when PostgreSQL ended (EX_UNAVAILABLE; artex.ENDED_WHY)
+ARTEX_STOP_WAIT = 10  # at the run's end: ARTEX's own shutdown (its HTTP server's 5 s, its stores), at most
+PG_STOP_WAIT = 8  # then PostgreSQL's fast shutdown, at most
+SIGNING_KEY = "jwt.key"  # ARTEX's token signing key in its -keys folder (server/auth.go jwtKeyFilename)
 CHROMIUM = "/usr/lib/chromium/chromium"
 # What ARTEX's environment holds besides its LLM's and the CA's (environment()): nothing of the container's.
 FIXED = {
@@ -73,7 +100,10 @@ FIXED = {
     "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1",
 }
 # What sandbox-ai's start may give ARTEX of its LLM (artex.llm_environment): placeholders and addresses only.
-LLM_KEYS = ("ARTEX_LLM_PROVIDER", "ARTEX_LLM_MODEL", "ARTEX_LLM_BASE_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")
+LLM_KEYS = ("ARTEX_LLM_PROVIDER", "ARTEX_LLM_MODEL", "ARTEX_LLM_BASE_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY",
+            "ARTEX_LLM_CONTEXT_K", "ARTEX_LLM_MAX_TOKENS")
+# Of those, the numbers (patch 0013: the model's context window in K tokens, the answer limit): digits only.
+LLM_NUMBERS = ("ARTEX_LLM_CONTEXT_K", "ARTEX_LLM_MAX_TOKENS")
 
 
 def say(text):
@@ -90,6 +120,9 @@ def load_config(path=CONFIG):
     llm = config.get("llm") or {}
     if not isinstance(llm, dict) or any(key not in LLM_KEYS or not isinstance(value, str) for key, value in llm.items()):
         raise ValueError(f"config.json: llm holds only {', '.join(LLM_KEYS)}")
+    for key in LLM_NUMBERS:
+        if key in llm and not (llm[key].isascii() and llm[key].isdigit() and 0 < int(llm[key]) < 1 << 24):
+            raise ValueError(f"config.json: llm {key} is no positive number")
     return config
 
 
@@ -125,8 +158,129 @@ def dsn(socket_dir):
     return f"host={socket_dir} user={DB_USER} dbname={DATABASE} sslmode=disable"
 
 
-def environment(config, socket_dir=None, ca_dir=CA):
-    """ARTEX's whole environment: FIXED, its database, its folders, its LLM's placeholders and the run's CA."""
+# DER string types OpenSSL's canonical name encoding (x509_name_canon) turns into lowercased UTF8String, with how
+# their bytes are characters: UTF8String, PrintableString, T61String, IA5String, VisibleString, UniversalString, BMP.
+CANON_STRINGS = {0x0c: "utf-8", 0x13: "latin-1", 0x14: "latin-1", 0x16: "latin-1", 0x1a: "latin-1",
+                 0x1c: "utf-32-be", 0x1e: "utf-16-be"}
+SPACE = b" \t\n\v\f\r"
+
+
+def der_items(data, start=0, end=None):
+    """[(tag, the whole item, its content)] of the DER items in DATA[START:END]; ValueError when they do not parse."""
+    end = len(data) if end is None else end
+    found, at = [], start
+    while at < end:
+        if at + 2 > end or data[at] & 0x1f == 0x1f:
+            raise ValueError("not DER")
+        tag, length, head = data[at], data[at + 1], at + 2
+        if length & 0x80:
+            count = length & 0x7f
+            if not 0 < count <= 4 or head + count > end:
+                raise ValueError("not DER")
+            length, head = int.from_bytes(data[head:head + count], "big"), head + count
+        if head + length > end:
+            raise ValueError("not DER")
+        found.append((tag, data[at:head + length], data[head:head + length]))
+        at = head + length
+    return found
+
+
+def der(tag, content):
+    size = len(content)
+    if size < 0x80:
+        return bytes([tag, size]) + content
+    count = (size.bit_length() + 7) // 8
+    return bytes([tag, 0x80 | count]) + size.to_bytes(count, "big") + content
+
+
+def canonical_value(tag, content):
+    """One attribute's value as OpenSSL's canonical encoding has it: a string's text trimmed, its runs of white space
+    one space, ASCII lowercased, as a UTF8String; any other value as it is."""
+    if tag not in CANON_STRINGS:
+        return der(tag, content)
+    text = content.decode(CANON_STRINGS[tag]).encode("utf-8").strip(SPACE)
+    out, at = bytearray(), 0
+    while at < len(text):
+        byte = text[at]
+        if byte in SPACE:
+            out.append(0x20)
+            while at < len(text) and text[at] in SPACE:
+                at += 1
+            continue
+        out.append(byte + 32 if 0x41 <= byte <= 0x5a else byte)
+        at += 1
+    return der(0x0c, bytes(out))
+
+
+def certificate_der(pem):
+    """The DER of the first certificate in PEM (bytes or text); ValueError when there is none."""
+    text = pem.decode("ascii", "replace") if isinstance(pem, bytes) else str(pem)
+    begin, end = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
+    if begin not in text or end not in text.split(begin, 1)[1]:
+        raise ValueError("no certificate")
+    try:
+        data = base64.b64decode("".join(text.split(begin, 1)[1].split(end, 1)[0].split()), validate=True)
+    except ValueError as exc:
+        raise ValueError(f"not a certificate: {exc}") from None
+    if not data:
+        raise ValueError("no certificate")
+    return data
+
+
+def subject_hash(pem):
+    """OpenSSL's subject hash of the first certificate in PEM (bytes): the name of its link in a CA folder (`<hash>.0`,
+    what `openssl x509 -hash` says), computed here - a Mac's openssl is LibreSSL, and a host may have none. ValueError
+    when PEM holds no certificate."""
+    data = certificate_der(pem)
+    try:
+        (tag, _, certificate), = der_items(data)
+        tbs = der_items(certificate)[0]
+        fields = der_items(tbs[2])
+        if fields and fields[0][0] == 0xa0:  # [0] version
+            fields = fields[1:]
+        subject = fields[4]  # serial, signature, issuer, validity, subject
+        if tag != 0x30 or tbs[0] != 0x30 or subject[0] != 0x30:
+            raise ValueError("not a certificate")
+        canonical = b""
+        for rdn_tag, _, rdn in der_items(subject[2]):
+            if rdn_tag != 0x31:
+                raise ValueError("not a name")
+            entries = []
+            for _, _, ava in der_items(rdn):
+                (_, oid, _), (value_tag, _, value) = der_items(ava)
+                entries.append(der(0x30, oid + canonical_value(value_tag, value)))
+            canonical += der(0x31, b"".join(sorted(entries)))  # (DER's SET OF: in order of their encodings)
+    except (ValueError, IndexError, UnicodeDecodeError, TypeError) as exc:
+        raise ValueError(f"not a certificate: {exc}") from None
+    return f"{int.from_bytes(hashlib.sha1(canonical).digest()[:4], 'little'):08x}"
+
+
+def trust_store(ca_dir=CA, target=TRUST, system=SYSTEM_BUNDLE):
+    """TARGET/ca-bundle.pem: the image's CAs (SYSTEM) and the run's (CA_DIR/ca.pem) in one file, for the tools that
+    take one (SSL_CERT_FILE, CURL_CA_BUNDLE, REQUESTS_CA_BUNDLE); its path, or None without the run's CA."""
+    try:
+        ca = (Path(ca_dir) / "ca.pem").read_bytes()
+    except OSError:
+        return None
+    try:
+        known = Path(system).read_bytes()
+    except OSError:
+        known = b""
+    if known and not known.endswith(b"\n"):
+        known += b"\n"
+    target = Path(target)
+    target.mkdir(mode=0o755, parents=True, exist_ok=True)
+    bundle = target / "ca-bundle.pem"
+    temporary = target / f".ca-bundle.{os.getpid()}.tmp"
+    temporary.write_bytes(known + ca)
+    temporary.chmod(0o644)
+    os.replace(temporary, bundle)
+    return bundle
+
+
+def environment(config, socket_dir=None, ca_dir=CA, bundle=None):
+    """ARTEX's whole environment: FIXED, its database, its folders, its LLM's placeholders and the run's CA (BUNDLE:
+    trust_store's, the image's CAs and the run's)."""
     parts = {name: Path(config["data"]) / name for name in ("data", "keys", "skills", "home")}
     env = dict(FIXED)
     env.update({"HOME": str(parts["home"]), "ARTEX_PG_DSN": dsn(socket_dir or SOCKET_DIR),
@@ -134,9 +288,13 @@ def environment(config, socket_dir=None, ca_dir=CA):
     env.update(config.get("llm") or {})
     ca = Path(ca_dir) / "ca.pem"
     if ca.is_file():
-        # Go reads the system's bundle and every file of SSL_CERT_DIR; Node and Python's tools are told the same.
-        env.update({"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt", "SSL_CERT_DIR": f"/etc/ssl/certs:{ca_dir}",
+        # OpenSSL (curl, Python, nmap) and Go read every folder of SSL_CERT_DIR (split at ':'), OpenSSL by the hash
+        # link artex.trust_files wrote: the one that is left when ARTEX's capture gives its worker its own CA in
+        # SSL_CERT_FILE and both bundles. Node takes the run's CA on top of its own; Chromium has the policy.
+        env.update({"SSL_CERT_FILE": str(bundle or SYSTEM_BUNDLE), "SSL_CERT_DIR": f"{SYSTEM_CERTS}:{ca_dir}",
                     "NODE_EXTRA_CA_CERTS": str(ca)})
+        if bundle:  # (git's libcurl reads no SSL_CERT_*: its own variable)
+            env.update({name: str(bundle) for name in ("CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO")})
     return env
 
 
@@ -192,6 +350,60 @@ def await_postgres(process, socket_dir, run=subprocess.run, sleep=time.sleep, cl
     return True
 
 
+def clear_stale_lock(pgdata, proc=Path("/proc")):
+    """PGDATA's postmaster.pid removed when no postgres of PGDATA runs under the PID it names (True), else kept
+    (False; and when there is none). A hard kill leaves it on the kept data; PostgreSQL ignores it only when that PID
+    is no process, and in a new container that number can be another one (then: "lock file already exists")."""
+    lock = Path(pgdata) / "postmaster.pid"
+    try:
+        first = lock.read_text(errors="replace").split("\n", 1)[0].strip()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        first = ""
+    if first.isdigit():
+        try:
+            words = (Path(proc) / first / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            words = []
+        if words and os.path.basename(words[0]) == b"postgres" and str(pgdata).encode() in words:
+            return False
+    with contextlib.suppress(FileNotFoundError):
+        lock.unlink()
+    say(f"removed the stale postmaster.pid (PID {first or '?'}: no PostgreSQL of this data runs)")
+    return True
+
+
+def rotate_signing_key(keys, data):
+    """ARTEX's token signing key (KEYS/jwt.key) new, 0600; its old place in the workspace (DATA/jwt.key, which ARTEX
+    would move back) removed. A token of an earlier run - its cookie in a browser, one copied - is refused then."""
+    alphabet = string.ascii_letters + string.digits
+    key = "".join(secrets.choice(alphabet) for _ in range(48))
+    path = Path(keys) / SIGNING_KEY
+    temporary = path.with_name(f".{SIGNING_KEY}.{os.getpid()}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as handle:
+        handle.write(key)
+    os.replace(temporary, path)
+    with contextlib.suppress(FileNotFoundError):
+        (Path(data) / SIGNING_KEY).unlink()
+    return path
+
+
+def port_open(port, timeout=1.0):
+    """True once something accepts TCP connections on 127.0.0.1:PORT (ARTEX's console is up)."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def status_of(returncode):
+    """A shell's exit status of a Popen's returncode (128 + N for signal N)."""
+    return 128 - returncode if returncode < 0 else returncode
+
+
 def take_password(environ):
     """The password sandbox-ai chose, taken out of ENVIRON (never handed on); ValueError when there is none."""
     password = environ.pop(PASSWORD_ENV, "") or ""
@@ -223,7 +435,8 @@ def stop(process, how=signal.SIGTERM, wait=20):
         process.wait()
 
 
-def serve(config_path=CONFIG, environ=None, popen=subprocess.Popen, run=subprocess.run, sleep=time.sleep):
+def serve(config_path=CONFIG, environ=None, popen=subprocess.Popen, run=subprocess.run, sleep=time.sleep,
+          clock=time.monotonic, opened=port_open):
     environ = os.environ if environ is None else environ
     try:
         password = take_password(environ)
@@ -235,52 +448,90 @@ def serve(config_path=CONFIG, environ=None, popen=subprocess.Popen, run=subproce
     seed_skills(parts["skills"])
     sockets = SOCKET_DIR
     sockets.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        bundle = trust_store()
+    except OSError as exc:
+        say(f"the run's CA bundle was not made ({exc}): SSL_CERT_DIR alone holds the run's CA")
+        bundle = None
     postgres = artex = None
     ending = threading.Event()
 
     def end(_number, _frame):
         ending.set()
-    signal.signal(signal.SIGTERM, end)
-    signal.signal(signal.SIGINT, end)
+    previous = {number: signal.signal(number, end) for number in (signal.SIGTERM, signal.SIGINT)}
+
+    def pause(seconds):
+        """SECONDS of waiting, cut short by the run's end: False then."""
+        until = clock() + seconds
+        while not ending.is_set() and clock() < until:
+            sleep(min(0.5, max(until - clock(), 0.01)))
+        return not ending.is_set()
     try:
         if init_cluster(parts["pg"], run=run):
             say("PostgreSQL's cluster made")
+        clear_stale_lock(parts["pg"])
+        rotate_signing_key(parts["keys"], parts["data"])
         postgres = popen(postgres_command(parts["pg"], sockets), stdin=subprocess.DEVNULL,
                          env={"PATH": FIXED["PATH"], "LANG": "C.UTF-8"})
         await_postgres(postgres, sockets, run=run, sleep=sleep)
+
         def launch():
             read = password_pipe(password)
             try:
-                return popen(command(config, parts, read), stdin=subprocess.DEVNULL, env=environment(config, sockets),
+                return popen(command(config, parts, read), stdin=subprocess.DEVNULL,
+                             env=environment(config, sockets, bundle=bundle),
                              cwd=str(parts["home"]), pass_fds=(read,))
             finally:
                 os.close(read)
         artex = launch()
         say(f"ARTEX started on 127.0.0.1:{config['port']} (its recording proxy on 127.0.0.1:{config['proxy_port']})")
-        restarts = 0
+        restarts = crashes = 0
+        up, since = False, clock()
         while not ending.is_set() and postgres.poll() is None:
             if artex.poll() is None:
+                if not up and opened(config["port"]):
+                    up = True
                 sleep(0.5)
-            elif artex.returncode == RESTART_STATUS and restarts < RESTARTS:
+                continue
+            if artex.returncode == RESTART_STATUS and restarts < RESTARTS:
                 # The console's restore of a backup: ARTEX ended itself to apply it before anything opens its data.
                 restarts += 1
                 say("ARTEX ended to apply a restored backup: started again")
-                artex = launch()
+            elif artex.returncode != RESTART_STATUS and up:
+                if clock() - since >= CRASH_STABLE:
+                    crashes = 0  # (a long quiet run: no crash loop)
+                if crashes >= CRASH_RESTARTS:
+                    break
+                crashes += 1
+                delay = CRASH_BACKOFF * 2 ** (crashes - 1)
+                say(f"ARTEX ended (exit status {status_of(artex.returncode)}): started again in {delay} s "
+                    f"({crashes} of {CRASH_RESTARTS})")
+                if not pause(delay):
+                    break
             else:
                 break
-        if artex.poll() is not None and not ending.is_set():
-            say(f"ARTEX ended (exit status {artex.returncode})")
-        elif postgres.poll() is not None and not ending.is_set():
-            say(f"PostgreSQL ended (exit status {postgres.returncode})")
-        if artex.poll() is not None and not ending.is_set():
-            return artex.returncode or 0
-        return 0
+            artex = launch()
+            up, since = False, clock()
+        if ending.is_set():
+            return 0
+        if postgres.poll() is not None:
+            say(f"PostgreSQL ended (exit status {status_of(postgres.returncode)}): ARTEX is stopped too; its data "
+                "stays - start the session again")
+            return PG_ENDED_STATUS
+        say(f"ARTEX ended (exit status {status_of(artex.returncode)})"
+            + ("" if up else " before its console was up"))
+        return status_of(artex.returncode)
     except (OSError, RuntimeError) as exc:
+        if ending.is_set():
+            return 0
         say(f"not started: {exc}")
         return 1
     finally:
-        stop(artex)
-        stop(postgres, signal.SIGINT)  # PostgreSQL's fast shutdown
+        stop(artex, wait=ARTEX_STOP_WAIT)
+        stop(postgres, signal.SIGINT, wait=PG_STOP_WAIT)  # PostgreSQL's fast shutdown
+        for number, handler in previous.items():
+            with contextlib.suppress(TypeError, ValueError):
+                signal.signal(number, handler if handler is not None else signal.SIG_DFL)
 
 
 def connect(config_path=CONFIG, stdin=0, stdout=1, create=socket.create_connection):

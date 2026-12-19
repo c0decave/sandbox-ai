@@ -127,6 +127,8 @@ class Ruleset:
             raise ValueError(f"nft: set {name!r} is not declared")
         types = self.set_types[name]
         for raw in text.split(","):
+            # (an element's own timeout - the probe sets, runtime.probe_script - is kept by the kernel; never expired here)
+            raw = re.sub(r"\s+timeout\s+[0-9]+[smhd]?\s*$", "", raw)
             parts = [part.strip() for part in raw.split(" . ")]
             if len(parts) != len(types):
                 raise ValueError(f"nft: element {raw.strip()!r} does not fit the set {name!r} of {list(types)}")
@@ -163,10 +165,11 @@ class Ruleset:
     # --- evaluation ---------------------------------------------------------------------------------------------
 
     def verdict(self, packet, hook="output", detail=False):
-        """"accept" or "drop" (a reject is a drop; DETAIL: "reject" for what is answered): the hook's verdict."""
+        """"accept" or "drop" (a reject is a drop; DETAIL: "reject" for what is answered, "unreachable" for an ICMP host
+        unreachable): the hook's verdict."""
         for name in sorted((n for n, h in self.hooks.items() if h[1] == hook), key=lambda n: self.hooks[n][2]):
             result = self.run(name, packet)
-            if result in ("drop", "reject") or (result is None and self.policy[name] == "drop"):
+            if result in ("drop", "reject", "unreachable") or (result is None and self.policy[name] == "drop"):
                 return result if detail and result else "drop"
         return "accept"  # (a redirect or an accept ends one chain, the next hook's chain still judges the packet)
 
@@ -178,7 +181,7 @@ class Ruleset:
                 continue
             if result[0] == "jump":
                 inner = self.run(result[1], packet)
-                if inner in ("accept", "drop", "reject"):
+                if inner in ("accept", "drop", "reject", "unreachable"):
                     return inner
                 continue
             if result[0] == "return":
@@ -195,7 +198,7 @@ class Ruleset:
             if word in ("accept", "drop", "return"):
                 return (word,)
             if word == "reject":
-                return ("reject",)
+                return ("unreachable",) if "host-unreachable" in words[at:] else ("reject",)
             if word == "jump":
                 return ("jump", words[at + 1])
             if word == "redirect":

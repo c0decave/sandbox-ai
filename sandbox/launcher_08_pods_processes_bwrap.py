@@ -1188,6 +1188,9 @@ def run_pod(a, session, home):
                 # --artex: its console on this computer's 127.0.0.1 once it started, as long as the run lives.
                 threading.Thread(target=load_artex_module().forward, daemon=True,
                                  args=(a, name, lambda: child.poll() is None, launcher_namespace())).start()
+                # Its container watched: an end in the middle of the run is said, with its output kept.
+                threading.Thread(target=load_artex_module().watch, daemon=True,
+                                 args=(a, name, lambda: child.poll() is None, launcher_namespace())).start()
         status = wait_child(child, heard=say_last_words)
         LOG.log(*sandbox_ended(name, status, time.monotonic() - begun,
                                by_supervisor=bool(END_RECORD.get("said")) if END_RECORD.get("run") else None))
@@ -1199,6 +1202,14 @@ def run_pod(a, session, home):
             print(f"agent-sandbox: error: {printable(note)}", file=sys.stderr)
         return status
     finally:
+        if owned and getattr(a, "artex_container", None) and not a.probe:
+            # ARTEX stopped cleanly first (its runtime: ARTEX, then PostgreSQL's fast shutdown): the pod's removal
+            # below kills at once (--time 0) - PostgreSQL's crash recovery at the next start, work in progress lost.
+            with signals_deferred():
+                try:
+                    load_artex_module().stop_container(a, name, launcher_namespace())
+                except Exception as exc:  # noqa: BLE001 - the pod is removed in any case
+                    print(f"agent-sandbox: ARTEX could not be stopped cleanly: {printable(str(exc))}", file=sys.stderr)
         if owned and (load_services_module().members(a) or load_services_module().live_members(a)):
             try:  # their output, before the pod (and they) go
                 for path in load_services_module().collect_logs(a, name, launcher_namespace()):

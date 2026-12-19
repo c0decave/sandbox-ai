@@ -478,7 +478,9 @@ def inner_bootstrap():
     # Which process a connection, lookup or dropped packet belongs to: read here, where /proc shows them all.
     env = cfg.get("env", {})
     who = Attribution(sandbox=cfg.get("sandbox"), debug=bool(cfg.get("log_debug")),
-                      secret_values=masked_values(cfg, env))
+                      secret_values=masked_values(cfg, env),
+                      artex_uid=(proxy_config.get("artex") or {}).get("uid")
+                      if isinstance(proxy_config.get("artex"), dict) else None)
     canaries = Canaries.load(who=who) if CONTROL_DIR.is_dir() else None  # decoy files of the run (canary.py)
     loggers = start_loggers(broker, cfg.get("ask_quiet", []), who, canaries, network) if LOG_DIR.is_dir() else None
     network.dns_stub = loggers is not None  # `sandbox-ai net allow --dns` needs it (resolv.conf names it)
@@ -533,7 +535,9 @@ def inner_bootstrap():
             canaries.start()
         if cfg.get("proxy"):
             names = run_names(cfg, network, proxy_config, mode, broker, canaries)
-            proxy = start_proxy(cfg["proxy"], broker, who, taint, names)
+            # Dial first (runtime.PROBE_CHAIN): the proxy's answers go into the firewall's probe sets.
+            probes = ProbeResults(network) if network.gated else None
+            proxy = start_proxy(cfg["proxy"], broker, who, taint, names, probes)
             # The names released now, in the proxy's allow file (written by the proxy at its start: after it), and
             # anew whenever /etc/hosts or the run's wildcards change - the proxy asks about no other name.
             with contextlib.suppress(RuntimeError):
@@ -1762,6 +1766,12 @@ class DeniedWatch:
 
 SYN_HINT_NAMES = 3  # names of the run's DNS a question names; the others are counted
 SYN_WATCH_EVERY = 1.0  # seconds between two looks at the connections waiting for the gate
+# A scan (review of ARTEX r2, finding 4): one question per address for the ports waiting there (at most SYN_GROUP_PORTS),
+# and at most SYN_OPEN_QUESTIONS of the gate's questions open at a time - the run's others (OPEN_QUESTIONS) still asked.
+SYN_GROUP_PORTS = 1024
+SYN_OPEN_QUESTIONS = 8
+SYN_GROUPS_KEPT = 4096  # questions whose ports a later denial covers, kept per run (the oldest go first)
+SYN_RETRY = 10.0  # seconds before a question the broker refused for now (too many questions) is filed again
 DESTINATION = LazyRegex(r"\[?([0-9A-Fa-f:.]+)\]?:([0-9]{1,5})")
 SKUID_MARK = LazyRegex(r"meta skuid ([0-9]{1,10})")  # a VPN "mark" that is a user of its own (tor's)
 
@@ -1779,11 +1789,15 @@ class SynWatch:
     ApprovalBroker (None: nobody is asked, the gate then answers with a reset itself), WHO: the Attribution. HINTS (a
     DnsHints): the names the run's own DNS answered for an address lately - the question names up to SYN_HINT_NAMES of
     them and how many more ("dns_hint"), as a hint and no proof: allowing opens the address and port, and the name the
-    connection asks for is judged by the proxy."""
+    connection asks for is judged by the proxy. A scan: the ports of one address that wait are one question ("ports":
+    the answer covers those, ApprovalBroker._apply), a port coming while it is open waits for its answer; at most
+    SYN_OPEN_QUESTIONS are open at a time."""
 
     def __init__(self, network, broker, who, clock=time.monotonic, hints=None):
         self.network, self.broker, self.who, self.clock, self.hints = network, broker, who, clock, hints
-        self.asked, self.refused = {}, set()
+        # ASKED {address: (when, destination, ports, retry)}: the open question of an address; GROUPS {destination:
+        # ports} of the questions asked (a denial covers them all); REFUSED: what the broker refused outright.
+        self.asked, self.groups, self.refused = {}, {}, set()
 
     def waiting(self):
         """{(address, port): socket info} of the sandbox's TCP sockets in SYN_SENT to a destination outside the
@@ -1816,23 +1830,52 @@ class SynWatch:
                 key[0] == "connect" else None
             if match and entry.get("decision") == "deny":
                 with contextlib.suppress(ValueError):
-                    found.add((str(ipaddress.ip_address(match[1])), int(match[2])))
+                    address = str(ipaddress.ip_address(match[1]))
+                    for port in self.groups.get(str(key[1])) or [int(match[2])]:
+                        found.add((address, port))
         return found
+
+    def still_open(self, address, entry, now, denied):
+        """Whether the question ENTRY (asked) of ADDRESS is still open: its broker holds it (or, a broker that does not
+        say, it is younger than its timeout and not every port it named was decided); one the broker refused for now
+        (RETRY) is filed again after SYN_RETRY seconds."""
+        when, destination, ports, retry = entry
+        if retry:
+            return now - when < SYN_RETRY
+        if now - when >= self.broker.timeout + 5:
+            return False
+        pending = getattr(self.broker, "pending", None)
+        if pending is not None:
+            with self.broker.lock:
+                return ("connect", destination) in pending
+        return not all(self.network.allows(address, port) or (address, port) in denied for port in ports)
 
     def look(self):
         """One look: ask about what waits and nobody decided, hand the firewall what was denied."""
         now = self.clock()
         waiting = self.waiting()
-        self.asked = {key: when for key, when in self.asked.items() if key in waiting}
+        denied = self.denied()
+        by_address = {}
         for (address, port), found in waiting.items():
-            if self.broker is None or self.network.allows(address, port):
-                continue
-            when = self.asked.get((address, port))
-            if when is not None and now - when < self.broker.timeout + 5:
-                continue
-            self.asked[(address, port)] = now
+            if self.broker is not None and not self.network.allows(address, port) and \
+                    (address, port) not in denied and (address, port) not in self.refused:
+                by_address.setdefault(address, {})[port] = found
+        self.asked = {address: entry for address, entry in self.asked.items()
+                      if address in by_address and self.still_open(address, entry, now, denied)}
+        for address in sorted(by_address, key=lambda a: min(by_address[a])):
+            if address in self.asked:
+                continue  # (its question is open: a port that came meanwhile waits for the answer, then is asked)
+            if len(self.asked) >= SYN_OPEN_QUESTIONS:
+                break
+            ports = sorted(by_address[address])[:SYN_GROUP_PORTS]
+            port, found = ports[0], by_address[address][ports[0]]
             destination = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
-            details = {"destination": destination, "address": address, "port": port, "protocol": "tcp"}
+            details = {"destination": destination, "address": address, "port": port, "protocol": "tcp",
+                       **({"ports": ports} if len(ports) > 1 else {})}
+            self.groups.pop(destination, None)
+            self.groups[destination] = ports
+            while len(self.groups) > SYN_GROUPS_KEPT:
+                self.groups.pop(next(iter(self.groups)))
             with contextlib.suppress(Exception):  # (what the process is: asked of /proc, never a reason not to ask)
                 details.update({key: found_by[key] for found_by in [self.who.by_remote("tcp", address, port)]
                                 for key in ("process", "sandbox") if key in found_by})
@@ -1845,8 +1888,12 @@ class SynWatch:
                                        "more": max(0, len(named) - SYN_HINT_NAMES)}
             answer = self.broker.ask("connect", details, wait=False)
             if isinstance(answer, dict) and answer.get("decision") == "deny" and answer.get("scope") in ("run", "always"):
-                # (refused outright: a "block always"; or denied before; a deny "once" - too many questions - is a try)
+                # (refused outright: a "block always" of its first port, which alone it is; or denied before; a deny
+                # "once" - too many questions - is a try. The other ports are asked about at the next look.)
                 self.refused.add((address, port))
+                continue
+            refused_now = isinstance(answer, dict) and answer.get("decision") == "deny" and answer.get("scope") == "once"
+            self.asked[address] = (now, destination, ports, refused_now)
         wanted = self.refused | self.denied()
         return self.network.set_refused(wanted)
 
@@ -2470,6 +2517,7 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
     # Forwarded lookups wait for nameservers (2 s each that does not answer): beside this loop, DNS_WORKERS at
     # once, so a dead nameserver holds neither the other lookups nor the pinned names; FAILED: its back-off.
     failed, workers = {}, threading.BoundedSemaphore(DNS_WORKERS)
+    full = set()  # the wildcards past their budget of questions (WILDCARD_QUESTIONS): recorded once each
 
     def forwarded(query, peer, name, reply, servers):
         try:
@@ -2506,10 +2554,16 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
             addresses = (answer.get("addresses") or []) if answer.get("decision") == "allow" else []
             if addresses and hints is not None:
                 hints.note(name, addresses)
-            # Nobody answered in time (NOT_ANSWERED: the host is busy, its watch is not there): a failure for now, which
-            # the resolver reports as one - a refusal (NXDOMAIN) says the name does not exist.
+            # Nobody answered in time (NOT_ANSWERED: the host is busy, its watch is not there), or the wildcard's budget
+            # of questions is used up (WILDCARD_FULL: subdomain enumeration): a failure, which the resolver reports as
+            # one - a refusal (NXDOMAIN) says the name does not exist, and a tool would count a real name as absent.
+            failure = answer.get("reason") in (NOT_ANSWERED, WILDCARD_FULL)
             sock.sendto(dns_pinned_reply(query, addresses, reply) if addresses else
-                        dns_servfail(reply) if answer.get("reason") == NOT_ANSWERED else reply, peer)
+                        dns_servfail(reply) if failure else reply, peer)
+            if answer.get("reason") == WILDCARD_FULL and suffix not in full:
+                full.add(suffix)
+                log_event("egress-denied.jsonl", {"host": name, "reason": WILDCARD_FULL_REASON.format(
+                    wildcard=suffix, limit=WILDCARD_QUESTIONS), **found})
         except (OSError, ValueError, RuntimeError, struct.error):
             pass
         finally:
@@ -2563,6 +2617,8 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
                         continue
                     except RuntimeError:
                         workers.release()
+                sock.sendto(dns_servfail(reply), peer)  # (DNS_WORKERS wait already: a failure for now, not "no name")
+                continue
             servers = forward() if forward is not None and name not in pinned else []
             if servers:
                 if not workers.acquire(blocking=False):

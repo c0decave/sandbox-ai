@@ -67,3 +67,25 @@ def test_what_the_human_denied_is_a_closed_port_and_the_rest_stays_held(report):
 
 def test_what_the_human_allows_meanwhile_goes_through(report):
     assert report["allowed meanwhile"] == {"internet 203.0.113.9:443": "proxy", "resolver 1.1.1.1:443": "held"}
+
+
+def test_dial_first_a_scan_of_an_allowed_address_sees_each_ports_own_state(report):
+    """Review of ARTEX r2, finding 1: what an address range or an address and port let through is held until the
+    proxy's own dial answered (nmap -sT saw every allowed port open before), then the destination's answer: open
+    reaches the proxy, closed is ECONNREFUSED, unreachable EHOSTUNREACH, not answered stays held (filtered). An allowed
+    name's HTTPS is not dialed first; an answer never opens what is not allowed."""
+    before = report["dial first, nothing answered"]
+    assert before["allowed address 192.0.2.10:443"] == "proxy", before
+    assert {outcome for name, outcome in before.items() if name != "allowed address 192.0.2.10:443"} == {"held"}, before
+    found = report["dial first"]
+    assert found == {"open 198.51.100.7:25": "proxy", "closed 198.51.100.7:23": "refused",
+                     "unreachable 198.51.100.8:80": "error EHOSTUNREACH", "not answered 198.51.100.7:24": "held",
+                     "closed target 10.0.0.5:11434": "refused", "allowed address 192.0.2.10:443": "proxy",
+                     "not allowed, answered open 203.0.113.9:443": "held"}, found
+
+
+def test_dial_first_switched_off_lets_what_is_allowed_through_as_before(report):
+    found = report["dial first off"]
+    assert found["not allowed, answered open 203.0.113.9:443"] == "held", found
+    assert {outcome for name, outcome in found.items() if name != "not allowed, answered open 203.0.113.9:443"} == \
+        {"proxy"}, found

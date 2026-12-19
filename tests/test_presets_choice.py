@@ -83,4 +83,40 @@ def test_the_pentest_presets_offer_mode_all_and_keep_fine_grained_as_their_defau
     fine = p.expand(preset, given, extras=False)
     assert "--pentest-all" not in fine and "destructive-sql@192.0.2.10=block" in fine  # (the default: as before)
     everything = p.expand(preset, {**given, "mode": "all"}, extras=False)
-    assert everything[0] == "--pentest-all" and everything[1:] == fine
+    # (all: the profile's scope is the preset's target - not every host: a model provider's host the human allowed for
+    # ARTEX's console is no target, its certificate never taken untrusted - ARTEX review r2, 2026-12-19)
+    assert everything[:3] == ["--pentest-all", "--pentest-scope", "192.0.2.10"] and everything[3:] == fine
+    if "domain" in preset["values"]:
+        with_domain = p.expand(preset, {**given, "domain": "app.example.org", "mode": "all"}, extras=False)
+        assert with_domain[:5] == ["--pentest-all", "--pentest-scope", "192.0.2.10", "--pentest-scope", "app.example.org"]
+
+
+CHOICE_OPTIONS = {**MODE, "choices": {**MODE["choices"], "all": {
+    "label": "Everything allowed", "value": "--pentest-all",
+    "options": ["--pentest-scope", "{target}", "--pentest-scope", "{domain}"]}}}
+TARGETS = {"target": {"label": "Target", "kind": "host"}, "domain": {"label": "Domain", "kind": "host", "optional": True}}
+
+
+def test_a_choice_brings_the_options_of_its_flag_with_its_values():
+    preset = minimal(options=["{mode}", "--allow-tcp", "{target}:80"], values={"mode": CHOICE_OPTIONS, **TARGETS})
+    assert p.problems(preset, "mine.json") == []
+    assert p.expand(preset, {"target": "192.0.2.10"}) == ["--allow-tcp", "192.0.2.10:80"]
+    assert p.expand(preset, {"target": "192.0.2.10", "mode": "all"}) == [
+        "--pentest-all", "--pentest-scope", "192.0.2.10", "--allow-tcp", "192.0.2.10:80"]  # (an empty value: its pair goes)
+
+
+@pytest.mark.parametrize("options, why", [
+    (["--copy-auth"], "--pentest-scope"),                      # only the settings of the profile its flag names
+    (["--pentest-scope", "{nothing}"], "not declared"),
+    (["--pentest-scope", "{mode}"], "a choice"),
+    ("--pentest-scope", "choices"),
+    ([], "choices"),
+])
+def test_the_options_of_a_choice_are_checked(options, why):
+    spec = {**MODE, "choices": {**MODE["choices"], "all": {**MODE["choices"]["all"], "options": options}}}
+    found = p.problems(minimal(options=["{mode}"], values={"mode": spec, **TARGETS}), "mine.json")
+    assert found and why in " ".join(found), found
+    empty = {**MODE, "choices": {**MODE["choices"], "fine-grained": {**MODE["choices"]["fine-grained"],
+                                                                      "options": ["--pentest-scope", "{target}"]}}}
+    found = p.problems(minimal(options=["{mode}"], values={"mode": empty, **TARGETS}), "mine.json")
+    assert found and "choices" in " ".join(found), found  # (a choice of none brings nothing)

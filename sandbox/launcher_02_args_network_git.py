@@ -246,6 +246,8 @@ def settle_network(a, hosts, resolve_names):
     except Unresolved as exc:  # the --llm server's name: the start cannot work without it
         raise ValueError(required_refusal(a, exc, sorted(exc.failed))) from None
     check_subnets(a, [addr for values in hosts.values() for addr in values])
+    if not a.podman_url:  # (a remote engine's sandbox reaches that machine, not this one)
+        warn_own_addresses(a)
     for key, version in (("subnet", "ipv4"), ("subnet6", "ipv6")):
         if getattr(a, key):
             entry = sandbox_network(a)[version]
@@ -735,6 +737,71 @@ def host_routes(files=None):
             if net.prefixlen and not (net.is_loopback or net.is_link_local or net.is_multicast):
                 routes.append(net)
     return routes
+
+
+HOST_ADDRESS_FILES = ("/proc/net/fib_trie", "/proc/net/if_inet6")
+
+
+def host_addresses(files=None, run=None):
+    """This computer's own addresses (loopback and link-local left out), from /proc/net/fib_trie (its LOCAL /32
+    entries) and /proc/net/if_inet6 on Linux, else (macOS: no /proc) from `ifconfig -a` (RUN: subprocess.run). [] when
+    none can be read: it only warns (warn_own_addresses), it guards nothing."""
+    found = []
+    for path, version in zip(files or HOST_ADDRESS_FILES, (4, 6)):
+        try:
+            lines = Path(path).read_text().splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        last = None
+        for line in lines:
+            words = line.split()
+            if version == 4:
+                if len(words) == 2 and words[0] == "|--":
+                    last = words[1]
+                elif "/32 host LOCAL" in line and last:
+                    found.append(last)
+            elif words and re.fullmatch(r"[0-9a-fA-F]{32}", words[0]):
+                found.append(str(ipaddress.IPv6Address(int(words[0], 16))))
+    if not found and not any(Path(path).exists() for path in files or HOST_ADDRESS_FILES):
+        try:
+            done = (run or subprocess.run)(["ifconfig", "-a"], stdin=subprocess.DEVNULL, capture_output=True,
+                                           text=True, timeout=5)
+            text = done.stdout if done.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            text = ""
+        found = [match.split("%")[0] for match in re.findall(r"^\s*inet6? ([0-9A-Fa-f:.%a-z0-9]+)", text or "", re.M)]
+    addresses = []
+    for value in found:
+        try:
+            address = ipaddress.ip_address(value)
+        except ValueError:
+            continue
+        if not (address.is_loopback or address.is_link_local or address.is_unspecified) and str(address) not in addresses:
+            addresses.append(str(address))
+    return addresses
+
+
+def warn_own_addresses(a, addresses=None, warn=None):
+    """A warning for each --allow range that holds one of this computer's own ADDRESSES (host_addresses): the sandbox
+    reaches what listens there on this computer (pasta and podman machine connect from it), past --allow-host-port.
+    You decide: it is said, not refused (a pentest's range may hold the tester's own machine on purpose)."""
+    nets = []
+    for value in getattr(a, "allow", None) or []:
+        try:
+            nets.append((value, ipaddress.ip_network(value, strict=False)))
+        except ValueError:
+            continue
+    if not nets:
+        return
+    say = warner(warn)
+    for address in (host_addresses() if addresses is None else addresses):
+        ip = ipaddress.ip_address(address)
+        for value, net in nets:
+            if ip.version == net.version and ip in net:
+                say(f"--allow {value} holds {address}, an address of this computer: the sandbox reaches what listens "
+                    "there on this computer (a host port goes through --allow-host-port instead); narrow the range "
+                    "if that is not meant")
+                break
 
 
 def load_user_defaults(a):

@@ -212,7 +212,9 @@ def test_an_allow_once_for_an_http_question_covers_only_the_request_it_showed(tm
     what a question shows, never another request (as for MCP and tool calls)."""
     import types
     broker = rt.ApprovalBroker(tmp_path / "a", rt.RuntimeNetwork({}, None, lambda *_: None), timeout=30, poll=0.02)
-    proxy = types.SimpleNamespace(asker=broker.ask)
+    # (a pentest profile "all" whose scope is another host: it lifts no question about api.example - ProxyServer.everything)
+    proxy = types.SimpleNamespace(asker=broker.ask,
+                                  everything=lambda *hosts: "pentest-everything" if "scope.example" in hosts else None)
     verdict = {"decision": "ask", "rule": "posts", "ruleset": "rules.json", "reason": "asked"}
     results = {}
 

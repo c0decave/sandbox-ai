@@ -1,4 +1,4 @@
-sandbox-ai's patch 9 of 11 to ARTEX v0.3.31: the tools' texts in English (agent/, traffic/, intercept/, guard/, server/, db/)
+sandbox-ai's patch 9 of 14 to ARTEX v0.3.31: the tools' texts in English (agent/, traffic/, intercept/, guard/, server/, db/)
 Text only, like patch 8: the inside of string literals, no line added or removed, no logic, name, key or placeholder changed.
 - the descriptions and parameter descriptions of the tools the agents read (the tool catalog is seeded into the table
   tools from them), the texts the tools return to the agent (results, errors, guidance), the built-in intercept

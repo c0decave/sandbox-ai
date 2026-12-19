@@ -9,6 +9,7 @@ class ProxyServer(ProxyServerExchange):
     dns_lists = None  # the DNS blocklists (DnsBlocklists), when the launcher's proxy.json has "dns_lists"
     exfil_list = relay_list = None  # the URL guard's lists (GuardList), made in __init__ from proxy.json "url_guard"
     kind_list = None  # what hosts are (GuardList of host_kinds.json: a label in the log, no verdict reads it)
+    probe = None  # dial first (SynProbe), when the firewall has the chain "probe" (proxy.json "dial_first")
 
     def __init__(self, config, log_fd, checker=None, run_dir=PROXY_RUN, destination=original_destination,
                  upstream=None, asker=None, who=None, connect=None, package_lists=None, dns_lists=None):
@@ -34,8 +35,15 @@ class ProxyServer(ProxyServerExchange):
         self.checker_buffer, self.checker_owed = b"", 0
         self.counter, self.contexts, self.adverts, self.verified = 0, {}, {}, {}
         self.tls_notes = {}  # {connection number: the TLS facts of its debug record} (tls_debug), dropped with it
-        # The connections served at once (PROXY_CONNECTIONS), and those refused beyond them since the log last said so.
-        self.slots, self.refused_many, self.refused_said = threading.BoundedSemaphore(PROXY_CONNECTIONS), 0, None
+        # The connections served at once (PROXY_CONNECTIONS: SLOTS for every destination, RESERVE only for the run's
+        # named ones, reserved_for), and those refused beyond them since the log last said so. PER_ADDRESS: {address:
+        # connections open to it} (PROXY_PER_ADDRESS each); REFUSED_FAR: {address: refused since said} of those.
+        # (A limit too small for a reserve - the tests' - keeps none.)
+        reserved = PROXY_RESERVED if PROXY_CONNECTIONS > 2 * PROXY_RESERVED else 0
+        self.slots, self.refused_many, self.refused_said = \
+            threading.BoundedSemaphore(PROXY_CONNECTIONS - reserved), 0, None
+        self.reserve = threading.BoundedSemaphore(reserved) if reserved else None
+        self.per_address, self.refused_far, self.refused_far_said, self.slots_told = {}, {}, None, False
         self.allow_file = Path(config.get("allow_file", "")) if config.get("allow_file") else None
         self.allow_mtime = None
         system = run_dir / "system.pem"
@@ -942,40 +950,111 @@ class ProxyServer(ProxyServerExchange):
             if stopped.is_set():  # (closed while it waited: the connection is not taken)
                 client.close()
                 return
-            if not self.slots.acquire(blocking=False):
-                self.refuse_many(client)
-                continue
+            release = self.take_slot(client)
+            if release is None:
+                continue  # (refused: take_slot reset it)
             try:
-                threading.Thread(target=self.served, args=(client,), daemon=True).start()
+                threading.Thread(target=self.served, args=(client, release), daemon=True).start()
             except RuntimeError:  # no thread to be had (the sandbox's process limit): this connection only
-                self.slots.release()
+                release()
                 client.close()
                 time.sleep(0.1)
 
-    def served(self, client):
-        """One connection (handle), holding one of the proxy's PROXY_CONNECTIONS until it is over."""
+    def take_slot(self, client):
+        """A place for CLIENT, as release() - or None: refused right here (refuse_many), in the accepting thread.
+        A place of SLOTS, else - for a named destination (reserved_for) - one of the RESERVE; never more than
+        PROXY_PER_ADDRESS connections open to one address that is not named. Where it goes is the firewall's original
+        destination (a getsockopt: no lookup, no question is made for it); unknown, it takes a place of SLOTS."""
+        try:
+            address, port = self.destination(client)
+            address = str(ipaddress.ip_address(address))
+        except Exception:  # noqa: BLE001 - handle() says why it cannot serve it
+            address = port = None
+        named = address is not None and self.reserved_for(address, port)
+        with self.lock:
+            if address is not None and not named and self.per_address.get(address, 0) >= PROXY_PER_ADDRESS:
+                pool = None
+            elif self.slots.acquire(blocking=False):
+                pool = self.slots
+            elif named and self.reserve is not None and self.reserve.acquire(blocking=False):
+                pool = self.reserve
+            else:
+                pool = False
+            if pool:
+                self.per_address[address] = self.per_address.get(address, 0) + 1
+        if not pool:
+            self.refuse_many(client, far=address if pool is None else None)
+            return None
+
+        def release():
+            with self.lock:
+                left = self.per_address.get(address, 1) - 1
+                if left > 0:
+                    self.per_address[address] = left
+                else:
+                    self.per_address.pop(address, None)
+            pool.release()
+        return release
+
+    def reserved_for(self, address, port):
+        """True for a named destination of the run, whose connections may take the places kept for them
+        (PROXY_RESERVED): an allowed name's address on 443 (the model provider's), an --allow-tcp address and port, a
+        host port, an address and port released for a name. Never an --allow-net range or --allow-all: what a scan
+        goes through."""
+        try:
+            ip, allow = ipaddress.ip_address(address), self.allow()
+            if ip.is_loopback:
+                return str(ip) in HOST_LOOPBACK and port in allow.get("loopback", [])
+            if port == 443 and any(ip in ipaddress.ip_network(net, strict=False) for net in allow.get("https", [])):
+                return True
+            if any(ip == ipaddress.ip_address(a) and port == p for a, p in allow.get("tcp", [])):
+                return True
+            return any(isinstance(entry, list) and len(entry) == 3 and ip == ipaddress.ip_address(entry[0])
+                       and port == entry[1] for entry in allow.get("by_name", []))
+        except (ValueError, TypeError):
+            return False
+
+    def served(self, client, release=None):
+        """One connection (handle), holding its place (RELEASE, take_slot; else one of SLOTS) until it is over."""
         try:
             self.handle(client)
         finally:
-            self.slots.release()
+            (release or self.slots.release)()
 
-    def refuse_many(self, client, clock=time.monotonic):
-        """One connection more than PROXY_CONNECTIONS at once: reset right here, in the accepting thread (nothing is
-        allocated for it), and counted; the log says it at most every PROXY_REFUSED_SECONDS."""
+    def refuse_many(self, client, clock=time.monotonic, far=None):
+        """One connection more than PROXY_CONNECTIONS at once (or FAR: more than PROXY_PER_ADDRESS to that address):
+        reset right here, in the accepting thread (nothing is allocated for it), and counted; the log says it at most
+        every PROXY_REFUSED_SECONDS. The first such record of the run says "notice": the human's one resource warning
+        (safeguards.py)."""
         with contextlib.suppress(OSError):
             client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         with contextlib.suppress(OSError):
             client.close()
         now = clock()
         with self.lock:
-            self.refused_many += 1
-            if self.refused_said is not None and now - self.refused_said < PROXY_REFUSED_SECONDS:
-                return
-            count, self.refused_many, self.refused_said = self.refused_many, 0, now
-        with contextlib.suppress(Exception):  # (never the accept loop's end)
-            self.log({"event": "denied", "connections": count,
-                      "reason": f"more than {PROXY_CONNECTIONS} connections through the proxy at once: {count} "
-                                "refused (a process of the sandbox opens them faster than they end)"})
+            if far is not None:
+                if far not in self.refused_far and len(self.refused_far) >= PROXY_CONNECTIONS:
+                    return  # (counted no further: the record says how many were refused, never what it cannot keep)
+                self.refused_far[far] = self.refused_far.get(far, 0) + 1
+                if self.refused_far_said is not None and now - self.refused_far_said < PROXY_REFUSED_SECONDS:
+                    return
+                counts, self.refused_far, self.refused_far_said = self.refused_far, {}, now
+            else:
+                self.refused_many += 1
+                if self.refused_said is not None and now - self.refused_said < PROXY_REFUSED_SECONDS:
+                    return
+                counts, self.refused_many, self.refused_said = {None: self.refused_many}, 0, now
+            notice, self.slots_told = not self.slots_told, True
+        for address, count in sorted(counts.items(), key=lambda item: -item[1])[:8]:
+            reason = (f"more than {PROXY_PER_ADDRESS} connections to {address} at once: {count} refused (a scan of one "
+                      "address; the others are still served)") if address is not None else \
+                (f"more than {PROXY_CONNECTIONS} connections through the proxy at once: {count} refused (a process "
+                 "of the sandbox opens them faster than they end; the run's named destinations keep "
+                 f"{PROXY_RESERVED} of their own)")
+            with contextlib.suppress(Exception):  # (never the accept loop's end)
+                self.log({"event": "denied", "connections": count, **({"address": address} if address else {}),
+                          **({"notice": "proxy-slots"} if notice else {}), "reason": reason})
+            notice = False
 
     def handle(self, client):
         with self.lock:
@@ -1095,7 +1174,13 @@ class ProxyServer(ProxyServerExchange):
                         tracked["sockets"].append(socket.socket(fileno=os.dup(pooled.fileno())))
                 else:
                     dialed = time.monotonic()
-                    upstream = self.connect((address, port), timeout=30)
+                    # (dial first: the connection the proxy dialed before the client's SYN passed, if kept - the
+                    # destination sees one connection)
+                    upstream = self.probe.take(address, port) if self.probe is not None else None
+                    if upstream is not None:
+                        record["dialed_first"] = True
+                    else:
+                        upstream = self.connect((address, port), timeout=30)
                     if self.config.get("tls_debug") is True:
                         self.tls_notes.setdefault(number, {})["connect_ms"] = int((time.monotonic() - dialed) * 1000)
                     self.track_upstream(tracked, upstream)
@@ -1105,6 +1190,8 @@ class ProxyServer(ProxyServerExchange):
                 # with the run's pinned names of the address (an allowed host's), as the readers show it.
                 self.log({**record, **self.names_of(address), "event": "error", "error": f"connect: {exc}",
                           "stage": "connect", **upstream_failure(exc)})
+                if self.probe is not None and getattr(exc, "errno", None) == errno.ECONNREFUSED:
+                    self.probe.correct(address, port)  # (closed since dial first found it open: the next SYN is reset)
                 client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
                 return
             server_first = b""
@@ -1171,7 +1258,9 @@ class ProxyServer(ProxyServerExchange):
                 return
             if kind == "tls":
                 record["host"] = name
-                if host_matches(name, self.no_inspect_hosts()):
+                # (by its name; a client that sends none - a target known by its address - by the address it dialled)
+                if host_matches(name, self.no_inspect_hosts()) if name else \
+                        address_matches(address, self.no_inspect_hosts()):
                     self.observe(Ruleset.request(name or f"{address}:{port}", "GET", "/", [], address), any_path=True)
                     counts = [0, 0]
                     relay(client, upstream, counts)
@@ -1790,7 +1879,8 @@ class ProxyServer(ProxyServerExchange):
 
     def unverified_context(self):
         """The TLS context of the proxy's second connection to a server whose certificate did not verify: nothing is
-        checked (the program's own check, or the human's decision, stands in for it)."""
+        checked (the program's own check, or the human's decision, stands in for it), and what an old server speaks is
+        taken (legacy_settings: never the model provider's, unverified_upstream)."""
         import ssl
         with self.lock:
             context = self.__dict__.get("unverified_tls")
@@ -1798,8 +1888,90 @@ class ProxyServer(ProxyServerExchange):
                 context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
                 context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
                 context.set_alpn_protocols(["http/1.1"])
-                self.__dict__["unverified_tls"] = context
+                self.__dict__["unverified_tls"] = self.legacy_settings(context)
         return context
+
+    @staticmethod
+    def legacy_settings(context):
+        """CONTEXT (returned) taking what an old server speaks: TLS 1.0 and 1.1, every cipher with authentication, short
+        keys and SHA-1 (LEGACY_CIPHERS), legacy renegotiation. For a target only, never a strict_upstream host."""
+        import ssl
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            context.minimum_version = ssl.TLSVersion.TLSv1
+        context.set_ciphers(LEGACY_CIPHERS)
+        context.options |= OP_LEGACY_SERVER_CONNECT
+        return context
+
+    def legacy_context(self, name):
+        """The verified TLS context of the proxy's second handshake with a target whose first failed for its protocol, its
+        ciphers or the strength of its key (legacy_handshake): the same CAs - the system's, --upstream-ca's for NAME -
+        with legacy_settings. The certificate is checked as on the first."""
+        import ssl
+        pems = self.upstream_cas(name)
+        key = hashlib.sha256("\0".join(pems).encode()).hexdigest()
+        with self.lock:
+            contexts = self.__dict__.setdefault("legacy_contexts", {})
+            if key not in contexts:
+                context = ssl.create_default_context(cafile=self.upstream_cafile)
+                for pem in pems:
+                    context.load_verify_locations(cadata=pem)
+                context.set_alpn_protocols(["http/1.1"])
+                while len(contexts) >= 32:
+                    contexts.pop(next(iter(contexts)))
+                contexts[key] = self.legacy_settings(context)
+            return contexts[key]
+
+    def legacy_handshake(self, exc, address, port, name, record):
+        """The server (verified, marked legacy) of a second handshake with a target whose first ended with EXC for its
+        protocol, its ciphers or a key too short for OpenSSL's default level - with legacy_context, on a new connection;
+        EXC raised again where that does not apply (the model provider, an --llm endpoint, a host the proxy holds a key
+        for: modern TLS only; a certificate that failed for anything else): None, the caller raises it (never raised
+        here: its traceback would hold this frame, and the frame the exception - the agent's socket kept until the
+        garbage collector runs). What the second ends with is raised, marked "legacy_tried"."""
+        import ssl
+        host = (name or address).lower()
+        weak_key = isinstance(exc, ssl.SSLCertVerificationError) and getattr(exc, "verify_code", None) in WEAK_KEY_CODES
+        if self.strict_upstream(host, port) or (isinstance(exc, ssl.SSLCertVerificationError) and not weak_key) or \
+                not isinstance(exc, (ssl.SSLError, ConnectionResetError)):
+            return None
+        del exc
+        raw = self.connect((address, port), timeout=30)
+        with self.lock:
+            entry = self.live.get(record.get("connection"))
+        if entry is not None:
+            self.track_upstream(entry, raw)
+        no_delay(raw)
+        try:
+            server = self.legacy_context(host).wrap_socket(raw, server_hostname=name or address)
+        except (ssl.SSLError, OSError) as again:
+            again.legacy_tried = True
+            with contextlib.suppress(OSError):
+                raw.close()
+            raise
+        server.legacy = True
+        with self.lock:  # (its next connections go straight to the legacy settings: intercept; the oldest go first)
+            targets = self.__dict__.setdefault("legacy_targets", {})
+            targets.pop((address, port, host), None)
+            while len(targets) >= LEGACY_TARGETS:
+                targets.pop(next(iter(targets)))
+            targets[(address, port, host)] = True
+        return server
+
+    def tls_facts(self, server, der):
+        """What the server of SERVER (its certificate DER) negotiated and what is weak in it - SHA-1, a short key, an old
+        protocol, a weak cipher: the record's "upstream_tls" (the interception hides it from the program)."""
+        details = self.revocation_check().details(der)
+        cipher = server.cipher() or (None, None, None)
+        weak = list(details["weak"])
+        if server.version() in ("SSLv3", "TLSv1", "TLSv1.1"):
+            weak.append(f"{server.version()} protocol")
+        if cipher[0] and (WEAK_CIPHER.search(cipher[0]) or (cipher[2] or 128) < 128):
+            weak.append(f"cipher {cipher[0]}")
+        return {"version": server.version(), "cipher": cipher[0], "bits": cipher[2],
+                **{field: details[field] for field in ("signature", "key") if field in details}, "weak": weak,
+                **({"legacy": True} if getattr(server, "legacy", False) else {})}
 
     def revocation_check(self):
         """The proxy's RevocationCheck: made at its first use (its working files in the run's directory; its fetches are
@@ -1836,15 +2008,7 @@ class ProxyServer(ProxyServerExchange):
         if not der:
             return None
         check = self.revocation_check()
-        details = check.details(der)
-        cipher = server.cipher() or (None, None, None)
-        weak = list(details["weak"])
-        if server.version() in ("SSLv3", "TLSv1", "TLSv1.1"):
-            weak.append(f"{server.version()} protocol")
-        if cipher[0] and (WEAK_CIPHER.search(cipher[0]) or (cipher[2] or 128) < 128):
-            weak.append(f"cipher {cipher[0]}")
-        shown = {"version": server.version(), "cipher": cipher[0], "bits": cipher[2],
-                 **{field: details[field] for field in ("signature", "key") if field in details}, "weak": weak}
+        shown = self.tls_facts(server, der)
         record["upstream_tls"] = shown
         notes = self.tls_notes.get(record.get("connection"))
         if isinstance(notes, dict) and isinstance(notes.get("upstream"), dict):
@@ -1905,12 +2069,16 @@ class ProxyServer(ProxyServerExchange):
         try:
             server = self.unverified_context().wrap_socket(raw, server_hostname=name or address)
             der = server.getpeercert(True)
-        except (ssl.SSLError, OSError, ValueError):
+        except (ssl.SSLError, OSError, ValueError) as again:
+            exc.unverified_failed = printable_text(str(again), 300)  # (the hint says it: its TLS, not the certificate)
             with contextlib.suppress(OSError):
                 raw.close()
             return None
         server.unverified = True  # (never kept idle for the next connection, never resumed: pool_park, remember_session)
         facts = certificate_facts(der) if der else {}
+        with contextlib.suppress(Exception):
+            if der:
+                record["upstream_tls"] = self.tls_facts(server, der)
         key, value = self.guard_value("untrusted-certs", host)
         approval = None
         if value == "ask":
@@ -2100,6 +2268,9 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
         server.spend = SpendMeter(config["spend"], int(spend_fd) if spend_fd.isdigit() else None,
                                   PROXY_RUN / SPEND_CONTROL)
     server.serve(listeners)
+    if config.get("dial_first") and channel is not None:  # (the firewall's chain "probe" waits for its dials)
+        server.probe = SynProbe(server, channel.send)
+        threading.Thread(target=server.probe.run, args=(server.stopped,), name="dial-first", daemon=True).start()
     # Freed memory back to the system every half minute, its TLS contexts dropped if it grows large anyway (the
     # supervisor's guard; no records: this user writes no control directory).
     def drop_contexts():
@@ -2138,15 +2309,16 @@ def run_names(cfg, network, proxy_config, mode, broker=None, canaries=None):
     return names
 
 
-def start_proxy(cfg, broker=None, who=None, taint=None, names=None):
+def start_proxy(cfg, broker=None, who=None, taint=None, names=None, probes=None):
     """Start the proxy before the agent and make the agent's TLS libraries trust the session CA. With a
     BROKER the proxy gets a channel to put questions to it (approvals), with WHO (an Attribution) one to ask
-    which process a connection belongs to; the same channel."""
+    which process a connection belongs to; the same channel, which also brings dial first's answers to PROBES (a
+    ProbeResults)."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_CLOEXEC", 0)
     log_fd = os.open(LOG_DIR / cfg["log"], flags, 0o600) if LOG_DIR.is_dir() else os.open(os.devnull, os.O_WRONLY)
     ready_r, ready_w = os.pipe()
     mine, theirs = socket.socketpair() if broker is not None or who is not None or taint is not None or \
-        names is not None else (None, None)
+        names is not None or probes is not None else (None, None)
     traffic = start_traffic_log(cfg)
     spend = open_spend_log(cfg)
     try:
@@ -2183,7 +2355,7 @@ def start_proxy(cfg, broker=None, who=None, taint=None, names=None):
         if spend is not None:
             os.close(spend)
     if mine is not None:
-        threading.Thread(target=serve_asks, args=(mine, broker, who, taint, names), daemon=True).start()
+        threading.Thread(target=serve_asks, args=(mine, broker, who, taint, names, probes), daemon=True).start()
     trust_session_ca()
     return process
 
@@ -2265,14 +2437,42 @@ TCP_STATES = {1: "ESTABLISHED", 2: "SYN_SENT", 3: "SYN_RECV", 4: "FIN_WAIT1", 5:
               7: "CLOSE", 8: "CLOSE_WAIT", 9: "LAST_ACK", 10: "LISTEN", 11: "CLOSING"}
 
 
+def socket_owner_uid(local, remotes, proc=None):
+    """The uid of the TCP socket whose local end is LOCAL ((address, port)) and whose remote end is one of REMOTES, as
+    /proc/net/tcp and tcp6 of this network namespace show it (in the reader's user namespace), or None: no such
+    socket (gone, or of another namespace). The connection proxy asks it for a client's socket (its peer, and the
+    destination it meant or the proxy's own end): ARTEX's connections are told apart by its user (--artex)."""
+    try:
+        local = Attribution.endpoint_of(local)
+        wanted = {Attribution.endpoint_of(remote) for remote in remotes}
+    except (TypeError, ValueError, IndexError):
+        return None
+    for name in ("tcp", "tcp6"):
+        try:
+            lines = (Path(proc or "/proc") / "net" / name).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            fields = line.split()
+            try:
+                if Attribution.endpoint(fields[1]) == local and Attribution.endpoint(fields[2]) in wanted:
+                    return int(fields[7])
+            except (IndexError, ValueError):
+                continue
+    return None
+
+
 class Attribution:
     """The process behind a socket of this sandbox, read from PROC as the supervisor sees it. SANDBOX names
     the sandbox ({"run", "agent", "backend", "role", "pod"}); DEBUG adds the ancestors' command lines and the
-    process's sockets; SECRET_VALUES are redacted from command lines by value (--env, --secret-env)."""
+    process's sockets; SECRET_VALUES are redacted from command lines by value (--env, --secret-env). ARTEX_UID (--artex:
+    proxy.json's "artex"): ARTEX's user - its processes are in a container of their own, which /proc here does not
+    show, so a socket of that user is ARTEX's (artex_found), never "a process not identified" of the agent's sandbox."""
 
     def __init__(self, proc=Path("/proc"), sandbox=None, debug=False, secret_values=(), budget=ATTRIBUTION_BUDGET,
-                 rate=ATTRIBUTION_RATE, clock=time.monotonic):
+                 rate=ATTRIBUTION_RATE, clock=time.monotonic, artex_uid=None):
         self.proc, self.debug, self.budget, self.rate, self.clock = Path(proc), debug, budget, rate, clock
+        self.artex_uid = artex_uid if isinstance(artex_uid, int) and not isinstance(artex_uid, bool) else None
         self.sandbox = {key: value for key, value in (sandbox or {}).items() if value is not None}
         self.values = sorted({v for v in secret_values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
         LIVE_SECRETS.hold(self)  # (and every value `secrets give --env` gives while it runs)
@@ -2296,6 +2496,15 @@ class Attribution:
         if address.version == 6 and address.ipv4_mapped:
             address = address.ipv4_mapped
         return str(address), int(port, 16)
+
+    @staticmethod
+    def endpoint_of(address):
+        """(address, port) of a socket's address as Python gives it (getpeername: an IPv6 one has four parts), its
+        address as endpoint() reads /proc/net's: IPv4-mapped addresses as IPv4."""
+        found = ipaddress.ip_address(str(address[0]))
+        if found.version == 6 and found.ipv4_mapped:
+            found = found.ipv4_mapped
+        return str(found), int(address[1])
 
     def sockets(self):
         """[{"protocol", "local", "remote", "state", "uid", "inode"}] of the sandbox's TCP and UDP sockets."""
@@ -2451,6 +2660,12 @@ class Attribution:
         result = {"process": info} if info else {"process": {"unknown": why}}
         return {**result, **({"sandbox": self.sandbox} if self.sandbox else {})}
 
+    def artex_found(self):
+        """What a socket of ARTEX's user is (--artex: ARTEX_UID): ARTEX's, in a sandbox label of its own."""
+        return {"process": {"unknown": f"ARTEX (--artex): its own container, user {self.artex_uid} - its processes are "
+                                       "not seen from here", "artex": True},
+                "sandbox": {**self.sandbox, "agent": "artex", "role": "artex"}}
+
     def lookup(self, protocol, address, port):
         """{"process", "sandbox"} for the socket of PROTOCOL bound to ADDRESS:PORT: the client end of a
         connection the proxy accepted, or of a DNS query."""
@@ -2467,6 +2682,8 @@ class Attribution:
         sockets = [s for s in self.sockets() if s["protocol"] == protocol and s["local"] == key[1:] and s["inode"]]
         if not sockets:
             result = self.found(None, "no such socket (closed already)")
+        elif self.artex_uid is not None and all(s.get("uid") == self.artex_uid for s in sockets):
+            result = self.artex_found()
         else:
             pid = next((p for p in map(self.owner, (s["inode"] for s in sockets)) if p), None)
             result = self.found(pid, "the process ended or closed the socket before it was found")
@@ -2487,6 +2704,8 @@ class Attribution:
             return {"process": {"unknown": "not an address"}}
         for candidate in self.sockets():
             if candidate["protocol"] == protocol and candidate["remote"] == target and candidate["inode"]:
+                if self.artex_uid is not None and candidate.get("uid") == self.artex_uid:
+                    return {**self.artex_found(), "state": candidate["state"]}
                 pid = self.owner(candidate["inode"])
                 if pid:
                     return {**self.found(pid, "the process ended"), "state": candidate["state"]}

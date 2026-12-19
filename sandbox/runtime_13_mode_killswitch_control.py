@@ -1043,6 +1043,9 @@ def cut_class(cut, address, port, protocol="tcp"):
 SERVICES_GO = "services.go"
 SERVICES_STARTED = "services.json"
 SERVICES_READY = "services-ready.json"
+# A service that ended while the supervisor waits for it ({name: {"exit", "log"}}: the launcher's watch of ARTEX,
+# artex.watch): the start fails at once, naming its kept output, not after its ready wait.
+SERVICES_ENDED = "services-ended.json"
 SERVICES_START_SECONDS = 300  # for the launcher's podman run of all of them, at most
 
 
@@ -1096,6 +1099,16 @@ def poll_delays(first, cap, factor=2.0):
         delay *= factor
 
 
+def service_ended(directory, name):
+    """{"exit", "log"} of the service NAME when the launcher found it ended (SERVICES_ENDED), else None."""
+    try:
+        found = json.loads((Path(directory) / SERVICES_ENDED).read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+    entry = found.get(name) if isinstance(found, dict) else None
+    return entry if isinstance(entry, dict) else None
+
+
 def await_services(services, directory=None, opened=None, clock=time.monotonic, sleep=time.sleep):
     """Before the agent runs: the services SERVICES ([{"name", "ready": PORT or None, "timeout": seconds}], config.json
     "services") started by the launcher and ready (see SERVICES_GO). None when they are, else what went wrong (the
@@ -1133,9 +1146,16 @@ def await_services(services, directory=None, opened=None, clock=time.monotonic, 
             until = clock() + max(1, min(timeout, 600))
             delays = poll_delays(0.02, 0.25)
             while not opened(port):
+                ended = service_ended(directory, name)
+                if ended is not None:
+                    status, log = ended.get("exit"), ended.get("log")
+                    return (f"the service {name} ended (exit {status if isinstance(status, int) else '?'}) before it "
+                            "accepted connections; its output: "
+                            + (str(log)[:300] if isinstance(log, str) and log else "not kept"))
                 if clock() > until:
-                    return (f"the service {name} did not accept connections on port {port} within {timeout} s (see "
-                            "its output: podman logs CONTAINER, named at the start)")
+                    # (its container goes with the pod: its output is kept by the launcher, which names the file)
+                    return (f"the service {name} did not accept connections on port {port} within {timeout} s (its "
+                            "output: the file named below as a service's output)")
                 sleep(next(delays))
             print(f"agent-sandbox: service {name} is ready at localhost:{port}", file=sys.stderr)
         # Named ready for the launcher (a console it forwards is named only now: before, a browser met a container

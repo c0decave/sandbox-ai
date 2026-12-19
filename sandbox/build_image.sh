@@ -557,7 +557,7 @@ fi
 artex_build() {
   [[ -z "$pin$extension_only$node$uv" ]] || {
     echo "sandbox-ai build: --pin, --node, --uv and --extension-only apply to the agent images, not artex" >&2; exit 2; }
-  local commit arg
+  local commit arg build_hash
   commit=$(sed -n 's/^ARG ARTEX_COMMIT=//p' "$script_dir/Containerfile.artex" | head -n 1)
   for arg in "$@"; do
     case "$arg" in
@@ -566,10 +566,14 @@ artex_build() {
              "Containerfile pins" >&2; exit 2 ;;
     esac
   done
+  # What it is built from (artex.py build_hash: Containerfile.artex and artex-build/), as a label: a start refuses an
+  # image of other files (its security patches may differ), sandbox-ai outdated and doctor name it.
+  build_hash=$("$python" -I "$script_dir/artex.py" build-hash) || {
+    echo "sandbox-ai build: the hash of ARTEX's build files could not be made" >&2; exit 1; }
   echo "sandbox-ai build: artex -> $commit with sandbox-ai's patches (localhost/sandbox-ai-artex:latest)" >&2
   last_step "${podman_cmd[@]}" build ${build_net[@]+"${build_net[@]}"} --tag localhost/sandbox-ai-artex:latest \
     --label sandbox-ai.role=artex --label "sandbox-ai.artex-commit=$commit" \
-    --file "$script_dir/Containerfile.artex" "$@" "$script_dir"
+    --label "sandbox-ai.build-hash=$build_hash" --file "$script_dir/Containerfile.artex" "$@" "$script_dir"
 }
 
 if [[ "$team" == artex ]]; then

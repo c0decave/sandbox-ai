@@ -164,3 +164,27 @@ def test_the_terminal_answer_to_what_runs_lists_every_part(parts, run):  # noqa:
     assert "! cairn Cairn: running" in text and "no option names it" in text
     assert "agent codex: running" in text
 
+
+
+def test_r4_artex_names_its_console_s_port_on_this_computer_and_says_when_it_ended(parts, run):  # noqa: F811
+    """Review round 4 of 0.2.84 (findings 1 and 10): ARTEX's part said "its console on this sandbox's loopback" -
+    the console is forwarded to this computer's 127.0.0.1, at the port its forward took (its console.json). An ARTEX
+    that ended is not running, with why: its exit status and its output's file."""
+    podman_run(run, start_options=["--artex"], artex={"server": "x", "container": f"{POD}-service-artex",
+                                                       "console": "sandbox-ai artex console", "data": "session"})
+    folder = run["dir"].with_name(run["dir"].name + ".artex")
+    folder.mkdir()
+    console = {"url": "http://127.0.0.1:8790", "user": "ARTEX", "password": "pw-secret", "container": "c",
+               "port": 8790}
+    (folder / "console.json").write_text(json.dumps(console))
+    podman(parts, [(f"{POD}-agent", "running", None), (f"{POD}-service-artex", "running", "artex")])
+    item = by_kind(parts.read("codex-1234abcd"))[("artex", "ARTEX")]
+    assert item["state"] == "running" and item["detail"]["port"] == "8790", item
+    assert "this computer's 127.0.0.1:8790" in item["fact"] and "loopback" not in item["fact"], item
+    assert "pw-secret" not in json.dumps(item)
+    (folder / "console.json").write_text(json.dumps({**console, "state": "ended", "exit": 69,
+                                                     "log": "/logs/service-artex-x.log"}))
+    podman(parts, [(f"{POD}-agent", "running", None), (f"{POD}-service-artex", "exited", "artex")])
+    item = by_kind(parts.read("codex-1234abcd"))[("artex", "ARTEX")]
+    assert item["state"] == "not running", item
+    assert "ARTEX ended (exit 69" in item["why"] and "/logs/service-artex-x.log" in item["why"], item

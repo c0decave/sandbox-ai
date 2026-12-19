@@ -1315,11 +1315,26 @@ def unresolved_names(a, exc, say=None, look_up=None):
     return dict(exc.found)
 
 
+def refused_loopback(pairs):
+    """[(uid, port)] of firewall_rules' LOOPBACK_REFUSED, validated: ValueError for anything but two whole numbers (a
+    uid, a TCP port) - nothing else goes into a rule."""
+    checked = []
+    for pair in pairs or ():
+        uid, port = pair
+        if not all(isinstance(n, int) and not isinstance(n, bool) for n in (uid, port)) or \
+                not (0 <= uid < 2 ** 32 and 1 <= port <= 65535):
+            raise ValueError(f"not a user and a port of the loopback: {pair!r}")
+        checked.append((uid, port))
+    return checked
+
+
 def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=(), proxy=None, vpn_mark=None,
-                   vpn_rules=(), machine_host=None, check_mark=None, lend_mark=None, gate=None):
+                   vpn_rules=(), machine_host=None, check_mark=None, lend_mark=None, gate=None, loopback_refused=()):
     """The sandbox's nftables table. PROXY ({"port", "loopback"}) redirects every TCP connection of the agent
     to the connection proxy, except the proxy's own (PROXY_UID) and those to loopback ports other than
-    LOOPBACK (the host's forwarded ports). The chain "runtime" holds what `sandbox-ai net` allows later.
+    LOOPBACK (the host's forwarded ports). LOOPBACK_REFUSED ([(uid, port)], refused_loopback): ports of the loopback
+    one user may not reach (ARTEX's: artex.loopback_refused). The chain "runtime" holds what `sandbox-ai net` allows
+    later.
     VPN_MARK (an nft match, see vpn.py) lets the VPN's own packets pass, unredirected: only a process with
     CAP_NET_ADMIN can mark one, and the VPN's kill switch limits where they go. VPN_RULES (vpn.py: Tor's
     loopback ports) open the output chain, before loopback is accepted. MACHINE_HOST (macOS): the Mac's address in
@@ -1345,7 +1360,8 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
     for rule in vpn_rules:
         if not re.fullmatch(r"[a-z0-9 .:/,=-]{1,200}", rule):
             raise ValueError(f"not a firewall rule of a VPN: {rule!r}")
-    lines = ["table inet agent_sandbox {", *RUNTIME.set_declarations()]
+    lines = ["table inet agent_sandbox {", *RUNTIME.set_declarations(),
+             *(RUNTIME.PROBE_DECLARATIONS if proxy and gate else ())]
     if log:
         # Dropped destinations are collected here and polled by the bootstrap;
         # kernel log targets are disabled outside the initial network namespace.
@@ -1365,9 +1381,10 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
     if proxy and gate:
         # The SYN gate: what the redirect to the proxy may carry (before the output chain, which jumps to it).
         ports = sorted({int(port) for port in proxy.get("loopback", [])})
-        lines += [" chain gate {", " }", " chain refused {", " }", " chain proxied {",
-                  *[f"  {match + ' ' if match else ''}accept"
-                    for match in RUNTIME.gate_matches([("start", True)], allow_all, ports)],
+        # (dial first: what an address range or an address and port let through waits in the chain "probe" for the
+        # proxy's own dial of it - runtime.PROBE_CHAIN, SynProbe - and gets the destination's own answer)
+        lines += [" chain gate {", " }", " chain refused {", " }", *RUNTIME.PROBE_CHAIN, " chain proxied {",
+                  *[f"  {line}" for line in RUNTIME.gate_lines([("start", True)], allow_all, ports, probe=True)],
                   "  jump gate", "  jump refused",
                   # Nobody decided (asked about: the SYN comes again) or nobody is asked (a reset: a closed port).
                   *(["  drop"] if gate.get("ask") else
@@ -1383,6 +1400,9 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
              # The start's tunnel, lent to its own MCP servers: after the cut, never before it.
              *([f"  meta mark {int(lend_mark):#x} accept"] if lend_mark else []),
              *[f"  {rule}" for rule in vpn_rules],
+             # Ports of the pod's loopback refused to one user (ARTEX's: --browser's control, artex.loopback_refused).
+             *[f'  meta skuid {uid} oifname "lo" tcp dport {port} reject with tcp reset'
+               for uid, port in refused_loopback(loopback_refused)],
              '  oifname "lo" accept', "  jump mode",
              # What an open flow keeps: a TCP connection (the proxy's own, which it ends itself when a destination is
              # taken back; without the proxy the agent's own, whose conntrack entry a revoke deletes - runtime.

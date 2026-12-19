@@ -120,8 +120,10 @@ def recorded():
                   for r in found)
 
 
-def load(ask, refused=(), extra_tcp=()):
-    """The firewall as a start writes it (the proxy's allow-list: the address, a network, an --llm server's port)."""
+def load(ask, refused=(), extra_tcp=(), probed=None):
+    """The firewall as a start writes it (the proxy's allow-list: the address, a network, an --llm server's port).
+    PROBED [(address, port, state)]: what the proxy's own dial found (dial first: runtime.ProbeResults puts it into the
+    firewall); by default the destinations allowed by an address range or an address and port are open."""
     sh("nft", "flush", "ruleset")
     tcp = [("10.0.0.5", 11434), *extra_tcp]
     table = launcher.firewall_rules(["198.51.100.0/24"], ["192.0.2.10"], tcp=tcp, log=True,
@@ -130,6 +132,13 @@ def load(ask, refused=(), extra_tcp=()):
     if refused:  # the supervisor's own commands (SynWatch): the human denied them
         allow = {"nets": ["198.51.100.0/24"], "https": ["192.0.2.10/32"], "tcp": [list(t) for t in tcp]}
         sh("nft", "-f", "-", data=rt.gate_rules(allow, (), refused).encode())
+    if probed is None:
+        probed = [("198.51.100.7", 25, "open"), *((address, port, "open") for address, port in tcp)]
+    if probed:  # the supervisor's own way: ProbeResults with this kernel's nft
+        results = rt.ProbeResults(None, apply=lambda text: sh("nft", "-f", "-", data=text.encode()))
+        for address, port, state in probed:
+            results.put({"address": address, "port": port, "state": state})
+        results.flush()
 
 
 report = {}
@@ -144,4 +153,22 @@ report["denied"] = report_of()
 load(ask=True, extra_tcp=[("203.0.113.9", 443)])  # the human allowed it while the client's SYN came again
 report["allowed meanwhile"] = {"internet 203.0.113.9:443": connect(socket.AF_INET, "203.0.113.9", 443),
                                "resolver 1.1.1.1:443": connect(socket.AF_INET, "1.1.1.1", 443)}
+# Dial first (review of ARTEX r2, finding 1): what an address range or an address and port let through waits for the
+# proxy's own dial and then answers as the destination did - a connect scan sees the true state of each port.
+DIALED = {"open 198.51.100.7:25": (socket.AF_INET, "198.51.100.7", 25),
+          "closed 198.51.100.7:23": (socket.AF_INET, "198.51.100.7", 23),
+          "unreachable 198.51.100.8:80": (socket.AF_INET, "198.51.100.8", 80),
+          "not answered 198.51.100.7:24": (socket.AF_INET, "198.51.100.7", 24),
+          "closed target 10.0.0.5:11434": (socket.AF_INET, "10.0.0.5", 11434),
+          "allowed address 192.0.2.10:443": (socket.AF_INET, "192.0.2.10", 443),
+          "not allowed, answered open 203.0.113.9:443": (socket.AF_INET, "203.0.113.9", 443)}
+load(ask=True, probed=[])
+report["dial first, nothing answered"] = {name: connect(*attempt) for name, attempt in DIALED.items()}
+load(ask=True, probed=[("198.51.100.7", 25, "open"), ("198.51.100.7", 23, "closed"), ("198.51.100.8", 80, "unreachable"),
+                       ("10.0.0.5", 11434, "open"), ("10.0.0.5", 11434, "closed"), ("203.0.113.9", 443, "open")])
+report["dial first"] = {name: connect(*attempt) for name, attempt in DIALED.items()}
+# Dial first switched off (nft refused the answers, the proxy cannot see the sockets): everything allowed goes through.
+off = rt.ProbeResults(None, apply=lambda text: sh("nft", "-f", "-", data=text.encode()))
+off.switch_off("a test")
+report["dial first off"] = {name: connect(*attempt) for name, attempt in DIALED.items()}
 print(json.dumps({"report": report}))

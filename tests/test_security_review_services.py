@@ -165,6 +165,109 @@ def test_the_proxys_refusals_are_said_at_most_every_few_seconds_with_their_count
 
 def test_the_proxys_limit_is_far_above_what_a_run_holds():
     assert rt.PROXY_CONNECTIONS == 512 and rt.HOOK_AT_ONCE == 64
+    # (review r2, finding 5) the run's named destinations keep places of their own; one address never takes half
+    assert rt.PROXY_RESERVED == 32 and rt.PROXY_PER_ADDRESS == 256
+
+
+class Routed(Proxy):
+    """Proxy whose connections each go where the test says (by the client's own port): the firewall's original
+    destination of each, to an echo server all the same."""
+
+    def __init__(self, tmp_path, allow):
+        self.routes = {}
+        self.echo = echo_server()
+        self.log = tmp_path / "connections.jsonl"
+        self.fd = os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        target = self.echo.getsockname()
+        self.server = rt.ProxyServer({"allow": allow}, self.fd, run_dir=tmp_path,
+                                     destination=lambda sock: self.routes[sock.getpeername()[1]],
+                                     connect=lambda address, timeout=None: socket.create_connection(target, timeout))
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(64)
+        self.port = self.listener.getsockname()[1]
+        self.server.serve([self.listener])
+
+    def to(self, address, port):
+        client = socket.socket()
+        client.settimeout(5)
+        client.bind(("127.0.0.1", 0))
+        self.routes[client.getsockname()[1]] = (address, port)
+        client.connect(("127.0.0.1", self.port))
+        return client
+
+
+def served(connection):
+    try:
+        return talk(connection, b"hi\n") == b"echo:hi\n"
+    except OSError:
+        return False
+
+
+def test_a_scan_cannot_take_the_places_of_the_runs_named_destinations(tmp_path, monkeypatch):
+    """Review r2, finding 5: a scan of an allowed range held every place of the proxy, and the model's own connection
+    was reset with it. Now PROXY_RESERVED places are only for the run's named destinations (an allowed name's address
+    on 443, --allow-tcp, a host port), one address holds PROXY_PER_ADDRESS at most, and the human is told once."""
+    monkeypatch.setattr(rt, "PROXY_CONNECTIONS", 8)
+    monkeypatch.setattr(rt, "PROXY_RESERVED", 2)
+    monkeypatch.setattr(rt, "PROXY_PER_ADDRESS", 4)
+    proxy = Routed(tmp_path, {"nets": ["192.168.1.0/24"], "tcp": [["10.0.0.5", 5000]], "loopback": []})
+    held = []
+    try:
+        held += [proxy.to("192.168.1.20", port) for port in range(1, 5)]
+        assert all(served(connection) for connection in held)
+        # A fifth to the same address: refused, while other addresses are still served.
+        assert refused(types_of(proxy, "192.168.1.20", 5))
+        held += [proxy.to("192.168.1.21", 8000), proxy.to("192.168.1.22", 8000)]
+        assert all(served(connection) for connection in held[-2:])
+        # The places for everyone are taken (8 - 2): the scan's next one is refused ...
+        assert refused(types_of(proxy, "192.168.1.23", 8000))
+        # ... and the run's named destination still gets one of the two kept for it, then none.
+        held += [proxy.to("10.0.0.5", 5000), proxy.to("10.0.0.5", 5000)]
+        assert all(served(connection) for connection in held[-2:])
+        assert refused(types_of(proxy, "10.0.0.5", 5000))
+        # A place of the address is free again once one of its connections ended.
+        held.pop(0).close()
+        assert wait_for(lambda: served_routed(proxy, "192.168.1.20", 6))
+        assert wait_for(lambda: sum("refused" in r.get("reason", "") for r in proxy.records()) >= 2)
+        said = [r for r in proxy.records() if r.get("event") == "denied"]
+        assert any("more than 4 connections to 192.168.1.20 at once" in r["reason"] for r in said)
+        assert any("more than 8 connections through the proxy at once" in r["reason"] for r in said)
+        # The human is told once per run (the safeguard watch reads the record that says "notice").
+        assert [r["notice"] for r in said if r.get("notice")] == ["proxy-slots"]
+    finally:
+        for connection in held:
+            connection.close()
+        proxy.listener.close()
+        proxy.echo.close()
+
+
+def types_of(proxy, address, port):
+    """A stand-in with refused()'s connect(): one connection to ADDRESS:PORT."""
+    class One:
+        @staticmethod
+        def connect():
+            return proxy.to(address, port)
+    return One
+
+
+def served_routed(proxy, address, port):
+    try:
+        with proxy.to(address, port) as connection:
+            return served(connection)
+    except OSError:
+        return False
+
+
+def test_which_destinations_the_proxy_keeps_places_for(tmp_path):
+    server = rt.ProxyServer({"allow": {"nets": ["192.168.1.0/24"], "https": ["10.0.0.0/30"], "tcp": [["10.0.1.5", 8080]],
+                                       "loopback": [9222], "by_name": [["10.0.2.1", 443, ["api.example"]]]}},
+                            os.open(os.devnull, os.O_WRONLY), run_dir=tmp_path)
+    assert server.reserved_for("10.0.0.1", 443) and server.reserved_for("10.0.1.5", 8080)
+    assert server.reserved_for("127.0.0.1", 9222) and server.reserved_for("10.0.2.1", 443)
+    assert not server.reserved_for("10.0.0.1", 80)  # an allowed name's address: only its HTTPS
+    assert not server.reserved_for("192.168.1.7", 443)  # a range (what a scan goes through)
+    assert not server.reserved_for("203.0.113.9", 443) and not server.reserved_for("not an address", 1)
 
 
 # --- the hook server -------------------------------------------------------------------------------------------------

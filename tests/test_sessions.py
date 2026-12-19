@@ -1144,13 +1144,14 @@ def test_a_session_whose_first_start_failed_takes_its_data_volumes_along(tmp_pat
     (ARTEX's, a --service's keep=yes) go with it - its key is free again, and the next session that gets it must not
     find (and use) them. One that ran keeps its own."""
     forgotten = []
-    monkeypatch.setattr(m, "forget_service_volumes", lambda key, keep=(): forgotten.append((key, tuple(keep))))
+    monkeypatch.setattr(m, "forget_service_volumes", lambda key, keep=(), delete=(): forgotten.append(
+        (key, tuple(keep), tuple(delete))) or [])
     make_session("failed")  # never ready, not running
     assert m.discard_unready("failed") is True and not m.session_dir("failed").exists()
-    assert forgotten == [("failed", ())]
+    assert forgotten == [("failed", (), ())], "ARTEX's data only when it made it (tests/test_artex_data.py)"
     ran = make_session("ran")
     m.save("ran", {**ran, "ready": True})
-    assert m.discard_unready("ran") is False and forgotten == [("failed", ())], "one that ran keeps its data"
+    assert m.discard_unready("ran") is False and forgotten == [("failed", (), ())], "one that ran keeps its data"
 
 
 ARTEX_VOLUME = "sandbox-ai-svc-old_artex-0"
@@ -1160,10 +1161,11 @@ ARTEX_VOLUME = "sandbox-ai-svc-old_artex-0"
 def artex_session(monkeypatch, no_podman):
     """A stopped kept session "old" with ARTEX's data in its volume; FORGOTTEN: what its delete removed (key, kept)."""
     stopped_session("old", keep=True)
-    monkeypatch.setattr(m, "artex_volumes_of", lambda key: [{"volume": ARTEX_VOLUME, "key": key, "state": "s"}]
-                        if key == "old" else [])
+    monkeypatch.setattr(m, "artex_volumes_of", lambda key, strict=False: [
+        {"volume": ARTEX_VOLUME, "key": key, "state": "s", "owner": None}] if key == "old" else [])
     forgotten = []
-    monkeypatch.setattr(m, "forget_service_volumes", lambda key, keep=(): forgotten.append((key, tuple(keep))))
+    monkeypatch.setattr(m, "forget_service_volumes", lambda key, keep=(), delete=(): forgotten.append(
+        (key, tuple(keep), tuple(delete))) or [])
     return forgotten
 
 
@@ -1174,7 +1176,7 @@ def test_deleting_a_session_asks_whether_artex_s_data_goes_too(artex_session, ca
     asked = []
     assert m.delete("old", yes=True, ask=lambda text: asked.append(text) or "") == 0
     assert ARTEX_VOLUME in asked[0] and f"podman volume export {ARTEX_VOLUME}" in asked[0] and "[y/N]" in asked[0]
-    assert artex_session == [("old", (ARTEX_VOLUME,))], "everything else of it goes, ARTEX's data stays"
+    assert artex_session == [("old", (ARTEX_VOLUME,), ())], "everything else of it goes, ARTEX's data stays"
     said = capsys.readouterr().err
     assert f"kept ARTEX's data of old" in said and f"sandbox-ai artex data delete {ARTEX_VOLUME}" in said
     assert m.artex_kept()[ARTEX_VOLUME]["key"] == "old"
@@ -1183,21 +1185,21 @@ def test_deleting_a_session_asks_whether_artex_s_data_goes_too(artex_session, ca
 
 def test_yes_deletes_artex_s_data_too(artex_session):
     assert m.delete("old", yes=True, ask=lambda text: "y") == 0
-    assert artex_session == [("old", ())] and ARTEX_VOLUME not in m.artex_kept()
+    assert artex_session == [("old", (), (ARTEX_VOLUME,))] and ARTEX_VOLUME not in m.artex_kept()
 
 
-@pytest.mark.parametrize("given, kept", [("keep", (ARTEX_VOLUME,)), ("delete", ())])
-def test_artex_data_keep_or_delete_answers_without_a_question(artex_session, given, kept):
+@pytest.mark.parametrize("given, kept, removed", [("keep", (ARTEX_VOLUME,), ()), ("delete", (), (ARTEX_VOLUME,))])
+def test_artex_data_keep_or_delete_answers_without_a_question(artex_session, given, kept, removed):
     def never(text):
         raise AssertionError("asked")
     assert m.delete("old", yes=True, artex_data=given, ask=never) == 0
-    assert artex_session == [("old", kept)]
+    assert artex_session == [("old", kept, removed)]
 
 
 def test_without_a_terminal_and_without_an_answer_artex_s_data_is_kept(artex_session, monkeypatch):
     monkeypatch.setattr(m.sys.stdin, "isatty", lambda: False)
     assert m.delete("old", yes=True) == 0
-    assert artex_session == [("old", (ARTEX_VOLUME,))]
+    assert artex_session == [("old", (ARTEX_VOLUME,), ())]
 
 
 def test_the_delete_without_yes_says_artex_s_data_is_kept(artex_session):
