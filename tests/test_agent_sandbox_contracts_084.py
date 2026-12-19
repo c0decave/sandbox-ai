@@ -543,3 +543,87 @@ def test_warn_own_addresses(scenario):
     else:  # no --allow at all: this computer's addresses are not even read
         s.warn_own_addresses(argparse.Namespace(allow=[]), None, warn=said.append)
         assert said == []
+
+
+# --- dial first never holds --llm's server, and is off behind Tor (CI 13) ----------------------------------------------
+
+def test_dial_first_named(scenario):
+    if scenario == "happy":  # every address of the server on its port
+        assert rt.dial_first_named([{"addresses": ["10.0.0.5", "2001:db8::5"], "port": 11434}]) == \
+            [("10.0.0.5", 11434), ("2001:db8::5", 11434)]
+    elif scenario == "sad":  # no port, no address, not a list: nothing
+        assert rt.dial_first_named([{"addresses": ["10.0.0.5"]}, {"addresses": ["x"], "port": 1}, "y"]) == []
+        assert rt.dial_first_named("nonsense") == []
+    else:  # the loopback (a host port: never through the proxy's dial), and the same pair twice: once
+        assert rt.dial_first_named([{"addresses": ["127.0.0.1", "10.0.0.5", "10.0.0.5"], "port": 8000}]) == \
+            [("10.0.0.5", 8000)]
+
+
+def test_probe_named(scenario):
+    if scenario == "happy":  # into the open set of its version, for good (no timeout)
+        assert rt.probe_named([("10.0.0.5", 11434)]) == \
+            "add element inet agent_sandbox probe_open4 { 10.0.0.5 . 6 . 11434 }\n"
+    elif scenario == "sad":  # not an address: refused before nft sees it
+        with pytest.raises(ValueError):
+            rt.probe_named([("x", 1)])
+    else:  # nothing named: nothing to do; IPv6 into the set of IPv6
+        assert rt.probe_named([]) == "" and "probe_open6 { 2001:db8::5 . 6 . 22 }" in rt.probe_named([("2001:db8::5", 22)])
+
+
+def test_llm_named(scenario):
+    import argparse
+    if scenario == "happy":  # the server's addresses on its port (the store's endpoint, as the start selected it)
+        a = argparse.Namespace(llm="gpu", llm_addresses=["10.0.0.5"])
+        found = {"parsed": {"address": "10.0.0.5", "port": 11434}}
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(s, "load_llm_module", lambda: argparse.Namespace(selection=lambda a: (found, None)))
+            assert s.llm_named(a) == [("10.0.0.5", 11434)]
+    elif scenario == "sad":  # an endpoint the start cannot select: nothing (validate says why)
+        def refuse(a):
+            raise ValueError("no such endpoint")
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(s, "load_llm_module", lambda: argparse.Namespace(selection=refuse))
+            assert s.llm_named(argparse.Namespace(llm="gone")) == []
+    else:  # no --llm
+        assert s.llm_named(argparse.Namespace(llm=None)) == []
+
+
+def test_own_address_subnets(scenario):
+    a = s.parse_args(["codex", "--allow-tcp", "198.51.100.7:8080"])
+    a.backend, said = "podman", []
+    if scenario == "happy":  # an allowed address of this computer: a network of the sandbox's own, said why
+        chosen = s.own_address_subnets(a, own=["198.51.100.7"], warn=said.append)
+        assert chosen == {"subnet": a.subnet} and a.subnet in s.OWN_ADDRESS_SUBNETS[4] and said == []
+        assert "198.51.100.7" in a.subnet_origin["subnet"] and a.subnet6 is None
+    elif scenario == "sad":  # every network of sandbox-ai's own is allowed too: none chosen, said with --subnet
+        a = s.parse_args(["codex", "--allow", "10.0.0.0/8", "--allow", "172.16.0.0/12", "--allow", "192.168.0.0/16",
+                          "--allow", "100.64.0.0/10", "--allow-tcp", "10.1.2.3:80"])
+        a.backend = "podman"
+        assert s.own_address_subnets(a, own=["10.1.2.3"], warn=said.append) == {} and a.subnet is None
+        assert len(said) == 1 and "10.1.2.3" in said[0] and "--subnet" in said[0]
+    else:  # only a range holds it (the host stays hidden), a network chosen already: nothing chosen, nothing read
+        ranged = s.parse_args(["codex", "--allow", "198.51.100.0/24"])
+        ranged.backend = "podman"
+        assert s.own_address_subnets(ranged, own=["198.51.100.7"], warn=said.append) == {} and ranged.subnet is None
+        a.network = "mine"
+        assert s.own_address_subnets(a, own=None, warn=said.append) == {} and a.subnet is None and said == []
+        a.network, a.backend = None, "bwrap"
+        assert s.own_address_subnets(a, own=None, warn=said.append) == {} and a.subnet is None
+
+
+def test_sandbox_own_address(scenario):
+    if scenario == "happy":  # an address of this machine's own (the route's source), if it has one besides loopback
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("192.0.2.1", 9))
+                address = probe.getsockname()[0]
+        except OSError:
+            pytest.skip("no route: no address of this machine's own")
+        if address.startswith("127."):
+            pytest.skip("no address of this machine's own besides loopback")
+        assert rt.sandbox_own_address(address) is True
+        assert "is the sandbox's own address" in rt.OWN_ADDRESS_REASON.format(address=address)
+    elif scenario == "sad":  # another machine's (TEST-NET), not an address at all
+        assert rt.sandbox_own_address("192.0.2.77") is False and rt.sandbox_own_address("not an address") is False
+    else:  # loopback, unspecified, multicast: never "the sandbox's own" in this sense
+        assert not any(rt.sandbox_own_address(a) for a in ("127.0.0.1", "::1", "0.0.0.0", "::", "224.0.0.1"))

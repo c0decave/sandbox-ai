@@ -1825,7 +1825,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                "ask": asking(a), "ask_quiet": list(ASK_QUIET), "ask_timeout": ask_timeout(a),
                # The firewall has the SYN gate (firewall_rules GATE): the supervisor keeps its chains and asks about the
                # destinations it holds (runtime.SynWatch).
-               **({"gate": True} if syn_gate(a, log_name) else {}),
+               **({"gate": True, "dial_first": bool(syn_gate(a, log_name).get("dial_first"))}
+                  if syn_gate(a, log_name) else {}),
                "address_by_name": address_by_name(a),  # (runtime.run_names: NameRelease)
                "ask_max_scope": getattr(a, "max_approval_scope", "always"),
                # A strict security mode, which the supervisor holds run-time changes to (modes.py).
@@ -1885,7 +1886,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                                                 gate=syn_gate(a, log_name),
                                                 loopback_refused=load_artex_module().loopback_refused(
                                                     a, launcher_namespace())
-                                                if getattr(a, "artex_container", None) else ())}
+                                                if getattr(a, "artex_container", None) else (),
+                                                named=llm_named(a))}
         if gui_config(a):
             files["gui.json"] = json.dumps(gui_config(a))
         if getattr(a, "browser_container", None) and not a.probe:

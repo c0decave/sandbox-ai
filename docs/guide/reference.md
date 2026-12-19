@@ -142,7 +142,7 @@ See [Kits, project memory and plugins](workspace.md#kits-project-memory-and-plug
 | `-ns`, `--nameserver IP` | Use this resolver instead; implies `--dns`; one or more, separated by commas or spaces; repeatable |
 | `-E`, `--egress-all-allow` | Allow every outbound destination; implies `--dns`; inbound stays closed |
 | `-o`, `--offline` | No outside network, including provider defaults |
-| `-sn`, `--subnet CIDR` | The sandbox's own IPv4 network (pasta, slirp4netns): a private `/8` to `/25`; the sandbox `.100`, gateway `.2`, DNS forwarder `.3` (default: your defaults, the policy, else the host's address with Podman, `10.0.2.0/24` with bwrap) |
+| `-sn`, `--subnet CIDR` | The sandbox's own IPv4 network (pasta, slirp4netns): a private `/8` to `/25`; the sandbox `.100`, gateway `.2`, DNS forwarder `.3` (default: your defaults, the policy, else the host's address with Podman - `10.231.0.0/24` or another free one where the run allows an address of this computer, which the sandbox would else carry itself -, `10.0.2.0/24` with bwrap) |
 | `-s6`, `--subnet6 CIDR` | Podman: the sandbox's own IPv6 `/64` in `fc00::/7`; the sandbox `::100`, gateway `::2` |
 | `-nw`, `--network NAME`, `-ip`, `--ip IP`, `-i6`, `--ip6 IP` | Podman: existing private network and static addresses |
 | `-vp`, `--vpn PROFILE` | Podman: put the VPN profile in front, with a kill switch and checks (see [VPN](network.md#vpn)) |

@@ -455,6 +455,7 @@ def inner_bootstrap():
     network = RuntimeNetwork(base, PROXY_RUN / "allow.json" if cfg.get("proxy") else None,
                              within=policy.get("allow_within"))
     network.gated = bool(cfg.get("gate")) and bool(cfg.get("proxy"))  # the firewall has the SYN gate (GATE_CHAINS)
+    network.dial_first = cfg.get("dial_first", True) is not False  # (its chain "probe": not behind Tor)
     # A strict security mode (the launcher's modes.py): it caps answers and refuses what `sandbox-ai net` would open.
     # (always a dict, changed in place when `sandbox-ai mode` changes the mode during the run: RunMode)
     mode = dict(cfg["mode"]) if isinstance(cfg.get("mode"), dict) else {}
@@ -536,7 +537,8 @@ def inner_bootstrap():
         if cfg.get("proxy"):
             names = run_names(cfg, network, proxy_config, mode, broker, canaries)
             # Dial first (runtime.PROBE_CHAIN): the proxy's answers go into the firewall's probe sets.
-            probes = ProbeResults(network) if network.gated else None
+            probes = ProbeResults(network, named=dial_first_named(proxy_config.get("llm"))) \
+                if network.gated and network.dial_first else None
             proxy = start_proxy(cfg["proxy"], broker, who, taint, names, probes)
             # The names released now, in the proxy's allow file (written by the proxy at its start: after it), and
             # anew whenever /etc/hosts or the run's wildcards change - the proxy asks about no other name.

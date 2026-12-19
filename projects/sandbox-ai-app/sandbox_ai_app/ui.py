@@ -106,7 +106,7 @@ from .ui_sessions_data import (  # noqa: F401
     usage_lines, USAGE_PARTS,
 )
 from .ui_sessions_live import SessionLiveMixin  # noqa: F401
-from .ui_sessions_actions import SessionActionsMixin  # noqa: F401
+from .ui_sessions_actions import ask_artex_data, has_artex, SessionActionsMixin  # noqa: F401
 from .ui_sessions_tools import SessionToolsMixin  # noqa: F401
 from .ui_shell import (  # noqa: F401
     ACTIVE_TAB_STATES, AUTO_CLOSE_MS, BUILD_ORDER, CLOSED_AT_FIRST, COMPACT_NAV_WIDTH, DOCKS, escape_closes,
@@ -122,7 +122,8 @@ from .ui_shell import (  # noqa: F401
 )
 from .ui_sessions import SandboxesPage  # noqa: F401
 from .ui_connections import (  # noqa: F401
-    CONNECTIONS_LIMIT, ConnectionsPage, FILTER_PAUSE, log_run, log_summary_lines, PaneSplit, REMOTE_LOG_SECONDS,
+    CONNECTIONS_LIMIT, ConnectionsPage, EXPORTS, FILTER_PAUSE, log_run, log_summary_lines, METHODS, OUTCOMES,
+    PaneSplit, REMOTE_LOG_SECONDS, SEARCH_MARKS_MOST, utf16_offsets,
 )
 from .ui_mcp import AddServerDialog, AttachServerDialog, McpPage, McpStartDialog, running, table_menu  # noqa: F401
 from .ui_system import (  # noqa: F401

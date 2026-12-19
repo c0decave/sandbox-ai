@@ -245,7 +245,9 @@ def settle_network(a, hosts, resolve_names):
                           **load_ssh_proxy_module().resolved_network(a, hosts, resolve_names)}
     except Unresolved as exc:  # the --llm server's name: the start cannot work without it
         raise ValueError(required_refusal(a, exc, sorted(exc.failed))) from None
-    check_subnets(a, [addr for values in hosts.values() for addr in values])
+    resolved = [addr for values in hosts.values() for addr in values]
+    own_address_subnets(a, resolved)
+    check_subnets(a, resolved)
     if not a.podman_url:  # (a remote engine's sandbox reaches that machine, not this one)
         warn_own_addresses(a)
     for key, version in (("subnet", "ipv4"), ("subnet6", "ipv6")):
@@ -802,6 +804,58 @@ def warn_own_addresses(a, addresses=None, warn=None):
                     "there on this computer (a host port goes through --allow-host-port instead); narrow the range "
                     "if that is not meant")
                 break
+
+
+# Podman's default network (pasta) gives the sandbox this computer's own address: a connection to it stays inside the
+# sandbox, where nothing listens - the proxy's dial is refused and the client reset (CI 13: ARTEX's curl to an
+# --allow-tcp target on the runner's own address). Where the run names an address of this computer exactly (an
+# --allow-tcp pair, an allowed host's address), the sandbox gets the first of these networks that is clear of the
+# host's routes and of every allowed destination (as --subnet gives it): pasta then makes that connection on this
+# computer. An --allow range holding one changes nothing: there the host stays hidden as before (warn_own_addresses).
+OWN_ADDRESS_SUBNETS = {4: (*(f"10.231.{n}.0/24" for n in range(16)), "172.31.231.0/24", "192.168.231.0/24",
+                           "100.127.231.0/24"),
+                       6: tuple(f"fd5a:1d0:0:{n:x}::/64" for n in range(16))}
+
+
+def own_address_subnets(a, addresses=(), own=None, warn=None):
+    """A network of its own (a.subnet, a.subnet6, with its origin) for a sandbox on Podman's default network whose run
+    names an address of this computer (OWN, else host_addresses) exactly - an --allow-tcp pair, an allowed host's
+    resolved ADDRESSES: pasta would give the sandbox that very address. The first of OWN_ADDRESS_SUBNETS clear of the
+    host's routes and of every allowed destination (subnet_destinations); where none is, WARN (warner) says so and how
+    to choose one. Nothing (this computer's addresses not even read) where the network is not pasta's default or is
+    chosen already: --subnet/--subnet6, the defaults, the policy, --network, --offline, bwrap, --vpn, a remote engine,
+    podman machine. {key: subnet} of what it chose."""
+    if getattr(a, "backend", None) != "podman" or getattr(a, "offline", False) or getattr(a, "network", None) or \
+            getattr(a, "vpn", None) or not (getattr(a, "allow_tcp", None) or addresses) or not local_engine(a) or \
+            on_machine(a) or (getattr(a, "subnet", None) and getattr(a, "subnet6", None)):
+        return {}
+    named = [(f"--allow-tcp {f'[{addr}]' if ':' in addr else addr}:{port}", ipaddress.ip_address(addr))
+             for addr, port in tcp_targets(a)]
+    named += [(f"{addr} (an allowed host's address)", ipaddress.ip_address(addr)) for addr in addresses]
+    if not named:
+        return {}
+    chosen, say, taken = {}, warner(warn), None
+    for address in (host_addresses() if own is None else own):
+        ip = ipaddress.ip_address(address)
+        key = "subnet" if ip.version == 4 else "subnet6"
+        label = next((label for label, named_ip in named if named_ip == ip), None)
+        if label is None or getattr(a, key, None) or key in chosen:
+            continue
+        if taken is None:
+            taken = [net for _, net in subnet_destinations(a, addresses)] + host_routes()
+        fits = next((value for value in OWN_ADDRESS_SUBNETS[ip.version]
+                     if not any(net.version == ip.version and net.overlaps(ipaddress.ip_network(value))
+                                for net in taken)), None)
+        if fits is None:
+            say(f"{label} is {address}, this computer's own address, which Podman's network (pasta) gives the sandbox "
+                f"too: a connection to it stays inside the sandbox and is refused there. No network of sandbox-ai's "
+                f"own is clear of what the run allows: choose one with --{key}")
+            continue
+        setattr(a, key, fits)
+        a.subnet_origin[key] = (f"sandbox-ai's choice: {label} is this computer's own address, which pasta would give "
+                                "the sandbox too - it would never reach this computer there")
+        chosen[key] = fits
+    return chosen
 
 
 def load_user_defaults(a):

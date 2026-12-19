@@ -56,8 +56,8 @@ every name works after a moment at its first lookup (`example.com` itself only i
 - **During this run** the human can allow it on the host: `sandbox-ai net allow $SANDBOX_AI_RUN --allow-host NAME`
   (TCP/443), `--allow-domain DOMAIN` (the domain and every name below it; not a public suffix such as `co.uk` or a
   hosting service such as `github.io`), `--allow-tcp IP:PORT`, `--allow-net IP_OR_CIDR` (every port),
-  `--allow-host-port PORT` (a service on the host's loopback), a host set (`--allow-github`, `--allow-pypi`,
-  `--allow-npm`, `--allow-gitlab`, `--allow-kernel-org`, `--allow-duckduckgo`) or real DNS (`--dns`,
+  `--allow-host-port PORT` (host loopback; its LAN address: `--allow-tcp` at start), a host set (`--allow-github`,
+  `--allow-pypi`, `--allow-npm`, `--allow-gitlab`, `--allow-kernel-org`, `--allow-duckduckgo`) or real DNS (`--dns`,
   `--nameserver IP`); `--keep` keeps it for the next starts too. `sandbox-ai net show $SANDBOX_AI_RUN` lists what
   this run may reach and why (with sources) and what was kept 'always'; with `--keep` it keeps what the human gave
   the run (`--keep-all` also what was approved once or for the run).

@@ -1925,6 +1925,36 @@ def gate_lines(sources, allow_all=False, ports=(), probe=False):
     return [f"{match} accept" for match in direct] + [f"{match + ' ' if match else ''}jump probe" for match in dialed]
 
 
+def dial_first_named(entries):
+    """[(address, port)] dial first never holds (proxy.json "llm" ENTRIES: --llm's server, by its addresses on its
+    port, the loopback's left out): the model's connection is the run's own, never a scan's target - it passes at once
+    (permanent elements of the probe sets: firewall_rules NAMED), and no dial or refused connection of the proxy closes
+    it for PROBE_SECONDS (SynProbe, ProbeResults drop what is said of it)."""
+    named = []
+    for entry in entries if isinstance(entries, list) else []:
+        port = entry.get("port") if isinstance(entry, dict) else None
+        if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+            continue
+        for address in entry.get("addresses") or []:
+            try:
+                ip = ipaddress.ip_address(str(address))
+            except ValueError:
+                continue
+            if not ip.is_loopback and (str(ip), port) not in named:
+                named.append((str(ip), port))
+    return named
+
+
+def probe_named(named):
+    """nft commands that put NAMED ([(address, port)]: dial_first_named) into the open probe sets for good (no
+    timeout): what the chain "probe" lets through at once."""
+    lines = []
+    for address, port in named:
+        ip = ipaddress.ip_address(address)
+        lines.append(f"add element {SET_TABLE} {set_name('probe', 'open', ip.version)} {{ {ip} . 6 . {int(port)} }}")
+    return "".join(line + "\n" for line in lines)
+
+
 def probe_script(results):
     """The nft commands that put RESULTS [(address, port, state)] (PROBE_STATES; the last one of a destination counts)
     into the probe sets, each for its PROBE_SECONDS: taken out of the other two first (added for a second and deleted:
@@ -1964,8 +1994,9 @@ class ProbeResults:
     through from then on (PROBE_OFF) - said once, on standard error and as a safeguard. NETWORK: the RuntimeNetwork
     (its apply_rules, or APPLY)."""
 
-    def __init__(self, network, apply=None, wait=PROBE_FLUSH_SECONDS):
+    def __init__(self, network, apply=None, wait=PROBE_FLUSH_SECONDS, named=()):
         self.apply = apply or network.apply_rules
+        self.named = {(str(ipaddress.ip_address(a)), int(p)) for a, p in named}  # (dial_first_named: never put)
         self.wait, self.lock, self.wake = wait, threading.Lock(), threading.Event()
         self.queue, self.off, self.thread = {}, None, None
 
@@ -1979,6 +2010,8 @@ class ProbeResults:
         except ValueError:
             return False
         if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536 or state not in PROBE_STATES:
+            return False
+        if (address, port) in self.named:
             return False
         with self.lock:
             if self.off is not None or (len(self.queue) >= PROBE_QUEUE and (address, port) not in self.queue):

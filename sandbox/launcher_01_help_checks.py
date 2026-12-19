@@ -583,7 +583,9 @@ def build_parser(agent=None):
     p.add_argument("--subnet", metavar="CIDR",
                    help="IPv4 network of the default sandbox network (pasta, slirp4netns), a private /8 to /25 such "
                         "as 10.20.0.0/24: the sandbox gets .100, the gateway .2 (default: ~/.config/sandbox-ai/"
-                        "defaults.json, the policy, else the host's address with Podman, 10.0.2.0/24 with bwrap)")
+                        "defaults.json, the policy, else the host's address with Podman - 10.231.0.0/24 or another "
+                        "free one where the run allows an address of this computer, which the sandbox would else "
+                        "carry itself -, 10.0.2.0/24 with bwrap)")
     p.add_argument("--subnet6", metavar="CIDR",
                    help="Podman: IPv6 /64 of the default network in fc00::/7, such as fd20::/64: the sandbox gets "
                         "::100, the gateway ::2 (bwrap: slirp4netns always uses fd00::/64)")

@@ -1606,6 +1606,8 @@ class SynProbe:
         # KNOWN {(address, port): (state, until)}: answered, not dialed again before UNTIL; FLIGHT {(address, port):
         # (socket, started)}: dialing; KEPT {(address, port): [(socket, since)]}: open, for the connections that follow.
         self.known, self.flight, self.kept, self.poller, self.fds, self.off = {}, {}, {}, select.poll(), {}, False
+        # NAMED: --llm's server (dial_first_named): passes the firewall at once, never dialed, never said closed.
+        self.named = set(dial_first_named((getattr(server, "config", None) or {}).get("llm")))
 
     def waiting(self):
         """{(address, port)} the sandbox's TCP sockets wait for in SYN_SENT, not the proxy's own (OWN), outside its
@@ -1676,7 +1678,7 @@ class SynProbe:
             with self.lock:
                 if key in self.known or key in self.flight:
                     continue
-            if self.wanted(*key, allow):
+            if key not in self.named and self.wanted(*key, allow):
                 self.dial(key)
         return True
 
@@ -1767,6 +1769,8 @@ class SynProbe:
         """The proxy's own dial to ADDRESS:PORT found STATE (a closed port, where dial first had found it open): known
         and reported so, the client's next SYN gets it."""
         key = (str(address), int(port))
+        if key in self.named:
+            return
         with self.lock:
             if self.known.get(key, (None,))[0] == state:
                 return

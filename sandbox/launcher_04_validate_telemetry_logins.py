@@ -74,6 +74,7 @@ def validate(a):
         raise ValueError(f"the administrator's policy starts every sandbox in a confinement of this host's security "
                          f"module (lsm in {POLICY_FILE}), which Bubblewrap cannot apply; use --backend podman")
     syscall_filter(a)  # (SANDBOX_AI_SYSCALL_FILTER: a known value, and never off in a strict mode)
+    own_address_subnets(a)  # (--allow-tcp of this computer's address: in the plan too; allowed hosts' at settle_network)
     check_subnets(a)
     if a.backend == "podman" and a.runtime:
         raise ValueError("--runtime applies only to bwrap; install runtimes in the image")
@@ -1329,11 +1330,12 @@ def refused_loopback(pairs):
 
 
 def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=(), proxy=None, vpn_mark=None,
-                   vpn_rules=(), machine_host=None, check_mark=None, lend_mark=None, gate=None, loopback_refused=()):
+                   vpn_rules=(), machine_host=None, check_mark=None, lend_mark=None, gate=None, loopback_refused=(), named=()):
     """The sandbox's nftables table. PROXY ({"port", "loopback"}) redirects every TCP connection of the agent
     to the connection proxy, except the proxy's own (PROXY_UID) and those to loopback ports other than
     LOOPBACK (the host's forwarded ports). LOOPBACK_REFUSED ([(uid, port)], refused_loopback): ports of the loopback
-    one user may not reach (ARTEX's: artex.loopback_refused). The chain "runtime" holds what `sandbox-ai net` allows
+    one user may not reach (ARTEX's: artex.loopback_refused). NAMED ([(address, port)]: llm_named) never waits for
+    dial first (GATE "dial_first": off behind Tor, syn_gate). The chain "runtime" holds what `sandbox-ai net` allows
     later.
     VPN_MARK (an nft match, see vpn.py) lets the VPN's own packets pass, unredirected: only a process with
     CAP_NET_ADMIN can mark one, and the VPN's kill switch limits where they go. VPN_RULES (vpn.py: Tor's
@@ -1360,8 +1362,11 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
     for rule in vpn_rules:
         if not re.fullmatch(r"[a-z0-9 .:/,=-]{1,200}", rule):
             raise ValueError(f"not a firewall rule of a VPN: {rule!r}")
+    # Dial first (GATE "dial_first", default on): the chain "probe" and its sets; NAMED ([(address, port)],
+    # runtime.dial_first_named: --llm's server) is in its open sets for good - passed at once, never dialed.
+    probe = bool(proxy and gate and gate.get("dial_first", True))
     lines = ["table inet agent_sandbox {", *RUNTIME.set_declarations(),
-             *(RUNTIME.PROBE_DECLARATIONS if proxy and gate else ())]
+             *(RUNTIME.PROBE_DECLARATIONS if probe else ())]
     if log:
         # Dropped destinations are collected here and polled by the bootstrap;
         # kernel log targets are disabled outside the initial network namespace.
@@ -1383,8 +1388,9 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
         ports = sorted({int(port) for port in proxy.get("loopback", [])})
         # (dial first: what an address range or an address and port let through waits in the chain "probe" for the
         # proxy's own dial of it - runtime.PROBE_CHAIN, SynProbe - and gets the destination's own answer)
-        lines += [" chain gate {", " }", " chain refused {", " }", *RUNTIME.PROBE_CHAIN, " chain proxied {",
-                  *[f"  {line}" for line in RUNTIME.gate_lines([("start", True)], allow_all, ports, probe=True)],
+        lines += [" chain gate {", " }", " chain refused {", " }", *(RUNTIME.PROBE_CHAIN if probe else ()),
+                  " chain proxied {",
+                  *[f"  {line}" for line in RUNTIME.gate_lines([("start", True)], allow_all, ports, probe=probe)],
                   "  jump gate", "  jump refused",
                   # Nobody decided (asked about: the SYN comes again) or nobody is asked (a reset: a closed port).
                   *(["  drop"] if gate.get("ask") else
@@ -1446,7 +1452,23 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
                   f"  meta l4proto tcp redirect to :{int(proxy['port'])}", " }"]
     # The allow-lists' addresses: in calls to nft of their own where they do not fit one (runtime.firewall_text).
     elements = RUNTIME.allow_elements("start", nets=networks, https=addresses, tcp=tcp, dns=dns)
-    return RUNTIME.firewall_text("\n".join(lines + ["}", ""]), elements)
+    return RUNTIME.firewall_text("\n".join(lines + ["}", ""]), elements) + \
+        (RUNTIME.probe_named(RUNTIME.dial_first_named([{"addresses": [a], "port": p} for a, p in named]))
+         if probe else "")
+
+
+def llm_named(a):
+    """[(address, port)] of --llm's server that dial first never holds (runtime.dial_first_named): its addresses on its
+    port; [] without --llm (or one the start cannot select: validate says why)."""
+    if not getattr(a, "llm", None):
+        return []
+    try:
+        found, _ = load_llm_module().selection(a)
+    except ValueError:
+        return []
+    parsed = found["parsed"]
+    addresses = list(getattr(a, "llm_addresses", []) or ([parsed["address"]] if parsed["address"] else []))
+    return RUNTIME.dial_first_named([{"addresses": addresses, "port": parsed["port"]}])
 
 
 def syn_gate(a, log_name):
@@ -1461,7 +1483,9 @@ def syn_gate(a, log_name):
         return None
     if address_by_name(a) == "verified" and host_wildcards(a) and nameservers(a):
         return None
-    return {"ask": asking(a)}
+    # Dial first (runtime.PROBE_CHAIN) - not behind Tor: the proxy's dial goes on to tor's TransPort as all its
+    # connections do, which completes every handshake itself (each port "open", each first SYN held for nothing).
+    return {"ask": asking(a), "dial_first": not tor_run(a)}
 
 
 def firewall_passes(proxy=None, vpn_mark=None, machine_host=None):

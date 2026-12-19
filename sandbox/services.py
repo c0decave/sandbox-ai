@@ -132,10 +132,15 @@ def fixes_module():
 
 
 _launcher = None
+# starts.py's launcher() when starts.py loaded this module (gc: the kept data volumes load no launcher; CI 13): one
+# launcher for all of its modules, loaded only when one of them needs it.
+_launcher_source = None
 
 
 def launcher():
     global _launcher
+    if _launcher is None and _launcher_source is not None:
+        _launcher = _launcher_source()
     if _launcher is None:
         spec = importlib.util.spec_from_file_location("agent_sandbox_for_services", HERE / "agent_sandbox.py")
         with LOADING:

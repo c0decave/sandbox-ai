@@ -377,6 +377,8 @@ def make_matrix(agent, backend, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(s, "user_manager_running", lambda: True)
     # The host's routes, for --subnet (the test machine's own stay out).
     monkeypatch.setattr(s, "host_routes", lambda files=None: [s.ipaddress.ip_network(n) for n in HOST_ROUTES])
+    # This computer's own addresses (an allowed one gets the sandbox a network of its own): none of the test machine's.
+    monkeypatch.setattr(s, "host_addresses", lambda *args, **kwargs: [])
     monkeypatch.setattr(s, "delegated_controllers", lambda path=None: {"memory", "cpu", "pids"})
     monkeypatch.setattr(s.os, "cpu_count", lambda: 8)
     for name, module in CACHED.items():
@@ -413,9 +415,14 @@ def provider(m):
 
 def accepts(firewall, address, port=None, proto="tcp"):
     """Whether the start's firewall (its output chain, by nft_sim) lets a packet to ADDRESS (at PORT over PROTO) through:
-    the allow-lists are in sets since 0.2.83, so what is let through is asked of the rules, not read off their text."""
+    the allow-lists are in sets since 0.2.83, so what is let through is asked of the rules, not read off their text.
+    A TCP destination dial first holds (the chain "probe": an address range, an address and port) is let through once
+    the proxy's dial found it open - asked so here (an answer opens nothing the run does not allow: test_dial_first*)."""
+    port = port if port is not None else 40000
+    if proto == "tcp" and " chain probe {" in firewall:
+        firewall += s.RUNTIME.probe_script([(address, port, "open")])
     ruleset = nft_sim.Ruleset(firewall)
-    packet = nft_sim.Packet(address, proto, port if port is not None else 40000)
+    packet = nft_sim.Packet(address, proto, port)
     return ruleset.verdict(packet) == "accept"
 
 

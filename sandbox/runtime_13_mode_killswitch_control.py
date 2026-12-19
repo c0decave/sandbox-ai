@@ -335,6 +335,8 @@ class RuntimeNetwork:
         # The SYN gate (GATE_CHAINS): the firewall has the chains "gate" and "refused" (config.json "gate"; the
         # supervisor sets it), kept with every change of what is allowed; REFUSED: [(address, port)] the human denied.
         self.gated, self.refused = False, frozenset()
+        # Dial first (the chain "probe"; config.json "dial_first", none before it: on): off behind Tor (see syn_gate).
+        self.dial_first = True
 
     def set_refused(self, refused):
         """The destinations the human denied ([(address, port)]) get a reset at the gate from now on (not a silent
@@ -420,7 +422,8 @@ class RuntimeNetwork:
         if self.proxied:
             parts.append((relay_rules(self.relays).splitlines(), {}, True, True))
         if self.gated:
-            parts.append((*gate_parts(merged_allow(self.base, effective), list(self.relays), self.refused), True, True))
+            parts.append((*gate_parts(merged_allow(self.base, effective), list(self.relays), self.refused,
+                                      probe=self.dial_first), True, True))
         active = dict(self.active)
         if self.cut_settings is not None:  # the cut chain anew: the host ports it tells apart may have changed
             view = self.cut_view(cuts, current=False)

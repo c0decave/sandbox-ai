@@ -1188,8 +1188,11 @@ class ProxyServer(ProxyServerExchange):
             except OSError as exc:
                 # The host could not reach it (refused, timed out, unreachable): not a refusal of the sandbox. Named
                 # with the run's pinned names of the address (an allowed host's), as the readers show it.
+                refused = getattr(exc, "errno", None) == errno.ECONNREFUSED
                 self.log({**record, **self.names_of(address), "event": "error", "error": f"connect: {exc}",
-                          "stage": "connect", **upstream_failure(exc)})
+                          "stage": "connect", **upstream_failure(exc),
+                          **({"reason": OWN_ADDRESS_REASON.format(address=address)}
+                             if refused and sandbox_own_address(address) else {})})
                 if self.probe is not None and getattr(exc, "errno", None) == errno.ECONNREFUSED:
                     self.probe.correct(address, port)  # (closed since dial first found it open: the next SYN is reset)
                 client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))

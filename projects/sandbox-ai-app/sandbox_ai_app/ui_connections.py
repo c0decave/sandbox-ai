@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QTabBar, QVBoxLayout,
+    QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSplitter, QVBoxLayout,
     QWidget,
 )
 from PySide6.QtCore import QSize, Qt, QTimer
@@ -166,7 +166,7 @@ class ConnectionsPage(QWidget):
         request_title.setObjectName("pane-title")
         request_layout.addWidget(request_title)
         # All (the request line, the headers and the body), Headers or Body of the request as it went over the wire
-        self.request_part = QTabBar()
+        self.request_part = widgets.ArrowTabBar()  # (the app's tab row: every one is the shared one)
         for text in (tr("message|All"), tr("Headers"), tr("Body")):
             self.request_part.addTab(text)
         self.request_part.setAccessibleName(tr("Part of the request"))

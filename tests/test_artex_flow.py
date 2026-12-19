@@ -741,3 +741,17 @@ def test_a_failed_start_skips_to_the_cleanup(tmp_path, monkeypatch):
     names = [step["step"] for step in report.steps]
     assert names[-2:] == ["the console's password logs in", "cleanup: the session deleted, ARTEX's volume gone"]
     assert report.failed() == ["the console's password logs in"]
+
+
+def test_the_report_shows_the_proxys_record_whole():
+    """CI 13 said "connection proxy: error None None" (event, method, url): the record's stage, error, failure and
+    reason - why the proxy reset ARTEX - were never shown. Now each record of the target is shown whole on one line
+    (its request's and answer's wire and bodies left out)."""
+    record = {"event": "error", "destination": "10.1.0.134:45295", "stage": "connect", "failure": "refused",
+              "errno": "ECONNREFUSED", "error": "connect: [Errno 111] Connection refused",
+              "reason": "10.1.0.134 is the sandbox's own address", "request": {"wire": {"head": "GET / HTTP/1.1"}}}
+    shown = F.proxy_record(record)
+    for text in ('"stage": "connect"', '"errno": "ECONNREFUSED"', "the sandbox's own address", "Errno 111"):
+        assert text in shown, shown
+    assert "GET / HTTP/1.1" not in shown and "\n" not in shown
+    assert len(F.proxy_record({"event": "http", "url": "x" * 5000})) <= 1500

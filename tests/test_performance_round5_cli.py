@@ -147,9 +147,39 @@ def test_mcp_list_as_a_table_loads_no_launcher(home):
     assert out.startswith("NAME")
 
 
-def test_a_listing_of_runs_that_record_their_mode_loads_no_launcher(home):
+PODMAN_STUB = r"""#!/bin/sh
+# podman as gc meets it: one volume of ARTEX's data whose session is gone (and its size), nothing else.
+case "$*" in
+  *"volume ls"*) printf '%s\n' "$STUB_VOLUMES" ;;
+  *"volume inspect"*) printf '[{"Name": "sandbox-ai-svc-gone1_artex-0", "Mountpoint": "%s"}]\n' "$STUB_POINT" ;;
+  *) echo '[]' ;;
+esac
+"""
+
+
+def with_podman(home, tmp):
+    """HOME's environment with a stub podman first on PATH (CI 13: where podman is installed, gc --dry-run went on to
+    ARTEX's kept data - the test must not depend on the machine): one ARTEX volume of a session that is gone."""
+    services = load("services_for_round5_podman", "services.py")
+    sessions = Path(home["XDG_STATE_HOME"]) / "sandbox-ai" / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    stub = tmp / "stubbin"
+    stub.mkdir()
+    (stub / "podman").write_text(PODMAN_STUB)
+    (stub / "podman").chmod(0o755)
+    point = tmp / "volume"
+    point.mkdir()
+    (point / "data").write_text("x" * 100)
+    labels = {services.VOLUME_LABEL: "gone1", services.STATE_LABEL: services.state_id(sessions)}
+    return {**home, "PATH": f"{stub}{os.pathsep}{home.get('PATH', '')}", "STUB_POINT": str(point),
+            "STUB_VOLUMES": json.dumps([{"Name": "sandbox-ai-svc-gone1_artex-0", "Labels": labels}])}
+
+
+def test_a_listing_of_runs_that_record_their_mode_loads_no_launcher(home, tmp_path):
     """The app's poll: a running sandbox records its security mode in run.json, and the listing asks modes.py for the
-    mode names (starts.mode_started_of) - it asked the launcher for them (212 ms against 111 ms)."""
+    mode names (starts.mode_started_of) - it asked the launcher for them (212 ms against 111 ms). With podman there
+    (a stub), gc also looks at the kept data volumes - without the launcher too (CI 13)."""
+    home = with_podman(home, tmp_path)
     folder = Path(home["XDG_RUNTIME_DIR"]) / "sandbox-ai" / "runs" / "r1"
     folder.mkdir(parents=True)
     (folder / "run.json").write_text(json.dumps({"run": "r1", "pid": os.getpid(), "agent": "claude", "kind": "agent",
@@ -160,6 +190,8 @@ def test_a_listing_of_runs_that_record_their_mode_loads_no_launcher(home):
         assert seen["loaded"] == [] and seen["code"] in (0, None), (args, said)
     seen, said, out = trace(["list", "--json"], home)
     assert json.loads(out)[0]["mode_started"] == "high"
+    seen, said, out = trace(["gc", "--dry-run", "--json"], home)
+    assert json.loads(out)["artex_data_kept"] == ["sandbox-ai-svc-gone1_artex-0"], said  # (the stub was asked)
 
 
 def test_the_mode_names_of_starts_are_the_launchers():

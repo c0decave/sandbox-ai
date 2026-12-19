@@ -913,17 +913,19 @@ def test_syn_gate(scenario):
     """The SYN gate of a start's firewall: with the connection proxy, asking or not; never where a connection must reach
     the proxy before its destination is known (a wildcard with real DNS: the proxy opens each address as it proves the
     name)."""
-    if scenario == "happy":
-        assert s.syn_gate(s.parse_args(["claude"]), "connections.jsonl") == {"ask": True}
-        assert s.syn_gate(s.parse_args(["claude", "--ask", "off"]), "connections.jsonl") == {"ask": False}
+    if scenario == "happy":  # (and dial first: off only behind Tor - test_dial_first_scope)
+        assert s.syn_gate(s.parse_args(["claude"]), "connections.jsonl") == {"ask": True, "dial_first": True}
+        assert s.syn_gate(s.parse_args(["claude", "--ask", "off"]), "connections.jsonl") == \
+            {"ask": False, "dial_first": True}
     elif scenario == "sad":  # no proxy (its log has no name): no redirect, no gate
         assert s.syn_gate(s.parse_args(["claude"]), None) is None
     else:
         wild = s.parse_args(["claude", "--allow-host", "*.example.org", "--dns"])
         assert s.syn_gate(wild, "connections.jsonl") is None  # (real DNS: the names below it prove themselves)
-        assert s.syn_gate(s.parse_args(["claude", "--allow-host", "*.example.org"]), "connections.jsonl") == {"ask": True}
+        assert s.syn_gate(s.parse_args(["claude", "--allow-host", "*.example.org"]), "connections.jsonl") == \
+            {"ask": True, "dial_first": True}
         assert s.syn_gate(s.parse_args(["claude", "--allow-host", "api.example.org", "--dns"]),
-                          "connections.jsonl") == {"ask": True}
+                          "connections.jsonl") == {"ask": True, "dial_first": True}
 
 
 def test_join_streams(scenario):

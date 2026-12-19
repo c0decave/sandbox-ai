@@ -347,6 +347,21 @@ print(json.dumps(found))
 """
 
 
+def proxy_records(state, destination, keep=12):
+    """The connection proxy's records (connections-*.jsonl below STATE) of DESTINATION, the last KEEP, each whole but
+    for its request's and answer's wire and bodies: what tells a reset apart (event, stage, error, failure, reason)."""
+    found = []
+    for path in sorted(Path(state).rglob("connections-*.jsonl")):
+        for line in path.read_text(errors="replace").splitlines():
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(record, dict) and record.get("destination") == destination:
+                found.append({key: value for key, value in record.items() if key not in ("request", "response")})
+    return found[-keep:]
+
+
 @pytest.mark.skipif(START_SKIP is not None, reason=START_SKIP or "")
 def test_artex_s_tools_trust_the_session_ca_through_the_proxy(tmp_path):
     """A TLS target on this host's address (its certificate of a CA of the test's, given with --upstream-ca, so that
@@ -407,10 +422,15 @@ def test_artex_s_tools_trust_the_session_ca_through_the_proxy(tmp_path):
                                  f"https://{target}/"], env=live.env, capture_output=True, text=True, timeout=600)
         assert probed.returncode == 0, probed.stderr[-3000:]
         found = json.loads(probed.stdout.strip().splitlines()[-1])
+        # Why a check failed, beside it (CI 13 had only "reset by peer"): the proxy's records of the target whole, and
+        # the sandbox's network the start named (this host's address allowed: a network of the sandbox's own).
+        found["proxy"] = proxy_records(live.state, target)
+        found["start"] = [line[-400:] for line in started.stderr.splitlines() if "sandbox network" in line]
         L.report("artex-ca", found)
         assert found.get("ca") and any(entry.endswith(".0") for entry in found["ca"]), found
         for check in ("curl", "python", "python_capture", "chromium"):
-            assert found[check]["exit"] == 0 and "artex-trusts-the-session-ca" in found[check]["out"], (check, found)
+            assert found[check]["exit"] == 0 and "artex-trusts-the-session-ca" in found[check]["out"], \
+                (check, found[check], found["proxy"], found["start"], found)
     finally:
         live.sandbox_ai("session", "stop", name, timeout=300)
         live.sandbox_ai("session", "delete", name, "--yes", "--artex-data", "delete", timeout=300)

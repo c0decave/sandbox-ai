@@ -123,3 +123,48 @@ def test_the_report_counts_them_as_failed_with_why():
     report = load("report")
     assert report.module("activity").failure_text(FAILED, "refused") == \
         "did not answer from the host (connection refused: ECONNREFUSED) - not refused by the sandbox"
+
+
+def own_address():
+    """An address of this machine that is not loopback (the route's source; no packet is sent), or None."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            address = probe.getsockname()[0]
+    except OSError:
+        return None
+    return None if address.startswith("127.") or address == "0.0.0.0" else address
+
+
+def test_a_refused_dial_of_the_sandboxs_own_address_says_why(tmp_path, pki):
+    """CI 13 (ARTEX's target on the runner's own address, which pasta gave the sandbox too): the proxy's dial stayed
+    inside the sandbox and its record said only "error" - now it says that the address is the sandbox's own and what
+    to do (an allowed destination added during the run: the start's network of its own was not chosen for it). The
+    dial is a stand-in that is refused, as the kernel refused it there (a real one from inside a sandbox-ai sandbox
+    would meet that sandbox's own proxy); whether the address is this machine's own is asked of the kernel."""
+    address = own_address()
+    if address is None:
+        pytest.skip("this machine has no address of its own besides loopback")
+    dialed = []
+
+    def refused(destination, timeout=None):
+        dialed.append(destination)
+        raise ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
+    proxy = Proxy(tmp_path, pki, 8080, config={"allow": {"loopback": [], "tcp": [[address, 8080]]}})
+    proxy.server.destination, proxy.server.connect = (lambda sock: (address, 8080)), refused
+    try:
+        with socket.create_connection(("127.0.0.1", proxy.port), timeout=10) as client:
+            client.sendall(b"GET / HTTP/1.1\r\nHost: target\r\n\r\n")
+            try:
+                client.recv(100)
+            except OSError:
+                pass
+        record = next(r for r in proxy.records(until=lambda r: r.get("event") == "error")
+                      if r.get("event") == "error")
+    finally:
+        proxy.close()
+    assert dialed == [(address, 8080)]
+    assert record["failure"] == "refused" and record["stage"] == "connect", record
+    assert f"{address} is the sandbox's own address" in record.get("reason", ""), record
+    assert "--subnet" in record["reason"], record
+

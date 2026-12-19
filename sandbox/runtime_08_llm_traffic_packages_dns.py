@@ -1362,6 +1362,29 @@ def upstream_failure(exc):
     return {"failure": "other", **({"errno": errno.errorcode.get(code, str(code))} if isinstance(code, int) else {})}
 
 
+# (CI 13: Podman's network gives the sandbox this computer's own address, so a dial of it stays inside the sandbox)
+OWN_ADDRESS_REASON = ("{address} is the sandbox's own address (Podman's network gives the sandbox this computer's): "
+                      "the connection stayed inside the sandbox, where nothing listens on that port - start the run "
+                      "with --allow-tcp {address}:PORT (it then gets a network of its own) or with --subnet")
+
+
+def sandbox_own_address(address):
+    """True where ADDRESS (not loopback, not unspecified) is an address of the sandbox's own network: a connection to
+    it never leaves the sandbox (OWN_ADDRESS_REASON). Bound to for a moment (port 0) - what the kernel calls local."""
+    try:
+        ip = ipaddress.ip_address(str(address))
+    except ValueError:
+        return False
+    if ip.is_loopback or ip.is_unspecified or ip.is_multicast:
+        return False
+    try:
+        with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind((str(ip), 0))
+    except OSError:
+        return False
+    return True
+
+
 def handshake_abandoned(exc):
     """True when EXC, from the program's side of a TLS handshake with the proxy, is the connection closed or reset
     without a TLS alert: the program went away (it ended, or timed out), it did not refuse the session CA - that

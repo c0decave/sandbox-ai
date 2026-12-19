@@ -88,6 +88,33 @@ def connect(address, port):
     return "proxy"
 
 
+def dialed(address, port):
+    """connect() of a destination the chain "probe" holds (dial first), as a connect scan tells it apart: "proxy",
+    "closed" (a reset: ECONNREFUSED), "unreachable" (EHOSTUNREACH), "held" (nothing came back: filtered)."""
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.settimeout(1.5)
+    try:
+        sock.connect((address, port))
+    except socket.timeout:
+        return "held"
+    except OSError as exc:
+        return {errno.ECONNREFUSED: "closed", errno.EHOSTUNREACH: "unreachable"}.get(
+            exc.errno, f"error {errno.errorcode.get(exc.errno, exc.errno)}")
+    finally:
+        sock.close()
+    time.sleep(0.05)
+    return "proxy"
+
+
+def answer(results):
+    """The proxy's dials answered as the supervisor puts them into the kernel (runtime.ProbeResults with this nft)."""
+    probes = rt.ProbeResults(None, apply=lambda text: sh("nft", "-f", "-", data=text.encode()))
+    for address, port, state in results:
+        assert probes.put({"address": address, "port": port, "state": state}), (address, port, state)
+    assert probes.flush()
+
+
 def host(address):
     return str(ipaddress.ip_network(address))  # (ADDRESS/32 or ADDRESS/128)
 
@@ -106,6 +133,17 @@ report["start calls"] = len(calls)
 report["start largest call"] = max(len(call.encode()) for call in calls)
 sh("nft", "flush", "ruleset")
 rt.load_firewall(text)
+# Dial first (review of ARTEX r2, finding 1): a pair's or the network's port is held until the proxy dialed it (here
+# nothing dials - the probe runs no proxy -, so the answers are given as the supervisor gives them); an allowed name's
+# HTTPS never waits. Then each answer as a connect scan sees it, and an answer for what the run does not allow opens
+# nothing.
+report["start, nothing dialed"] = {"pair": dialed(*PAIRS[7]), "network 198.51.100.77:25": dialed("198.51.100.77", 25),
+                                   "listed v4 443": dialed(V4[0], 443)}
+answer([(*PAIRS[7], "open"), (*PAIRS[-1], "open"), ("198.51.100.77", 25, "open"), (*PAIRS[8], "closed"),
+        (*PAIRS[9], "unreachable"), ("198.51.100.78", 25, "closed"), (PAIRS[7][0], PAIRS[7][1] + 1, "open"),
+        ("198.51.100.200", 25, "open")])
+report["start, dialed"] = {"closed": dialed(*PAIRS[8]), "unreachable": dialed(*PAIRS[9]),
+                           "network, closed": dialed("198.51.100.78", 25), "not answered": dialed(*PAIRS[10])}
 report["start"] = {
     "listed v4 443": connect(V4[0], 443), "listed v4 last 443": connect(V4[-1], 443),
     "listed v6 first 443": connect(V6[0], 443), "listed v6 last 443": connect(V6[-1], 443),

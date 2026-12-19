@@ -1129,7 +1129,7 @@ def proxy_config(a, hosts, log_name):
             "no_inspect": [value.lower() for value in a.no_inspect], "allow": proxy_allow(a, hosts),
             # dial first (runtime.SynProbe): the firewall's SYN gate holds a connection to an address range or an
             # address and port until the proxy dialed it itself, so the client gets the destination's own answer
-            **({"dial_first": True} if syn_gate(a, log_name) else {}),
+            **({"dial_first": True} if (syn_gate(a, log_name) or {}).get("dial_first") else {}),
             # --upstream-ca, your defaults' upstream_ca: {HOST: the CA's certificates}, checked in addition to the system's
             **({"upstream_ca": upstream_ca_given(a)[0]} if upstream_ca_given(a)[0] else {}),
             "ssh": {"block": a.privacy_check != "off", "allowed": explicit, "allowed_tcp": explicit_tcp,

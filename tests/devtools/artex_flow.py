@@ -596,6 +596,13 @@ def proxied_requests(root, destination, text):
             and text in str(record.get("url") or "")]
 
 
+def proxy_record(record, length=1500):
+    """One record of the connection proxy's log whole, on one line (its request's and answer's wire and bodies left
+    out): event, stage, error, failure, errno, reason, what the probe found - what tells a failure apart."""
+    shown = {key: value for key, value in record.items() if key not in ("request", "response")}
+    return head(json.dumps(shown, sort_keys=True, default=str), length)
+
+
 def refused_at_the_firewall(root, address, port):
     """Whether egress-denied.jsonl below ROOT names a TCP connection to ADDRESS:PORT."""
     return any(record.get("address") == address and record.get("port") == port and record.get("protocol") == "tcp"
@@ -740,7 +747,7 @@ class Flow:
         self.target = self.denied = self.model = None
         self.key = None
         self.console = self.container = self.password = self.task = self.report = None
-        self.started = False
+        self.started, self.start_said = False, []
         self.before, self.volumes = set(), set()
 
     # (helpers)
@@ -821,6 +828,7 @@ class Flow:
                             "--allow-tcp", f"{self.address}:{self.target.port}",
                             "--binary", "/usr/bin/python3", "--", "-I", "-c", "import time; time.sleep(86400)",
                             timeout=900)
+        self.start_said = (done.stdout + done.stderr).splitlines()
         if done.returncode != 0:
             return False, f"exit {done.returncode}: {(done.stdout + done.stderr)[-1500:]}"
         self.volumes = self.all_volumes() - self.before
@@ -884,9 +892,15 @@ class Flow:
             ["the target: no request"]
         destination = f"{self.address}:{self.target.port}"
         with contextlib.suppress(Exception):
-            lines += [f"connection proxy: {r.get('event')} {r.get('method')} {r.get('url')} {r.get('status', '')}"
-                      for r in jsonl(self.state, "connections-*.jsonl") if r.get("destination") == destination] or \
-                [f"connection proxy: no record of {destination}"]
+            # (each record whole: CI 13 showed "error None None" - its reason, stage, errno and failure were cut off)
+            lines += [f"connection proxy: {proxy_record(r)}" for r in jsonl(self.state, "connections-*.jsonl")
+                      if r.get("destination") == destination] or [f"connection proxy: no record of {destination}"]
+        with contextlib.suppress(Exception):
+            lines += [f"firewall: refused {head(json.dumps(r, sort_keys=True), 300)}"
+                      for r in jsonl(self.state, "egress-denied.jsonl")
+                      if r.get("address") == self.address and r.get("port") == self.target.port]
+        lines += [f"the start: {head(line, 400)}" for line in self.start_said
+                  if "sandbox network" in line or "warning" in line]
         self.report.note("What ARTEX and sandbox-ai saw", lines)
         with contextlib.suppress(Exception):
             items = self.console.activity(self.task)

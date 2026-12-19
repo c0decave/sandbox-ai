@@ -74,7 +74,19 @@ def test_the_firewall_with_thousands_of_addresses_is_loaded_in_calls_that_fit(re
     assert report["start tcp4 elements"] == 400  # (every pair is in the kernel's set)
 
 
+def test_a_pair_or_a_network_waits_for_the_proxys_dial_and_answers_as_the_target_did(report):
+    """Dial first in the kernel (review of ARTEX r2, finding 1): nothing dialed yet, the SYN of a pair's or the network's
+    port is held (an allowed name's HTTPS is not); once the proxy's dial answered - here as the supervisor puts it into
+    the probe sets - a closed port is a reset, an unreachable one EHOSTUNREACH, one without an answer stays held."""
+    assert report["start, nothing dialed"] == {"pair": "held", "network 198.51.100.77:25": "held",
+                                               "listed v4 443": "proxy"}, report["start, nothing dialed"]
+    assert report["start, dialed"] == {"closed": "closed", "unreachable": "unreachable", "network, closed": "closed",
+                                       "not answered": "held"}, report["start, dialed"]
+
+
 def test_the_listed_addresses_reach_the_proxy_and_nothing_next_to_them_does(report):
+    # (the pairs and the network's port: dialed and found open - an "open" answer for the pair's address at another
+    # port and for the address past the network opened nothing)
     found = report["start"]
     refused = {"listed, other port", "next to a listed v4", "unlisted v6", "pair, its address elsewhere",
                "past the network 198.51.100.200:25"}
@@ -93,6 +105,7 @@ def test_a_stricter_mode_and_the_kill_switch_with_their_sets_in_the_kernel(repor
     # (what the mode took away is dropped at the mode chain, as it was: the client's SYN is not answered)
     assert report["mode"] == {"kept by the mode": "proxy", "taken by the mode": "held", "run allowed, kept": "proxy",
                               "network taken": "held"}, report["mode"]
+    # (the network's port: still open in the probe sets - the mode held it, and gives it back as it was)
     assert report["mode back"] == {"taken by the mode": "proxy", "network": "proxy"}, report["mode back"]
     assert report["cut api"] == {"the provider": "proxy", "another listed": "refused", "the run's": "refused"}
     assert report["cut all"] == {"the provider": "refused"}
