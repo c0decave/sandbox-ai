@@ -92,7 +92,7 @@ sandbox-ai-app --operator web@lab       # the operator window of the sandbox web
 
 **One app per user.** After an update the app that still runs (open window, tray, start at login) is the older one:
 
-- Starting `sandbox-ai-app` again asks it to quit as its own Quit does (its questions; the Board's unapplied changes are kept), and the new version starts.
+- Starting `sandbox-ai-app` again asks it to quit as its own Quit does (its questions; the Board's unapplied changes are kept), and the new version starts - also when the older one is busy and answers late.
 - If it stays (you kept it, or it does not end within 15 seconds) or is too old to be asked (before 0.1.99), the start says which version runs, from where, and how to quit it (process ID too). A start for the tray (`--hidden`) never takes over.
 - At its end `install.sh` says when an app of yours runs another version, when your PATH finds another installation's commands first (a system install in `/usr/local/bin` before `~/.local/bin`: both versions, and how to remove or update that one), when a command link was left out for a foreign file, and, as root, when your own installation in `~/.local/share/sandbox-ai` stays at its version.
 - `sandbox-ai doctor` checks the PATH too (*Commands in PATH*). Help > About and the version at the bottom right name the folder the app runs from.

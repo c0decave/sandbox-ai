@@ -14,13 +14,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("PySide6.QtNetwork", reason="PySide6 is not installed")
 
-from sandbox_ai_app import backend, instance_probe, updates_view, widgets  # noqa: E402
+from sandbox_ai_app import backend, instance_probe, single_instance, updates_view, widgets  # noqa: E402
 from test_single_instance_e2e import answers, ended  # noqa: E402
 
 APP_ROOT = Path(__file__).resolve().parents[1]  # projects/sandbox-ai-app
@@ -418,12 +419,43 @@ def group_alive(pgid):
     return True
 
 
-def takes_over(machine, launcher, update, old_folder=None):
+# Seconds the older app is stopped while the new one starts (STALL): longer than the new start asks it ("info", again
+# and again), as on a loaded machine - the full app suite: the older app said nothing in time and was only asked to
+# show its window, and the older version stayed (0.2.84).
+STALL = instance_probe.ANSWER + single_instance.SILENT_FOR + 2
+
+
+def stall_for(process, seconds):
+    """Stop PROCESS's process group (the app and its launcher) for SECONDS; the timer that lets it go on."""
+    os.killpg(process.pid, signal.SIGSTOP)
+    going_on = threading.Timer(seconds, group_signal, (process.pid, signal.SIGCONT))
+    going_on.start()
+    return going_on
+
+
+def group_signal(pgid, sign):
+    try:
+        os.killpg(pgid, sign)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def instance_lines(machine):
+    """The single-instance entries of the apps' shared log (what the new start decided, and why), for a failure."""
+    try:
+        entries = (machine.home / ".local/state/sandbox-ai/app.log").read_text(errors="replace").split("\n20")
+    except OSError as exc:
+        return f"\n(app.log: {exc})"
+    return "\n-- app.log, [instance]:\n" + "\n".join(entry for entry in entries if "[instance]" in entry)[-3000:]
+
+
+def takes_over(machine, launcher, update, old_folder=None, stall=False):
     """The app of OLD runs (LAUNCHER started it); UPDATE() installs NEW the way the app's Install now does; the app
-    started again - what "Restart the app" does, and what a human does - is NEW, and the older one has quit."""
+    started again - what "Restart the app" does, and what a human does - is NEW, and the older one has quit. STALL:
+    the older app is stopped for a while as the new one starts (a loaded machine: it answers nothing in time)."""
     socket = machine.runtime / instance_probe.NAME
     older = start_app(launcher, machine)
-    newer = None
+    newer = stalled = None
     try:
         found = answers(socket, OLD, 240)
         assert found is not None, ended(older, 5)
@@ -433,14 +465,19 @@ def takes_over(machine, launcher, update, old_folder=None):
         update()
         still = instance_probe.ask(socket)
         assert still is not None and still.version == OLD, "the app that runs goes on with its version"
+        if stall:
+            stalled = stall_for(older, STALL)
         newer = start_app(launcher, machine)
         code, _, err = ended(older, 120)
-        assert code == 0, err[-3000:]
+        assert code == 0, err[-3000:] + instance_lines(machine)
         now = answers(socket, NEW, 240)
         assert now is not None, "the new start never became the app"
         assert now.sandbox_ai == NEW and now.pid != older.pid
         return now
     finally:
+        if stalled is not None:
+            stalled.cancel()
+            group_signal(older.pid, signal.SIGCONT)  # (a stopped process would keep its SIGTERM until then)
         stop(older, newer)
 
 
@@ -456,7 +493,7 @@ def test_after_the_update_the_new_app_takes_over_a_users_installation(world, git
     def update():
         done = run([machine.home / ".local/bin/sandbox-ai", "update", "--install"])
         assert done.returncode == 0 and f"installed {NEW} (was {OLD})" in done.stdout, done.stderr
-    now = takes_over(machine, [launcher], update, data / "versions" / OLD)
+    now = takes_over(machine, [launcher], update, data / "versions" / OLD, stall=True)
     assert now.path.startswith(str(data / "versions" / NEW))
     # "Restart the app" starts the installation's stable launcher, which is the new version's from now on.
     assert backend.restart_command(4321, data / "versions" / OLD / "sandbox") == [str(data / "current/sandbox-ai-app"),

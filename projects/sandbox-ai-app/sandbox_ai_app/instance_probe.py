@@ -216,10 +216,13 @@ def verdict(running, hidden, version=__version__, path=HERE):
       "newer"     a newer one runs: its window to the front, this start ends (and says so)
       "old"       an older one runs that cannot be asked to quit (before 0.1.99): its window to the front, and the
                   human is told which one runs, from where, and how to quit it
-      "takeover"  an older one, or one from another installation: asked to quit, this start goes on once it has"""
+      "takeover"  an older one, or one from another installation: asked to quit, this start goes on once it has
+    One that said nothing in time ("silent": its GUI thread busy) is judged by what its process runs (ask: its command
+    line names the app's folder) - an older one was only shown, and the human kept the older version after an update
+    (0.2.84) - and shown as before when that is unknown."""
     if hidden:
         return "hidden"
-    if running.protocol == "silent":
+    if running.protocol == "silent" and not running.version:
         return "show"
     if running.protocol == "old":
         return "old"

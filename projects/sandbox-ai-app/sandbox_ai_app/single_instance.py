@@ -41,8 +41,9 @@ READ_LIMIT = 256  # bytes of a word read at most
 ASK_FOR = 5.0  # seconds a second start tries to reach the first (which may not listen yet: it started a moment ago)
 QUIT_WAIT = 15.0  # seconds a start waits for an older app to quit (its questions answered) and end
 # Seconds a start keeps asking an app that said nothing in time (instance_probe.ANSWER each): its GUI thread is busy - it
-# has just started itself, a moment before - and a "silent" app is only asked to show its window, so a newer start
-# would end and leave the older version running.
+# has just started itself, a moment before, or the machine is loaded. Still silent after that, it is judged by what its
+# process runs (instance_probe.verdict): an older one is asked to quit all the same (it reads the word once its GUI
+# thread is free; QUIT_WAIT), only one whose version is unknown is just shown.
 SILENT_FOR = 10.0
 
 

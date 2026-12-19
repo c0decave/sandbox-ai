@@ -251,6 +251,37 @@ def test_an_older_app_busy_for_a_while_still_makes_way(qapp, short_dir):
         running.stop()
 
 
+def test_an_older_app_silent_for_the_whole_wait_still_makes_way(qapp, short_dir, monkeypatch):
+    """An older app whose GUI thread stays busy past every "info" (the full app suite on a loaded machine: 0.2.84's
+    test_update_github_e2e) said nothing in time - but its process says which app it runs (its command line names the
+    app's folder): an older one. It was only asked to show its window, and the newer start ended - the human kept
+    seeing the older version after the update. Now it is asked to quit, as one that answered: once its GUI thread is
+    free, it makes way."""
+    monkeypatch.setattr(single_instance, "SILENT_FOR", 0.0)  # (its GUI thread busy past every "info" asked)
+    running = new_app(short_dir, "0.1.97", mode="busy")
+    start = single_instance.Instance(short_dir / "app.sock", version="99.0.0")  # (its folder says CURRENT: older)
+    try:
+        assert start.claim() is True, start.notice
+        assert running.process.wait(10) == 0 and "ended" in running.lines()
+        assert start.notice is None
+    finally:
+        start.release()
+        running.stop()
+
+
+def test_a_silent_app_whose_process_names_its_version_is_judged_by_it():
+    here = str(instance_probe.HERE)
+    older = instance_probe.Running("silent", pid=4321, version="0.1.97", path=here)
+    assert instance_probe.verdict(older, False, "0.1.99") == "takeover", "an older one: asked to quit"
+    assert instance_probe.verdict(older, True, "0.1.99") == "hidden", "a start for the tray never takes over"
+    assert instance_probe.verdict(older, False, "0.1.9") == "newer"
+    same = instance_probe.Running("silent", pid=4321, version="0.1.99", path=here)
+    assert instance_probe.verdict(same, False, "0.1.99") == "show", "the same app, busy: shown as before"
+    assert instance_probe.verdict(same, False, "0.1.99", "/usr/local/lib/sandbox-ai/versions/0.1.99") == "takeover"
+    unknown = instance_probe.Running("silent", pid=4321, path="/somewhere/sandbox_ai_app")
+    assert instance_probe.verdict(unknown, False, "0.1.99") == "show", "its version unknown: as before"
+
+
 def test_the_same_version_from_another_installation_makes_way_too(qapp, short_dir):
     running = new_app(short_dir, CURRENT, location="/usr/local/lib/sandbox-ai/versions/x/sandbox_ai_app")
     start = single_instance.Instance(short_dir / "app.sock")
