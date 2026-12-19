@@ -572,7 +572,7 @@ Rules on Bash commands catch mistakes and plain prompt injections, not an agent 
 
 **Limits**
 
-- The rules see the HTTP/1.1 that the proxy opens. They do not see WebSocket messages after an upgrade, and they do not see HTTP the proxy does not recognise as such on ports other than 80 and 443 to hosts without named rules (a request line with a lowercase method, for example).
+- The rules see the HTTP/1.1 that the proxy opens. They do not see WebSocket messages after an upgrade, and they do not see HTTP the proxy does not recognise as such on ports other than 80 and 443 to hosts without named rules (a request line with a lowercase method, for example). On 80 and 443 (and to hosts with named rules) only HTTP goes: another protocol is refused, and so is a server that speaks before the request (`502`, `sandbox-ai: refused: the server spoke before any request ...`) while parse safety is on; with `parse-safety[@HOST]=off` (the pentest profiles *everything*) such a connection is relayed raw, `raw` in the log.
 - A chunked request goes on without chunk extensions and trailer fields (neither is part of the body the rules, the canaries and the secret guard read; servers ignore both). Framing servers read differently is refused: Content-Length beside Transfer-Encoding, two lengths, Transfer-Encoding in an HTTP/1.0 request, a length past 2^63 - 1.
 - Data deliberately encoded (base64, encryption) passes any pattern.
 - The relay judges who connects only by what the request says: every program of the sandbox runs as the agent's user and can speak to a server's relay itself, with the rules, questions and record that hold for the agent (`mcp-calls.jsonl` names the calling process).

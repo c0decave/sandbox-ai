@@ -416,6 +416,84 @@ def test_other_tcp_is_relayed_and_counted(tmp_path, pki):
         echo.close()
 
 
+class GreetingFirst(socketserver.BaseRequestHandler):
+    """A server that speaks before any request (a banner, or an "answer" nobody asked for), then notes what it gets."""
+    seen = []
+
+    def handle(self):
+        self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+        data = b""
+        self.request.settimeout(3)
+        with contextlib.suppress(OSError):
+            while True:
+                chunk = self.request.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        type(self).seen.append(data)
+
+
+def complete_answer(answer):
+    """ANSWER holds a whole HTTP answer with its Content-Length."""
+    head, found, body = answer.partition(b"\r\n\r\n")
+    lengths = [line.split(b":", 1)[1] for line in head.split(b"\r\n") if line.lower().startswith(b"content-length:")]
+    return bool(found and lengths) and len(body) >= int(lengths[0])
+
+
+@pytest.mark.parametrize("safety", ["on", "off"])
+@pytest.mark.parametrize("tls,port", [(True, 443), (False, 80)], ids=["https", "http"])
+def test_a_server_speaking_first_on_an_http_port_follows_parse_safety(tmp_path, pki, tls, port, safety):
+    """On 80 and 443 only HTTP the proxy reads goes (another protocol is refused: it would hide HTTP from the checks). A
+    server that spoke first there made the connection "a server-first protocol", relayed unread: the agent's request
+    after it - a canary token in it, a second Host, a push - passed the secret guard, the canaries, the rules, parse
+    safety and the push check (CI of 0.2.84, 3.9: a target answering at once got a request with two Host headers through
+    under parse safety on). Parse safety on (the default): refused, and said - nothing of the request reaches the server;
+    off (parse-safety@HOST=off, the pentest profiles "everything"): relayed raw, byte for byte, logged as "raw" with the
+    setting that decided."""
+    GreetingFirst.seen = []
+    target = serve(GreetingFirst, pki["server"] if tls else None)
+    canary = "AKIAQQCANARYTOKEN0001"
+    switch = f"parse-safety@{'example.test' if tls else '127.0.0.1'}"
+    proxy = Proxy(tmp_path, pki, port, {"canary": {"forms": [[canary, "aws-canary", "plain"]], "names": [], "block": True},
+                                        "decide": {switch: safety}})
+    proxy.server.connect = lambda where, timeout=None: socket.create_connection(("127.0.0.1", target.server_address[1]),
+                                                                                timeout)
+    data = f"GET /?k={canary} HTTP/1.1\r\nHost: example.test\r\nHost: evil.example\r\nConnection: close\r\n\r\n".encode()
+    with socket.create_connection(("127.0.0.1", proxy.port), timeout=20) as raw:
+        client = ssl.create_default_context(cafile=str(pki["ca"])).wrap_socket(raw, server_hostname="example.test") \
+            if tls else raw
+        time.sleep(1.5)  # (the server's first bytes are there before the request: past the proxy's peek of the client)
+        with contextlib.suppress(OSError):
+            client.sendall(data)
+        client.settimeout(10)
+        answer = b""
+        with contextlib.suppress(OSError):
+            while not complete_answer(answer):  # (then the client closes: a raw relay ends with it)
+                chunk = client.recv(65536)
+                if not chunk:
+                    break
+                answer += chunk
+        client.close()  # (the TLS socket holds the connection: closing RAW alone would not end it)
+    deadline = time.monotonic() + 5
+    while not GreetingFirst.seen and time.monotonic() < deadline:
+        time.sleep(0.05)
+    logged = proxy.records(wait=5, until=lambda r: r.get("event") in ("denied", "raw"))
+    if safety == "on":
+        assert answer.startswith(b"HTTP/1.1 502") and b"sandbox-ai: refused: " in answer and b"spoke" in answer \
+            and f"{switch}=off".encode() in answer, answer[:400]
+        assert GreetingFirst.seen == [b""], [len(seen) for seen in GreetingFirst.seen]
+        denied = [r for r in logged if r.get("event") == "denied"]
+        assert denied and "spoke" in denied[-1]["reason"], logged
+        assert not [r for r in logged if r.get("event") == "raw"], logged
+        return
+    assert answer == b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok", answer[:300]
+    assert GreetingFirst.seen == [data], [len(seen) for seen in GreetingFirst.seen]
+    raw_records = [r for r in logged if r.get("event") == "raw"]
+    assert raw_records and "spoke" in raw_records[0]["reason"] and raw_records[0]["decided"] == switch, logged
+    assert raw_records[0]["bytes_out"] == len(data) and raw_records[0]["bytes_in"] == len(answer), raw_records
+    assert not [r for r in logged if r.get("event") == "denied"], logged
+
+
 # --- git push through the proxy --------------------------------------------------------------------
 
 

@@ -1156,6 +1156,10 @@ class ProxyServer(ProxyServerExchange):
                 self.exchange(Stream(client), client, upstream, "http", origin, record)
             elif LEADING_CRLF.sub(b"", first).startswith(b"PRI * HTTP/2"):
                 self.log({**record, "event": "denied", "reason": "HTTP/2 without TLS is not supported"})
+            elif server_first and not first and (port in HTTP_PORTS or self.has_http_rules(address)):
+                # (relayed unread, the request after it passed the checks: now as parse safety for the server says)
+                self.spoke_first(Stream(client), upstream, f"[{address}]:{port}" if ":" in address else f"{address}:{port}",
+                                 record, port, started=started)
             elif first and (port in HTTP_PORTS or self.has_http_rules(address)):
                 self.log({**record, "event": "denied", "reason": f"neither HTTP nor TLS on port {port}"})
             else:

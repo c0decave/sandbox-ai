@@ -110,6 +110,9 @@ class ProxyServerExchange:
             if not greeting:
                 return
             break
+        if greeting and (port in HTTP_PORTS or self.has_http_rules(address)):
+            self.spoke_first(stream, server, name or address, record, port, greeting, started)
+            return
         if agent in ready:
             def decided(data):
                 data = LEADING_CRLF.sub(b"", data)
@@ -150,6 +153,40 @@ class ProxyServerExchange:
         relay(agent, server, counts)
         self.log({**record, "event": "tls", "bytes_out": counts[0], "bytes_in": counts[1],
                   "ms": int((time.monotonic() - started) * 1000)})
+
+    def spoke_first(self, stream, upstream, origin, record, port, greeting=b"", started=None):
+        """A server that spoke before any request on a port where only HTTP the proxy reads goes (HTTP_PORTS, an address
+        pinned for HTTP rules): no HTTP server does, and relayed as a server-first protocol the connection goes on
+        unread - the client's request after it past the secret guard, the canaries, the rules, parse safety and the push
+        check. Where parse safety holds for ORIGIN (on: the default) refused and said to the client of STREAM (its
+        request read first: unread bytes would reset the close), nothing of the request reaching the server; where it
+        is off (parse-safety[@HOST]=off, the pentest profiles "everything") relayed raw - GREETING (what was read of the
+        server's first bytes) to the client, then both ways unread - logged as "raw" with the setting that decided."""
+        import ssl
+        reason = (f"the server spoke before any request on port {port}, where only HTTP the proxy reads goes (what the "
+                  "client sends after it would pass unread)")
+        decided = self.parse_safety_off(origin)
+        if decided is not None:
+            counts, started = [0, len(greeting)], time.monotonic() if started is None else started
+            if greeting:
+                send_all(stream.sock, greeting)
+            relay(stream.sock, upstream, counts)
+            self.log({**record, "event": "raw", "reason": reason, "decided": decided, "bytes_out": counts[0],
+                      "bytes_in": counts[1], "ms": int((time.monotonic() - started) * 1000)})
+            return
+        host = None
+        with contextlib.suppress(ValueError, TypeError):
+            host = origin_host(origin)
+        message = f"sandbox-ai: refused: {reason}; the human passes such connections as they come: sandbox-ai " \
+                  f"approvals kinds RUN parse-safety@{printable_text(host or 'HOST', 253)}=off\n".encode()
+        stream.sock.settimeout(PEEK_TIMEOUT * 5)
+        with contextlib.suppress(OSError, ValueError, ssl.SSLError):
+            stream.head()
+        with contextlib.suppress(OSError, ValueError, ssl.SSLError):
+            send_all(stream.sock, b"HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+                     + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
+            self.linger(stream.sock, seconds=1.0)
+        self.log({**record, "event": "denied", "reason": reason})
 
     def git_token(self, scheme, origin, record, method, path, target, headers):
         """The Basic credentials (bytes) the proxy adds to this request (--token-proxy, sandbox-ai git-logins, a login
