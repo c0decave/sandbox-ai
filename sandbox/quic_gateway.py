@@ -554,11 +554,22 @@ def become(uid, libc=None, system=os):
 LL_READ, LL_READ_FILE = (1 << 0) | (1 << 2) | (1 << 3), (1 << 0) | (1 << 2)  # execute, read file, read dir
 
 
+def interpreter_parts():
+    """This Python's own library directories where it is not installed under /usr (/opt/hostedtoolcache on a CI
+    runner, /opt/conda, a uv-managed Python: CI of 0.2.84): its standard library, the extension modules and the
+    directory of libpython - read-only, never the root directory."""
+    import sysconfig
+    paths = sysconfig.get_paths()
+    found = (paths.get("stdlib"), paths.get("platstdlib"), sysconfig.get_config_var("LIBDIR"))
+    return [path for path in dict.fromkeys(found) if path and os.path.isabs(path) and
+            os.path.realpath(path) != "/"]
+
+
 def confine(extras, script, libc=None):
     """Landlock for this process and what it starts (review 0.2.84 H2): read-only the system's programs and libraries
-    (/usr, /lib*, /bin, /etc/ld.so.cache), EXTRAS and SCRIPT; nothing writable; from ABI 6 no signal and no abstract
-    Unix socket outside its own domain (the proxy, the spawner). The ABI (0: this kernel has no Landlock - the user of
-    its own and the filter stay)."""
+    (/usr, /lib*, /bin, /etc/ld.so.cache, interpreter_parts), EXTRAS and SCRIPT; nothing writable; from ABI 6 no
+    signal and no abstract Unix socket outside its own domain (the proxy, the spawner). The ABI (0: this kernel has no
+    Landlock - the user of its own and the filter stay)."""
     import ctypes
     import stat
     libc = libc or ctypes.CDLL(None, use_errno=True)
@@ -574,7 +585,7 @@ def confine(extras, script, libc=None):
         raise OSError(ctypes.get_errno(), "Landlock: no ruleset")
     try:
         for path in ("/usr", "/lib", "/lib64", "/lib32", "/libx32", "/bin", "/sbin", "/etc/ld.so.cache", str(extras),
-                     str(script)):
+                     str(script), *interpreter_parts()):
             try:
                 fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
             except OSError:

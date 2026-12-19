@@ -201,11 +201,18 @@ def test_the_board_is_kept_when_it_is_left_with_its_undo(window, env, monkeypatc
     window.show_page("launch")  # leaving the page writes at once (no waiting for the delay), in the writer thread
     qapp.processEvents()
     import time
+
+    def kept_now():  # (a write already under way may land first: CI 17 read the file before the board's own write)
+        try:
+            return json.loads(window.state.path.read_text())["boards"].get(board.key_of(folder))
+        except (OSError, ValueError, KeyError):
+            return None
     deadline = time.monotonic() + 10
-    while window.state.writes <= writes and time.monotonic() < deadline:
+    while (window.state.writes <= writes or not kept_now()) and time.monotonic() < deadline:
         time.sleep(0.02)
     assert window.state.writes > writes
-    kept = json.loads(window.state.path.read_text())["boards"][board.key_of(folder)]
+    kept = kept_now()
+    assert kept, "the board was written when the page was left"
     assert kept["history"]["index"] == len(kept["history"]["steps"]) == 2
     again = restart(window, monkeypatch)
     try:

@@ -10,6 +10,7 @@ import socket
 import struct
 import sys
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -1303,8 +1304,25 @@ def test_quic_serve(scenario, tmp_path, monkeypatch):
             taken.close()
 
 
+def takes_own_user():
+    """Whether this process can become its own user as the spawner does (quic_gateway.become: no other groups, the
+    user's id as its group): with the rights to change users, or where nothing is left to drop. Not on a CI runner's
+    user (uid 1001, group docker, more groups): there the spawner must refuse (CI of 0.2.84)."""
+    uid, effective = os.getuid(), 0
+    with open("/proc/self/status") as status:
+        for line in status:
+            if line.startswith("CapEff:"):
+                effective = int(line.split()[1], 16)
+    rights = effective & (1 << 6) and effective & (1 << 7)  # CAP_SETGID, CAP_SETUID
+    return bool(rights) or (os.getresgid() == (uid,) * 3 and set(os.getgroups()) <= {uid})
+
+
 def test_quic_spawner(scenario, tmp_path, monkeypatch):
-    if scenario == "happy":  # it starts, takes its user (here this test's: no right to change it) and says so
+    if scenario == "happy" and not takes_own_user():  # it keeps no group it cannot drop: refused, and why
+        spawner = rt.quic_spawner(tmp_path, uid=os.getuid())
+        assert spawner.process is None and spawner.channel is None
+        assert spawner.error.startswith(f"the gateway's own user {os.getuid()} could not be set up: ")
+    elif scenario == "happy":  # it starts, takes its user (here this test's: no right to change it) and says so
         spawner = rt.quic_spawner(tmp_path, uid=os.getuid())
         try:
             assert spawner.error is None and spawner.info["uid"] == os.getuid() and spawner.process.poll() is None
@@ -1345,3 +1363,64 @@ def test_quic_folder(scenario, tmp_path, monkeypatch, capsys):
     else:  # Bubblewrap keeps stage 1 and says nothing
         assert s.quic_folder(s.parse_args(["codex", "--workspace", str(tmp_path), "--backend", "bwrap"])) is None
         assert capsys.readouterr().err == ""
+
+
+# --- pasta's resets get their ACK (runtime.pasta_rst_text: a pasta before 2025_01_21 refuses without it) -----------
+
+def test_pasta_rst(scenario):
+    if scenario == "happy":  # Podman on pasta's network: the supervisor loads the table
+        assert s.pasta_rst(s.parse_args(["codex"])) is True
+    elif scenario == "sad":  # bwrap has no pasta
+        assert s.pasta_rst(s.parse_args(["codex", "--backend", "bwrap"])) is False
+    else:  # behind a VPN the pod is the VPN's (its own network): nothing of pasta's
+        a = s.parse_args(["codex"])
+        a.vpn = "wg"
+        assert s.pasta_rst(a) is False
+
+
+def test_pasta_rst_text(scenario):
+    if scenario == "happy":  # a bare RST from the network gets the ACK, before conntrack
+        text = rt.pasta_rst_text()
+        assert f"table inet {rt.PASTA_RST_TABLE}" in text and "priority -300" in text
+        assert 'iifname != "lo" tcp flags & (fin | syn | rst | ack) == rst tcp flags set rst | ack' in text
+    elif scenario == "sad":  # the numeric form for an nft without the flag words
+        assert "tcp flags set 0x14" in rt.pasta_rst_text("0x14")
+    else:  # every form is one table, one chain, one rule
+        for flags in rt.PASTA_RST_FORMS:
+            assert rt.pasta_rst_text(flags).count("tcp flags set") == 1
+
+
+def test_load_pasta_rst(scenario):
+    tried = []
+
+    def run(cmd, **kwargs):
+        tried.append(kwargs["input"])
+        if scenario == "edge":
+            raise OSError(errno.ENOENT, "No such file or directory: 'nft'")
+        ok = scenario == "happy" or "0x14" in kwargs["input"]
+        return types.SimpleNamespace(returncode=0 if ok else 1, stdout="", stderr="" if ok else "Error: syntax error")
+    result = rt.load_pasta_rst(run)
+    if scenario == "happy":  # the first form is taken
+        assert result is None and len(tried) == 1
+    elif scenario == "sad":  # the words refused, the number taken
+        assert result is None and len(tried) == 2 and "0x14" in tried[1]
+    else:  # no nft: its words, once
+        assert "No such file" in result and len(tried) == 1
+
+
+def test_pasta_rst_start(scenario):
+    import io
+    err, ran = io.StringIO(), []
+
+    def run(cmd, **kwargs):
+        ran.append(cmd)
+        return types.SimpleNamespace(returncode=1, stdout="", stderr="Error: refused")
+    if scenario == "happy":  # asked for: loaded (here refused by both forms: said once, the run goes on)
+        rt.pasta_rst_start({"pasta_rst": True}, run=run, err=err)
+        assert len(ran) == 2 and err.getvalue().count("warning: nft refused the table") == 1
+    elif scenario == "sad":  # not asked for: nft is never run
+        rt.pasta_rst_start({}, run=run, err=err)
+        assert ran == [] and err.getvalue() == ""
+    else:  # only True asks (a string "true" does not)
+        rt.pasta_rst_start({"pasta_rst": "true"}, run=run, err=err)
+        assert ran == []
