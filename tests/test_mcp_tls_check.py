@@ -330,6 +330,15 @@ def test_the_watch_says_tls_once_its_relay_listens_and_its_nat_rules_are_loaded_
     assert relay.stop.is_set(), "the relay ends with the watch"
 
 
+def test_a_closed_relay_takes_no_connection_any_more():
+    """As the DNS stub's (test_mcp_session_egress): closed while its threads wait in accept(), it listened on."""
+    from test_mcp_session_egress import closed_ports_refuse
+    relay = rt.TlsRelay(lambda *a: False, parser=types.SimpleNamespace())
+    relay.open()
+    relay.serve()
+    closed_ports_refuse(relay.sockets, relay.close)
+
+
 def test_the_watch_says_no_tls_when_the_relay_or_its_rules_did_not_come_up():
     class Broken(rt.TlsRelay):
         def open(self):

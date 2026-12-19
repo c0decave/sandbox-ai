@@ -142,6 +142,28 @@ def test_the_stub_answers_over_udp_and_tcp():
         stub.close()
 
 
+def closed_ports_refuse(listeners, close):
+    """CLOSE() while each of LISTENERS' threads waits in accept(): then no connection to their ports is taken."""
+    addresses = [sock.getsockname()[:2] for sock in listeners]
+    assert addresses
+    time.sleep(0.3)  # (their threads wait in accept() now)
+    close()
+    for address in addresses:
+        with pytest.raises(ConnectionRefusedError):
+            socket.create_connection(address, timeout=5).close()
+
+
+def test_a_closed_stub_takes_no_connection_any_more():
+    """close() only closed the sockets while their threads waited in accept() and recvfrom(): on Linux such a socket
+    listens on until that call returns. A stub "closed" took the next connection to its port and dropped it - CI of
+    0.2.84: an earlier test's stub held [::]:PORT for the rest of the run, and a web service test whose service got
+    the same port number on 127.0.0.1 had its connection to localhost (::1 first) closed in the TLS handshake."""
+    stub = rt.DnsStub(lambda name, qtype: (0, [PUBLIC]), port=0, bind=("127.0.0.1", "::1"))
+    stub.open()
+    stub.serve()
+    closed_ports_refuse([s for s in stub.sockets if s.type == socket.SOCK_STREAM], stub.close)
+
+
 def test_the_watch_hands_the_launchers_answer_to_the_question_that_waits_for_it():
     """egress-watch --dns-gate: {"query"} goes out, the launcher's {"answer"} comes in to the stub's waiting question."""
     slot = {"event": threading.Event(), "answer": None}

@@ -1253,6 +1253,8 @@ class Stream:
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
+    # Connections refused since the log said so last, and when that was (say_refused); OUT: the service's output.
+    refused, refused_said, out = 0, None, None
 
     def __init__(self, address, context, ipv6=False, limit=None):
         self.address_family = socket.AF_INET6 if ipv6 else socket.AF_INET
@@ -1271,17 +1273,43 @@ class Server(http.server.ThreadingHTTPServer):
             # This machine's own address shares one count: the browser here (and a reverse proxy) is not capped.
             full = self.active >= self.limit or (not loopback_address(address)
                                                  and self.by_address.get(address, 0) >= self.per_address)
-            if not full:
+            if full:
+                held = f"{self.per_address} connection" + ("" if self.per_address == 1 else "s")
+                why = (f"{self.active} connections open already (at most {self.limit} at once)"
+                       if self.active >= self.limit else
+                       f"{address} holds {held} already (at most {self.per_address} for one address)")
+            else:
                 self.active += 1
                 self.by_address[address] = self.by_address.get(address, 0) + 1
         if full:
             self.shutdown_request(request)
+            self.say_refused(address, why)
             return
         try:
             super().process_request(request, client_address)
         except BaseException:
             self.finished(address)
             raise
+
+    def say_refused(self, address, why, clock=time.monotonic):
+        """A connection closed for want of a place said in the audit log and the service's output, not only as a dropped
+        connection in the browser: at most every REFUSED_EVERY seconds, with the count since the last line, and from a
+        thread of its own (a write may wait for the log's lock; the accept loop never waits)."""
+        now = clock()
+        with self.active_lock:
+            self.refused += 1
+            if self.refused_said is not None and now - self.refused_said < REFUSED_EVERY:
+                return
+            count, self.refused, self.refused_said = self.refused, 0, now
+
+        def say():
+            with contextlib.suppress(Exception):
+                audit("connection-refused", address=address, why=why, connections=count)
+            if self.out is not None:
+                with contextlib.suppress(Exception):
+                    more = f" ({count} refused since the last such line)" if count > 1 else ""
+                    self.out(f"sandbox-ai web: refused a connection from {address}: {why}{more}")
+        threading.Thread(target=say, daemon=True).start()
 
     def process_request_thread(self, request, client_address):
         try:
@@ -1440,6 +1468,7 @@ def serve(listen=DEFAULT_LISTEN, hostnames=(), cert=None, key=None, out=print, r
         # unasked: its fingerprint, which you trusted, would change).
         unnamed = unnamed_by(cert, names)
     server = Server((host, port), context_for(cert, key), ipv6=":" in host)
+    server.out = out
     actual = server.server_address[1]
     names, with_port = service_names(host, actual, hostnames)
     Handler.service = Service(with_port | (names if actual == 443 else set()))

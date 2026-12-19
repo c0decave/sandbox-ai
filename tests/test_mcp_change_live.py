@@ -403,10 +403,37 @@ def test_an_unreachable_new_instance_answers_the_call_once_and_logs_why_not_a_br
         records = [json.loads(line) for line in (short / "calls.jsonl").read_text().splitlines() if line.strip()]
         ended = [record for record in records if record.get("event") == "connection-ended"]
         assert not any("BrokenPipe" in str(record.get("why")) for record in ended), ended
-        assert all("its new instance cannot be reached" in str(record.get("why")) for record in ended), ended
+        assert ended and all("its new instance cannot be reached" in str(record.get("why")) for record in ended), ended
     finally:
         stopped(stops, short)
 
+
+
+def test_a_closed_connection_a_switch_found_unused_ends_the_write_instead_of_spinning(tmp_path):
+    """close() without the agent's end passed on first (no caller does that today): carrying() ends the write with
+    why rather than looping on a connection that will never be made again."""
+    path = str(tmp_path / "s.sock")
+    listening = rt.listen_unix(path)
+    try:
+        connection = rt.McpSocket(path)
+        listening.accept()[0].close()
+        connection.renew = lambda: pytest.fail("a closed connection is not made again")
+        connection.stale = "switched"
+        connection.close()
+        outcome = []
+
+        def write():
+            try:
+                outcome.append(connection.carrying())
+            except ConnectionAbortedError as exc:
+                outcome.append(exc)
+        thread = threading.Thread(target=write, daemon=True)
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive(), "carrying() spins on a closed connection"
+        assert isinstance(outcome[0], ConnectionAbortedError), outcome
+    finally:
+        listening.close()
 
 
 def test_a_starts_own_relay_reached_by_its_mount_is_switched_too(tmp_path):

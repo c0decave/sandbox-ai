@@ -243,10 +243,10 @@ def web(tmp_path, monkeypatch):
 
 
 def web_request(web, method, path, body=None, headers=None, connection=None):
-    import http.client
+    from test_web import LoopbackHTTPS
     own = connection is None
     if own:
-        connection = http.client.HTTPSConnection("localhost", web["port"], context=web["context"], timeout=30)
+        connection = LoopbackHTTPS(web["port"], web["context"])
     sent = {"Origin": web["origin"], **(headers or {})}
     if body is not None:
         sent["Content-Type"] = "application/json"
@@ -270,9 +270,9 @@ def test_the_web_interface_answers_in_one_piece_without_waiting_for_the_browsers
     """An answer's headers and its body went out in two writes with Nagle's algorithm on: the body waited for the
     browser's ACK of the headers, which a browser's system holds back (40 ms on Linux, up to 200 ms on Windows) -
     42 ms for every request of the page, its polls and each click, on this machine itself; under a millisecond now."""
-    import http.client
+    from test_web import LoopbackHTTPS
     cookie, _ = web_login(web)
-    connection = http.client.HTTPSConnection("localhost", web["port"], context=web["context"], timeout=30)
+    connection = LoopbackHTTPS(web["port"], web["context"])
     took = []
     try:
         for _ in range(12):

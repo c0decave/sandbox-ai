@@ -13,8 +13,8 @@ import threading  # noqa: F401
 import time  # noqa: F401
 from pathlib import Path  # noqa: F401
 from test_web import (  # noqa: F401
-    FAKE_DOM, FakeRunner, HEADERS, ROOT, WEB, add_user, code, cookie_of, home, https, logged_in, login, private_key,
-    run_driver, server, service, w, websocket,
+    FAKE_DOM, FakeRunner, HEADERS, LoopbackHTTPS, ROOT, WEB, add_user, code, cookie_of, home, https, logged_in, login,
+    private_key, run_driver, server, service, w, websocket,
 )
 
 
@@ -405,6 +405,58 @@ def test_the_service_serves_a_bounded_number_of_connections(server):
     assert https(server, "GET", "/")[0] == 200
 
 
+def test_a_connection_refused_for_want_of_a_place_says_why_in_the_log(server, monkeypatch):
+    """A connection past the limit was closed without a word: the browser shows a dropped connection, the human found
+    nothing anywhere. The audit log (and the service's output) says why - the limit or the address's share - at most
+    every REFUSED_EVERY seconds with the count since, from a thread of its own (the accept loop never waits)."""
+    said = []
+    srv = server["server"]
+    srv.out = said.append
+    srv.limit = 2
+    silent = [socket.create_connection(("127.0.0.1", server["port"]), timeout=30) for _ in range(2)]
+
+    def refused():
+        return [e for e in map(json.loads, (w.state_dir() / "audit.jsonl").read_text().splitlines())
+                if e["event"] == "connection-refused"]
+    try:
+        deadline = time.monotonic() + 10
+        while srv.active < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        for _ in range(3):
+            with pytest.raises((ConnectionError, ssl.SSLError, http.client.HTTPException, OSError)):
+                https(server, "GET", "/")
+        deadline = time.monotonic() + 10
+        while not refused() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.3)
+        (event,) = refused()
+        assert event["address"] == "127.0.0.1" and event["connections"] == 1, event
+        assert event["why"] == "2 connections open already (at most 2 at once)", event
+        assert said == ["sandbox-ai web: refused a connection from 127.0.0.1: 2 connections open already "
+                        "(at most 2 at once)"], said
+        # REFUSED_EVERY later the next one is said with the count of those in between
+        monkeypatch.setattr(w, "REFUSED_EVERY", 0)
+        with pytest.raises((ConnectionError, ssl.SSLError, http.client.HTTPException, OSError)):
+            https(server, "GET", "/")
+        deadline = time.monotonic() + 10
+        while len(refused()) < 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert refused()[1]["connections"] == 3, refused()
+    finally:
+        for sock in silent:
+            sock.close()
+    # one address other than this machine's past its share
+    srv.limit, srv.per_address, srv.by_address["192.0.2.7"] = 64, 1, 1
+    first, second = socket.socketpair()
+    srv.process_request(first, ("192.0.2.7", 40000))
+    deadline = time.monotonic() + 10
+    while len(refused()) < 3 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert refused()[2]["why"] == "192.0.2.7 holds 1 connection already (at most 1 for one address)", refused()
+    assert second.recv(1) == b"", "closed"
+    second.close()
+
+
 def test_a_request_that_trickles_in_is_cut_off_and_one_address_cannot_take_every_place(server, monkeypatch):
     """Review 5 L10 (PoC poc_slowloris.py): the timeout was per read, so clients sending a header byte every few
     seconds held all 64 places for minutes. The headers must now arrive within HEAD_DEADLINE of the request line,
@@ -518,7 +570,7 @@ def test_a_connection_without_a_session_is_kept_only_briefly(server, monkeypatch
     carried a session (or made one: a login) is kept KEEPALIVE seconds."""
     monkeypatch.setattr(w, "GUEST_KEEPALIVE", 1)
     origin = {"Origin": f"https://localhost:{server['port']}"}
-    guest = http.client.HTTPSConnection("localhost", server["port"], context=server["context"], timeout=30)
+    guest = LoopbackHTTPS(server["port"], server["context"])
     guest.request("GET", "/", headers=origin)
     assert guest.getresponse().read() and guest.sock is not None
     time.sleep(2.5)
@@ -526,7 +578,7 @@ def test_a_connection_without_a_session_is_kept_only_briefly(server, monkeypatch
         guest.request("GET", "/", headers=origin)
         guest.getresponse().read()
     guest.close()
-    user = http.client.HTTPSConnection("localhost", server["port"], context=server["context"], timeout=30)
+    user = LoopbackHTTPS(server["port"], server["context"])
     user.request("POST", "/api/login", body=json.dumps({"user": "admin", "password": "correct horse battery",
                                                         "code": code(server["secret"])}),
                  headers={**origin, "Content-Type": "application/json"})

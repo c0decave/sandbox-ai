@@ -97,6 +97,8 @@ WS_PING, WS_DEADLINE = 30, 90
 # One address holds at most MAX_PER_ADDRESS of them, so that a few slow clients cannot take every place.
 MAX_CONNECTIONS = 64
 MAX_PER_ADDRESS = 16
+# Seconds between two lines of the log about connections refused for want of a place (the count of those between).
+REFUSED_EVERY = 60
 # Seconds a request may take from its first byte to the end of its headers (the TLS handshake too), and its body to
 # arrive: a client that sends one byte every few seconds (under the per-read timeout) is cut off, not served for
 # minutes. Each is a deadline for the whole of it (Reaper), not for one read.

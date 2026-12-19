@@ -1473,11 +1473,11 @@ def server(home, monkeypatch):
 
 
 def test_over_https_each_login_state_once(server):
-    import http.client
+    from test_web import LoopbackHTTPS
     port = server["port"]
 
     def https(method, path, body=None, headers=None):
-        connection = http.client.HTTPSConnection("localhost", port, context=server["context"], timeout=30)
+        connection = LoopbackHTTPS(port, server["context"])
         sent = {"Origin": f"https://localhost:{port}", "Content-Type": "application/json", **(headers or {})}
         connection.request(method, path, body=json.dumps(body) if body is not None else None,
                            headers={k: v for k, v in sent.items() if v is not None})

@@ -611,6 +611,15 @@ def dns_response(query, rcode=0, addresses=()):
     return head + question + body
 
 
+def close_listening(sockets):
+    """Shut down and close each of SOCKETS, listening or not (UDP: shutdown wakes a waiting recvfrom, ENOTCONN)."""
+    for sock in sockets:
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+        with contextlib.suppress(OSError):
+            sock.close()
+
+
 class DnsStub:
     """The stub: ASK(name, type) -> (rcode, [addresses]) decides every question for an address; UDP and TCP on port 53
     of every address of the namespace (nothing outside it reaches them)."""
@@ -715,10 +724,10 @@ class DnsStub:
                     connection.sendall(struct.pack("!H", len(answer)) + answer)
 
     def close(self):
+        """Stop listening: shut down first, so that a thread waiting in accept() or recvfrom() returns - a socket only
+        closed while a thread waits in it listens on (Linux) and takes the next connection to its port."""
         self.stop.set()
-        for sock in self.sockets:
-            with contextlib.suppress(OSError):
-                sock.close()
+        close_listening(self.sockets)
 
 
 # --- the TLS name check of a "session" server (sandbox-ai defaults mcp_tls_check, mcp set NAME --tls-check) ----------
@@ -968,9 +977,7 @@ class TlsRelay:
 
     def close(self):
         self.stop.set()
-        for sock in self.sockets:
-            with contextlib.suppress(OSError):
-                sock.close()
+        close_listening(self.sockets)  # (see DnsStub.close)
 
 
 def open_relay(relay, converse, run):

@@ -982,6 +982,9 @@ class McpSocket:
         with a broken pipe: the reading side answers the requests open on it with the same (McpConnection.server_ended)."""
         while True:
             with self.lock:
+                if self.closed:  # (never made again: ends the write instead of asking renewed() for ever)
+                    raise ConnectionAbortedError(errno.ECONNABORTED, self.ended_why or "the connection to the MCP "
+                                                 "server was closed")
                 if self.stale is None or self.carried:
                     self.carried = True
                     self.lock.notify_all()

@@ -150,8 +150,20 @@ def server(home, monkeypatch):
     holder["server"].shutdown()
 
 
+class LoopbackHTTPS(http.client.HTTPSConnection):
+    """HTTPS to "localhost" (the certificate's name, the Host header the service checks) at 127.0.0.1, the one
+    address the test service listens on. Resolved, "localhost" is ::1 first: http.client connected to [::1]:PORT and
+    used whatever listened there - the service holds 127.0.0.1:PORT only, so any other socket of the machine may hold
+    [::1] at the same port number - and went on to 127.0.0.1 only when that was refused. CI of 0.2.84 (3.13, core
+    part 2): such a listener took a test's login and closed it, SSLEOFError in the handshake on an AF_INET6 socket."""
+
+    def __init__(self, port, context, timeout=30):
+        super().__init__("localhost", port, context=context, timeout=timeout)
+        self._create_connection = lambda address, *args: socket.create_connection(("127.0.0.1", address[1]), *args)
+
+
 def https(server, method, path, body=None, headers=None):
-    connection = http.client.HTTPSConnection("localhost", server["port"], context=server["context"], timeout=30)
+    connection = LoopbackHTTPS(server["port"], server["context"])
     sent = {"Origin": f"https://localhost:{server['port']}", **(headers or {})}
     if body is not None:
         sent["Content-Type"] = "application/json"
