@@ -278,6 +278,9 @@ def parser(lean=False):
                                   f"with the same checks (no public suffix or hosting service); {each}")
         command.add_argument("-t", "--allow-tcp", action=lists, default=[], metavar="IP:PORT",
                              help=f"allow TCP to IP:PORT ([IPv6]:PORT); {each}")
+        command.add_argument("-u", "--allow-udp", action=lists, default=[], metavar="IP:PORT",
+                             help="allow UDP to IP:PORT ([IPv6]:PORT, IP:FIRST-LAST): through the UDP relay, which "
+                                  f"records each datagram (the Connections view); {each}")
         command.add_argument("-a", "--allow-net", "--allow", dest="allow", action=lists, default=[],
                              metavar="IP_OR_CIDR", help=f"every port and protocol of an address or network (--allow: "
                                                         f"its older name); {each}")
@@ -364,6 +367,7 @@ def kept_options(args, ports):
                for token in ("--allow-domain", domain)]
     tokens += [f"--allow-{preset}" for preset in dict.fromkeys(args.presets)]
     tokens += [token for value in args.allow_tcp for token in ("--allow-tcp", value)]
+    tokens += [token for value in getattr(args, "allow_udp", None) or [] for token in ("--allow-udp", value)]
     tokens += [token for value in args.allow for token in ("--allow", value)]
     tokens += [token for value in args.nameserver for token in ("--nameserver", value)] or (["--dns"] if args.dns else [])
     tokens += [token for port in ports for token in ("--allow-host-port", str(port))]
@@ -1168,7 +1172,8 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                                                                     if host not in remembered(record)]))
         through = vpn_resolver(record) if resolver is resolve else None
         public_only = getattr(args, "public_only", False)
-        if public_only and (args.allow_domain or args.allow_tcp or args.allow or args.presets or args.dns or
+        if public_only and (args.allow_domain or args.allow_tcp or getattr(args, "allow_udp", None) or args.allow or
+                            args.presets or args.dns or
                             args.nameserver or getattr(args, "allow_host_port", None) or logins or args.api_key or
                             not args.allow_host or any(h.startswith("*.") for h in args.allow_host)):
             raise ValueError("--public-only goes with --allow-host NAME alone (names, no wildcard and no other "
@@ -1190,10 +1195,13 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             request["api_key_hosts"] = key_hosts
             request["api_key_https"] = sorted({address for host in key_hosts for address in names.get(host, [])}
                                               | set(launcher().host_networks(key_hosts)))
-        network = request["nets"] or request["https"] or request["tcp"] or request.get("dns") or hosts or ports or tls \
-            or request.get("follow_tcp")
+        network = request["nets"] or request["https"] or request["tcp"] or request.get("udp") or request.get("dns") or \
+            hosts or ports or tls or request.get("follow_tcp")
+        if request.get("udp") and args.command == "allow" and tor_record(record):
+            raise ValueError(f"--allow-udp: {launcher().printable(record.get('run', args.run))} runs behind a Tor profile, "
+                             "and Tor carries no UDP at all")
         if not (network or logins or wildcards or keys):
-            raise ValueError(f"nothing to {args.command}: give --allow-host, --allow-domain, --allow-tcp, --allow-net, "
+            raise ValueError(f"nothing to {args.command}: give --allow-host, --allow-domain, --allow-tcp, --allow-udp, --allow-net, "
                              "--dns, --allow-host-port, a host set (--allow-github ...), a --git-token-* login, an "
                              "--api-key, --no-inspect or --upstream-ca")
         if ports and args.command == "allow":
@@ -1221,7 +1229,8 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             wanted = (["--allow-shared-wildcard"] if shared else []) + \
                 (["--allow"] if args.allow else []) + (["--allow-host"] if own_hosts else []) + \
                 (["--allow-domain"] if args.allow_domain else []) + \
-                (["--allow-tcp"] if args.allow_tcp else []) + [f"--allow-{p}" for p in dict.fromkeys(args.presets)] + \
+                (["--allow-tcp"] if args.allow_tcp else []) + (["--allow-udp"] if request.get("udp") else []) + \
+                [f"--allow-{p}" for p in dict.fromkeys(args.presets)] + \
                 (["--dns"] if request.get("dns") else []) + (["--allow-host-port"] if ports else []) + \
                 (["--api-key"] if keys else []) + (["--no-inspect"] if tls.get("no_inspect") else [])
             refused = launcher().MODES.runtime_refusal(record.get("mode"), wanted, record.get("run", args.run))
@@ -1342,6 +1351,7 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             "hosts " + ", ".join(f"{h} ({shown})" for h, shown in addresses.items()) if hosts else "",
             f"wildcards {', '.join(wildcards)}" if wildcards else "",
             f"TCP {', '.join(args.allow_tcp)}" if args.allow_tcp else "",
+            f"UDP {', '.join(getattr(args, 'allow_udp', None) or [])}" if getattr(args, "allow_udp", None) else "",
             f"addresses {', '.join(args.allow)}" if args.allow else "",
             f"presets {', '.join(dict.fromkeys(args.presets))}" if args.presets else "",
             f"host ports {', '.join(map(str, ports))}" if ports else "", "DNS" if request.get("dns") else "",

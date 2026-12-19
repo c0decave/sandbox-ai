@@ -1557,6 +1557,11 @@ def allowed_rows(shown):
         target = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
         rows.append({"destination": target, "names": ", ".join(entry.get("names") or []), "kind": tr("TCP port"),
                      "revoke": ["--allow-tcp", target]})
+    for entry in shown.get("udp") or []:  # --allow-udp: through the relay, each datagram recorded
+        address, port = str(entry.get("address")), entry.get("port")
+        target = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+        rows.append({"destination": target, "names": "", "kind": tr("UDP port (relayed, recorded)"),
+                     "revoke": ["--allow-udp", target]})
     for network in shown.get("all_ports") or []:
         rows.append({"destination": str(network), "names": "", "kind": tr("every port and protocol"),
                      "revoke": ["--allow", str(network)]})

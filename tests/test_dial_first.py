@@ -299,3 +299,119 @@ def test_probe_script_puts_the_latest_answer_alone_into_its_set():
         rt.probe_script([("198.51.100.7", 22, "filtered")])
     with pytest.raises(ValueError):
         rt.probe_script([("198.51.100.7; flush ruleset", 22, "open")])
+
+
+# nmap -sT's window (CI 15 of 0.2.84, ARTEX flow: "42759: filtered (expected 37089: open, 42759: closed)"). A connect
+# scan measures its timeout on the port that answers first - one known open completes its handshake with the proxy on
+# this machine at once - so the timeout falls to nmap's floor, min_rtt_timeout: 100 ms (-T3/-T4; 50 ms with -T5). A
+# connect probe past it is closed by nmap ("timedout probes close socket -- late resp. impossible", scan_engine.cc
+# probeExpireTime) and sent once more (allowedTryno: max_successful_tryno + 1); the kernel's own SYN retransmit after
+# 1 s never comes. So the closed port's answer must be in the firewall before that second SYN: within 100 ms of the
+# first. It took a look every 200 ms (PROBE_LOOK) and 50 ms of batching (PROBE_FLUSH_SECONDS): 200 to 250 ms.
+NMAP_MIN_RTT_TIMEOUT = 0.1
+
+
+def scans(tmp_path, found, results, applied, lock, first_arrives):
+    """[seconds] from a socket waiting in SYN_SENT for a closed port to its answer in the firewall: three scans of
+    198.51.100.7 in a row, the proxy's look running (its thread), the next begun as the last was answered; with
+    FIRST_ARRIVES the first one's open port reaches the proxy as its closed port's SYN waits (arrived)."""
+    proc, staging = tmp_path / "proc", tmp_path / "staging"
+    (proc / "net").mkdir(parents=True)
+    (proc / "net" / "tcp").write_text("  sl  local_address rem_address   st\n")
+    found.proc = proc
+    stop = threading.Event()
+    threading.Thread(target=found.run, args=(stop,), daemon=True).start()
+    time.sleep(0.05)  # (the look waits idle)
+    took = []
+    try:
+        for n in range(3):
+            port = 42759 + n
+            (staging / "net" / "tcp").unlink(missing_ok=True)
+            fake_socket(staging, "tcp", ("10.231.0.100", 50000 + n), ("198.51.100.7", port), 9000 + n, state=2,
+                        uid=1000)
+            began = time.monotonic()
+            (staging / "net" / "tcp").replace(proc / "net" / "tcp")  # (at once: never half a table)
+            if n == 0 and first_arrives:
+                found.arrived("198.51.100.7", 37089)
+            element = f"probe_closed4 {{ 198.51.100.7 . 6 . {port} timeout 30s }}"
+            deadline = began + 3
+            while time.monotonic() < deadline:
+                with lock:
+                    at = next((when for when, text in applied if element in text), None)
+                if at is not None:
+                    took.append(at - began)
+                    break
+                time.sleep(0.002)
+            else:
+                pytest.fail(f"no answer for port {port} within 3 s")
+    finally:
+        stop.set()
+    return took
+
+
+def refusing_probe():
+    """(SynProbe whose every dial the destination refuses at once - as one on this computer does through pasta -, its
+    answers into a ProbeResults, [(when, nft text)] applied, the lock of that list)."""
+    applied, lock = [], threading.Lock()
+
+    def apply(text):
+        with lock:
+            applied.append((time.monotonic(), text))
+    results = rt.ProbeResults(None, apply=apply)
+
+    class Refused(rt.SynProbe):
+        def dial(self, key):
+            self.finish(key, errno.ECONNREFUSED, socket.socket(), self.clock())
+    return Refused(Server(), lambda kind, details: results.put(details)), results, applied, lock
+
+
+def test_a_closed_ports_answer_is_in_the_firewall_before_nmaps_second_syn(tmp_path):
+    """The proxy's look, its dial and the supervisor's batch, by the clock: the closed port of a scan whose open port
+    reached the proxy (arrived: the look wakes at once), and of the scans that follow it (a look every PROBE_LOOK while
+    a dial is that recent), is in the firewall's set of closed ports well within nmap -sT's 100 ms."""
+    assert rt.PROBE_LOOK + rt.PROBE_FLUSH_SECONDS <= NMAP_MIN_RTT_TIMEOUT / 2  # (the rest: the dial, nft's own call)
+    found, results, applied, lock = refusing_probe()
+    took = scans(tmp_path, found, results, applied, lock, first_arrives=True)
+    assert max(took) < NMAP_MIN_RTT_TIMEOUT, [f"{t * 1000:.0f} ms" for t in took]
+
+
+def test_the_look_is_fast_only_while_a_scan_may_be_on():
+    """Each look walks the kernel's whole table of connections (about 1 ms on a large host): every PROBE_IDLE_LOOK
+    while nothing was dialed for PROBE_BUSY - longer than a closed or unreachable answer is kept, so a scan whose port
+    answered at once from the firewall finds the look fast -, every PROBE_LOOK after a dial or a connection the
+    firewall let through at once (an open answer: arrived), which wakes it too. Not for the loopback, nor for a
+    destination dial first never holds (HTTPS of an allowed name)."""
+    assert rt.PROBE_BUSY > max(rt.PROBE_SECONDS["closed"], rt.PROBE_SECONDS["unreachable"])
+    found, _ = probe()
+    now = [1000.0]
+    found.clock = lambda: now[0]
+    assert found.pace() == rt.PROBE_IDLE_LOOK > rt.PROBE_LOOK
+    for address, port in (("127.0.0.1", 8080), ("192.0.2.10", 443), ("203.0.113.9", 80), ("x", 1)):
+        found.arrived(address, port)
+        assert found.pace() == rt.PROBE_IDLE_LOOK and not found.woken.is_set(), (address, port)
+    found.arrived("198.51.100.7", 37089)
+    assert found.pace() == rt.PROBE_LOOK and found.woken.is_set()
+    started = time.monotonic()
+    found.settle()  # (woken: no wait)
+    assert time.monotonic() - started < rt.PROBE_IDLE_LOOK and not found.woken.is_set()
+    now[0] += rt.PROBE_BUSY + 1
+    assert found.pace() == rt.PROBE_IDLE_LOOK
+
+
+def test_the_proxy_tells_the_look_of_each_connection(tmp_path, pki):  # noqa: F811
+    """ProxyServer.handle: every connection's destination to SynProbe.arrived, before anything else is decided."""
+    echo = listener()
+    proxy = tp.Proxy(tmp_path, pki, echo.getsockname()[1])
+    told = []
+    try:
+        proxy.server.probe = type("Look", (), {"arrived": lambda self, *pair: told.append(pair),
+                                               "take": lambda self, *pair: None})()
+        with socket.create_connection(("127.0.0.1", proxy.port)) as client:
+            client.sendall(b"x")
+            deadline = time.monotonic() + 5
+            while not told and time.monotonic() < deadline:
+                time.sleep(0.01)
+        assert told == [("127.0.0.1", echo.getsockname()[1])]
+    finally:
+        proxy.close()
+        echo.close()

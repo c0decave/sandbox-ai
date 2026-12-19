@@ -29,6 +29,10 @@ A connection that was no HTTP (databases, mail, raw TCP: its record's "capture",
 script (socket; TLS where the proxy opened it) that sends the client's bytes again turn after turn, or as a hex dump of
 both directions; curl and Ruby are for HTTP only.
 
+A UDP flow the run's UDP relay carried (--allow-udp: "event" "udp", datagram_view.py) goes as a Python script
+(socket) that sends the client's datagrams to the target again, in order, and prints the answers; curl and Ruby are
+for HTTP only.
+
   export(record, kind) -> text (ValueError: the record holds no request to send)
 """
 import importlib.util
@@ -37,7 +41,7 @@ import re
 
 KINDS = ("curl", "python", "ruby")  # the commands and scripts that send a request again
 EXPORTS = (*KINDS, "hex")           # and what else export() makes: a hex dump
-_wire, _capture = [], []
+_wire, _capture, _datagrams = [], [], []
 CURL_OWN = ("user-agent", "accept", "content-type", "expect")  # what curl adds unless told not to
 
 
@@ -60,6 +64,17 @@ def capture_view():
         spec.loader.exec_module(module)
         _capture.append(module)
     return _capture[0]
+
+
+def datagram_view():
+    """datagram_view.py beside this file (a UDP flow: its export), loaded once."""
+    if not _datagrams:
+        spec = importlib.util.spec_from_file_location("sandbox_replay_datagram_view",
+                                                      Path(__file__).resolve().with_name("datagram_view.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _datagrams.append(module)
+    return _datagrams[0]
 
 
 def request_of(record):
@@ -149,12 +164,20 @@ def header_present(request, name):
 
 
 def comments(request, mark):
-    lines = [f"{mark} Sends the request again straight to {request['scheme']}://{request['host']}:{request['port']} - "
-             "not through sandbox-ai's proxy (no rules, no log, nothing masked)"]
-    lines += [f"{mark} {note}" for note in request["notes"]]
+    lines = [f"{mark} Sends the request again straight to {request['scheme']}://{one_line(request['host'])}:"
+             f"{request['port']} - not through sandbox-ai's proxy (no rules, no log, nothing masked)"]
+    lines += [f"{mark} {one_line(note)}" for note in request["notes"]]
     if request["version"] != "HTTP/1.1":
         lines.append(f"{mark} it went as {request['version']}; this sends HTTP/1.1")
     return lines
+
+
+def one_line(value):
+    """VALUE for a comment of an export: what is not printable (a line break, a control or bidi character) escaped -
+    a host name is the agent's choice, and a line break in it would be a line of code."""
+    text = str(value)
+    return text if text.isprintable() else "".join(
+        c if c.isprintable() else f"\\x{ord(c):02x}" if ord(c) < 256 else f"\\u{ord(c):04x}" for c in text)
 
 
 def shell_quote(text):
@@ -165,7 +188,7 @@ def shell_quote(text):
         plain = data.decode("utf-8")
     except UnicodeDecodeError:
         plain = None
-    if plain is not None and all(ch >= " " and ch != "\x7f" for ch in plain):
+    if plain is not None and plain.isprintable():  # (no control, C1 or bidi character raw on the terminal)
         return "'" + plain.replace("'", "'\\''") + "'"
     return "$'" + "".join(chr(byte) if 0x20 <= byte < 0x7f and chr(byte) not in "\\'" else f"\\x{byte:02x}"
                           for byte in data) + "'"
@@ -304,9 +327,16 @@ def ruby(request):
 
 def export(record, kind):
     """RECORD's request as KIND (curl, python, ruby, hex) - see the module's text. A connection that was no HTTP (its
-    record has a "capture": capture_view.py, its turns attached as "_capture"): python and hex only."""
+    record has a "capture": capture_view.py, its turns attached as "_capture"): python and hex only; a UDP flow
+    (datagram_view.py) too."""
     if kind not in EXPORTS:
         raise ValueError(f"the export is one of {', '.join(EXPORTS)}")
+    if isinstance(record, dict) and record.get("event") == "udp":
+        if kind == "python":
+            return datagram_view().python_script(record)
+        if kind == "hex":
+            return datagram_view().hex_text(record)
+        raise ValueError("this was a UDP flow: copy it as a Python script or a hex dump")
     views = capture_view()
     if views.capture_of(record) is not None:
         if kind == "python":

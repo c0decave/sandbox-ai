@@ -712,7 +712,7 @@ def test_firewall_passes(scenario):
         passes = s.firewall_passes({"port": 3128}, "meta mark 0x77", "192.0.2.1")
         rules = s.firewall_rules([], [], proxy={"port": 3128, "loopback": []}, vpn_mark="meta mark 0x77",
                                  machine_host="192.0.2.1")
-        assert len(passes) == 5 and all(f"  {rule} accept" in rules for rule in passes)
+        assert len(passes) == 7 and all(f"  {rule} accept" in rules for rule in passes)  # (2: the UDP relay)
         assert all(rt.MODE_PASS.fullmatch(rule) for rule in passes)  # the supervisor repeats each in its mode chain
     elif scenario == "sad":
         with pytest.raises(ValueError):
@@ -816,7 +816,7 @@ def test_set_name(scenario):
 
 def test_set_kinds(scenario):
     if scenario == "happy":
-        assert rt.set_kinds("start") == ("nets", "https", "tcp", "dns")
+        assert rt.set_kinds("start") == ("nets", "https", "tcp", "dns", "udp")
     elif scenario == "sad":
         with pytest.raises(KeyError):
             rt.set_kinds("no such group")
@@ -873,8 +873,11 @@ def test_set_rules(scenario):
         with pytest.raises(KeyError):
             rt.set_rules("no such group", "accept")
     else:  # one rule for each set (two for nameservers: UDP and TCP), the stub's only with its mark, UDP
-        assert len(rt.set_rules("start", "accept")) == 2 + 2 + 2 + 4
-        assert rt.set_rules("run", "accept")[-1] == f"meta mark {rt.DNS_STUB_MARK:#x} ip6 daddr @run_stub6 udp dport 53 accept"
+        assert len(rt.set_rules("start", "accept")) == 2 + 2 + 2 + 4 + 2  # (+ 2: the UDP relay's pairs)
+        assert f"meta mark {rt.DNS_STUB_MARK:#x} ip6 daddr @run_stub6 udp dport 53 accept" in rt.set_rules("run", "accept")
+        # the UDP pairs: the relay's own datagrams alone (the agent's are redirected to it)
+        assert rt.set_rules("run", "accept")[-1] == (f"meta skuid {rt.PROXY_UID} meta nfproto ipv6 ip6 daddr . meta "
+                                                     "l4proto . th dport @run_udp6 accept")
 
 
 def test_original_matches(scenario):

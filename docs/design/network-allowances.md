@@ -236,31 +236,35 @@ What follows from it, for the owners of these parts:
 - The kill switch's chain comes first; the mode chain gates the redirect by what the mode leaves reachable.
 
 **Dial first (review of ARTEX r2, finding 1, 0.2.84).** An allowed destination's handshake still completed with the
-proxy before anything was known about the target, so a connect scan of an allowed address (nmap -sT, ARTEX's agents)
-saw all 65535 ports open - a closed one reset only after `connect()` had succeeded - and each filtered port held a
-proxy connection for 30 s. Now the chain `proxied` (and `gate`) sends what an address range or an address and port let
-through, and everything with `--egress-all-allow`, to the chain `probe` (`runtime.gate_lines`, `PROBE_CHAIN`); HTTPS
-of an allowed name, the nameservers' TCP 53 and the host's ports are accepted before it, as they were. The chain looks
-the connection up in the sets `probe_open*`, `probe_closed*`, `probe_unreachable*` (elements with timeouts, 30 s; open
-3600 s) and drops it otherwise. The proxy (`runtime.SynProbe`, one thread, non-blocking dials, 256 at once) reads the
-sockets in SYN_SENT of `/proc/net/tcp` every 0.2 s - not its own user's, only what its allow-list holds for a dial
+proxy before anything was known about the target, so a connect scan of an allowed address (nmap -sT, ARTEX's agents) saw
+all 65535 ports open - a closed one reset only after `connect()` had succeeded - and each filtered port held a proxy
+connection for 30 s. Now the chain `proxied` (and `gate`) sends what an address range or an address and port let
+through, and everything with `--egress-all-allow`, to the chain `probe` (`runtime.gate_lines`, `PROBE_CHAIN`); HTTPS of
+an allowed name, the nameservers' TCP 53 and the host's ports are accepted before it, as they were. The chain looks the
+connection up in the sets `probe_open*`, `probe_closed*`, `probe_unreachable*` (elements with timeouts, 30 s; open 3600
+s) and drops it otherwise. The proxy (`runtime.SynProbe`, one thread, non-blocking dials, 256 at once) reads the sockets
+in SYN_SENT of `/proc/net/tcp` every 20 ms while a scan may be on (60 s after a dial, or after a connection the firewall
+let through at once reached the proxy - that one wakes the look too), every 0.2 s else (each look walks the kernel's
+whole table of connections, about 1 ms on a large host) - not its own user's, only what its allow-list holds for a dial
 (`SynProbe.wanted`: the same kinds as `gate_lines`, plus "once" and a proven name) - dials each destination, and tells
 the supervisor the answer over its channel (`probed`); the supervisor (`runtime.ProbeResults`) puts the answers that
-come within 50 ms into the sets in one call to nft (`probe_script`: out of the other two sets, then into its own). The
-client's next SYN (Linux sends it again after 1 s) gets the destination's answer: the redirect (the proxy takes the
-connection it dialed, `SynProbe.take`: one connection at the target, not a dial and then another; an unused one is
-closed with a FIN after 10 s), `reject with tcp reset`, `reject with icmpx type host-unreachable`, or the drop (no
-answer within 5 s: filtered, nothing is put into a set). The proxy's own dial that is refused later corrects an open
-answer (`SynProbe.correct`). Each dial is one record in the connection log (`event: probe`, or `event: error`,
-`stage: probe` with its failure). A probe answer opens nothing: the chain is reached only through an allowance. Should
-nft refuse the answers, or the proxy not read `/proc/net/tcp`, the chain `probe` accepts everything from then on
-(`PROBE_OFF`) - said on standard error and as a safeguard. Cost: the first connection to a new address and port waits
-about a second, one per hour for an open one. macOS: the sandbox runs in podman machine's Linux VM with the same
-firewall and proxy - the same behaviour. Bubblewrap (slirp4netns) completes handshakes itself: no change there (above).
-Not possible in the sandbox: SYN and UDP scans (no raw sockets, `--cap-drop=ALL`) - `nmap -sT -Pn` is the scan.
-Tests: `tests/test_dial_first.py` (the proxy's dial with real sockets, the supervisor's batching, the channel),
-`EgressDefaultDenyTests.test_dial_first_*` (by packets), `tests/test_syn_gate_live.py` (the kernel: open, refused,
-EHOSTUNREACH, held, switched off).
+come within 5 ms into the sets in one call to nft (`probe_script`: out of the other two sets, then into its own). The
+client's next SYN gets the destination's answer - nmap -sT's second one, after its min_rtt_timeout (100 ms, 50 ms with
+-T5) once a port answered at once: nmap closes the first socket then, Linux's own SYN retransmit after 1 s never comes
+(CI 15 of 0.2.84: with a look every 0.2 s a closed port was "filtered"); a client that waits gets it with that
+retransmit: the redirect (the proxy takes the connection it dialed, `SynProbe.take`: one connection at the target, not a
+dial and then another; an unused one is closed with a FIN after 10 s), `reject with tcp reset`, `reject with icmpx type
+host-unreachable`, or the drop (no answer within 5 s: filtered, nothing is put into a set). The proxy's own dial that is
+refused later corrects an open answer (`SynProbe.correct`). Each dial is one record in the connection log (`event:
+probe`, or `event: error`, `stage: probe` with its failure). A probe answer opens nothing: the chain is reached only
+through an allowance. Should nft refuse the answers, or the proxy not read `/proc/net/tcp`, the chain `probe` accepts
+everything from then on (`PROBE_OFF`) - said on standard error and as a safeguard. Cost: the first connection to a new
+address and port waits about a second, one per hour for an open one. macOS: the sandbox runs in podman machine's Linux
+VM with the same firewall and proxy - the same behaviour. Bubblewrap (slirp4netns) completes handshakes itself: no
+change there (above). Not possible in the sandbox: SYN and UDP scans (no raw sockets, `--cap-drop=ALL`) - `nmap -sT -Pn`
+is the scan. Tests: `tests/test_dial_first.py` (the proxy's dial with real sockets, the supervisor's batching, the
+channel), `EgressDefaultDenyTests.test_dial_first_*` (by packets), `tests/test_syn_gate_live.py` (the kernel: open,
+refused, EHOSTUNREACH, held, switched off).
 
 Live proof (needs a namespace with CAP_NET_ADMIN, skipped here): `tests/test_syn_gate_live.py`. Without a kernel:
 `tests/test_agent_sandbox.py: EgressDefaultDenyTests` (every protocol, family and address class, through `tests/nft_sim.py`),

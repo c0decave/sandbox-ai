@@ -23,10 +23,19 @@ whatever redact_activity says ("masked" names the headers): the wire view and wh
   render(view, part)      the text of PART: all (head, blank line, body), headers, body
   wire_bytes(record, side) the exact bytes (None: not exact)
 
+A request that came over HTTP/3 (its record's "h3", runtime_18_quic.py) shows first the frames as the proxy's QUIC gateway
+received them (HEADERS decoded from QPACK, DATA as frames and bytes), then the HTTP/1.1 the proxy sent on - which stays
+byte for byte (wire_bytes); a note "h3" says so. A stream's own record ("h3-stream", or one the gateway refused) has
+only its frames ("source": "h3").
+
 A connection that was no HTTP (databases, mail, raw TCP: its record's "capture", capture_view.py) is one view: its
 "request" is the conversation - both directions turn after turn, as they went ("source": "capture", body "kind"
 "conversation") - and its "response" is none. Its bytes are read from the run's capture file beside the log: the
 reader attaches them first (capture_view.attach: "_capture"); without them the view says where they are.
+
+A UDP flow the run's UDP relay carried (--allow-udp: "event" "udp", datagram_view.py) is one view: its "request" is
+the datagrams both ways as they went ("source" "udp", body "kind" "conversation", "parsed": SNMP, DNS), its "response"
+none.
 
 Pure functions on JSON values; the words of "notes" are English for the CLI, the app and the web interface say them by
 "kind" in their own (translated) words.
@@ -82,6 +91,20 @@ def captured_message(record, side, empty):
             notes.append({"kind": "capture-elsewhere", "file": where,
                            "text": f"the bytes are in the run's capture file {where} (not read here)"})
     return view
+
+
+_datagrams = []
+
+
+def datagram_view():
+    """datagram_view.py beside this file (a UDP flow), loaded once."""
+    if not _datagrams:
+        spec = importlib.util.spec_from_file_location("sandbox_wire_datagram_view",
+                                                      Path(__file__).resolve().with_name("datagram_view.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _datagrams.append(module)
+    return _datagrams[0]
 
 
 def check_part(part):
@@ -236,6 +259,43 @@ def rebuilt_head(record, side):
     return [line, *headers]
 
 
+def h3_block(h3, side):
+    """The lines of the HTTP/3 frames of SIDE of a record's H3 (its HEADERS, its DATA summed), or None."""
+    frames = h3.get(side) if isinstance(h3.get(side), list) else []
+    lines, sizes = [], []
+
+    def flush():
+        if sizes:
+            lines.append(f"HTTP/3 DATA: {len(sizes)} frame{'' if len(sizes) == 1 else 's'}, {sum(sizes)} bytes")
+            sizes.clear()
+    for frame in frames:
+        if not isinstance(frame, dict):
+            continue
+        if frame.get("type") == "DATA" and isinstance(frame.get("size"), int):
+            sizes.append(frame["size"])
+        elif frame.get("type") == "HEADERS" and isinstance(frame.get("headers"), list):
+            flush()
+            where = ", ".join(f"{word} {h3[key]}" for word, key in (("QUIC connection", "quic_conn"), ("stream", "stream"))
+                              if isinstance(h3.get(key), int))
+            if lines:
+                lines.append("")
+            lines.append("HTTP/3 " + ("trailers" if frame.get("trailers") else "HEADERS") + (f" ({where})" if where else ""))
+            lines += [f"{item[0]}: {item[1]}" for item in frame["headers"]
+                      if isinstance(item, (list, tuple)) and len(item) == 2]
+    flush()
+    return lines or None
+
+
+def h3_note(h3, sent_on):
+    reset = h3.get("reset") if isinstance(h3.get("reset"), int) else None
+    text = "came over HTTP/3 (QUIC" + (f" connection {h3['quic_conn']}" if isinstance(h3.get("quic_conn"), int) else "") + \
+        (f", stream {h3['stream']}" if isinstance(h3.get("stream"), int) else "") + "): the frames as the proxy's gateway " \
+        "received them, decoded" + ("; then the HTTP/1.1 the proxy sent on to the server" if sent_on else "") + \
+        (f"; the stream was reset (0x{reset:x})" if reset is not None else "")
+    return {"kind": "h3", "quic_conn": h3.get("quic_conn"), "stream": h3.get("stream"), "reset": reset,
+            "sent_on": sent_on, "text": text}
+
+
 def message(record, side):
     """The request (SIDE "request") or the answer ("response") of a connection RECORD as it went over the wire."""
     if side not in SIDES:
@@ -244,8 +304,21 @@ def message(record, side):
              "notes": [], "masked": []}
     if not isinstance(record, dict):
         return empty
+    if record.get("event") == "udp":
+        return datagram_view().message(record, side)
     if isinstance(record.get("capture"), dict):
         return captured_message(record, side, empty)
+    h3 = record.get("h3") if isinstance(record.get("h3"), dict) else None
+    block = h3_block(h3, side) if h3 else None
+    view = wire_message(record, side, empty)
+    if block is None:
+        return view
+    if view["source"] == "none":
+        return {**empty, "source": "h3", "head": "\n".join(block), "notes": [h3_note(h3, False)]}
+    return {**view, "head": "\n".join(block) + "\n\n" + view["head"], "notes": [h3_note(h3, True), *view["notes"]]}
+
+
+def wire_message(record, side, empty):
     part = record.get(side) if isinstance(record.get(side), dict) else {}
     wire = part.get("wire") if isinstance(part.get("wire"), dict) and isinstance(part["wire"].get("head"), str) else None
     notes = []
@@ -310,7 +383,8 @@ def wire_bytes(record, side):
 def render_record(record, part=None, number=None):
     """A record as the CLI prints it: a line that says which request (NUMBER: its id, CONNECTION.N, at the end), the
     request, the answer, and the notes."""
-    if isinstance(record.get("capture"), dict):  # (a connection that was no HTTP: what it spoke, and to where)
+    if isinstance(record.get("capture"), dict) or record.get("event") == "udp":  # (a connection that was no HTTP, a
+        # UDP flow: what it spoke, and to where)
         title = " ".join(str(value) for value in (record.get("time", ""), record.get("event", ""),
                                                   record.get("protocol") or "tcp", record.get("destination", ""))
                          if value)
@@ -322,7 +396,8 @@ def render_record(record, part=None, number=None):
         view = message(record, side)
         if view["source"] == "none":
             continue
-        title = f"conversation ({view['protocol']})" if view["source"] == "capture" else side
+        title = f"conversation ({view['protocol']})" if view["source"] == "capture" else \
+            f"datagrams ({view['protocol']})" if view["source"] == "udp" else side
         lines += [f"--- {title}" + ("" if view["exact"] else " (not byte for byte)"), render(view, part)]
         lines += [f"[{note['text']}]" for note in view["notes"]]
     return "\n".join(lines)

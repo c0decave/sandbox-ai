@@ -1578,7 +1578,16 @@ def by_name_allowed(allow, address, port, name):
 
 # Dial first, the proxy's side (runtime.PROBE_CHAIN): the SYN of a client's connection to what an address range or an
 # address and port let through waits in the firewall until the proxy dialed the destination itself.
-PROBE_LOOK = 0.2      # seconds between two looks at the sockets that wait for a dial (/proc/net/tcp, tcp6)
+# The answer must be in the firewall before a connect scan's second SYN (CI 15 of 0.2.84: a look every 200 ms let
+# nmap -sT see a closed port filtered). nmap's timeout falls to its min_rtt_timeout (100 ms; 50 ms with -T5) once a
+# port answered at once: one known open (its connection reaches the proxy: arrived), closed or unreachable (an answer
+# of the last PROBE_SECONDS: a dial that recent). It then closes the first socket and connects once more - the kernel's
+# own SYN retransmit after 1 s never comes. So a look every 20 ms while a scan may be on (PROBE_BUSY after a dial or
+# such a connection, which wakes the look at once), every 200 ms else: each look walks the kernel's whole table of
+# connections (about 1 ms on a large host), whatever few the sandbox has.
+PROBE_LOOK = 0.02     # seconds between two looks at the sockets that wait for a dial (/proc/net/tcp, tcp6): busy
+PROBE_IDLE_LOOK = 0.2  # ... and while nothing was dialed for PROBE_BUSY
+PROBE_BUSY = 60.0     # (longer than a closed or unreachable answer is kept: runtime.PROBE_SECONDS)
 PROBE_TIMEOUT = 5.0   # a dial without an answer this long: filtered (the client's SYN stays dropped, as a firewall's)
 PROBE_AT_ONCE = 256   # dials at once (non-blocking: one thread, a poll)
 PROBE_KEEP = 10.0     # an open dial waits this long for the connection it was made for (its client's next SYN)
@@ -1606,6 +1615,7 @@ class SynProbe:
         # KNOWN {(address, port): (state, until)}: answered, not dialed again before UNTIL; FLIGHT {(address, port):
         # (socket, started)}: dialing; KEPT {(address, port): [(socket, since)]}: open, for the connections that follow.
         self.known, self.flight, self.kept, self.poller, self.fds, self.off = {}, {}, {}, select.poll(), {}, False
+        self.busy_until, self.woken = float("-inf"), threading.Event()  # (the fast looks: pace, arrived)
         # NAMED: --llm's server (dial_first_named): passes the firewall at once, never dialed, never said closed.
         self.named = set(dial_first_named((getattr(server, "config", None) or {}).get("llm")))
 
@@ -1620,6 +1630,8 @@ class SynProbe:
                 continue
             read = True
             for line in lines:
+                if " 02 " not in line:  # (the state's column alone has it: most lines are skipped unsplit)
+                    continue
                 fields = line.split()
                 if len(fields) < 8 or fields[3] != "02":  # (SYN_SENT)
                     continue
@@ -1650,6 +1662,22 @@ class SynProbe:
         except (ValueError, TypeError):
             return False
 
+    def pace(self):
+        """Seconds to the next look: PROBE_LOOK while a scan may be on (PROBE_BUSY), else PROBE_IDLE_LOOK."""
+        return PROBE_LOOK if self.clock() < self.busy_until else PROBE_IDLE_LOOK
+
+    def arrived(self, address, port):
+        """A connection to ADDRESS:PORT reached the proxy: one the firewall let through at once (an open answer) is a
+        port of a scan that answered fast - its other ports' SYNs wait now. Looked for at once, then every
+        PROBE_LOOK."""
+        try:
+            if ipaddress.ip_address(address).is_loopback or not self.wanted(address, port, self.server.allow()):
+                return
+        except ValueError:
+            return
+        self.busy_until = self.clock() + PROBE_BUSY
+        self.woken.set()
+
     def look(self):
         """One look: drop what expired, dial what waits and nobody dialed yet. False once dial first cannot work."""
         now = self.clock()
@@ -1679,6 +1707,7 @@ class SynProbe:
                 if key in self.known or key in self.flight:
                     continue
             if key not in self.named and self.wanted(*key, allow):
+                self.busy_until = now + PROBE_BUSY
                 self.dial(key)
         return True
 
@@ -1696,10 +1725,13 @@ class SynProbe:
             return
         self.finish(key, code, sock, self.clock())
 
-    def settle(self, wait=PROBE_LOOK):
-        """Wait up to WAIT seconds for the dials under way; finish those that answered and those past PROBE_TIMEOUT."""
+    def settle(self, wait=None):
+        """Wait up to WAIT seconds (pace) for the dials under way - without any, for a connection that arrived; finish
+        those that answered and those past PROBE_TIMEOUT."""
+        wait = self.pace() if wait is None else wait
         if not self.fds:
-            time.sleep(wait)
+            self.woken.wait(wait)
+            self.woken.clear()
         else:
             for fd, _ in self.poller.poll(wait * 1000):
                 key = self.fds.get(fd)
@@ -1792,7 +1824,7 @@ class SynProbe:
                     return
                 self.settle()
             except Exception:  # noqa: BLE001 - the next look tries again; the client's SYN comes again meanwhile
-                time.sleep(PROBE_LOOK)
+                time.sleep(PROBE_IDLE_LOOK)
 
 
 # (responses/compact: the Responses API's compaction - Codex's remote compaction -, a model call that says its usage)

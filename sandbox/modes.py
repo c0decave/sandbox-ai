@@ -361,6 +361,7 @@ RULES = [
      "it opens hosts beyond the agent's provider (so does a Git token for another server)"),
     (STRICT, lambda a, l: _given(a.allow, "--allow-net"), "it opens addresses"),
     (STRICT, lambda a, l: _given(a.allow_tcp, "--allow-tcp"), "it opens TCP ports"),
+    (STRICT, lambda a, l: _given(getattr(a, "allow_udp", None) or [], "--allow-udp"), "it opens UDP ports"),
     (STRICT, lambda a, l: _given(getattr(a, "vpn_bypass_tcp", None) or [], "--vpn-bypass-tcp"),
      "it reaches an address of your network past Tor, from your own address"),
     (STRICT, lambda a, l: _given(a.allow_host_port, "--allow-host-port"),
@@ -573,7 +574,7 @@ def ruleset(l, a, name):
 # What `sandbox-ai net allow` can open during a run, as the start option it stands for, with a sample value.
 RUNTIME_OPTIONS = (("--allow", "192.0.2.1"), ("--allow-host", "example.org"), ("--allow-domain", "example.org"),
                    ("--allow-shared-wildcard", "*.blob.core.windows.net"),
-                   ("--allow-tcp", "192.0.2.1:443"),
+                   ("--allow-tcp", "192.0.2.1:443"), ("--allow-udp", "192.0.2.1:161"),
                    ("--dns", None), ("--allow-host-port", "3000"))
 
 
@@ -667,7 +668,8 @@ def plan(a):
 # are found through the launcher's own canonical_options (weakening_options), never by a copy of the aliases.
 WEAKENING_OPTIONS = frozenset({
     # the network and the proxy
-    "--egress-all-allow", "--allow", "--allow-net", "--allow-tcp", "--allow-host", "--allow-domain", "--allow-http", "--allow-host-port",
+    "--egress-all-allow", "--allow", "--allow-net", "--allow-tcp", "--allow-udp", "--allow-host", "--allow-domain", "--allow-http",
+    "--allow-host-port",
     "--allow-shared-wildcard", "--yes",  # a wildcard below a shared service, and the yes to its risk question
     "--allow-pypi",
     "--allow-github", "--allow-gitlab", "--allow-kernel-org", "--allow-duckduckgo", "--allow-npm", "--frontier",

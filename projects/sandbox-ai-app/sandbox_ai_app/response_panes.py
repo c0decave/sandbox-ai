@@ -84,6 +84,14 @@ def note_text(note):
         return tr("The chunk framing is not shown: the body as logged is not the bytes it framed.")
     if kind == "binary":
         return tr("Binary, {size} bytes: shown as a hex dump.", size=note.get("size"))
+    if kind == "h3":
+        where = {"connection": shown(str(note.get("quic_conn", "?"))), "stream": shown(str(note.get("stream", "?")))}
+        text = tr("HTTP/3 (QUIC connection {connection}, stream {stream}): first the frames as the proxy's gateway "
+                  "received them, then the HTTP/1.1 it sent on to the server.", **where) if note.get("sent_on") else \
+            tr("HTTP/3 (QUIC connection {connection}, stream {stream}): the frames as the proxy's gateway received "
+               "them.", **where)
+        reset = note.get("reset")
+        return text + (" " + tr("The stream was reset ({code}).", code=f"0x{reset:x}") if isinstance(reset, int) else "")
     # (a connection that was no HTTP: capture_view.notes)
     if kind == "capture-cut":
         limit = note.get("limit")
@@ -101,6 +109,19 @@ def note_text(note):
         return tr("Not kept: {why}", why=shown(note.get("why")))
     if kind == "capture-unreadable":
         return tr("Not readable: {why}", why=shown(note.get("why")))
+    # (a UDP flow of the UDP relay, --allow-udp: datagram_view.notes)
+    if kind == "udp-cut":
+        limit = note.get("limit")
+        return tr("The capture keeps {limit} bytes each way per flow: {cut} datagram(s) kept in part, {more} more only "
+                  "counted.", limit=limit if isinstance(limit, int) else "?", cut=note.get("cut") or 0,
+                  more=note.get("not_kept") or 0)
+    if kind == "udp-icmp":
+        return tr("+{ms} ms: {error} (an ICMP error to the relay's datagram; the client saw none).",
+                  ms=note.get("ms", "?"), error=shown(note.get("error") or ""))
+    if kind == "udp-port":
+        return tr("{protocol}: told by the port alone.", protocol=shown(note.get("protocol")))
+    if kind == "udp-ended":
+        return tr("The flow ended: {why}.", why=shown(note.get("why")))
     return shown(note.get("text") or "")
 
 

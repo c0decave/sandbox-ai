@@ -1359,7 +1359,8 @@ def serve_asks(channel, broker, who=None, taint=None, names=None, probes=None):
             return
         elif kind == "who":
             result = {"process": {"unknown": "no attribution here"}} if who is None else \
-                who.lookup("tcp", *peer[:2]) if len(peer) >= 2 else {"process": {"unknown": "no peer given"}}
+                who.lookup("udp" if details.get("protocol") == "udp" else "tcp", *peer[:2]) if len(peer) >= 2 else \
+                {"process": {"unknown": "no peer given"}}
         elif kind in ("connect", "name", "push", "http") and broker is not None:
             result = broker.ask(kind, details)
         elif kind == "canary":  # found by the proxy: for the launcher (canary.py)

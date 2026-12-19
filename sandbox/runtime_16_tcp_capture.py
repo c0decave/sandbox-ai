@@ -7,7 +7,9 @@
 # they came, up to the setting tcp_capture_limit (KiB per direction and connection; 0: none). The bytes go to the run's
 # capture file beside its connection log (capture-TIME-RUN.bin, opened by the supervisor: the proxy's user writes no
 # log directory), one block per connection written when it ends; the record's "capture" says where. What sandbox-ai put
-# in itself (own_secrets) is stars of the same length there, always; with redact_activity on also what the log masks.
+# in itself (own_secrets) is stars of the same length there, always - also base64 (AUTH PLAIN, Basic), URL-encoded,
+# UTF-16LE, across turns (capture_forms); with redact_activity on also what the log masks, its patterns over each
+# direction as a whole. One connection holds at most 1/CAPTURE_SHARE of the memory all captures share ("cut" "memory").
 #
 # A block:  CAPTURE_MAGIC, the connection's number (uint32, big endian), the number of turns (uint32), then each turn:
 #           its direction (b">": the client's, to the server; b"<": the server's), the milliseconds since the connection
@@ -28,6 +30,7 @@ CAPTURE_MAGIC = b"SAICAP1\n"
 CAPTURE_HEAD = struct.Struct(">II")    # connection, turns
 CAPTURE_TURN = struct.Struct(">cII")   # direction, ms, length
 CAPTURE_BUDGET = CaptureBudget(64 << 20)  # bytes all connections' captures hold at once
+CAPTURE_SHARE = 4                      # one connection holds at most 1/CAPTURE_SHARE of its budget (review 2026-12-19)
 CAPTURE_DIRECTIONS = (b">", b"<")      # [0]: the client's (out), [1]: the server's (in)
 
 # Ports and the protocol their servers speak: the label of a connection whose first bytes say nothing clear.
@@ -140,41 +143,53 @@ def ldap_message(data):
 
 class TcpCapture:
     """The bytes of one connection, both ways, as they came: turns (direction, ms, bytes), each direction up to LIMIT
-    bytes (beyond: "cut" says so), at most CAPTURE_TURNS_MOST turns, within CAPTURE_BUDGET (all connections together).
-    add() is called for each piece the relay passes on: a piece within the limit is kept as it is (no copy), the rest
-    is not looked at."""
+    bytes (beyond: "cut" says so), at most CAPTURE_TURNS_MOST turns, within CAPTURE_BUDGET (all connections together;
+    one connection at most 1/CAPTURE_SHARE of it: "cut" "memory" beyond). A direction once cut keeps nothing more and
+    takes nothing more of the budget (no gap in what is kept); beyond the turns nothing more is kept either way (the
+    order would be wrong). add() is called for each piece the relay passes on: a piece within the limit is kept as it
+    is (no copy), the rest is not looked at."""
 
     def __init__(self, limit, clock=time.monotonic, budget=CAPTURE_BUDGET):
         self.limit, self.clock, self.budget = limit, clock, budget
         self.started = clock()
         self.turns, self.sizes, self.cut, self.held, self.masked = [], [0, 0], {}, 0, 0
+        self.share = budget.total // CAPTURE_SHARE if budget is not None else None
+        self.full = False  # (the turns are used up: nothing more either way)
 
     def add(self, way, data):
         """Keep DATA (bytes) of direction WAY (0: the client's, 1: the server's) - what of it fits."""
         if not data or self.limit <= 0:
             return
+        name = ("out", "in")[way]
+        if self.full:
+            self.cut.setdefault(name, "turns")
+            return
+        if name in self.cut:
+            return
         room = self.limit - self.sizes[way]
         if room <= 0:
-            self.cut.setdefault(("out", "in")[way], "limit")
+            self.cut[name] = "limit"
+            return
+        last = self.turns[-1] if self.turns else None
+        if (last is None or last[0] != way) and len(self.turns) >= CAPTURE_TURNS_MOST:
+            self.full, self.cut[name] = True, "turns"
             return
         take = data if len(data) <= room else data[:room]
         if len(take) < len(data):
-            self.cut.setdefault(("out", "in")[way], "limit")
-        allowed = self.budget.take(len(take)) if self.budget is not None else len(take)
-        if allowed < len(take):
-            take = take[:allowed]
-            self.cut[("out", "in")[way]] = "memory"
-        self.held += allowed
+            self.cut[name] = "limit"
+        if self.budget is not None:
+            wanted = min(len(take), max(0, self.share - self.held))
+            allowed = self.budget.take(wanted)
+            if allowed < len(take):
+                take = take[:allowed]
+                self.cut[name] = "memory"
+            self.held += allowed
         if not take:
             return
-        last = self.turns[-1] if self.turns else None
         if last is not None and last[0] == way:
             if not isinstance(last[2], bytearray):
                 last[2] = bytearray(last[2])
             last[2] += take
-        elif len(self.turns) >= CAPTURE_TURNS_MOST:
-            self.cut[("out", "in")[way]] = "turns"
-            return
         else:
             self.turns.append([way, int((self.clock() - self.started) * 1000), bytes(take)])
         self.sizes[way] += len(take)
@@ -230,21 +245,85 @@ def mask_values(streams, values):
     return count
 
 
+def capture_forms(values):
+    """VALUES (what sandbox-ai put in itself: own_secrets) with the forms a connection that is no HTTP carries them in,
+    longest first: each as it is and as secret_forms() makes it - URL-encoded, JSON-escaped, hex, base64 at each of the
+    three offsets (an SMTP AUTH PLAIN's base64 of \\0user\\0password, HTTP Basic in raw TCP) - and as UTF-16LE (bytes:
+    MSSQL's login and batches). mask_values() masks them across the turns of a direction (review 2026-12-19)."""
+    found = set()
+    for value in values or ():
+        if isinstance(value, str) and len(value) >= 4:
+            found.update(secret_forms(value))
+            found.add(value.encode("utf-16-le"))
+    return sorted(found, key=len, reverse=True)
+
+
+def redacted_spans(text, cuts):
+    """(TEXT with redact_activity's patterns, CUTS moved along): redact_text's matches over the whole of one direction
+    (a secret the client sent in two turns is found), the positions CUTS (where its turns end, ascending) moved with the
+    changes - a match is in the turn it began in, its rest gone from the turns after."""
+    if not ACTIVITY_REDACTION["on"]:
+        return text, cuts
+    anchored = len(text) > REDACT_ANCHORED
+    for index, ((pattern, replacement), needs) in enumerate(zip(SECRET_TEXT, SECRET_TEXT_NEEDS)):
+        if not needs(text):
+            continue
+        starts = SECRET_TEXT_STARTS[index](text) if anchored and SECRET_TEXT_STARTS[index] else None
+        matches, done = [], 0
+        if starts is None:
+            matches = list(pattern.finditer(text))
+        else:
+            for start in starts:  # (anchored_sub's search: the same matches as sub's)
+                if start >= done:
+                    match = pattern.match(text, start)
+                    if match:
+                        matches.append(match)
+                        done = match.end()
+        if not matches:
+            continue
+        pieces, moved, done, delta, at = [], [], 0, 0, 0
+        for match in matches:
+            new = match.expand(replacement)
+            while at < len(cuts) and cuts[at] <= match.start():
+                moved.append(cuts[at] + delta)
+                at += 1
+            while at < len(cuts) and cuts[at] < match.end():
+                moved.append(match.start() + delta + len(new))
+                at += 1
+            pieces += (text[done:match.start()], new)
+            delta += len(new) - (match.end() - match.start())
+            done = match.end()
+        moved += [cut + delta for cut in cuts[at:]]
+        text, cuts = "".join(pieces) + text[done:], moved
+    return text, cuts
+
+
 def redacted_block(block):
-    """BLOCK (a capture block) with redact_activity's patterns (record_text) over each turn as latin-1 text: a turn
-    whose text changed is written changed (its length too). (BLOCK, True) when something changed, else (BLOCK, False)."""
+    """BLOCK (a capture block) with redact_activity's patterns over each direction as latin-1 text (redacted_spans:
+    across its turns): a turn whose text changed is written changed (its length too). (BLOCK, True) when something
+    changed, else (BLOCK, False)."""
     head = len(CAPTURE_MAGIC) + CAPTURE_HEAD.size
-    out, changed, at = [block[:head]], False, head
+    found, at = [], head
     while at + CAPTURE_TURN.size <= len(block):
         way, ms, length = CAPTURE_TURN.unpack_from(block, at)
-        data = block[at + CAPTURE_TURN.size:at + CAPTURE_TURN.size + length]
-        text = data.decode("latin-1")
-        shown = record_text(text)
-        if shown != text:
-            changed, data = True, shown.encode("latin-1", "replace")
-        out += [CAPTURE_TURN.pack(way, ms, len(data)), data]
+        found.append((way, ms, block[at + CAPTURE_TURN.size:at + CAPTURE_TURN.size + length]))
         at += CAPTURE_TURN.size + length
-    return (b"".join(out), True) if changed else (block, False)
+    pieces = {}
+    for direction in CAPTURE_DIRECTIONS:
+        mine = [data for way, _, data in found if way == direction]
+        cuts = list(itertools.accumulate(len(data) for data in mine))
+        text = b"".join(mine).decode("latin-1")
+        shown, moved = redacted_spans(text, cuts)
+        if shown != text:
+            redacted = shown.encode("latin-1", "replace")
+            pieces[direction] = iter([redacted[start:end] for start, end in zip([0, *moved], moved)])
+    if not pieces:
+        return block, False
+    out = [block[:head]]
+    for way, ms, data in found:
+        data = next(pieces[way]) if way in pieces else data
+        out += [CAPTURE_TURN.pack(way, ms, len(data)), data]
+    return b"".join(out), True
 
 
 class CaptureFile:
@@ -362,7 +441,8 @@ class CapturedRelay:
             if not capture.turns:
                 return found
             server = self.server
-            block = capture.block(record.get("connection"), server.own_secrets() + server.logged_secrets())
+            block = capture.block(record.get("connection"),
+                                  capture_forms(server.own_secrets()) + server.logged_secrets())
             block, redacted = redacted_block(block) if ACTIVITY_REDACTION["on"] else (block, False)
             entry = {"limit": capture.limit, "turns": len(capture.turns), "out": capture.sizes[0],
                      "in": capture.sizes[1], **({"cut": dict(capture.cut)} if capture.cut else {}),

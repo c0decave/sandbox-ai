@@ -412,7 +412,7 @@ def settings_of(argv, agent=None, session_data=None):
             namespace, _ = launcher.build_parser().parse_known_args(words)
     if namespace is None:
         return found
-    for key in ("presets", "allow_host", "frontier", "llm", "no_inspect", "allow_tcp", "allow", "dns",
+    for key in ("presets", "allow_host", "frontier", "llm", "no_inspect", "allow_tcp", "allow_udp", "allow", "dns",
                 "egress_all_allow", "mode", "preset", "vpn", "vpn_check", "ask", "telemetry", "memory", "cpus",
                 "pids", "device", "gpu", "offline", "canaries", "no_canaries", "no_package_guard", "allow_package", "decide", "dns_lists", "no_dns_lists", "allow_send",
                 "proxy", "no_proxy", "token_proxy", "allow_shared_wildcard",

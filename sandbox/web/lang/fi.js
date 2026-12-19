@@ -3331,5 +3331,15 @@ addLanguage("fi", {
   "redact_activity masked something: not byte for byte.": "redact_activity peitti jotain: ei tavu tavulta.",
   "{protocol}: told by the port alone.": "{protocol}: tunnistettu vain portista.",
   "Not kept: {why}": "Ei säilytetty: {why}",
-  "Not readable: {why}": "Ei luettavissa: {why}"
+  "Not readable: {why}": "Ei luettavissa: {why}",
+  "The capture keeps {limit} bytes each way per flow: {cut} datagram(s) kept in part, {more} more only counted.": "Kaappaus säilyttää {limit} tavua kumpaankin suuntaan virtaa kohden: {cut} datagrammia säilytetty osittain, {more} lisää vain laskettu.",
+  "+{ms} ms: {error} (an ICMP error to the relay's datagram; the client saw none).": "+{ms} ms: {error} (ICMP-virhe välittäjän datagrammiin; asiakas ei nähnyt sitä).",
+  "The flow ended: {why}.": "Virta päättyi: {why}.",
+  "Datagrams": "Datagrammit",
+  "through the UDP relay, every datagram recorded": "UDP-välittäjän kautta, jokainen datagrammi tallennetaan",
+  "UDP to {targets} (through the relay, recorded)": "UDP kohteisiin {targets} (välittäjän kautta, tallennetaan)",
+  "SNMP, DNS, NTP, TFTP, SIP, IKE: through the connection proxy's UDP relay, every datagram in the connection log": "SNMP, DNS, NTP, TFTP, SIP, IKE: yhteysvälityspalvelimen UDP-välittäjän kautta, jokainen datagrammi yhteyslokissa",
+  "HTTP/3 (QUIC connection {connection}, stream {stream}): first the frames as the proxy's gateway received them, then the HTTP/1.1 it sent on to the server.": "HTTP/3 (QUIC-yhteys {connection}, virta {stream}): ensin kehykset sellaisina kuin välityspalvelimen yhdyskäytävä ne vastaanotti, sitten HTTP/1.1, jonka se lähetti eteenpäin palvelimelle.",
+  "HTTP/3 (QUIC connection {connection}, stream {stream}): the frames as the proxy's gateway received them.": "HTTP/3 (QUIC-yhteys {connection}, virta {stream}): kehykset sellaisina kuin välityspalvelimen yhdyskäytävä ne vastaanotti.",
+  "The stream was reset ({code}).": "Virta keskeytettiin ({code})."
 });

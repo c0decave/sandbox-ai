@@ -94,6 +94,23 @@ days before it was pinned (2026-12-12), by the SHA-256 of every wheel in `sandbo
 The upstream test servers of the proxy's tests (tests/ssh_proxy_upstream.py) use asyncssh the same way; no OpenSSH server is
 involved.
 
+## The connection proxy's HTTP/3 gateway (sandbox/quic_gateway.py, `sandbox/quic.lock`)
+
+Fetched on the host by `sandbox-ai build` and `sandbox-ai doctor --fix` (sandbox/quic_extras.py), never part of a release
+file: the wheels for CPython 3.11 on Linux (x86_64, aarch64), each checked against its SHA-256 in `sandbox/quic.lock`, unpacked
+without pip into ~/.local/share/sandbox-ai/extras and mounted read-only into the agent's container. Each was uploaded at least
+14 days before it was pinned (2026-12-19; tests/test_quic_lock.py holds the dates):
+
+| Component | Version (uploaded) | Licence | Use |
+|---|---|---|---|
+| aioquic (https://github.com/aiortc/aioquic) | 1.9.2 (2026-11-24) | BSD-3-Clause | QUIC and HTTP/3 towards the agent's programs |
+| pylsqpack (https://github.com/aiortc/pylsqpack) | 1.1.3 (2026-11-24) | BSD-3-Clause (its ls-qpack: MIT) | QPACK header compression of HTTP/3 |
+| cryptography (https://github.com/pyca/cryptography) | 50.0.2 (2026-09-30) | Apache-2.0 OR BSD-3-Clause | QUIC's packet protection, the certificates' keys |
+| pyOpenSSL (https://github.com/pyca/pyopenssl) | 26.5.1 (2026-12-02) | Apache-2.0 | what aioquic.tls imports |
+| service-identity, attrs | 26.1.0 (2026-05-30), 26.1.0 (2026-03-19) | MIT, MIT | what aioquic.tls imports |
+| certifi | 2026.11.20 (2026-11-20) | MPL-2.0 (unchanged) | what aioquic.tls imports (the gateway verifies no server itself) |
+| cffi, pycparser, typing_extensions | 2.1.1 (2026-08-03), 3.12 (2026-10-22), 4.16.0 (2026-07-02) | MIT-0, BSD-3-Clause, PSF-2.0 | what cryptography and pyOpenSSL need |
+
 ## Fonts (projects/sandbox-ai-app/sandbox_ai_app/typefaces, sandbox/web/fonts)
 
 Bundled unchanged, each from its family's official repository at a pinned commit (older than 14 days when pinned on

@@ -1581,12 +1581,13 @@ ELEMENTS_PER_CALL = 256   # at most: an element is < 128 bytes of netlink, so a 
 CALL_BYTES = 49152        # and its text below this (the rules of a chain, which are not split, come to a few KiB)
 CALL_MARK = "# --- the next nft call ---"  # a comment: the file stays one valid nft script for any other reader
 # prefix: the kinds of address lists of one chain's group. nets: any port; https: port 443; tcp: [address, port] pairs;
-# dns: nameservers' port 53 (UDP and TCP); stub: the DNS stub's questions (UDP, DNS_STUB_MARK).
+# dns: nameservers' port 53 (UDP and TCP); stub: the DNS stub's questions (UDP, DNS_STUB_MARK); udp: [address, port]
+# pairs of UDP, reached by the UDP relay's own datagrams alone (runtime_16: the agent's are redirected to it).
 # start: the launcher's own, loaded once; run: what was allowed during the run (runtime chain); gate: what the proxy
 # lets through (SYN gate); mode: what a stricter security mode leaves; refused: what the human denied; cut_api,
 # cut_bypass: what the kill switch keeps (cut_mode_rules).
-SET_LAYOUT = (("start", ("nets", "https", "tcp", "dns")), ("run", ("nets", "https", "tcp", "stub")),
-              ("gate", ("nets", "https", "tcp")), ("mode", ("nets", "https", "tcp", "dns", "stub")),
+SET_LAYOUT = (("start", ("nets", "https", "tcp", "dns", "udp")), ("run", ("nets", "https", "tcp", "stub", "udp")),
+              ("gate", ("nets", "https", "tcp")), ("mode", ("nets", "https", "tcp", "dns", "stub", "udp")),
               ("refused", ("tcp",)), ("cut_api", ("https", "tcp")), ("cut_bypass", ("tcp",)))
 # Which sets refuse what they hold is not a list of names: the rules say it (refusing_sets) - "refused" always, the
 # kill switch's cut_bypass where the "local" cut behind Tor refuses its targets (where "remote" keeps them: lets through).
@@ -1609,7 +1610,7 @@ def set_declarations():
         for kind in kinds:
             for version in (4, 6):
                 address = f"ipv{version}_addr"
-                key, flags = (f"{address} . inet_proto . inet_service", "") if kind == "tcp" else \
+                key, flags = (f"{address} . inet_proto . inet_service", "") if kind in ("tcp", "udp") else \
                     (address, " flags interval;" if kind in ("nets", "https") else "")
                 lines.append(f" set {set_name(prefix, kind, version)} {{ type {key};{flags} }}")
     return lines
@@ -1631,14 +1632,15 @@ def set_elements(kind, version, values):
             if not kept or not kept[-1].supernet_of(net):  # (sorted: what lies within a network follows it)
                 kept.append(net)
         return [str(net.network_address) if net.num_addresses == 1 else str(net) for net in kept]
-    if kind == "tcp":
-        pairs = {(ipaddress.ip_address(str(a)), int(p)) for a, p in values}
-        return [f"{a} . {TCP_PROTOCOL} . {p}" for a, p in sorted(pair for pair in pairs if pair[0].version == version)]
+    if kind in ("tcp", "udp"):
+        protocol = TCP_PROTOCOL if kind == "tcp" else UDP_PROTOCOL
+        pairs = {(ipaddress.ip_address(str(value[0])), int(value[1])) for value in values}
+        return [f"{a} . {protocol} . {p}" for a, p in sorted(pair for pair in pairs if pair[0].version == version)]
     return [str(a) for a in sorted({ipaddress.ip_address(str(v)) for v in values if ipaddress.ip_address(str(v)).version == version})]
 
 
 def allow_elements(prefix, **lists):
-    """{set name: [elements]} of every set of PREFIX, from the lists by kind (LISTS: nets, https, tcp, dns, stub)."""
+    """{set name: [elements]} of every set of PREFIX, from the lists by kind (LISTS: nets, https, tcp, dns, stub, udp)."""
     return {set_name(prefix, kind, version): set_elements(kind, version, lists.get(kind) or ())
             for kind in set_kinds(prefix) for version in (4, 6)}
 
@@ -1656,6 +1658,11 @@ def set_rules(prefix, verdict):
                 rules.append(f"{family} daddr {name} tcp dport 443 {verdict}")
             elif kind == "tcp":
                 rules.append(f"meta nfproto ipv{version} {family} daddr . meta l4proto . th dport {name} {verdict}")
+            elif kind == "udp":
+                # The UDP relay's own datagrams (the proxy's user): the agent's to a pair are redirected to the relay
+                # (the NAT chain "udp_relay") - never let through to the pair directly.
+                rules.append(f"meta skuid {PROXY_UID} meta nfproto ipv{version} {family} daddr . meta l4proto . "
+                             f"th dport {name} {verdict}")
             elif kind == "dns":
                 rules += [f"{family} daddr {name} {proto} dport 53 {verdict}" for proto in ("udp", "tcp")]
             else:
@@ -1676,7 +1683,7 @@ def original_matches(sources, version=None, kinds=None):
     for prefix, with_dns in sources:
         for kind in set_kinds(prefix):
             for v in (4, 6):
-                if version not in (None, v) or kind == "stub" or kind == "dns" and not with_dns or \
+                if version not in (None, v) or kind in ("stub", "udp") or kind == "dns" and not with_dns or \
                         kinds is not None and kind not in kinds:
                     continue
                 family, name = ("ip" if v == 4 else "ip6"), f"@{set_name(prefix, kind, v)}"
@@ -1817,7 +1824,7 @@ def runtime_parts(state):
     chain = f"{SET_TABLE} runtime"
     rules = [f"flush chain {chain}", *[f"add rule {chain} {rule}" for rule in set_rules("run", "accept")]]
     return rules, allow_elements("run", nets=state["nets"], https=state["https"], tcp=state["tcp"],
-                                 stub=state.get("dns", ()))
+                                 stub=state.get("dns", ()), udp=state.get("udp", ()))
 
 
 def runtime_rules(state):
@@ -1891,9 +1898,10 @@ def gate_matches(sources, allow_all=False, ports=(), version=None, kinds=None):
 # port let through (DIALED_KINDS; not HTTPS of an allowed name, a nameserver or a host port: the agent's own work, never
 # a scan) goes to the chain "probe": the connection proxy dials the destination itself first (SynProbe: it sees the
 # client's socket waiting in SYN_SENT), the supervisor puts the answer into the probe sets (ProbeResults), and the
-# client's next SYN gets it - open: the redirect to the proxy (which uses the connection it dialed); closed: a reset
-# (ECONNREFUSED); unreachable: ICMP host unreachable; no answer: dropped, as the target's own firewall does. Each answer
-# is kept PROBE_SECONDS (the proxy's own dial corrects an open one that closed meanwhile).
+# client's next SYN gets it (a connect scan's second one: within nmap's 100 ms, SynProbe.pace) - open: the redirect to
+# the proxy (which uses the connection it dialed); closed: a reset (ECONNREFUSED); unreachable: ICMP host unreachable;
+# no answer: dropped, as the target's own firewall does. Each answer is kept PROBE_SECONDS (the proxy's own dial
+# corrects an open one that closed meanwhile).
 DIALED_KINDS = ("nets", "tcp")
 PROBE_STATES = ("open", "closed", "unreachable")
 PROBE_VERDICTS = {"open": "accept", "closed": GATE_RESET, "unreachable": "reject with icmpx type host-unreachable"}
@@ -1979,7 +1987,7 @@ def probe_script(results):
 
 
 PROBE_BATCH = 32            # answers in one call to nft (7 element changes each: far below ELEMENTS_PER_CALL)
-PROBE_FLUSH_SECONDS = 0.05  # answers that come within this are put into the firewall together
+PROBE_FLUSH_SECONDS = 0.005  # answers that come within this are put into the firewall together (nmap -sT: PROBE_LOOK)
 PROBE_QUEUE = 65536         # answers waiting at most (one per destination: the latest)
 PROBE_OFF_TEXT = ("dial first is off for the rest of this run ({why}): an allowed address's every port completes a "
                   "handshake with the proxy again, so a connect scan sees closed ports open - restart the run to have "
@@ -2241,7 +2249,7 @@ class PortRelay:
 
 
 def runtime_change(state, request):
-    """STATE after REQUEST ({"op": "allow"|"revoke", "nets", "https", "tcp", "dns"}); every value validated."""
+    """STATE after REQUEST ({"op": "allow"|"revoke", "nets", "https", "tcp", "dns", "udp"}); every value validated."""
     if request.get("op") not in ("allow", "revoke"):
         raise ValueError("op must be allow or revoke")
     nets = {str(ipaddress.ip_network(str(v), strict=False)) for v in request.get("nets", [])}
@@ -2257,15 +2265,20 @@ def runtime_change(state, request):
     dns = {str(ipaddress.ip_address(str(v))) for v in dns}
     if any("%" in value for value in nets | https | dns | {a for a, _ in tcp}):
         raise ValueError("scope IDs are not accepted")
-    change = {"nets": nets, "https": https, "tcp": tcp, "dns": dns}
-    state = {"dns": set(), **state}
+    udp = request.get("udp", [])
+    if not isinstance(udp, list) or len(udp) > UDP_RELAY_PAIRS:
+        raise ValueError(f"udp is a list of at most {UDP_RELAY_PAIRS} [address, port] pairs")
+    udp = set(udp_pairs(udp))
+    change = {"nets": nets, "https": https, "tcp": tcp, "dns": dns, "udp": udp}
+    state = {"dns": set(), **({"udp": set()} if udp else {}), **state}  # (UDP pairs: a state that has them, or gets)
     if request["op"] == "allow":
-        return {key: state[key] | change[key] for key in state}
-    return {key: state[key] - change[key] for key in state}
+        return {key: state[key] | change.get(key, set()) for key in state}
+    return {key: state[key] - change.get(key, set()) for key in state}
 
 
-def merged_allow(base, state, no_ssh=()):
-    """The proxy's allow-list: the launcher's plus what was allowed during the run."""
+def merged_allow(base, state, no_ssh=(), udp_ports=None):
+    """The proxy's allow-list: the launcher's plus what was allowed during the run. UDP_PORTS ({pair: loopback port}):
+    the UDP relay's ports of the pairs (RuntimeNetwork.udp_map): its "udp" (none: the start's own)."""
     allow = dict(base)
     allow["nets"] = [*base.get("nets", []), *sorted(state["nets"])]
     allow["https"] = [*base.get("https", []), *sorted(state["https"])]
@@ -2275,6 +2288,8 @@ def merged_allow(base, state, no_ssh=()):
     # (NO_SSH) may not.
     allow["ssh"] = sorted(state["nets"])
     allow["ssh_tcp"] = [[a, p] for a, p in sorted(state["tcp"]) if (a, p) not in set(no_ssh)]  # that port only
+    if udp_ports is not None:
+        allow["udp"] = udp_relay_entries(udp_ports)
     return allow
 
 

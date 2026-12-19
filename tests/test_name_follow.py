@@ -252,15 +252,17 @@ class Stub:
 
 def test_e2e_the_stub_answers_a_pinned_name_with_what_it_followed_to_and_asks_this_host_again(tmp_path):
     net = Network(tmp_path)
-    asked = []
+    asked, answered = [], threading.Event()
 
     def lookup(name):
         asked.append(name)
+        answered.wait(5)  # (this host answers only after the stub did: the stub never waits for it - CI 15, 3.9)
         return {LAB: [LAB_PIN, *LAB_MORE]}.get(name)
     follow = follow_for(tmp_path, net.network, lookup=lookup)
     stub = Stub(tmp_path, follow)
     try:
         assert stub.ask(LAB) == [LAB_PIN]  # the first answer: its pin; this host is asked in the background
+        answered.set()
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and len(follow.learned.get(LAB, {})) < 3:
             time.sleep(0.02)

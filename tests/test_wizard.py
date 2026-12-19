@@ -292,7 +292,7 @@ def test_ask_network_extra(scenario):
             "--allow-tcp", "192.0.2.10:11434", "--allow", "192.0.2.0/28", "--allow-host-port", "3000"]
     elif scenario == "sad":
         # Each invalid entry is explained and asked again.
-        prompts = Prompts(["github,nope", "", "a..b", "", "host:22", "", "10.0.0.0/33", "", "70000", ""])
+        prompts = Prompts(["github,nope", "", "a..b", "", "host:0", "", "10.0.0.0/33", "", "70000", ""])
         assert w.ask_network_extra(prompts.p, answers) == []
         assert any("Unknown preset 'nope'" in line for line in prompts.lines)
         assert any("hostname" in line.lower() for line in prompts.lines)

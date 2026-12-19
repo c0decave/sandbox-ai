@@ -1674,7 +1674,8 @@ def poll_denied(seen, who=None):
                     seen.add(key)
                     protocol = protocol_name(key[1])
                     found = who.by_remote(protocol, key[0], key[2]) if who is not None else {}
-                    log_event("egress-denied.jsonl", {"address": key[0], "protocol": protocol, "port": key[2], **found})
+                    log_event("egress-denied.jsonl", {"address": key[0], "protocol": protocol, "port": key[2], **found,
+                                                      **denied_note(protocol, key[2])})
     return True
 
 

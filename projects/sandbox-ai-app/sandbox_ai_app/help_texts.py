@@ -1446,12 +1446,8 @@ SETTING_TIPS = _terms(
     ("privacy_writes", "Which writes ask you about a privacy warning: every write to a public host, or only "
      "publishing ones. Blocking findings are always refused.", "Wann eine Datenschutz-Warnung Sie fragt: bei jedem "
      "Schreibzugriff an einen öffentlichen Host oder nur beim Veröffentlichen. Blockierende Funde: immer abgelehnt."),
-    ("address_by_name", "Follow: a name you allowed opens every address it points to, on its ports (a private one "
-     "only for a name you gave yourself). Proven: an address nobody released passes for a released name once the name "
-     "is proven there; never a private address. Ask: each such address is a question.", "Folgen: Ein Name, den Sie "
-     "freigaben, öffnet jede Adresse, auf die er zeigt, auf seinen Ports (eine private nur für einen Namen, den Sie "
-     "selbst angaben). Bewiesen: Eine Adresse, die niemand freigab, geht für einen freigegebenen Namen durch, sobald "
-     "der Name bewiesen ist; nie eine private. Fragen: jede solche Adresse wird gefragt."),
+    ("address_by_name", 'Follow: an allowed name opens all its addresses on its ports. Proven: only once the name is proven there. Ask: each such address is a question.',
+     'Folgen: Ein freigegebener Name öffnet alle seine Adressen auf seinen Ports. Bewiesen: erst wenn der Name dort bewiesen ist. Fragen: jede wird gefragt.'),
     ("mcp_egress_default", "Where egress-all MCP servers may go: what their session's agent may reach (the rest asked) or the whole public internet. A server's own choice comes first.",
      'Wohin MCP-Server mit egress-all dürfen: wohin der Agent ihrer Sitzung darf (der Rest gefragt) oder ins ganze öffentliche Internet. Die eigene Wahl eines Servers geht vor.'),
     ("mcp_tls_check", "On: an MCP server's TLS connections must name a host its session allows (SNI, or Host); other names "

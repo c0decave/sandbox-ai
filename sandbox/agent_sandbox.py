@@ -781,7 +781,7 @@ SHORT_OPTIONS = {
     "--device": "-d", "--gpu": "-G", "--profile": "-p", "--mode-at-least": "-ml", "--preset": "-ps", "--preset-value": "-pv", "--allow": "-a", "--allow-host": "-A", "--allow-domain": "-ad",
     "--allow-shared-wildcard": "-sw", "--yes": "-ys",
     "--allow-pypi": "-y", "--allow-github": "-g", "--allow-gitlab": "-gl", "--allow-kernel-org": "-ak",
-    "--allow-duckduckgo": "-dd", "--allow-npm": "-an", "--allow-tcp": "-t", "--allow-host-port": "-P", "--git-token-env": "-ge",
+    "--allow-duckduckgo": "-dd", "--allow-npm": "-an", "--allow-tcp": "-t", "--allow-udp": "-u", "--allow-host-port": "-P", "--git-token-env": "-ge",
     "--git-token-file": "-gf", "--git-credentials": "-gc", "--git-identity": "-I", "--identity": "-id", "--privacy-check": "-pc",
     "--privacy-rules": "-pr", "--privacy-writes": "-pw", "--address-by-name": "-ab", "--no-proxy": "-X", "--no-inspect": "-x", "--upstream-ca": "-ux", "--allow-http": "-ah", "--no-provider-defaults": "-nd",
     "--frontier": "-f", "--dangerously-skip-permissions": "-D", "--local-config": "-L", "--offline": "-o",

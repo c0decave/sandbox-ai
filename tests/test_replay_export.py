@@ -282,3 +282,12 @@ def test_cli_as_curl_prints_the_export(tmp_path, capsys):
                   ["--connections", "--as", "curl", "--wire"], ["--connections", "--as", "perl"]):
         with pytest.raises(SystemExit):
             logs.cli([str(directory), *wrong])
+
+
+def test_a_shell_word_with_c1_or_bidi_characters_is_escaped_and_comments_are_one_line():
+    """curl's words: a C1 control (U+009B, the 8-bit CSI) or a bidi override is no printable text - $'...' with the
+    bytes escaped, never raw on the terminal; the host in a comment cannot start a line (review 2026-12-19)."""
+    assert rx.shell_quote("x\u009b2J".encode("utf-8")) == "$'x\\xc2\\x9b2J'"
+    assert rx.shell_quote("a\u202eb".encode("utf-8")) == "$'a\\xe2\\x80\\xaeb'"
+    assert rx.shell_quote(b"plain text") == "'plain text'"
+    assert rx.one_line("h\nimport os\u202e") == "h\\x0aimport os\\u202e"

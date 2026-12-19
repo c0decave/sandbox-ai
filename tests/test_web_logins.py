@@ -343,6 +343,13 @@ def test_changes_need_the_csrf_token_same_origin_json_and_a_known_host_name():
       "--allow=192.168.1.0/24", "--nameserver=192.0.2.53", "--nameserver=192.0.2.54"]),
     ("POST", "/api/hosts/ct1/net/web", {"op": "revoke", "allow_host": ["a.example,b.example"]},
      ["net", "revoke", "web", "--allow-host=a.example", "--allow-host=b.example"]),
+    # UDP targets (0.2.84: through the proxy's UDP relay, every datagram recorded): pairs and a short range
+    ("POST", "/api/hosts/ct1/net/web", {"op": "allow", "allow_udp": ["192.0.2.10:161, [2001:db8::1]:500 192.0.2.11:5060-5061"],
+                                        "confirm": True},
+     ["net", "allow", "web", "--allow-udp=192.0.2.10:161", "--allow-udp=[2001:db8::1]:500",
+      "--allow-udp=192.0.2.11:5060-5061"]),
+    ("POST", "/api/hosts/ct1/net/web", {"op": "revoke", "allow_udp": ["192.0.2.10:161"]},
+     ["net", "revoke", "web", "--allow-udp=192.0.2.10:161"]),
     ("GET", "/api/hosts/ct1/presets", None, ["presets", "list", "--json"]),
     # what a running sandbox is given while it runs: workspaces, devices, limits (a widening one confirmed)
     ("GET", "/api/hosts/ct1/workspaces/web", None, ["workspace", "list", "web", "--json"]),
@@ -708,6 +715,8 @@ def test_each_action_is_one_fixed_command(logged_in, method, path, data, args):
       for bad in ("*.org", "*", "*.", "**.example.org", "a.*.example.org", "*.-x.org", "*.example.org.",
                   "*.example.123", "*.exa mple.org", "*example.org", "-*.example.org")],
     ("POST", "/api/hosts/ct1/net/web", {"op": "allow", "allow_tcp": ["192.0.2.9"]}, 400),
+    ("POST", "/api/hosts/ct1/net/web", {"op": "allow", "allow_udp": ["snmp.example:161"], "confirm": True}, 400),
+    ("POST", "/api/hosts/ct1/net/web", {"op": "allow", "allow_udp": ["192.0.2.9:161;--x"], "confirm": True}, 400),
     ("POST", "/api/hosts/ct1/net/web", {"op": "allow", "host_ports": [0]}, 400),
     ("POST", "/api/hosts/ct1/net/web", {"op": "allow", "host_ports": ["3000"]}, 400),
     ("POST", "/api/hosts/ct1/net/web", {"op": "allow", "host_ports": [True]}, 400),

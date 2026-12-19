@@ -202,7 +202,7 @@ NOT_WORDS = {
     'nav button[data-page="approvals"]', "noopener noreferrer", "use strict",
     "home", "lmstudio", "my-kit", "release-notes", "ct101", "exit-node-1", "se-sto", "VPN_HOME", "Proxmox CT 101",
     "pypi.org api.example.org", "GITEA_TOKEN", "button, input, select, textarea",
-    "HTTPS (TCP/443)", "IP:PORT (TCP)", "CPUs", "SSH", "URL", "ok",
+    "HTTPS (TCP/443)", "IP:PORT (TCP)", "IP:PORT (UDP)", "CPUs", "SSH", "URL", "ok",
     # examples in the placeholders of the CLI's other commands, and names of programs
     "files", "Podman", "Bubblewrap", "sandbox-ai-home", "TOR_BRIDGES", "de,nl", "proton", "X-Gateway-Key=GW_KEY",
     "PreToolUse", "Bash|Write", "hub:binwalk", "egm", "x-access-token", "work", "Ann Example",

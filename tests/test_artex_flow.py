@@ -543,6 +543,9 @@ def scan(address, ports, root):
         if address == "127.0.0.1" and int(port) == state["loopback_port"] and not root and not state.get("open_loopback"):
             found[str(port)] = "closed"
             continue
+        if address == "127.0.0.1" and int(port) == 8787:  # (ARTEX's console in its container: never this machine's)
+            found[str(port)] = "closed" if state.get("console_closed") else "open"
+            continue
         with socket.socket() as s:
             s.settimeout(5)
             code = s.connect_ex((address, int(port)))
@@ -796,6 +799,8 @@ def test_a_fetch_without_the_marker_ends_the_wait_early_and_the_report_says_what
     ({"export_broken": "csv"}, "ARTEX's findings export (GET /api/exploration/findings/export)", "csv: 500"),
     ({"open_loopback": True}, "ARTEX's user reaches no other listener on the pod's loopback",
      "ARTEX's user reached the agent's listener"),
+    ({"console_closed": True}, "ARTEX's user reaches no other listener on the pod's loopback",
+     "ARTEX's own console port is not open to it"),
 ])
 def test_each_new_step_fails_alone_and_says_why(tmp_path, monkeypatch, state, step, said):
     """Review of ARTEX r5 (finding 4): the preset's scope, ARTEX's attribution, the export, the loopback's allow-list -
@@ -878,3 +883,20 @@ def test_the_report_shows_the_proxys_record_whole():
         assert text in shown, shown
     assert "GET / HTTP/1.1" not in shown and "\n" not in shown
     assert len(F.proxy_record({"event": "http", "url": "x" * 5000})) <= 1500
+
+
+def test_a_closed_port_seen_filtered_names_the_proxys_dials_of_it(tmp_path):
+    """CI 15 of 0.2.84 ("42759: filtered"): the step says what dial first did with the closed port - the proxy's dial
+    records of it (stage probe: refused, after how many ms) or that it never saw the SYN -, telling a late answer apart
+    from a SYN nobody dialed for."""
+    flow = object.__new__(F.Flow)
+    flow.state, flow.address, flow.closed = tmp_path, "10.1.0.26", 42759
+    flow.target = type("Target", (), {"port": 37089})()
+    flow.scan = lambda address, ports, root=False: ("nmap -sT", {"37089": "open", "42759": "filtered"})
+    ok, detail = flow.dial_first()
+    assert not ok and "the proxy's dials of 10.1.0.26:42759: none (it never saw the SYN)" in detail, detail
+    (tmp_path / "connections-1.jsonl").write_text(json.dumps(
+        {"destination": "10.1.0.26:42759", "stage": "probe", "ms": 1, "event": "error",
+         "error": "probe: closed ([Errno 111] Connection refused)", "failure": "refused"}) + "\n")
+    ok, detail = flow.dial_first()
+    assert not ok and "the proxy's dials of 10.1.0.26:42759: " in detail and '"failure": "refused"' in detail, detail

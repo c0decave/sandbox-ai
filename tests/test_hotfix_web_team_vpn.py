@@ -370,7 +370,7 @@ def test_e2e_a_team_from_the_web_with_tor_for_all_and_its_own_profile_for_one(se
                    "localhost/sandbox-ai-tor:latest", "localhost/sandbox-ai-vpn:latest")
     argv, done = terminal(service, kind="team-start", team="e2t", agents="claude,hermes", workspace=str(host.workspace),
                           vpn="anon", member_vpn=json.dumps({"hermes": "wg"}), options=json.dumps(["--no-auth"]))
-    assert "MCP servers team-e2t, VPN anon, privacy check public (writes: every), address by name verified, session, name e2t-claude" in \
+    assert "MCP servers team-e2t, VPN anon, privacy check public (writes: every), address by name follow, session, name e2t-claude" in \
         (host.home / ".local/state/sandbox-ai/launcher.log").read_text(), done.stdout[-2000:] + done.stderr[-2000:]
     # The lead did not start (the fake Podman stops it at its pod), so nothing is left of the team (review 3,
     # 2026-11-25): the same command again checks as new, with the web's VPN choices in its record.

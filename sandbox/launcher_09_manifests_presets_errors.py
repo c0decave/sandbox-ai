@@ -1436,6 +1436,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                           "name": a.start_name, "project_name": project_label(a), "detachable": detachable(a),
                           "keep": a.keep_home,
                           "allow_tcp": [f"{addr}:{port}" for addr, port in tcp_targets(a)],
+                          "allow_udp": [f"[{addr}]:{port}" if ":" in addr else f"{addr}:{port}"
+                                        for addr, port in udp_targets(a)],
                           "host_ports": host_ports(a),
                           "network_profiles": a.profile,
                           # what it may reach, each with its source (sandbox-ai net show lists it while it runs)
@@ -1885,8 +1887,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                  "firewall.nft": firewall_rules(a.allow, [addr for values in hosts.values() for addr in values]
                                                 + host_networks(hosts), log=bool(a.log_dir),
                                                 dns=nameservers(a), allow_all=a.egress_all_allow,
-                                                tcp=tcp_targets(a),
-                                                proxy={"port": PROXY_PORT, "loopback": host_ports(a)}
+                                                tcp=tcp_targets(a), udp=udp_targets(a) if log_name else (),
+                                                proxy={"port": PROXY_PORT, "loopback": host_ports(a),
+                                                       **({"quic": RUNTIME.QUIC_PORT} if quic_folder(a) else {})}
                                                 if log_name else None, vpn_mark=getattr(a, "vpn_mark", None),
                                                 vpn_rules=getattr(a, "vpn_firewall", ()),
                                                 check_mark=getattr(a, "vpn_check_mark", None),

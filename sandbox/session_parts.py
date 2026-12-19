@@ -56,6 +56,7 @@ LIVE = {
     "--secret-env": "secrets give --env",
     "--git-token-env": "git-logins give", "--git-token-file": "git-logins give", "--git-token-secret": "git-logins give",
     "--allow-host": "net allow", "--allow-domain": "net allow", "--allow": "net allow", "--allow-tcp": "net allow",
+    "--allow-udp": "net allow",
     "--allow-host-port": "net allow", "--dns": "net allow", "--nameserver": "net allow",
     "--memory": "limits", "--cpus": "limits", "--pids": "limits",
     "--rules": "rules reload",

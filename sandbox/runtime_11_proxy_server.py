@@ -1080,6 +1080,8 @@ class ProxyServer(ProxyServerExchange):
         try:
             address, port = self.destination(client)
             record["destination"] = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+            if self.probe is not None:  # (dial first: a scan's port that answered at once - look for its others)
+                self.probe.arrived(address, port)
             with contextlib.suppress(OSError):
                 source = client.getpeername()
                 record["source"] = f"[{source[0]}]:{source[1]}" if ":" in source[0] else f"{source[0]}:{source[1]}"
@@ -2285,6 +2287,9 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
     # The bytes of the connections that are no HTTP (runtime_16): to the run's capture file, which the supervisor opened.
     server.capture_file = proxy_capture_file(config)
     server.serve(listeners)
+    # The UDP relay (--allow-udp, sandbox-ai net allow --allow-udp): the run's UDP pairs, recorded (runtime_17).
+    server.udp_relay = start_udp_relay(server)
+    quic_serve(server, config)  # (HTTP/3 through the gateway where proxy.json asks and its parts are: stage 2)
     if config.get("dial_first") and channel is not None:  # (the firewall's chain "probe" waits for its dials)
         server.probe = SynProbe(server, channel.send)
         threading.Thread(target=server.probe.run, args=(server.stopped,), name="dial-first", daemon=True).start()
@@ -2701,7 +2706,12 @@ class Attribution:
                 return cached[1]
         if not self.allowed():
             return {"process": {"unknown": "too many lookups"}, **({"sandbox": self.sandbox} if self.sandbox else {})}
-        sockets = [s for s in self.sockets() if s["protocol"] == protocol and s["local"] == key[1:] and s["inode"]]
+        found = [s for s in self.sockets() if s["protocol"] == protocol and s["inode"]]
+        sockets = [s for s in found if s["local"] == key[1:]]
+        if not sockets and protocol == "udp":
+            # A UDP client's socket is often not connected and bound to every address (0.0.0.0:PORT): the relay
+            # sees the address its datagram came from, the socket table the one it is bound to.
+            sockets = [s for s in found if s["local"][1] == key[2] and ipaddress.ip_address(s["local"][0]).is_unspecified]
         if not sockets:
             result = self.found(None, "no such socket (closed already)")
         elif self.artex_uid is not None and all(s.get("uid") == self.artex_uid for s in sockets):

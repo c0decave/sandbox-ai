@@ -32,7 +32,8 @@ the MCP tool calls of the servers and the connections their network rules refuse
                                  wire - straight to the target, not through the proxy; the credentials the proxy put
                                  in stay stars, a comment names the header to fill in (replay_export.py); a hex dump.
                                  A connection that was no HTTP (postgres, redis, smtp, raw TCP ...): python (a socket
-                                 script that sends the client's bytes again) or hex (both directions)
+                                 script that sends the client's bytes again) or hex (both directions); a UDP flow
+                                 (--allow-udp: the UDP relay's record) the same with its datagrams (datagram_view.py)
   sandbox-ai logs [DIR] --connections [--wire | --parsed | --as-sent | --upstream | --response | --proxy] [-n N]
                                  one JSON object per line: --wire the wire view (for programs), --parsed the records
                                  as recorded (sandbox-ai's own representation),
@@ -246,6 +247,17 @@ def safe(value):
     non-printable character, newlines and tabs included, is shown escaped."""
     return "".join(c if c.isprintable() else f"\\x{ord(c):02x}" if ord(c) < 256 else f"\\u{ord(c):04x}"
                    for c in str(value))
+
+
+def terminal_text(text):
+    """Text of several lines from the logs for the terminal (a conversation, a body, an export): its line breaks and
+    tabs kept, every other character that is not printable - C0 controls with ESC and a lone CR, DEL, the C1 controls
+    (U+009B: the 8-bit CSI), the bidi controls - shown escaped as safe() does: what a server or the agent sent cannot
+    move the cursor, erase a line, write the clipboard or reorder what is shown (review 2026-12-19)."""
+    text = str(text)
+    if text.replace("\n", "").replace("\t", "").isprintable():  # (nearly every text: as it is)
+        return text
+    return "".join(c if c in "\n\t" else safe(c) for c in text)
 
 
 def valid_host(host):
@@ -942,7 +954,7 @@ def show_wire(records, part, as_json):
     views = wire_view()
     for number, record in records:
         if not as_json:
-            print(views.render_record(record, part, number) + "\n")
+            print(terminal_text(views.render_record(record, part, number)) + "\n")
             continue
         line = {"id": number, **{key: record[key] for key in ("time", "connection", "event", "method", "url", "status",
                                                               "reason", "protocol", "destination", "host")
@@ -989,11 +1001,14 @@ def show_exports(records, kind):
         try:
             text = exports.export(record, kind)
         except ValueError as exc:
-            print(f"sandbox-ai logs: {number}: {exc}", file=sys.stderr)
+            print(f"sandbox-ai logs: {number}: {safe(exc)}", file=sys.stderr)
             continue
-        where = record.get("url", "") or f"{record.get('protocol') or 'tcp'} {record.get('destination', '')}"
-        print(f"# --- request {number}: {record.get('method', '')} {where}".replace("  ", " ").rstrip())
-        print(text)
+        if record.get("event") == "udp":  # (a UDP flow: its datagrams to the target)
+            print(safe(f"# --- udp flow {number}: {record.get('protocol', 'udp')} {record.get('destination', '')}".rstrip()))
+        else:
+            where = record.get("url", "") or f"{record.get('protocol') or 'tcp'} {record.get('destination', '')}"
+            print(safe(f"# --- request {number}: {record.get('method', '')} {where}".replace("  ", " ").rstrip()))
+        print(terminal_text(text))
         shown += 1
     if not shown:
         print("sandbox-ai logs: no request to export (none passed, or none holds a request)", file=sys.stderr)

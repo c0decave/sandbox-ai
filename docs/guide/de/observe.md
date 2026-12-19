@@ -313,6 +313,26 @@ durchgeht. Was erlaubt ist, ändert sich nicht.
 - Nicht aufgezeichnet: eine ungeöffnet durchgereichte Verbindung
   (`--no-inspect`: nur ihre verschlüsselten Bytes gingen vorbei).
 
+### UDP-Flüsse
+
+Die Flüsse des UDP-Relays (`--allow-udp`, siehe [UDP-Ziele](network.md#udp-ziele)) sind eigene Einträge (`event`
+`udp`): der Client, das Paar, was er sprach (`protocol`: an den ersten Bytes, sonst am Port), Datagramme und Bytes je
+Richtung und jedes Datagramm, wie es ging (`chunks`: Richtung, Millisekunden seit Beginn des Flusses, seine Bytes).
+Ein langer Fluss wird in Teilen aufgezeichnet (alle 30 s oder nach einer Sekunde Ruhe).
+
+- **Die vorgegebene Ansicht**: jedes Datagramm mit wer wann wie viele Bytes schickte, dann ein Hex-Dump (Offset,
+  Hex, ASCII); *Geparst* (auf Wunsch) liest SNMP - Version, Community oder v3-Benutzer, PDU, Request-ID, die OIDs und
+  ihre Werte - und DNS - ID, Frage, Antworten.
+- **Suche und Filter** wie für jede Verbindung: die Suche liest die Datagramme und was *Geparst* sagt (eine
+  Community, eine OID, einen DNS-Namen); `--host`, `--outcome`, die Größen- und Zeitfilter gelten.
+- **Als Python-Skript kopieren** (ein Socket-Skript, das die Datagramme des Clients noch einmal in ihrer Reihenfolge
+  an das Ziel schickt und jede Antwort ausgibt) oder **als Hex-Dump**: Rechtsklick, die Knöpfe im Web, `--as
+  python|hex --id ID`.
+- **Gehalten**: die ersten 256 KiB je Richtung und Fluss (die Einstellung `tcp_capture_limit`); ein Datagramm darüber
+  wird gezählt, eines an der Grenze teilweise gehalten - beides wird gesagt. Ein ICMP-Fehler auf das Datagramm des
+  Relays (ein geschlossener Port) wird vermerkt.
+- **Wer es schickte**: der Agent oder ARTEX (sein eigener Benutzer), wie bei TCP.
+
 ### Die eigenen Logs eines Starts
 
 `sandbox-ai logs NAME --supervisor` zeigt die neuesten Zeilen des

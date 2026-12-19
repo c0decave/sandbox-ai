@@ -160,7 +160,9 @@ def test_the_launchers_firewall_has_the_mode_chain_before_established_flows():
     assert output.index("jump cut") < output.index('oifname "lo" accept') < output.index("jump mode") < \
         output.index("ct state established meta l4proto tcp accept") < output.index("jump runtime")
     passes = L.firewall_passes({"port": 3128}, "meta mark 0x77", None)
-    assert len(passes) == 4 and all(f"{rule} accept" in output for rule in passes)
+    # (neighbour discovery, the proxy's port and the UDP relay's ports - 0.2.84 - on both loopbacks, the VPN's mark)
+    assert len(passes) == 6 and all(f"{rule} accept" in output for rule in passes)
+    assert "ct status dnat ip daddr 127.0.0.1 udp dport 15100-15227" in passes
     assert all(rt.MODE_PASS.fullmatch(rule) for rule in passes)
     # everything the output chain accepts before the run's own allowances is a pass (or comes before the mode chain)
     between = output[output.index("ct state related meta l4proto { 1, 58 } accept") + 1:output.index("jump runtime")]

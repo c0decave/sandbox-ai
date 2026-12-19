@@ -339,8 +339,8 @@ def test_mode_records():
     presets = [f"--allow-{p}" for p in net.launcher().PRESETS]
     for name in ("high", "paranoid"):
         record = mode_record(name)
-        assert record["refuses"] == ["--allow", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp", "--dns", "--allow-host-port",
-                                     *presets]
+        assert record["refuses"] == ["--allow", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp", "--allow-udp", "--dns",
+                                     "--allow-host-port", *presets]
         assert record["origin"] == "--mode" and record["approval_scope"] == {"high": "run", "paranoid": "once"}[name]
     for name in ("lax", "low", "medium"):
         assert mode_record(name)["refuses"] == [] and mode_record(name)["approval_scope"] == "always"

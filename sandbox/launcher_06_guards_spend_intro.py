@@ -844,7 +844,9 @@ def proxy_allow(a, hosts):
     return {"all": a.egress_all_allow, "nets": [str(ipaddress.ip_network(n, strict=False)) for n in a.allow],
             "https": sorted({str(ipaddress.ip_network(n, strict=False)) for n in addresses}),
             "tcp": [[addr, port] for addr, port in tcp_targets(a)] + [[ns, 53] for ns in nameservers(a)],
-            "loopback": host_ports(a)}
+            "loopback": host_ports(a),
+            # --allow-udp: each pair on the UDP relay's loopback port the firewall redirects it to (firewall_rules)
+            **({"udp": RUNTIME.udp_relay_entries(RUNTIME.udp_relay_map(udp_targets(a)))} if udp_targets(a) else {})}
 
 
 HTTP_RULE = re.compile(r"(\*\.)?([a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+) +(\*|[A-Z]{3,10}(?:,[A-Z]{3,10})*) +(/[!-~]{0,500})")
@@ -1135,6 +1137,8 @@ def proxy_config(a, hosts, log_name):
             # dial first (runtime.SynProbe): the firewall's SYN gate holds a connection to an address range or an
             # address and port until the proxy dialed it itself, so the client gets the destination's own answer
             **({"dial_first": True} if (syn_gate(a, log_name) or {}).get("dial_first") else {}),
+            # HTTP/3 through the proxy's gateway (runtime_18_quic.py, stage 2): its UDP port, where the parts are
+            **({"quic": {"port": RUNTIME.QUIC_PORT}} if quic_folder(a) else {}),
             # --upstream-ca, your defaults' upstream_ca: {HOST: the CA's certificates}, checked in addition to the system's
             **({"upstream_ca": upstream_ca_given(a)[0]} if upstream_ca_given(a)[0] else {}),
             "ssh": {"block": a.privacy_check != "off", "allowed": explicit, "allowed_tcp": explicit_tcp,

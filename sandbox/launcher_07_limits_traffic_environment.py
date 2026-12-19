@@ -2044,6 +2044,9 @@ def pod_commands(a, name, session, home):
                 # What hosts are (runtime.host_kind): the label of a question the supervisor asks; a label, no verdict.
                 *([(HERE / "host_kinds.json", "/sandbox/host_kinds.json", "ro")]
                   if (HERE / "host_kinds.json").is_file() else []),
+                # The HTTP/3 gateway beside runtime.py, its third-party parts (stage 2: runtime_18_quic.py, quic_folder)
+                *([(HERE / "quic_gateway.py", "/sandbox/quic_gateway.py", "ro"), (quic_folder(a), "/sandbox/quic", "ro")]
+                  if quic_folder(a) else []),
                 (session, "/sandbox/session", "ro"), (home, "/root", "rw"),
                 *((Path(src).expanduser().resolve(), dest, workspace_mode(a, index))
                   for index, (src, dest) in enumerate(workspace_targets(a))),

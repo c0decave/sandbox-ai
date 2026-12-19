@@ -179,3 +179,33 @@ def test_the_plan_shows_the_network_of_its_own(tmp_path, monkeypatch, capsys):
     network = m.plan("--allow-tcp", "198.51.100.7:8080")["sandbox_network"]["ipv4"]
     assert network["subnet"] == "10.231.0.0/24" and network["address"] == "10.231.0.100", network
     assert "198.51.100.7" in network["from"], network
+
+
+def test_e2e_the_artex_presets_two_ports_with_mode_all_both_wait_for_the_dial_and_closed_is_a_reset(
+        tmp_path, monkeypatch, capsys):
+    """CI 15 of 0.2.84 (nmap -sT from ARTEX: "42759: filtered"), the firewall ruled out: the start of the ARTEX flow
+    (-ps artex-pentest, its target this computer's own address, port and port2, mode=all) holds ARTEX's SYN to either
+    port for the proxy's dial - port2 is as dial first as port, --pentest-all and the network of its own change nothing
+    of it -, and a closed answer is a TCP reset (ECONNREFUSED: nmap's "closed"), never a drop or an ICMP error. What was
+    wrong was the answer's time (tests/test_dial_first.py, nmap -sT's window)."""
+    import nft_sim
+    m = F.make_matrix("codex", "podman", tmp_path, monkeypatch, capsys)
+    monkeypatch.setattr(F.s, "host_addresses", lambda *args, **kwargs: ["198.51.100.7"])
+    own = F.s.load_artex_module()
+    monkeypatch.setattr(own, "image_state", lambda a, l=None, run=None: ("b" * 64, own.build_hash()))
+    monkeypatch.setattr(F.s, "load_artex_module", lambda: own)
+    seen = m.run("--ask", "off", "-ps", "artex-pentest", "--preset-value", "target=198.51.100.7",
+                 "--preset-value", "port=37089", "--preset-value", "port2=42759", "--preset-value", "mode=all")
+    assert seen.a.subnet and pasta_address(s.pod_network(seen.a)) != "198.51.100.7"
+    assert seen.proxy["profile"]["all"] is True and seen.proxy["dial_first"] is True
+    assert s.RUNTIME.PROBE_VERDICTS["closed"] == "reject with tcp reset" and "tcp reset" in seen.firewall
+    for port in (37089, 42759):
+        syn = nft_sim.Packet(dst="198.51.100.7", proto="tcp", dport=port, uid=1000)
+        assert nft_sim.Ruleset(seen.firewall).verdict(syn, detail=True) == "drop", port  # (held: the dial first)
+        for state, verdict in (("open", "accept"), ("closed", "reject")):
+            answered = nft_sim.Ruleset(seen.firewall + s.RUNTIME.probe_script([("198.51.100.7", port, state)]))
+            assert answered.verdict(syn, detail=True) == verdict, (port, state)
+    # Not a port of the preset's: refused at once (--ask off), whatever the proxy answered - an answer opens nothing.
+    other = nft_sim.Packet(dst="198.51.100.7", proto="tcp", dport=22, uid=1000)
+    assert nft_sim.Ruleset(seen.firewall + s.RUNTIME.probe_script([("198.51.100.7", 22, "open")])).verdict(
+        other, detail=True) == "reject"

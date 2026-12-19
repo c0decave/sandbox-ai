@@ -137,7 +137,8 @@ REASON_KINDS = (("proxy request ", "proxy-request"), ("embedded URL ", "embedded
                 ("an incomplete ", "malformed"), ("HTTP/2 ", "malformed"), ("neither HTTP nor TLS", "malformed"),
                 ("not HTTP inside TLS", "malformed"), ("the server switched to another protocol", "malformed"),
                 ("SSH ", "network"), ("the connection passed because its address proved", "rule"),
-                ("a request that", "malformed"), ("a Connection header that names ", "malformed"))
+                ("a request that", "malformed"), ("a Connection header that names ", "malformed"),
+                ("a Git push in a connection the pentest profile relays unread", "mode"))
 # What lifts a refusal of the URL guard: the decision it names (the kind's value that allows it).
 GUARD_ALLOWS = {"proxy-request": ("proxy-requests", "allow-inner"), "embedded-url": ("embedded-urls", "allow"),
                 "relay": ("relays", "allow"), "exfil": ("exfil", "allow"), "certificate": ("untrusted-certs", "allow"),

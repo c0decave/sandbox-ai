@@ -1070,6 +1070,11 @@ class Flow:
             why = "; no answer (filtered): the firewall or the SYN gate dropped it"
         elif got[str(self.target.port)] != "open":
             why = "; the open port was not reached: the target or the proxy refused it"
+        if got != want:  # (dial first's own account of the closed port: a late answer, or a SYN nobody dialed for)
+            closed = f"{self.address}:{self.closed}"
+            dials = [proxy_record(r, 300) for r in jsonl(self.state, "connections-*.jsonl")
+                     if r.get("stage") == "probe" and r.get("destination") == closed]
+            why += f"; the proxy's dials of {closed}: {' | '.join(dials) or 'none (it never saw the SYN)'}"
         return got == want, (f"{how} from ARTEX's container to {self.address}: "
                              f"{', '.join(f'{p}: {s}' for p, s in got.items())} (expected "
                              f"{', '.join(f'{p}: {s}' for p, s in want.items())}){why}")

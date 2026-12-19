@@ -149,7 +149,7 @@ with `redact_activity`; you cannot read the logs).
   host: the tool ignores those variables or pins its certificates (its own CA option with `$SSL_CERT_FILE`:
   `pip --cert`, `npm config set cafile`, `CARGO_HTTP_CAINFO`), or the certificate is untrusted or revoked (its own
   switch, `curl -k`, or the human: the table).
-- HTTP/2 is not offered (HTTP/1.1 and WebSockets work); QUIC/HTTP3 is not proxied.
+- HTTP/2 is not offered (HTTP/1.1, WebSockets work); HTTP/3 is proxied, else TCP.
 - A `403` whose text starts with `sandbox-ai:` comes from the human's rules (allow, ask or deny per request); the
   text names the rule. Do not try other paths, encodings, headers or hosts: the rules read requests the way servers
   do, and every attempt is logged. Tell the human what you need and why. An MCP tool call answered with
@@ -504,10 +504,10 @@ settings stay in `~/.omp/agent/` and the project's `.omp/`:
 
 | Need | Start option | During the run (on the host) |
 |---|---|---|
-| A website or API | `--allow-host NAME` | answer the question, or `sandbox-ai net allow $SANDBOX_AI_RUN --allow-host NAME` (`--keep`: for the next starts too) |
-| A whole domain (the domain and every name below it) | `--allow-domain DOMAIN` (not a public suffix or hosting service such as `co.uk`, `github.io`) | `sandbox-ai net allow $SANDBOX_AI_RUN --allow-domain DOMAIN` |
+| A website or API | `--allow-host NAME` | answer the question, or `sandbox-ai net allow $SANDBOX_AI_RUN --allow-host NAME` (`--keep`: next starts too) |
+| A whole domain (the domain and every name below it) | `--allow-domain DOMAIN` (no public suffix: `co.uk`, `github.io`) | `sandbox-ai net allow $SANDBOX_AI_RUN --allow-domain DOMAIN` |
 | GitHub, PyPI, npm, GitLab (host sets) | `--allow-github`, `--allow-pypi`, `--allow-npm`, `--allow-gitlab` | the same with `sandbox-ai net allow $SANDBOX_AI_RUN --allow-github` |
-| A port on an address or name | `--allow-tcp IP_OR_NAME:PORT` | `sandbox-ai net allow $SANDBOX_AI_RUN --allow-tcp IP:PORT` |
+| A port on an address or name | `--allow-tcp IP_OR_NAME:PORT` (UDP: `--allow-udp`) | `sandbox-ai net allow $SANDBOX_AI_RUN --allow-tcp IP:PORT` (or `--allow-udp`) |
 | Every port of an address or network | `--allow-net IP_OR_CIDR` | `sandbox-ai net allow $SANDBOX_AI_RUN --allow-net IP_OR_CIDR` |
 | A model server in their own network behind Tor | `--vpn-bypass-tcp ADDRESS:PORT` | `sandbox-ai resume NAME --restart --vpn-bypass-tcp ADDRESS:PORT` |
 | A request a rule refused, or nobody answered | - | the app's Approvals › Questions (Refused, Timed out), or `sandbox-ai approvals allow ID --scope run` |

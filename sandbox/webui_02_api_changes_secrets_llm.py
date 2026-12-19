@@ -106,6 +106,10 @@ class ApiChanges:
             if not NET_TCP.fullmatch(value):
                 raise Refused(400, f"IP:PORT or [IPv6]:PORT: {printable(value)}")
             args.append(f"--allow-tcp={value}")
+        for value in net_items(body, "allow_udp"):  # (through the proxy's UDP relay, every datagram recorded)
+            if not NET_UDP.fullmatch(value):
+                raise Refused(400, f"IP:PORT, [IPv6]:PORT or IP:FIRST-LAST: {printable(value)}")
+            args.append(f"--allow-udp={value}")
         ports = body.get("host_ports", [])
         if not isinstance(ports, list) or len(ports) > 16 or not all(
                 isinstance(p, int) and not isinstance(p, bool) and 1 <= p <= 65535 for p in ports):

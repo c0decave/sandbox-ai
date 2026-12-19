@@ -3988,6 +3988,7 @@ function networkCard(main, s, prefill) {
   if (old) dropCard(old);
   const field = (id, placeholder) => el("input", { id, placeholder, class: "mono" });
   const hosts = field("net-hosts", "pypi.org api.example.org"), tcp = field("net-tcp", "192.0.2.10:5432");
+  const udp = field("net-udp", "192.0.2.10:161 192.0.2.53:53");  // (through the proxy's UDP relay: every datagram recorded)
   const ports = field("net-ports", "3000 11434"), dns = el("input", { id: "net-dns", type: "checkbox" });
   const networks = field("net-allow", "192.0.2.0/24 2001:db8::/64"), nameservers = field("net-nameservers", "192.0.2.53");
   const blockedList = el("div", { class: "net-blocked" });
@@ -3996,7 +3997,7 @@ function networkCard(main, s, prefill) {
   const shown = el("div", { class: "net-shown" });
   const notes = el("div");
   // what was typed and not sent for this start (cardDraft): filled in again
-  const draft = cardDraft(`net ${host} ${startId(s)}`, { hosts, tcp, ports, dns, networks, nameservers, keep,
+  const draft = cardDraft(`net ${host} ${startId(s)}`, { hosts, tcp, udp, ports, dns, networks, nameservers, keep,
     ...Object.fromEntries(presetBoxes.map(b => [`preset-${b.value}`, b])) });
   // Add a release… of a question (releaseMenu): what it asks for typed in already, over a draft
   if (prefill) {
@@ -4008,7 +4009,7 @@ function networkCard(main, s, prefill) {
   const body = (op) => {
     const request = { op, allow_host: words(hosts), allow_tcp: words(tcp), host_ports: words(ports).map(Number), dns: dns.checked };
     // the further options only when given (the requests stay as small as what was asked)
-    const more = { allow: words(networks), presets: presetBoxes.filter(b => b.checked && !b.disabled).map(b => b.value), nameservers: words(nameservers) };
+    const more = { allow_udp: words(udp), allow: words(networks), presets: presetBoxes.filter(b => b.checked && !b.disabled).map(b => b.value), nameservers: words(nameservers) };
     for (const [key, value] of Object.entries(more)) if (value.length) request[key] = value;
     if (op === "allow" && keep.checked) request.keep = true;
     return request;
@@ -4042,6 +4043,10 @@ function networkCard(main, s, prefill) {
     for (const c of list(d.tcp)) {
       const address = String(c && c.address), target = `${address.includes(":") ? `[${address}]` : address}:${c && c.port}`;
       add("TCP", target, list(c && c.names).join(", "), { allow_tcp: [target] });
+    }
+    for (const u of list(d.udp)) {
+      const address = String(u && u.address), target = `${address.includes(":") ? `[${address}]` : address}:${u && u.port}`;
+      add("UDP", target, t("through the UDP relay, every datagram recorded"), { allow_udp: [target] });
     }
     for (const port of list(d.host_ports)) add(t("Port on the host"), `127.0.0.1:${port}`, t("through a relay"), { host_ports: [Number(port)] });
     if (list(d.dns).length) add(t("Real DNS"), list(d.dns).join(", "), t("every lookup logged"), { dns: true });
@@ -4144,6 +4149,7 @@ function networkCard(main, s, prefill) {
   // What an allow widens, in words, for its confirmation.
   const widened = (r) => [r.allow_host.length ? t("the host names {names}", { names: r.allow_host.join(", ") }) : null,
     r.allow_tcp.length ? t("the addresses {addresses}", { addresses: r.allow_tcp.join(", ") }) : null,
+    (r.allow_udp || []).length ? t("UDP to {targets} (through the relay, recorded)", { targets: r.allow_udp.join(", ") }) : null,
     r.host_ports.length ? t("the ports {ports} on the host", { ports: r.host_ports.join(", ") }) : null,
     r.dns ? t("real DNS (every name it looks up)") : null,
     (r.allow || []).length ? t("every protocol and port of {networks}", { networks: r.allow.join(", ") }) : null,
@@ -4178,6 +4184,7 @@ function networkCard(main, s, prefill) {
     el("div", { class: "form" },
       el("label", { for: "net-hosts" }, t("Host names (TCP/443)")), hosts,
       el("label", { for: "net-tcp" }, "IP:PORT (TCP)"), tcp,
+      el("label", { for: "net-udp", title: t("SNMP, DNS, NTP, TFTP, SIP, IKE: through the connection proxy's UDP relay, every datagram in the connection log") }, "IP:PORT (UDP)"), udp,
       el("label", { for: "net-ports" }, t("Ports on the host")), ports,
       el("label", { for: "net-dns" }, t("Real DNS")), dns,
       el("label", { for: "net-allow" }, t("Networks (every port)")), networks,
@@ -6249,6 +6256,12 @@ const WIRE_NOTES = {
   rewritten: () => t("The body is as the proxy passed it on to the agent (the model relay rewrote or replaced the server's)."),
   framing: () => t("The chunk framing is not shown: the body as logged is not the bytes it framed."),
   binary: (n) => t("Binary, {size} bytes: shown as a hex dump.", { size: n.size }),
+  h3: (n) => {  // (a request that came over HTTP/3: runtime_18_quic.py)
+    const connection = n.quic_conn ?? "?", stream = n.stream ?? "?";
+    const text = n.sent_on ? t("HTTP/3 (QUIC connection {connection}, stream {stream}): first the frames as the proxy's gateway received them, then the HTTP/1.1 it sent on to the server.", { connection, stream })
+      : t("HTTP/3 (QUIC connection {connection}, stream {stream}): the frames as the proxy's gateway received them.", { connection, stream });
+    return Number.isInteger(n.reset) ? text + " " + t("The stream was reset ({code}).", { code: "0x" + n.reset.toString(16) }) : text;
+  },
   // (a connection that was no HTTP: capture_view.notes)
   "capture-cut": (n) => {
     const why = n.why === "memory" ? t("the proxy held too much at once") : n.why === "turns" ? t("too many turns")
@@ -6260,6 +6273,11 @@ const WIRE_NOTES = {
   "capture-port": (n) => t("{protocol}: told by the port alone.", { protocol: n.protocol }),
   "capture-lost": (n) => t("Not kept: {why}", { why: n.why }),
   "capture-unreadable": (n) => t("Not readable: {why}", { why: n.why }),
+  // (a UDP flow of the UDP relay, --allow-udp: datagram_view.notes)
+  "udp-cut": (n) => t("The capture keeps {limit} bytes each way per flow: {cut} datagram(s) kept in part, {more} more only counted.", { limit: Number.isInteger(n.limit) ? n.limit : "?", cut: n.cut || 0, more: n.not_kept || 0 }),
+  "udp-icmp": (n) => t("+{ms} ms: {error} (an ICMP error to the relay's datagram; the client saw none).", { ms: n.ms ?? "?", error: n.error || "" }),
+  "udp-port": (n) => t("{protocol}: told by the port alone.", { protocol: n.protocol }),
+  "udp-ended": (n) => t("The flow ended: {why}.", { why: n.why }),
 };
 const WIRE_PARTS = [["all", N_("message|All")], ["headers", N_("Headers")], ["body", N_("Body")]];
 const PARSED_STORE = "sandbox-ai-connections-parsed", PART_STORE = "sandbox-ai-connections-part";
@@ -6296,6 +6314,8 @@ const REQUEST_EXPORTS = [["curl", N_("Copy as curl command")], ["python", N_("Co
 // A connection that was no HTTP (postgres, redis, smtp, raw TCP: its captured bytes, capture_view.py there): a Python
 // script (socket) that sends the client's bytes again, or a hex dump of both directions.
 const CAPTURE_EXPORTS = REQUEST_EXPORTS.filter(([kind]) => kind === "python" || kind === "hex");
+// A UDP flow (the UDP relay's record, datagram_view.py there): the same with its datagrams; curl and Ruby are for HTTP.
+const UDP_EXPORTS = CAPTURE_EXPORTS;
 const REQUEST_OUTCOMES = [["", N_("any outcome")], ["allowed", N_("allowed")], ["refused", N_("refused")], ["asked", N_("asked")], ["pentest-all", N_("passed by pentest-all")], ["error", N_("error")]];
 const FILTER_STORE = "sandbox-ai-connections-filters";
 function requestsCard(host, where, live) {
@@ -6332,19 +6352,22 @@ function requestsCard(host, where, live) {
     const rows = found;
     clear(list).append(...(rows.length ? rows.slice().reverse().map(x => {
       const captured = foundWire && x.request && x.request.source === "capture";
+      const udp = x.event === "udp";
       const head = captured ? `${String(x.time || "").replace("T", " ").replace("Z", "")}  ${x.protocol || "tcp"} ${x.destination || ""}`
+        : udp ? `${String(x.time || "").replace("T", " ").replace("Z", "")}  udp ${x.protocol || "udp"} ${x.destination || ""}`
         : `${String(x.time || "").replace("T", " ").replace("Z", "")}  ${x.method || ""} ${x.url || ""}  ${x.status ?? ""}`;
       let parts;
       if (foundWire) {
         parts = [];
-        for (const [side, label] of [["request", captured ? N_("Conversation") : N_("Request")], ["response", N_("Response")]]) {
+        for (const [side, label] of [["request", captured ? N_("Conversation") : udp ? N_("Datagrams") : N_("Request")], ["response", N_("Response")]]) {
           const view = x[side];
           if (!view || view.source === "none") continue;
           parts.push(el("h4", {}, t(label)), ...notes(view), el("pre", { class: "mono" }, ...marked(wireText(view, part.value), needle, regex.checked, cased.checked)));
-          // (its protocol read lightly - the queries, the commands -: only when asked for, the bytes are the view)
-          if (captured && Array.isArray(view.parsed) && view.parsed.length) parts.push(el("details", {}, el("summary", {}, t("Parsed")),
+          // (its protocol read lightly - the queries, the commands, a UDP flow's SNMP community and OIDs, DNS question -:
+          // only when asked for, the bytes are the view)
+          if ((captured || udp) && Array.isArray(view.parsed) && view.parsed.length) parts.push(el("details", {}, el("summary", {}, t("Parsed")),
             el("pre", { class: "mono" }, ...marked(view.parsed.map(String).join("\n"), needle, regex.checked, cased.checked))));
-          if (side === "request" && typeof x.id === "string" && /^\d+\.\d+$/.test(x.id)) parts.push(el("div", { class: "actions" }, ...(captured ? CAPTURE_EXPORTS : REQUEST_EXPORTS).map(([kind, title]) =>
+          if (side === "request" && typeof x.id === "string" && /^\d+\.\d+$/.test(x.id)) parts.push(el("div", { class: "actions" }, ...(captured ? CAPTURE_EXPORTS : udp ? UDP_EXPORTS : REQUEST_EXPORTS).map(([kind, title]) =>
             el("button", { class: "secondary", onclick: (event) => busy(event.target, () => copyExport(x.id, kind)) }, t(title)))));
         }
       } else {

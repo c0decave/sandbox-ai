@@ -847,13 +847,9 @@ class SettingsDialog(QDialog):
             lambda _: self.save_address_by_name(self.address_by_name.currentData()))
         self.fields["address_by_name"] = self.address_by_name
         form.addRow(tr("Addresses of released names"), self.address_by_name)
-        form.addRow(explanation(tr("A name often has several addresses, and a CDN's change. Follow: a name you "
-                                   "allowed opens every address it points to (at the start, in the sandbox's DNS "
-                                   "answers, in this host's lookups) on the ports you allowed it for; a private one "
-                                   "only for a name you gave yourself, never loopback or a metadata service. Proven: "
-                                   "an address nobody released passes for a released name once its certificate (or, "
-                                   "unopened, this host's resolver) proves the name, never a private one. Ask: each "
-                                   "such address is a question (address_by_name in {path}; --address-by-name wins).",
+        form.addRow(explanation(tr("Follow: an allowed name opens all its addresses on its allowed ports (private "
+                                   "ones only for names you gave). Proven: only once the name is proven there. Ask: "
+                                   "each one is a question (address_by_name in {path}; --address-by-name wins).",
                                    path=breakable(printable(str(sai.sandbox_defaults_file()))))))
 
         # Where an MCP server of the network egress-all may go (sandbox-ai's defaults: mcp_egress_default; a server set

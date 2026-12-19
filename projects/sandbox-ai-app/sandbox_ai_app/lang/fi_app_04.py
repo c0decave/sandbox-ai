@@ -2077,4 +2077,13 @@ TEXTS = {
     'Not kept: {why}': 'Ei säilytetty: {why}',
     'Not readable: {why}': 'Ei luettavissa: {why}',
     'What a choice brings is pairs of --pentest-scope, --pentest-rate or --pentest-window and a value.': 'Valinta tuo pareja --pentest-scope, --pentest-rate tai --pentest-window ja arvo.',
+    'The capture keeps {limit} bytes each way per flow: {cut} datagram(s) kept in part, {more} more only counted.': 'Kaappaus säilyttää {limit} tavua kumpaankin suuntaan virtaa kohden: {cut} datagrammia säilytetty osittain, {more} lisää vain laskettu.',
+    "+{ms} ms: {error} (an ICMP error to the relay's datagram; the client saw none).": '+{ms} ms: {error} (ICMP-virhe välittäjän datagrammiin; asiakas ei nähnyt sitä).',
+    'The flow ended: {why}.': 'Virta päättyi: {why}.',
+    'IP:PORT (UDP)': 'IP:PORT (UDP)',
+    "UDP targets: each datagram goes through sandbox-ai's relay, which records it (Connections); separated by commas or spaces": 'UDP-kohteet: jokainen datagrammi kulkee sandbox-ai:n välittäjän kautta, joka tallentaa sen (Yhteydet); pilkuilla tai välilyönneillä erotettuina',
+    'UDP port (relayed, recorded)': 'UDP-portti (välitetty, tallennettu)',
+    "HTTP/3 (QUIC connection {connection}, stream {stream}): first the frames as the proxy's gateway received them, then the HTTP/1.1 it sent on to the server.": 'HTTP/3 (QUIC-yhteys {connection}, virta {stream}): ensin kehykset sellaisina kuin välityspalvelimen yhdyskäytävä ne vastaanotti, sitten HTTP/1.1, jonka se lähetti eteenpäin palvelimelle.',
+    "HTTP/3 (QUIC connection {connection}, stream {stream}): the frames as the proxy's gateway received them.": 'HTTP/3 (QUIC-yhteys {connection}, virta {stream}): kehykset sellaisina kuin välityspalvelimen yhdyskäytävä ne vastaanotti.',
+    'The stream was reset ({code}).': 'Virta keskeytettiin ({code}).',
 }

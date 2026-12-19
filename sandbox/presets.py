@@ -93,7 +93,12 @@ LIMIT = 256 << 10
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 VALUE_NAME = LazyRegex(r"[a-z][a-z0-9_]{0,31}")
 PLACEHOLDER = LazyRegex(r"\{([a-z][a-z0-9_]{0,31})\}")
-KINDS = ("text", "folder", "file", "port", "device", "host", "secret", "llm", "vpn", "number", "session", "choice")
+KINDS = ("text", "folder", "file", "port", "device", "host", "secret", "llm", "vpn", "number", "session", "choice",
+         "ports")
+# A value of kind "ports" (0.2.84): one or more ports, separated by commas or spaces (161,53). A token that holds it
+# becomes one item per port, joined by commas ("{target}:{udp}" with udp=161,53: "10.0.0.5:161,10.0.0.5:53") - for a
+# list option such as --allow-udp.
+PORTS_MOST = 64
 # A value of kind "choice" (0.2.84): one of a few named "choices" ({ID: {"label", "value"}}), its "default" one of them;
 # "{NAME}" stands as a token of its own in the options and becomes the chosen one's value - one flag without a value
 # (--pentest-all), or "" for none (the token is left out). The pentest presets: --preset-value mode=all.
@@ -258,7 +263,8 @@ def refused_flags(origin=None):
     """REFUSED for a preset from ORIGIN ("built-in", "extra", "yours"): yours may also set OWN_ALLOWED."""
     return tuple(flag for flag in REFUSED if origin != "yours" or flag not in OWN_ALLOWED)
 # A value of these kinds is checked before it goes into an option.
-CHECKS = {"port": LazyRegex(r"[1-9][0-9]{0,4}"), "number": LazyRegex(r"[0-9]+(?:\.[0-9]+)?"),
+CHECKS = {"port": LazyRegex(r"[1-9][0-9]{0,4}"), "ports": LazyRegex(r"[1-9][0-9]{0,4}(?:[ ,]+[1-9][0-9]{0,4}){0,63}"),
+          "number": LazyRegex(r"[0-9]+(?:\.[0-9]+)?"),
           "host": LazyRegex(r"[A-Za-z0-9.:\[\]_-]{1,255}"), "secret": LazyRegex(r"[A-Za-z_][A-Za-z0-9_]{0,63}"),
           # An LLM server as --llm takes it: NAME, NAME:MODEL or NAME:MODEL,MODEL... (llm.py's NAME and MODEL_NAME;
           # qwen2.5-coder:7b, org/Model-GGUF).
@@ -1051,9 +1057,15 @@ def checked_values(preset, given, notes=None):
                 values[name] = spec["choices"][value]["value"]
             continue
         if kind in CHECKS and not CHECKS[kind].fullmatch(value):
-            raise ValueError(f"preset {preset['id']}: {name} must be a {kind}: {value!r}")
+            raise ValueError(f"preset {preset['id']}: {name} must be "
+                             f"{'one or more ports (161,53)' if kind == 'ports' else 'a ' + kind}: {value!r}")
         if kind == "port" and not 1 <= int(value) <= 65535:
             raise ValueError(f"preset {preset['id']}: {name} is a port from 1 to 65535: {value!r}")
+        if kind == "ports":
+            ports = list(dict.fromkeys(int(port) for port in re.split(r"[ ,]+", value.strip())))
+            if not all(1 <= port <= 65535 for port in ports) or len(ports) > PORTS_MOST:
+                raise ValueError(f"preset {preset['id']}: {name} is up to {PORTS_MOST} ports from 1 to 65535: {value!r}")
+            value = ",".join(str(port) for port in ports)
         if kind in ("folder", "file", "device"):
             value = os.path.expanduser(value)
             if not os.path.isabs(value):
@@ -1129,7 +1141,12 @@ def expand(preset, given=None, extras=True):
                 result.pop()
             index += 1
             continue
-        result.append(PLACEHOLDER.sub(lambda m: values[m.group(1)], option))
+        lists = [name for name in names if preset.get("values", {}).get(name, {}).get("kind") == "ports"]
+        if lists:  # (one item per port, joined by commas: a list option's value - see KINDS)
+            result.append(",".join(PLACEHOLDER.sub(lambda m: port if m.group(1) == lists[0] else values[m.group(1)],
+                                                   option) for port in values[lists[0]].split(",")))
+        else:
+            result.append(PLACEHOLDER.sub(lambda m: values[m.group(1)], option))
         index += 1
     result = without_dropped_links(options, result)
     if not extras:

@@ -505,7 +505,8 @@ def tainted_text(state):
         (f" (and {more} later source{'s' if more != 1 else ''})" if more > 0 else "")
 
 
-REACH_KINDS = {"preset": "HTTPS", "https": "HTTPS", "wildcard": "HTTPS *.", "tcp": "TCP", "network": "all ports",
+REACH_KINDS = {"preset": "HTTPS", "https": "HTTPS", "wildcard": "HTTPS *.", "tcp": "TCP", "udp": "UDP (relayed, recorded)",
+               "network": "all ports",
                "host-port": "host port", "dns": "DNS", "everything": "everything", "nothing": "nothing"}
 
 
@@ -639,6 +640,8 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
     nets = sorted({bare(n) for n in result.get("nets", [])}, key=address_sort)
     https = sorted({bare(n) for n in result.get("https", [])}, key=address_sort)
     tcp = sorted({(bare(a), int(p)) for a, p in result.get("tcp", [])}, key=lambda ap: (address_sort(ap[0]), ap[1]))
+    # (UDP targets of the run: through the proxy's UDP relay, each datagram recorded - --allow-udp)
+    udp = sorted({(bare(a), int(p)) for a, p in result.get("udp", []) or []}, key=lambda ap: (address_sort(ap[0]), ap[1]))
     dns = sorted({bare(n) for n in result.get("dns", [])}, key=address_sort)
     relayed = sorted({int(p) for p in result.get("host_ports", []) if isinstance(p, int)})
     taint = result.get("taint") if isinstance(result.get("taint"), dict) else None
@@ -686,6 +689,7 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                         "host_ports": relayed,
                         "https": [{"address": a, "names": sorted(by_address.get(a, []))} for a in https],
                         "tcp": [{"address": a, "port": p, "names": sorted(by_address.get(a, []))} for a, p in tcp],
+                        **({"udp": [{"address": a, "port": p} for a, p in udp]} if udp else {}),
                         "by_name": by_name, **({"follow": follow} if follow else {})},
                        indent=2))
         return
@@ -739,7 +743,7 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
         if hints:
             out(t.style(f"  lift it: sandbox-ai net resume-writes {printable(run) if run else '[RUN]'}", "muted"))
         out("")
-    total = len(nets) + len(https) + len(tcp) + len(dns) + len(relayed)
+    total = len(nets) + len(https) + len(tcp) + len(udp) + len(dns) + len(relayed)
     if isinstance(started, list):
         t.section(f"{title or (printable(run) if run else 'this sandbox')}: what it may reach from its start", out,
                   note="each with its source; the administrator's policy, the security mode and the kill switch "
@@ -841,6 +845,11 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
         t.table(["ADDRESS", "PORT", "NAME"],
                 [[a, str(p), ", ".join(sorted(printable(h) + kind_tag_of(kinds, h) for h in by_address.get(a, []))) or "-"]
                  for a, p in tcp], out)
+    if udp:
+        out("")
+        t.section("UDP (relayed, recorded)", out, note="through the connection proxy's UDP relay: every datagram is in "
+                                                       "the connection log (sandbox-ai logs --connections)")
+        t.table(["ADDRESS", "PORT"], [[a, str(p)] for a, p in udp], out)
     if relayed:
         out("")
         t.section("Host ports (relayed)", out, note="the host's 127.0.0.1:PORT, through the connection proxy")
@@ -858,7 +867,8 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
     out("")
     if hints:
         out(t.style(f"  take back: sandbox-ai net revoke {printable(run) if run else '[RUN]'} --allow-host NAME | "
-                    "--allow-domain DOMAIN | --allow-tcp IP:PORT | --allow-tcp NAME:PORT | --allow IP_OR_CIDR | --dns", "muted"))
+                    "--allow-domain DOMAIN | --allow-tcp IP:PORT | --allow-tcp NAME:PORT | --allow-udp IP:PORT | "
+                    "--allow IP_OR_CIDR | --dns", "muted"))
 
 
 def show_orphan(record, out=print, as_json=False):

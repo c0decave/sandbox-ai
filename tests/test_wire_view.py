@@ -291,3 +291,19 @@ def test_logs_connections_parsed_is_the_record_and_wire_is_json_for_programs(tmp
     assert line["request"]["text"].startswith("POST /up HTTP/1.1\nhost: x.example") and "_bytes" not in line["request"]
     with pytest.raises(SystemExit):
         logs.cli([str(directory), "--parsed"])  # (only with --connections)
+
+
+def test_logs_connections_shows_terminal_controls_of_a_body_escaped(tmp_path, capsys):
+    """An answer's body (the server's) with ESC ]52, cursor up + erase line, a lone CR, the 8-bit CSI and a bidi
+    override: escaped in what the terminal gets (review 2026-12-19)."""
+    record = wire_record()
+    body = "ok\x1b]52;c;cHduZWQ=\x07\x1b[1A\x1b[2K\rfine\u009b2J\u202eevil"
+    record["response"]["body"] = {"size": len(body.encode()), "truncated": False, "text": body}
+    record["response"]["wire"] = {"head": f"HTTP/1.1 200 OK\r\nContent-Length: {len(body.encode())}",
+                                  "kept": len(body.encode())}
+    directory = write_log(tmp_path, record)
+    assert logs.cli([str(directory), "--connections"]) == 0
+    out = capsys.readouterr().out
+    assert "fine" in out and "\\x1b]52;c;" in out and "\\u202e" in out
+    assert not [c for c in ("\x1b", "\x07", "\r", "\x9b", "\u202e") if c in out], repr(out)
+    assert "\n" in out and "POST /up HTTP/1.1\nhost: x.example" in out  # (line breaks stay line breaks)

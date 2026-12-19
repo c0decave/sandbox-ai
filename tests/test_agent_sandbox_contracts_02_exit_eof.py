@@ -220,8 +220,9 @@ def test_start_loggers(scenario, tmp_path, monkeypatch):
     assert targets["dns_logger"][:8] == ({"api.openai.com"} if scenario == "happy" else set(), 53, stop, None, (), who,
                                          None, None)
     # The host wildcards (none here): the start's from config.json, with those added during the run.
-    upstream_port, wildcards, pins, pending, blocklists, hints = targets["dns_logger"][8:]
+    upstream_port, wildcards, pins, pending, blocklists, hints, follow = targets["dns_logger"][8:]
     assert isinstance(hints, s.RUNTIME.DnsHints)  # (what the SYN gate's questions name as a hint)
+    assert follow is None  # (no network here: no NameFollow, the names follow no addresses - test_name_follow.py)
     assert blocklists is None  # (no "dns_lists" in config.json: no DNS blocklists)
     assert upstream_port == 53 and wildcards() == set()
     # The released names that did not resolve at the start (config.json "pending_hosts"; none here).

@@ -795,19 +795,42 @@ def test_mask_values(scenario):
 
 
 def test_redacted_block(scenario, monkeypatch):
+    monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", True)
     capture = rt.TcpCapture(100, budget=None)
     capture.outbound(b"password=hunter2hunter2 ")
     block = capture.block(1)
     if scenario == "happy":  # a pattern of redact_activity changes the turn
-        monkeypatch.setattr(rt, "record_text", lambda text: text.replace("hunter2hunter2", "[redacted]"))
         changed, done = rt.redacted_block(block)
         assert done and b"[redacted]" in changed and b"hunter2" not in changed
     elif scenario == "sad":  # nothing to redact: the same block
-        monkeypatch.setattr(rt, "record_text", lambda text: text)
-        assert rt.redacted_block(block) == (block, False)
+        plain = rt.TcpCapture(100, budget=None)
+        plain.outbound(b"PING\r\n")
+        assert rt.redacted_block(plain.block(1)) == (plain.block(1), False)
     else:  # a block without turns
         empty = rt.TcpCapture(100, budget=None).block(2)
         assert rt.redacted_block(empty) == (empty, False)
+
+
+def test_redacted_spans(scenario, monkeypatch):
+    monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", True)
+    if scenario == "happy":  # a token over two turns: in the turn it began in, gone from the next
+        assert rt.redacted_spans("Bearer abcd" + "efgh12345678\n", [11, 24]) == ("Bearer [redacted]\n", [17, 18])
+    elif scenario == "sad":  # nothing to redact: as it was
+        assert rt.redacted_spans("PING\r\n", [6]) == ("PING\r\n", [6])
+    else:  # redact_activity off: as it was
+        monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", False)
+        assert rt.redacted_spans("Bearer abcdefgh12345678", [23]) == ("Bearer abcdefgh12345678", [23])
+
+
+def test_capture_forms(scenario):
+    if scenario == "happy":  # base64 at each offset, URL-encoded, UTF-16LE
+        forms = rt.capture_forms(["tok/Secret+1234"])
+        assert "tok/Secret+1234" in forms and "tok%2FSecret%2B1234" in forms
+        assert "tok/Secret+1234".encode("utf-16-le") in forms and "dG9rL1NlY3JldCsxMjM0" in forms
+    elif scenario == "sad":  # too short, not text
+        assert rt.capture_forms(["abc", None, b"bytes-value"]) == []
+    else:  # none
+        assert rt.capture_forms(()) == [] and rt.capture_forms(None) == []
 
 
 def test_open_capture_file(scenario, tmp_path):
@@ -858,6 +881,160 @@ def test_rotate_capture_files(scenario, tmp_path):
         made("connections-20261001-100000-run1.jsonl", 500, 7200)
         assert s.rotate_capture_files(tmp_path, limit=1000) == []
         assert s.rotate_capture_files(tmp_path / "missing") == []
+
+
+# --- UDP targets through the connection proxy's recording relay (--allow-udp: runtime_17, launcher) --------------------
+
+def test_udp_pair(scenario):
+    if scenario == "happy":  # an address and a port; an IPv4-mapped IPv6 address as IPv4
+        assert rt.udp_pair("192.0.2.10", 161) == ("192.0.2.10", 161)
+        assert rt.udp_pair("::ffff:192.0.2.10", 53) == ("192.0.2.10", 53)
+    elif scenario == "sad":  # loopback, multicast, broadcast, a scope ID, a port that is none
+        for address, port in (("127.0.0.1", 53), ("224.0.0.251", 5353), ("255.255.255.255", 67), ("fe80::1%eth0", 1),
+                              ("192.0.2.10", 0), ("192.0.2.10", True)):
+            with pytest.raises(ValueError):
+                rt.udp_pair(address, port)
+    else:  # the last port, an IPv6 address written short
+        assert rt.udp_pair("2001:DB8:0::5", 65535) == ("2001:db8::5", 65535)
+
+
+def test_udp_pairs(scenario):
+    if scenario == "happy":  # in order, each once
+        assert rt.udp_pairs([["192.0.2.10", 161], ("192.0.2.10", 161), ["192.0.2.11", 53]]) == \
+            [("192.0.2.10", 161), ("192.0.2.11", 53)]
+    elif scenario == "sad":  # an entry that is no pair
+        with pytest.raises(ValueError):
+            rt.udp_pairs([["192.0.2.10"]])
+    else:  # none
+        assert rt.udp_pairs(None) == rt.udp_pairs([]) == []
+
+
+def test_udp_relay_map(scenario):
+    first = rt.UDP_RELAY_FIRST
+    if scenario == "happy":  # a pair kept keeps its port, a new one takes the lowest free
+        assert rt.udp_relay_map([("192.0.2.10", 161), ("192.0.2.11", 53)], kept={("192.0.2.11", 53): first}) == \
+            {("192.0.2.10", 161): first + 1, ("192.0.2.11", 53): first}
+    elif scenario == "sad":  # more pairs than the relay serves
+        with pytest.raises(ValueError):
+            rt.udp_relay_map([("192.0.2.10", port) for port in range(1, rt.UDP_RELAY_PAIRS + 2)])
+    else:  # a kept port outside the relay's range is no claim
+        assert rt.udp_relay_map([("192.0.2.10", 161)], kept={("192.0.2.10", 161): 99}) == {("192.0.2.10", 161): first}
+
+
+def test_udp_relay_entries(scenario):
+    first = rt.UDP_RELAY_FIRST
+    if scenario == "happy":  # by loopback port
+        assert rt.udp_relay_entries({("192.0.2.11", 53): first + 1, ("192.0.2.10", 161): first}) == \
+            [["192.0.2.10", 161, first], ["192.0.2.11", 53, first + 1]]
+    elif scenario == "sad":  # nothing to relay
+        assert rt.udp_relay_entries({}) == []
+    else:  # IPv6 as it is
+        assert rt.udp_relay_entries({("2001:db8::5", 500): first}) == [["2001:db8::5", 500, first]]
+
+
+def test_udp_entries(scenario):
+    first = rt.UDP_RELAY_FIRST
+    if scenario == "happy":
+        assert rt.udp_entries([["192.0.2.10", 161, first]]) == {("192.0.2.10", 161): first}
+    elif scenario == "sad":  # a loopback target, a port not the relay's, a port taken twice, garbage: left out
+        assert rt.udp_entries([["127.0.0.1", 53, first], ["192.0.2.10", 161, 99], ["192.0.2.10", 162, first + 1],
+                               ["192.0.2.11", 162, first + 1], "x", [1]]) == {("192.0.2.10", 162): first + 1}
+    else:  # no list at all; a CHECK that lets loopback through (a test's relay)
+        assert rt.udp_entries({"a": 1}) == {}
+        assert rt.udp_entries([["127.0.0.1", 53, first]], check=lambda a, p: (a, p)) == {("127.0.0.1", 53): first}
+
+
+def test_udp_relay_lines(scenario):
+    first = rt.UDP_RELAY_FIRST
+    if scenario == "happy":
+        assert rt.udp_relay_lines({("192.0.2.10", 161): first}) == [f"ip daddr 192.0.2.10 udp dport 161 redirect to :{first}"]
+    elif scenario == "sad":  # nothing: no rule, nothing of UDP redirected
+        assert rt.udp_relay_lines({}) == []
+    else:  # IPv6
+        assert rt.udp_relay_lines({("2001:db8::5", 500): first + 3}) == \
+            [f"ip6 daddr 2001:db8::5 udp dport 500 redirect to :{first + 3}"]
+
+
+def test_udp_relay_parts(scenario):
+    first = rt.UDP_RELAY_FIRST
+    if scenario == "happy":  # the chain flushed and filled again
+        rules, sets = rt.udp_relay_parts({("192.0.2.10", 161): first})
+        assert rules == ["flush chain inet agent_sandbox udp_relay",
+                         f"add rule inet agent_sandbox udp_relay ip daddr 192.0.2.10 udp dport 161 redirect to :{first}"]
+        assert sets == {}
+    elif scenario == "sad":  # every pair revoked: the chain emptied
+        assert rt.udp_relay_parts({}) == (["flush chain inet agent_sandbox udp_relay"], {})
+    else:  # the order is the loopback ports'
+        rules, _ = rt.udp_relay_parts({("192.0.2.11", 1): first + 1, ("192.0.2.10", 2): first})
+        assert "192.0.2.10" in rules[1] and "192.0.2.11" in rules[2]
+
+
+def test_udp_relay_passes(scenario):
+    passes = rt.udp_relay_passes()
+    if scenario == "happy":  # what was redirected to the relay's ports, both families
+        assert passes == [f"ct status dnat ip daddr 127.0.0.1 udp dport {rt.UDP_RELAY_PORTS}",
+                          f"ct status dnat ip6 daddr ::1 udp dport {rt.UDP_RELAY_PORTS}"]
+    elif scenario == "sad":  # never a port of the agent's own: only the redirected ones (ct status dnat)
+        assert all(line.startswith("ct status dnat ") for line in passes)
+    else:  # the range is the relay's pairs
+        assert rt.UDP_RELAY_PORTS == f"{rt.UDP_RELAY_FIRST}-{rt.UDP_RELAY_FIRST + rt.UDP_RELAY_PAIRS - 1}"
+
+
+def test_udp_capture_limit(scenario):
+    if scenario == "happy":  # the proxy's one limit of what it captures
+        assert rt.udp_capture_limit({"capture_limit": 4096}) == 4096
+    elif scenario == "sad":  # a value that is none: the default
+        for wrong in (-1, "4096", True, 1 << 40):
+            assert rt.udp_capture_limit({"capture_limit": wrong}) == rt.UDP_CAPTURE
+    else:  # 0 keeps no byte; no configuration at all: the default
+        assert rt.udp_capture_limit({"capture_limit": 0}) == 0
+        assert rt.udp_capture_limit(None) == rt.UDP_CAPTURE
+
+
+def test_ber_length(scenario):
+    if scenario == "happy":  # short and long form
+        assert rt.ber_length(b"\x05", 0) == (5, 1)
+        assert rt.ber_length(b"\x82\x01\x00", 0) == (256, 3)
+    elif scenario == "sad":  # an indefinite length, one cut short
+        for data in (b"\x80", b"\x82\x01"):
+            with pytest.raises(ValueError):
+                rt.ber_length(data, 0)
+    else:  # 127, the last short one
+        assert rt.ber_length(b"\x00\x7f", 1) == (127, 2)
+
+
+SNMP_GET = bytes.fromhex("302902010104067075626c6963a01c02040b1d6e8b020100020100300e300c06082b060102010101000500")
+DNS_QUERY = bytes.fromhex("123401000001000000000000076578616d706c65036f72670000010001")
+
+
+def test_snmp_like(scenario):
+    if scenario == "happy":
+        assert rt.snmp_like(SNMP_GET)
+    elif scenario == "sad":  # a version SNMP has not (2), a length that is not the datagram's
+        assert not rt.snmp_like(bytes([0x30, 0x06, 0x02, 0x01, 2, 0x04, 0x01, 0x61]))
+        assert not rt.snmp_like(SNMP_GET + b"\0")
+    else:  # too short
+        assert not rt.snmp_like(b"\x30\x00")
+
+
+def test_dns_like(scenario):
+    if scenario == "happy":
+        assert rt.dns_like(DNS_QUERY)
+    elif scenario == "sad":  # no question; a label longer than DNS allows
+        assert not rt.dns_like(DNS_QUERY[:4] + b"\0\0" + DNS_QUERY[6:])
+        assert not rt.dns_like(DNS_QUERY[:12] + b"\x50" + b"a" * 80 + b"\0\0\1\0\1")
+    else:  # the root name
+        assert rt.dns_like(DNS_QUERY[:12] + b"\0\0\x02\0\x01" + b"\0\0\0\0")
+
+
+def test_udp_protocol(scenario):
+    if scenario == "happy":
+        assert rt.udp_protocol(SNMP_GET, 161) == "snmp" and rt.udp_protocol(DNS_QUERY, 5353) == "dns"
+    elif scenario == "sad":  # nothing it knows
+        assert rt.udp_protocol(b"hello", 161) is None and rt.udp_protocol(None) is None
+    else:  # NTP only told on its port
+        ntp = bytes([0x23]) + bytes(47)
+        assert rt.udp_protocol(ntp, 123) == "ntp" and rt.udp_protocol(ntp, 9999) is None
 # --- the name follows its addresses (runtime_16, launcher_02; user 2026-12-19) -------------------------------------------
 
 def test_follow_refusal(scenario):
@@ -959,3 +1136,156 @@ def test_follow_config(scenario):
     else:  # nothing given
         a = s.parse_args(["claude"])
         assert s.follow_config(a) == {"explicit": [], "tcp": {}, "own": []}
+
+
+# --- HTTP/3 (QUIC) through the connection proxy (runtime_18_quic.py, the launcher's quic_folder) ------------------------
+
+def test_denied_note(scenario):
+    if scenario == "happy":  # UDP to 443: an HTTP/3 attempt the program falls back from
+        assert rt.denied_note("udp", 443) == {"quic": True} and rt.denied_note("udp", "443") == {"quic": True}
+    elif scenario == "sad":  # TCP to 443, UDP elsewhere
+        assert rt.denied_note("tcp", 443) == {} and rt.denied_note("udp", 53) == {}
+    else:  # a port that is none
+        assert rt.denied_note("udp", None) == {} and rt.denied_note("udp", "x") == {}
+
+
+def test_quic_module(scenario):
+    gateway = rt.quic_module()
+    if scenario == "happy":  # the standard library part: an Initial is told by its form
+        assert callable(gateway.quic_initial) and gateway.quic_initial(b"\x00" * 1200) is None
+    elif scenario == "sad":  # too short for an Initial
+        assert gateway.quic_initial(b"\xc0\x00\x00\x00\x01") is None
+    else:  # loaded once
+        assert rt.quic_module() is gateway
+
+
+def test_quic_filter(scenario):
+    if scenario == "happy":  # this machine has a table: a program
+        found = rt.quic_filter()
+        assert found and bytes.fromhex(found)
+    elif scenario == "sad":  # a machine without a table: none (the proxy's own filter alone)
+        assert rt.quic_filter("no-such-machine") == ""
+    else:  # the same program each time
+        assert rt.quic_filter() == rt.quic_filter()
+
+
+def test_quic_ready(scenario, tmp_path, monkeypatch):
+    if scenario == "happy":
+        (tmp_path / ".complete").write_text("x")
+        monkeypatch.setattr(rt.sys, "version_info", (3, 11, 2))
+        assert rt.quic_ready(tmp_path)
+    elif scenario == "sad":  # fetched only in part
+        assert not rt.quic_ready(tmp_path)
+    else:  # whole, but a Python the wheels are not for
+        (tmp_path / ".complete").write_text("x")
+        monkeypatch.setattr(rt.sys, "version_info", (3, 12, 0))
+        assert not rt.quic_ready(tmp_path)
+
+
+def test_endpoint_text(scenario):
+    if scenario == "happy":
+        assert rt.endpoint_text(("10.0.2.15", 40000)) == "10.0.2.15:40000"
+    elif scenario == "sad":  # IPv6 in brackets
+        assert rt.endpoint_text(("fd00::15", 40000, 0, 0)) == "[fd00::15]:40000"
+    else:
+        assert rt.endpoint_text(["h", 1]) == "h:1"
+
+
+def test_start_udp_relay(scenario):
+    import threading
+
+    class Server:
+        def __init__(self, allowed):
+            self.allowed, self.stopped, self.lock, self.counter, self.config, self.who = \
+                allowed, threading.Event(), threading.Lock(), 0, {}, None
+            self.records = []
+
+        def allow(self):
+            return self.allowed
+
+        def log(self, record):
+            self.records.append(record)
+    server = Server({} if scenario != "sad" else {"udp": "garbage"})
+    relay = rt.start_udp_relay(server)
+    try:
+        assert isinstance(relay, rt.UdpRelay)
+        assert any(thread.name == "udp-relay" for thread in threading.enumerate())
+        if scenario == "edge":  # it stops with the proxy
+            server.stopped.set()
+    finally:
+        server.stopped.set()
+        relay.close()
+    assert relay.listeners == {}  # (no pair, or garbage: it listens nowhere)
+
+
+def test_udp_targets(scenario):
+    if scenario == "happy":  # pairs, IPv6, a range
+        a = s.parse_args(["codex", "--allow-udp", "192.0.2.10:161", "--allow-udp", "[2001:db8::5]:500",
+                          "--allow-udp", "192.0.2.11:5060-5061"])
+        assert s.udp_targets(a) == [("192.0.2.10", 161), ("2001:db8::5", 500), ("192.0.2.11", 5060), ("192.0.2.11", 5061)]
+    elif scenario == "sad":  # a name, loopback, a range too long
+        for value in ("example.org:53", "127.0.0.1:53", f"192.0.2.10:1-{rt.UDP_RANGE_PORTS + 1}"):
+            with pytest.raises(ValueError):
+                s.udp_targets(s.parse_args(["codex", "--allow-udp", value]))
+    else:  # none given
+        assert s.udp_targets(s.parse_args(["codex"])) == []
+
+
+def test_check_udp_targets(scenario):
+    if scenario == "happy":  # with the proxy (the default)
+        assert s.check_udp_targets(s.parse_args(["codex", "--allow-udp", "192.0.2.10:161"])) == [("192.0.2.10", 161)]
+    elif scenario == "sad":  # without the proxy nothing would record it
+        with pytest.raises(ValueError, match="UDP relay"):
+            s.check_udp_targets(s.parse_args(["codex", "--allow-udp", "192.0.2.10:161", "--no-proxy"]))
+    else:  # none given: nothing to check, even without the proxy
+        assert s.check_udp_targets(s.parse_args(["codex", "--no-proxy"])) == []
+
+
+def test_quic_serve(scenario, tmp_path, monkeypatch):
+    logged = []
+    server = type("Server", (), {"log": lambda self, record: logged.append(record)})()
+    monkeypatch.setattr(rt, "quic_ready", lambda extras: True)
+    if scenario == "happy":  # the listener now, the gateway as server.quic (started on first use)
+        gateway = rt.quic_serve(server, {"quic": {"port": 0}}, tmp_path)
+        try:
+            assert gateway is server.quic and gateway.process is None and gateway.off is not None
+        finally:
+            gateway.off()
+    elif scenario == "sad":  # proxy.json without "quic", or the parts not there
+        assert rt.quic_serve(server, {}, tmp_path) is None
+        monkeypatch.setattr(rt, "quic_ready", lambda extras: False)
+        assert rt.quic_serve(server, {"quic": {"port": 0}}, tmp_path) is None
+    else:  # the port is taken: said, and stage 1 stays
+        taken = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        taken.bind(("127.0.0.1", 0))
+        try:
+            assert rt.quic_serve(server, {"quic": {"port": taken.getsockname()[1]}}, tmp_path) is None
+            assert logged and "could not be opened" in logged[0]["error"]
+        finally:
+            taken.close()
+
+
+def test_load_quic_module(scenario):
+    q = s.load_quic_module()
+    if scenario == "happy":
+        assert callable(q.present) and len(q.lock_hash(q.lock_text())) == 16
+    elif scenario == "sad":  # an architecture the lock has no wheels for
+        assert q.present("sparc") is None
+    else:  # loaded once
+        assert s.load_quic_module() is q
+
+
+def test_quic_folder(scenario, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    q = s.load_quic_module()
+    a = s.parse_args(["codex", "--workspace", str(tmp_path)])
+    if scenario == "happy":  # fetched: the folder to mount
+        folder = q.folder(q.machine_arch())
+        folder.mkdir(parents=True)
+        (folder / q.COMPLETE).write_text(q.lock_text())
+        assert s.quic_folder(a) == folder
+    elif scenario == "sad":  # not fetched: stage 1, said in one line
+        assert s.quic_folder(a) is None and "doctor --fix" in capsys.readouterr().err
+    else:  # Bubblewrap keeps stage 1 and says nothing
+        assert s.quic_folder(s.parse_args(["codex", "--workspace", str(tmp_path), "--backend", "bwrap"])) is None
+        assert capsys.readouterr().err == ""

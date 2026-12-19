@@ -7,13 +7,15 @@ def validate(a):
         raise ValueError("Git tokens need network access to their server; drop "
                          + (given_from(a, "--offline") if a.offline is True and "offline" not in (a.profile or [])
                             else f"--offline (or --profile offline, from {option_origin(a, '--profile')})"))
-    if a.offline and (a.allow or a.allow_host or a.allow_domain or a.allow_tcp or a.allow_host_port or a.presets or a.frontier
+    if a.offline and (a.allow or a.allow_host or a.allow_domain or a.allow_tcp or getattr(a, "allow_udp", None)
+                      or a.allow_host_port or a.presets or a.frontier
                       or a.network or a.ip or a.ip6 or a.dns or a.nameserver or a.egress_all_allow
                       or a.subnet or a.subnet6):
         raise ValueError("--offline conflicts with network permissions/options")
     if getattr(a, "llm_traffic_limit", None) is not None:
         check_traffic_limit(a.llm_traffic_limit, "--llm-traffic-limit")
     tcp_targets(a)
+    check_udp_targets(a)
     git_tokens(a)
     if host_ports(a) and (a.backend != "podman" or a.network):
         raise ValueError("--allow-host-port needs the Podman backend with its default pasta network")
@@ -377,6 +379,24 @@ def pinned_telemetry_environment(agent):
         return {}
     module = load_hermes_module() if agent == "hermes" else agent_module(agent)
     return dict(module.TELEMETRY_ENV)
+
+
+def check_udp_targets(a):
+    """--allow-udp: the pairs (udp_targets), and only where the UDP relay runs - in the connection proxy, which
+    records each datagram: not with --no-proxy (or the Bubblewrap backend, which has no proxy) and not behind Tor,
+    which carries no UDP at all. ValueError says why."""
+    pairs = udp_targets(a)
+    if not pairs:
+        return pairs
+    given = given_from(a, "--allow-udp")
+    # (behind a Tor profile: refused where the profile is loaded, vpn.validate_tor - Tor carries no UDP)
+    if getattr(a, "backend", "podman") == "bwrap":
+        raise ValueError(f"{given}: UDP targets go through the connection proxy's UDP relay, which records them - the "
+                         "Bubblewrap backend has no connection proxy; use the Podman backend (--backend podman)")
+    if not proxy_enabled(a):
+        raise ValueError(f"{given}: UDP targets go through the connection proxy's UDP relay, which records them; "
+                         f"drop {given_from(a, '--no-proxy')}")
+    return pairs
 
 
 def check_telemetry_unproxied(a):
@@ -1360,10 +1380,12 @@ def loopback_only_rules(pairs):
 
 def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=(), proxy=None, vpn_mark=None,
                    vpn_rules=(), machine_host=None, check_mark=None, lend_mark=None, gate=None, loopback_refused=(),
-                   named=(), loopback_only=()):
+                   named=(), loopback_only=(), udp=()):
     """The sandbox's nftables table. PROXY ({"port", "loopback"}) redirects every TCP connection of the agent
     to the connection proxy, except the proxy's own (PROXY_UID) and those to loopback ports other than
-    LOOPBACK (the host's forwarded ports). LOOPBACK_REFUSED ([(uid, port)], refused_loopback): ports of the loopback
+    LOOPBACK (the host's forwarded ports). UDP ([(address, port)]: --allow-udp; with PROXY only) redirects the
+    datagrams to each pair to the UDP relay's loopback port of that pair (the NAT chain "udp_relay",
+    runtime.udp_relay_map), whose own datagrams alone reach the pair (the "udp" sets). LOOPBACK_REFUSED ([(uid, port)], refused_loopback): ports of the loopback
     one user may not reach (ARTEX's: artex.loopback_refused). LOOPBACK_ONLY ([(uid, ports)], only_loopback): a user
     that reaches only those ports of the loopback (ARTEX's: artex.loopback_allowed). NAMED ([(address, port)]:
     llm_named) never waits for dial first (GATE "dial_first": off behind Tor, syn_gate). The chain "runtime" holds
@@ -1451,8 +1473,8 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
              "  ct state established meta l4proto tcp accept",
              f"  ct state related {RUNTIME.ICMP_ERRORS} accept"]
     # (the matches the mode chain lets pass too: firewall_passes)
-    lines += [f"  {rule} jump proxied" if gate and proxy and rule.startswith("ct status dnat") else f"  {rule} accept"
-              for rule in firewall_passes(proxy, vpn_mark, machine_host)]
+    lines += [f"  {rule} jump proxied" if gate and proxy and rule.startswith("ct status dnat") and " tcp dport " in rule
+              else f"  {rule} accept" for rule in firewall_passes(proxy, vpn_mark, machine_host)]
     lines += ["  jump runtime"]
     # (one rule for each of the start's allow-lists, which are in sets: its size does not depend on the list's)
     lines += [f"  {rule}" for rule in RUNTIME.set_rules("start", "accept")]
@@ -1461,6 +1483,10 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
     elif log:
         lines += ["  meta nfproto ipv4 meta l4proto { tcp, udp } add @denied4 { ip daddr . meta l4proto . th dport }",
                   "  meta nfproto ipv6 meta l4proto { tcp, udp } add @denied6 { ip6 daddr . meta l4proto . th dport }"]
+    if not allow_all:
+        # QUIC (HTTP/3) the run does not allow: an ICMP port unreachable at once, so that the program uses HTTPS over
+        # TCP (runtime_18_quic.py, stage 1); dropped in silence it waited for its handshake to time out.
+        lines.append(f"  {RUNTIME.QUIC_REJECT}")
     if not proxy and not allow_all:
         # The agent's TCP goes out directly: a flow whose conntrack entry a revoke deleted (runtime.end_tcp_flows) is
         # no SYN that nothing accepts - a reset ends it at once, as the proxy ends the connections it carries.
@@ -1469,22 +1495,28 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
     if proxy:
         ports = sorted({int(port) for port in proxy.get("loopback", [])})
         # The relay chain first: the proxy chain jumps to it (a chain must exist before a rule names it).
-        lines += [" chain relay {", " }",
+        # The UDP relay's chain too (runtime.udp_relay_lines: a redirect per --allow-udp pair; sandbox-ai net allow
+        # --allow-udp replaces it while the run goes on).
+        lines += [" chain relay {", " }", f" chain {RUNTIME.UDP_RELAY_CHAIN} {{",
+                  *[f"  {line}" for line in RUNTIME.udp_relay_lines(RUNTIME.udp_relay_map(udp))], " }",
                   " chain proxy { type nat hook output priority -100; policy accept;",
                   f"  meta skuid {PROXY_UID} return", *([f"  {vpn_mark} return"] if vpn_mark else []),
                   *([f"  meta mark {int(check_mark):#x} return"] if check_mark else []),
                   *([f"  meta mark {int(lend_mark):#x} return"] if lend_mark else []),
                   *([f"  meta mark {RUNTIME.HOST_RELAY_MARK:#x} return"] if machine_host else []),
                   # Host ports relayed during the run (sandbox-ai net allow --allow-host-port) go through the proxy too.
-                  "  jump relay",
+                  "  jump relay", f"  jump {RUNTIME.UDP_RELAY_CHAIN}",
                   f"  ip daddr 127.0.0.0/8 tcp dport != {{ {', '.join(map(str, ports))} }} return" if ports
                   else "  ip daddr 127.0.0.0/8 return",
                   # The same for IPv6: pasta forwards [::1]:PORT too, and a push there must meet the proxy as well.
                   f"  ip6 daddr ::1 tcp dport != {{ {', '.join(map(str, ports))} }} return" if ports
                   else "  ip6 daddr ::1 return",
+                  # QUIC to the proxy's gateway where it runs (runtime_18_quic.py, stage 2; PROXY "quic": its port)
+                  *([f"  udp dport 443 redirect to :{int(proxy['quic'])}"] if proxy.get("quic") else []),
                   f"  meta l4proto tcp redirect to :{int(proxy['port'])}", " }"]
     # The allow-lists' addresses: in calls to nft of their own where they do not fit one (runtime.firewall_text).
-    elements = RUNTIME.allow_elements("start", nets=networks, https=addresses, tcp=tcp, dns=dns)
+    elements = RUNTIME.allow_elements("start", nets=networks, https=addresses, tcp=tcp, dns=dns,
+                                      udp=RUNTIME.udp_pairs(udp) if proxy else ())
     return RUNTIME.firewall_text("\n".join(lines + ["}", ""]), elements) + \
         (RUNTIME.probe_named(RUNTIME.dial_first_named([{"addresses": [a], "port": p} for a, p in named]))
          if probe else "")
@@ -1532,7 +1564,12 @@ def firewall_passes(proxy=None, vpn_mark=None, machine_host=None):
         # this hook still sees the original output interface, so "oifname lo" does not match it.
         port = int(proxy["port"])
         passes += [f"ct status dnat ip daddr 127.0.0.1 tcp dport {port}",
-                   f"ct status dnat ip6 daddr ::1 tcp dport {port}"]
+                   f"ct status dnat ip6 daddr ::1 tcp dport {port}",
+                   # (the datagrams redirected to the UDP relay: by its loopback ports, runtime.udp_relay_passes)
+                   *RUNTIME.udp_relay_passes()]
+        if proxy.get("quic"):  # (the proxy's gateway judges each QUIC connection itself: no SYN gate)
+            passes += [f"udp dport {int(proxy['quic'])} ct status dnat ip daddr 127.0.0.1",
+                       f"udp dport {int(proxy['quic'])} ct status dnat ip6 daddr ::1"]
     if vpn_mark:
         passes.append(str(vpn_mark))
     if machine_host:
@@ -1556,7 +1593,8 @@ def start_mode_base(a, hosts, proxied):
             "https": sorted({str(ipaddress.ip_network(n, strict=False))
                              for n in [addr for values in hosts.values() for addr in values] + host_networks(hosts)}),
             "tcp": [[addr, port] for addr, port in tcp_targets(a)], "dns": list(nameservers(a)),
-            "loopback": host_ports(a), "passes": passes, "log": bool(a.log_dir)}
+            "loopback": host_ports(a), "passes": passes, "log": bool(a.log_dir),
+            "udp": [[addr, port] for addr, port in udp_targets(a)]}
 
 
 def copy_private(source, home, relative, content=None):
@@ -2422,3 +2460,35 @@ def check_codex_telemetry_args(a):
 
 
 TOML_TABLE_HEADER = r"^[ \t]*\[[ \t]*{name}[ \t]*\][ \t]*(?:#[^\n]*)?$"
+
+
+_quic_module = None
+
+
+def load_quic_module():
+    """quic_extras.py (the HTTP/3 gateway's parts on the host), loaded once."""
+    global _quic_module
+    if _quic_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_quic_extras", HERE / "quic_extras.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _quic_module = loaded
+    return _quic_module
+
+
+def quic_folder(a):
+    """The folder of the HTTP/3 gateway's parts for the start A (mounted read-only at /sandbox/quic: stage 2), or None:
+    stage 1 alone (runtime_18_quic.py) - Bubblewrap, a remote Podman, a run behind Tor (no UDP), a probe, parts not
+    fetched (said in one line, once for each sandbox/quic.lock: `sandbox-ai doctor --fix` fetches them)."""
+    if "quic_folder_found" in vars(a):
+        return a.quic_folder_found
+    found = None
+    if getattr(a, "backend", None) == "podman" and not getattr(a, "podman_url", None) and not tor_run(a) \
+            and not getattr(a, "probe", False):
+        q = load_quic_module()
+        found = q.present()
+        if found is None:
+            with contextlib.suppress(OSError, ValueError):
+                q.note_missing(lambda text: print(f"agent-sandbox: note: {text}", file=sys.stderr))
+    a.quic_folder_found = found
+    return found

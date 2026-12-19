@@ -67,6 +67,7 @@ stable ranges; its hosts stay DNS-pinned.
 | `-ys`, `--yes` | Answer the start's risk question with yes, for scripts (a wildcard below a shared service given with `--allow-host`). |
 | `-a`, `--allow-net IP_OR_CIDR` | Every port and protocol of an address or network; `--allow` is its older name (still taken everywhere: the command line, project files, presets, board files). |
 | `-t`, `--allow-tcp IP:PORT` | Exactly one TCP port on one address (IPv6: `[ADDR]:PORT`). `NAME:PORT`: that port on every address the name points to, now and later (it follows the name; a private address too, you named it). |
+| `-u`, `--allow-udp IP:PORT` | One UDP port on one address (`[ADDR]:PORT`; `IP:FIRST-LAST`, up to 64 ports), through the connection proxy's UDP relay: every datagram recorded (see [UDP targets](#udp-targets)). |
 | `-P`, `--allow-host-port PORT` | Podman: `127.0.0.1:PORT` in the sandbox reaches the same port on the host's loopback (repeatable). |
 | `-R`, `--dns` | Real DNS via `1.1.1.1` and `8.8.8.8` (UDP/TCP 53 to them only). |
 | `-ns`, `--nameserver IP` | Use this resolver instead (repeatable; implies `--dns`). |
@@ -292,6 +293,34 @@ sandbox-ai claude --git-token-secret https://github.com=GH_PUSH --token-proxy --
 ```bash
 ./sandbox-ai claude --git-credentials ~/.git-credentials --git-identity
 ```
+
+### UDP targets
+
+Since 0.2.84 a run reaches UDP ports you name: SNMP (161), DNS to a target's own nameserver, NTP, TFTP, SIP, IKE, any
+unicast UDP. `--allow-udp 192.0.2.10:161` at the start (several: `192.0.2.10:161,192.0.2.53:53`, a short range
+`192.0.2.10:5060-5061`), `sandbox-ai net allow RUN --allow-udp IP:PORT` while it runs (`net revoke` takes it back;
+the app's and the web's network card: *IP:PORT (UDP)*), the pentest presets' `--preset-value udp=161,53`.
+
+- **Through the relay, recorded**: the firewall redirects each pair's datagrams to a port of its own on the proxy's
+  loopback (15100 on, 128 pairs at most); the relay sends them on from its own socket and the answers back. Every
+  datagram is in the connection log with its direction, time and bytes (`event` `udp`, the first 256 KiB each way per
+  flow: the setting `tcp_capture_limit`) - the Connections page, the web's *Requests and answers* and `sandbox-ai logs
+  --connections` show each flow's datagrams as a hex dump, *Parsed* reads SNMP (version, community, PDU, OIDs and
+  values) and DNS (question, answers); a flow is labelled `snmp`, `dns`, `ntp`, `tftp`, `sip`, `ike`, `dtls`, `quic`
+  by its first bytes, else by the port. *Copy as Python script* sends the client's datagrams again.
+- **Nothing else of UDP leaves**: not another port, not another address, not the relay's own to a port that is no
+  pair. ARTEX's datagrams take the same way and are labelled ARTEX.
+- **The kill switch, a stricter mode and a revoke** close a pair at once (the relay checks the kill switch for each
+  datagram too); `high` and `paranoid` refuse `--allow-udp` as they refuse `--allow-tcp`.
+- **Not with** `--no-proxy`, the Bubblewrap backend (it has no proxy) or Tor (Tor carries no UDP): the start says so.
+  `--pentest-all` does not widen the targets. The DNS stub is unchanged.
+- **`--allow-net` ranges**: UDP to an allowed network still goes directly, not through the relay, and is not recorded
+  (the relay must know its target in advance: the proxy has no rights to read where else a datagram was going). For
+  recorded UDP to such a host, name its ports with `--allow-udp` as well: the pair is then relayed.
+- No broadcast or multicast, no loopback; a reply from another port or address than the pair's does not reach the
+  agent (a TFTP data transfer from a new port of the server: allow that port too).
+- **A pair on port 443** is relayed as raw datagrams and recorded like any other pair; the rest of UDP/443 is HTTP/3's
+  (HTTP/3 under [Connection proxy](#connection-proxy): the gateway, or *port unreachable*).
 
 ### Git logins in the proxy (sandbox-ai git-logins)
 
@@ -839,7 +868,13 @@ Every TCP connection of the agent passes a proxy that sandbox-ai starts with the
 - **Transparent:** the firewall redirects each connection (nftables NAT in the sandbox's namespace); programs need no proxy settings. The proxy connects to the original destination itself, still behind the firewall's allow-list, and refuses at once what the network options do not allow.
 - **TLS is opened** with a CA made for this run alone (key and certificates stay in the proxy's private directory and vanish with the run).
   - The agent trusts it through the system bundle and `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PIP_CERT`, `CARGO_HTTP_CAINFO`, `NODE_EXTRA_CA_CERTS` and similar.
-  - The proxy checks the real server against the system's CAs. Only HTTP/1.1 is offered; WebSockets work; QUIC/HTTP3 (UDP) is not proxied.
+  - The proxy checks the real server against the system's CAs. Only HTTP/1.1 is offered over TCP; WebSockets work; HTTP/3 see below.
+- **HTTP/3 (QUIC, UDP port 443):**
+  - Every backend: UDP to port 443 the run does not allow is answered at once with *port unreachable*, so a program that tries HTTP/3 first falls back to HTTPS over TCP at once (where the proxy and the approvals see it). Each attempt is a refused packet with `"quic": true`.
+  - Podman on this machine, once the gateway's packages are here: the proxy takes HTTP/3 too. `sandbox-ai build` and `sandbox-ai doctor --fix` fetch them (aioquic and what it needs, pinned by SHA-256 in `sandbox/quic.lock`) into `~/.local/share/sandbox-ai/extras/quic-HASH/`, mounted read-only; without them a start says so once and stays with the fallback.
+  - A gateway process of the proxy ends QUIC with the session CA; each request goes through the same rules, checks, credentials and records as over TCP and on to the server as HTTP/1.1 over TLS. Records have `"protocol": "h3"`; the wire view shows the HTTP/3 frames first, then what was sent on.
+  - Nothing is asked over QUIC: a connection that would be asked or refused is dropped (`quic-refused`) and the program falls back to TCP, where it is asked.
+  - The gateway has the proxy's uid (the proxy gave up changing it before), is not dumpable and its own seccomp filter allows no socket but the one to the proxy. If it dies more than 3 times in 10 minutes, the run stays with the fallback. Not with Bubblewrap, Tor or a remote Podman; the browser keeps QUIC on only when the gateway is there.
 - **Logged:** every HTTP request (method, full URL, status, headers, bodies: the request's first 64 KiB, the answer's first 512 KiB, gzip/deflate unpacked), every other connection (destination, bytes, duration) and everything refused.
   - **On the wire:** each request's head exactly as the proxy wrote it to the server and each answer's head as it came, with their bodies' chunk framing: the default view (app, web, `sandbox-ai logs DIR --connections`), searchable and filterable, and *Copy as curl / Python / Ruby*. The credentials the proxy put in are stars there ([the wire view](observe.md#the-wire-view-search-and-copy-as)).
   - A body the log already holds (a model request repeats its system prompt and tools) is a reference (`"same_as"`: connection, time, digest). A binary answer (a download) is logged up to the same limit; images, video and audio only by type, size and SHA-256 unless `response_media` is true; `connection_bodies text` keeps downloads by their size, digest and first 64 bytes only. What was sent (a binary upload) is logged up to 64 KiB.

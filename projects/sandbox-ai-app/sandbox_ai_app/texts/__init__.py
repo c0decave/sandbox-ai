@@ -8,7 +8,7 @@ written twice inside one part is no error of Python either. New texts go into th
 """
 import importlib
 
-PARTS = ('en_de_01', 'en_de_02', 'en_de_03', 'en_de_04', 'en_de_05', 'en_de_06', 'en_de_07', 'en_de_08', 'en_de_09', 'en_de_10', 'en_de_11', 'en_de_12', 'en_de_13')
+PARTS = ('en_de_01', 'en_de_02', 'en_de_03', 'en_de_04', 'en_de_05', 'en_de_06', 'en_de_07', 'en_de_08', 'en_de_09', 'en_de_10', 'en_de_11', 'en_de_12', 'en_de_13', 'en_de_14', 'en_de_15')
 
 
 def merge(parts):

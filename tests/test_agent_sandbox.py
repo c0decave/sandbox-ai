@@ -882,9 +882,11 @@ class SandboxTests(unittest.TestCase):
                        nft_sim.Packet("192.168.1.21", "tcp", 11434), nft_sim.Packet("2001:db8::5", "tcp", 8001),
                        nft_sim.Packet("2001:db8::5", "tcp", 11434)):
             self.assertEqual(table.verdict(packet), "drop", (packet.dst, packet.proto, packet.dport))
-        for bad in ["192.168.1.20", "192.168.1.20:0", "192.168.1.20:70000", "host.example:80", "1.2.3.4:80; accept"]:
+        for bad in ["192.168.1.20", "192.168.1.20:0", "192.168.1.20:70000", "host.example:0", "host.example:70000",
+                    "1.2.3.4:80; accept", "*.example:80"]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 s.validate(s.parse_args(["opencode", "--allow-tcp", bad]))
+        # (a name is no error since 0.2.84: NAME:PORT follows the name to its addresses - tests/test_name_follow*.py)
         with self.assertRaises(ValueError):
             s.validate(s.parse_args(["opencode", "--offline", "--allow-tcp", "192.168.1.20:11434"]))
 
@@ -1719,6 +1721,10 @@ class EgressDefaultDenyTests(unittest.TestCase):
         handshake completes with it), "lo" (the sandbox's own loopback) or "out" (leaves the sandbox)."""
         sent = nft_sim.Packet(dst, proto, dport, **packet)
         fate = ruleset.verdict(sent, detail=True)
+        if fate == "reject" and proto == "udp" and dport == 443:
+            # (QUIC is answered with an ICMP port unreachable at once, 0.2.84: nothing leaves either, and the program
+            # falls back to TCP without waiting - tests/test_quic_stage1_nft.py holds that answer)
+            return "drop"
         if fate != "accept":
             return fate
         return "proxy" if sent.dnat else "lo" if sent.oif == "lo" else "out"

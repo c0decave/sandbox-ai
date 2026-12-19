@@ -77,7 +77,8 @@ MORE_AFTER = {"agent": "--dangerously-skip-permissions", "network": "--egress-al
 # board's agent's is offered; another agent's values are shown, to be removed.
 LIST_GROUPS = {
     "network": (N_("Hosts, addresses, name servers"), ("--allow-host", "--allow-domain", "--allow-shared-wildcard",
-                                                    "--allow", "--allow-tcp", "--allow-host-port", "--nameserver")),
+                                                    "--allow", "--allow-tcp", "--allow-udp", "--allow-host-port",
+                                                    "--nameserver")),
     "agent": (N_("Variables, keys, features"), ("--env", "--secret-env", "--api-key", "--hermes-enable", "--qwen-enable",
                                              "--goose-enable", "--openhands-enable", "--nanobot-enable",
                                              "--letta-enable", "--opencode2-enable", "--pi-enable",

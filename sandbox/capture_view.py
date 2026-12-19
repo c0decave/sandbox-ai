@@ -26,7 +26,9 @@ its direction (">" the client's, "<" the server's), the milliseconds since the c
                                  (protocol: the label is the port's guess)
 
 What sandbox-ai put in itself (an --llm key, a Git login) is stars of the same length in the captured bytes, whatever
-redact_activity says ("masked" counts them). Pure functions on JSON values and bytes, besides the file read of turns().
+redact_activity says ("masked" counts them) - as it is, base64, URL-encoded, UTF-16LE. The texts are as sent: a reader
+for a terminal escapes their control and bidi characters (logs.terminal_text), the app and the web show them as plain
+text. Pure functions on JSON values and bytes, besides the file read of turns().
 """
 import base64
 from pathlib import Path
@@ -369,6 +371,14 @@ def parsed(protocol, found):
 
 # -- the exports --
 
+def one_line(value):
+    """VALUE for a comment line of an export or a head line: what is not printable (a line break, a control or bidi
+    character) escaped - the server name is the agent's choice, and a line break in it would be a line of code."""
+    text = str(value)
+    return text if text.isprintable() else "".join(
+        c if c.isprintable() else f"\\x{ord(c):02x}" if ord(c) < 256 else f"\\u{ord(c):04x}" for c in text)
+
+
 def target_of(record):
     """(host, port, server name or None, tls) the record's connection went to."""
     destination = str(record.get("destination") or "")
@@ -392,9 +402,9 @@ def loaded(record):
 def hex_text(record):
     """Both directions of RECORD's capture as hex dumps, turn after turn (offsets within each direction)."""
     found, at = loaded(record), {"out": 0, "in": 0}
-    head = [f"# sandbox-ai: connection {record.get('connection')} to {record.get('destination')} "
-            f"({record.get('protocol') or 'tcp'}), as it went over the wire"]
-    head += [f"# {note['text']}" for note in notes(record)]
+    head = ["# sandbox-ai: " + one_line(f"connection {record.get('connection')} to {record.get('destination')} "
+                                        f"({record.get('protocol') or 'tcp'}), as it went over the wire")]
+    head += [f"# {one_line(note['text'])}" for note in notes(record)]
     parts = []
     for way, ms, data in found:
         parts.append(turn_line(way, ms, len(data)) + "\n" + hex_dump(data, start=at[way]))
@@ -410,12 +420,12 @@ def python_script(record):
     if not any(way == "out" for way, _, _ in found):
         raise ValueError("the client sent nothing on this connection: there is nothing to send again")
     lines = ["#!/usr/bin/env python3",
-             f"# sandbox-ai: connection {record.get('connection')} ({record.get('protocol') or 'tcp'}) to "
-             f"{record.get('destination')}" + (f" (TLS, {name})" if tls else "") + ": the client's bytes as they went "
-             "over the wire, sent again",
+             "# sandbox-ai: " + one_line(f"connection {record.get('connection')} ({record.get('protocol') or 'tcp'}) "
+                                         f"to {record.get('destination')}" + (f" (TLS, {name})" if tls else ""))
+             + ": the client's bytes as they went over the wire, sent again",
              "# straight to the target, not through sandbox-ai's proxy: no rules, no log, no masking"]
     for note in notes(record):
-        lines.append(f"# {note['text']}")
+        lines.append(f"# {one_line(note['text'])}")
     if any(note["kind"] == "capture-masked" for note in notes(record)):
         lines.append("# fill in the credentials that are stars (******) below before you run it")
     lines += ["import socket", *(["import ssl"] if tls else []), "import sys", "",

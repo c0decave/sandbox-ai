@@ -34,7 +34,7 @@ def mode_base(value):
     ValueError for what is none."""
     if not isinstance(value, dict):
         raise ValueError("the mode's base is an object")
-    lists = {key: value.get(key, []) for key in ("nets", "https", "tcp", "dns", "loopback", "passes")}
+    lists = {key: value.get(key, []) for key in ("nets", "https", "tcp", "dns", "loopback", "passes", "udp")}
     if any(not isinstance(items, list) or len(items) > MODE_BASE_LIMIT for items in lists.values()):
         raise ValueError(f"the mode's base: lists of at most {MODE_BASE_LIMIT} entries")
     tcp = set()
@@ -49,12 +49,17 @@ def mode_base(value):
     passes = [str(rule) for rule in lists["passes"]]
     if any(not MODE_PASS.fullmatch(rule) for rule in passes):
         raise ValueError("the mode's base: not a firewall match")
+    try:  # (UDP pairs of the relay, --allow-udp: none in a base of a sandbox-ai before 0.2.84, or of a strict mode)
+        udp = udp_pairs(lists["udp"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"the mode's base: bad UDP target ({exc})") from None
     return {"all": value.get("all") is True,
             "nets": sorted({str(ipaddress.ip_network(str(v), strict=False)) for v in lists["nets"]}),
             "https": sorted({str(ipaddress.ip_network(str(v), strict=False)) for v in lists["https"]}),
             "tcp": [[address, port] for address, port in sorted(tcp)],
             "dns": sorted({str(ipaddress.ip_address(str(v))) for v in lists["dns"]}),
-            "loopback": sorted(set(ports)), "passes": passes, "log": value.get("log") is True}
+            "loopback": sorted(set(ports)), "passes": passes, "log": value.get("log") is True,
+            **({"udp": [[address, port] for address, port in sorted(udp)]} if udp else {})}
 
 
 def mode_base_within(base, start):
@@ -82,6 +87,7 @@ def mode_base_within(base, start):
                              "is opened as `sandbox-ai net allow` opens it")
     started = {(address, port) for address, port in start["tcp"]}
     more = [f"{a}:{p}" for a, p in base["tcp"] if (a, p) not in started and not inside(a, start["nets"])] + \
+        [f"UDP {a}:{p}" for a, p in base.get("udp", []) if [a, p] not in start.get("udp", [])] + \
         [a for a in base["dns"] if a not in start["dns"]] + \
         [f"host port {p}" for p in base["loopback"] if p not in start["loopback"]]
     if more:
@@ -99,7 +105,14 @@ def mode_parts(base, state, start):
     # the proxy's redirect below return only for those; every other redirected connection meets the final drop. (The
     # nameservers' TCP port 53 is part of it, the DNS stub's questions are not.)
     for rule in start["passes"]:
-        if rule.startswith("ct status dnat ip"):
+        if rule.startswith("ct status dnat ip") and " udp dport " in rule:
+            # The datagrams redirected to the UDP relay: those to a pair the mode leaves (its "udp" sets, by the
+            # destination the agent meant).
+            version = 6 if rule.startswith("ct status dnat ip6") else 4
+            rules.append(f"add rule {chain} {rule} meta nfproto ipv{version} meta l4proto udp ct original "
+                         f"{'ip' if version == 4 else 'ip6'} daddr . meta l4proto . ct original proto-dst "
+                         f"@{set_name('mode', 'udp', version)} return")
+        elif rule.startswith("ct status dnat ip"):
             version = 6 if rule.startswith("ct status dnat ip6") else 4
             ports = base["loopback"]
             rules += [f"add rule {chain} {rule} {match} return"
@@ -121,7 +134,8 @@ def mode_parts(base, state, start):
                   "{ ip6 daddr . meta l4proto . th dport }"]
     rules.append(f"add rule {chain} drop")
     return rules, allow_elements("mode", nets=[*base["nets"], *state["nets"]], https=[*base["https"], *state["https"]],
-                                 tcp=[*base["tcp"], *state["tcp"]], dns=base["dns"], stub=state.get("dns", ()))
+                                 tcp=[*base["tcp"], *state["tcp"]], dns=base["dns"], stub=state.get("dns", ()),
+                                 udp=[*base.get("udp", []), *state.get("udp", ())])
 
 
 def mode_rules(base, state, start):
@@ -281,7 +295,7 @@ class RuntimeNetwork:
             except subprocess.TimeoutExpired:
                 raise OSError(errno.ETIMEDOUT, f"nft did not finish within {NFT_SECONDS} s; nothing was changed") from None
         self.base, self.allow_file, self.apply_rules = base_allow, allow_file, apply or nft
-        self.state = {"nets": set(), "https": set(), "tcp": set(), "dns": set()}
+        self.state = {"nets": set(), "https": set(), "tcp": set(), "dns": set()}  # (and "udp": runtime_change)
         # What the firewall's sets hold ({name: frozenset of elements}: every call to nft that changed them was
         # successful) and which groups of chains do anything (commit_plan): the table starts with its run-time sets empty.
         self.loaded, self.active = {}, {"cut": False, "mode": False}
@@ -340,6 +354,17 @@ class RuntimeNetwork:
         self.gated, self.refused = False, frozenset()
         # Dial first (the chain "probe"; config.json "dial_first", none before it: on): off behind Tor (see syn_gate).
         self.dial_first = True
+        # The UDP relay's loopback ports of the pairs allowed during the run ({(address, port): port}: udp_map), kept
+        # while a pair stays allowed - its open flows go on when another pair comes or goes.
+        self.udp_ports = {}
+
+    def udp_map(self, state):
+        """{(address, port): loopback port} of every UDP pair the relay serves for STATE: the start's own (the allow
+        list's "udp", their ports as the launcher gave them) and STATE's "udp" (the ports they had, else the lowest
+        free)."""
+        start = udp_entries(self.base.get("udp"))
+        added = sorted(pair for pair in state.get("udp", ()) if pair not in start)
+        return udp_relay_map([*start, *added], kept={**self.udp_ports, **start})
 
     def set_refused(self, refused):
         """The destinations the human denied ([(address, port)]) get a reset at the gate from now on (not a silent
@@ -367,7 +392,8 @@ class RuntimeNetwork:
             raise ValueError("this run's firewall cannot narrow what its start opened (an older sandbox-ai, or no "
                              "firewall of its own): restart it with --mode")
         narrowed = mode_base_within(base, self.start_base) if base is not None else None
-        if narrowed is not None and all(narrowed[key] == self.start_base[key] for key in MODE_BASE_KEYS):
+        if narrowed is not None and all(narrowed.get(key, []) == self.start_base.get(key, [])
+                                        for key in (*MODE_BASE_KEYS, "udp")):
             narrowed = None
         with self.lock:
             before = (self.base, self.mode_base, self.mode_serial, dict(self.relays))
@@ -381,7 +407,10 @@ class RuntimeNetwork:
                 **self.start_allow, "all": narrowed["all"], "nets": list(narrowed["nets"]),
                 "https": list(narrowed["https"]),
                 "tcp": [*narrowed["tcp"], *([address, 53] for address in narrowed["dns"])],
-                "loopback": list(narrowed["loopback"])}
+                "loopback": list(narrowed["loopback"]),
+                # (the start's UDP pairs the mode leaves, each on its loopback port of the start)
+                "udp": [entry for entry in self.start_allow.get("udp") or []
+                        if isinstance(entry, list) and entry[:2] in narrowed.get("udp", [])]}
             self.mode_serial += 1
             if reset:
                 for port in list(self.relays):
@@ -425,8 +454,10 @@ class RuntimeNetwork:
         # The chains' rules are one call, which changes them at once; the sets they look at change before or after it
         # (commit_plan), in calls of bounded size: a long allow-list never makes one batch too big for nft's socket.
         parts = [(*runtime_parts(effective), True, True)]
+        udp = self.udp_map(state)
         if self.proxied:
             parts.append((relay_rules(self.relays).splitlines(), {}, True, True))
+            parts.append((*udp_relay_parts(udp), True, True))
         if self.gated:
             parts.append((*gate_parts(merged_allow(self.base, effective), list(self.relays), self.refused,
                                       probe=self.dial_first), True, True))
@@ -454,6 +485,7 @@ class RuntimeNetwork:
             raise
         self.active = active
         self.state, self.once, self.cuts = state, once, cuts
+        self.udp_ports = {pair: port for pair, port in udp.items() if pair in state.get("udp", ())}
         if self.allow_file is not None:
             allow = self._allow_list(state, once, cuts)
             self.written_names = allow.get("names")
@@ -516,7 +548,7 @@ class RuntimeNetwork:
     def _allow_list(self, state, once, cuts):
         """The proxy's allow-list for STATE, ONCE and CUTS (under the lock)."""
         # What was allowed once is not the proxy's to let everybody through (once_allowed): told apart.
-        allow = merged_allow(self.base, self.with_followed(state), self.no_ssh)
+        allow = merged_allow(self.base, self.with_followed(state), self.no_ssh, udp_ports=self.udp_map(state))
         if self.followed:  # (open as the name's own; listed apart for net show and the connection log)
             allow["followed"] = [[address, port, sorted(names)] for (address, port), names in
                                  sorted(self.followed.items())]
@@ -642,7 +674,7 @@ class RuntimeNetwork:
             return
         added = runtime_change({"nets": set(), "https": set(), "tcp": set()}, request)
         networks = [ipaddress.ip_network(n, strict=False) for n in [*added["nets"], *added["https"], *added["dns"]]]
-        networks += [ipaddress.ip_network(address) for address, _ in added["tcp"]]
+        networks += [ipaddress.ip_network(address) for address, _ in [*added["tcp"], *added.get("udp", ())]]
         for network in networks:
             if not any(network.version == limit.version and network.subnet_of(limit) for limit in self.within):
                 raise ValueError(f"{network} lies outside the networks the administrator's policy allows")
@@ -659,6 +691,9 @@ class RuntimeNetwork:
         if request.get("op") == "allow" and request.get("dns") and not self.dns_stub:
             raise ValueError("this run has no DNS stub to forward with (it was started with --no-proxy and without "
                              "--log-dir): start it again with --dns")
+        if request.get("op") == "allow" and request.get("udp") and not self.proxied:
+            raise ValueError("UDP targets go through the connection proxy's UDP relay, which records them: this run "
+                             "has no proxy (--no-proxy) - start it again without --no-proxy")
         ports = relay_ports(request)
         with self.lock:
             before = self.state
@@ -933,6 +968,7 @@ class RuntimeNetwork:
     def shown(self):
         return {"nets": sorted(self.state["nets"]), "https": sorted(self.state["https"]),
                 "tcp": [[a, p] for a, p in sorted(self.state["tcp"])], "dns": sorted(self.state.get("dns", ())),
+                **({"udp": [[a, p] for a, p in sorted(self.state["udp"])]} if self.state.get("udp") else {}),
                 "host_ports": sorted(self.relays), "cut": self.cut_mode, "cuts": dict(self.cuts),
                 "killswitch": self.cut_settings is not None,
                 **({"tls": {"no_inspect": list(self.tls["no_inspect"]), "upstream_ca": sorted(self.tls["upstream_ca"])}}
@@ -945,7 +981,7 @@ class RuntimeNetwork:
                                  for (address, port), names in sorted(self.followed.items())]} if self.followed else {})}
 
 
-NET_OPTIONS = (("nets", "--allow"), ("https", "--allow-host"), ("tcp", "--allow-tcp"), ("dns", "--dns"),
+NET_OPTIONS = (("nets", "--allow"), ("https", "--allow-host"), ("tcp", "--allow-tcp"), ("udp", "--allow-udp"), ("dns", "--dns"),
                ("host_ports", "--allow-host-port"), ("no_inspect", "--no-inspect"), ("upstream_ca", "--upstream-ca"),
                ("follow_tcp", "--allow-tcp"))
 

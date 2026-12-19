@@ -91,7 +91,7 @@ KINDS = {kind.key: kind for kind in (
                  "the proxy")),
     Kind("network", N_("Network"), ("--profile", *PRESET_OPTIONS, "--frontier", "--no-provider-defaults",
                                     "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow",
-                                    "--allow-tcp", "--allow-host-port",
+                                    "--allow-tcp", "--allow-udp", "--allow-host-port",
                                     "--dns",
                                     "--nameserver", "--offline", "--egress-all-allow", "--network", "--ip", "--ip6",
                                     "--subnet", "--subnet6"),

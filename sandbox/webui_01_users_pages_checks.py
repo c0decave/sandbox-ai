@@ -830,6 +830,8 @@ NET_HOST = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,62})(?:\.[A-Za-z0-9_](?:[
 # shared service is asked about first (NEEDS_CONFIRM "shared-wildcard"), then passed as --allow-shared-wildcard.
 NET_WILDCARD = re.compile(r"\*\.(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{0,62}")
 NET_TCP = re.compile(r"(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}")
+# A UDP target as `sandbox-ai net allow --allow-udp` takes it: IP:PORT, [IPv6]:PORT, or a short range IP:FIRST-LAST.
+NET_UDP = re.compile(r"(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}(?:-[0-9]{1,5})?")
 NET_GIT_URL = re.compile(r"https?://(?:[A-Za-z0-9._-]{1,64}@)?(?:[A-Za-z0-9.-]{1,253}|\[::1\])(?::[0-9]{1,5})?/?")
 NET_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 

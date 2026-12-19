@@ -28,12 +28,12 @@ def env(tmp_path, monkeypatch):
     return tmp_path
 
 
-def logged(folder):
+def logged(folder, turns=TURNS):
     """A run's connection log with one captured redis connection and its capture file (the block as the proxy writes
     it); the log's path and the record."""
     folder.mkdir(parents=True, exist_ok=True)
-    block = b"SAICAP1\n" + struct.pack(">II", 5, len(TURNS)) + b"".join(
-        struct.pack(">cII", way, ms, len(data)) + data for way, ms, data in TURNS)
+    block = b"SAICAP1\n" + struct.pack(">II", 5, len(turns)) + b"".join(
+        struct.pack(">cII", way, ms, len(data)) + data for way, ms, data in turns)
     (folder / "capture-20261219-101010-run1.bin").write_bytes(block)
     record = {"time": "2026-12-19T10:10:11Z", "connection": 5, "event": "tcp", "protocol": "redis",
               "destination": "127.0.0.1:6379", "bytes_out": 32, "bytes_in": 5,
@@ -54,9 +54,9 @@ def wait_for(qapp, condition, seconds=10):
     return condition()
 
 
-def shown_page(qapp, env):
+def shown_page(qapp, env, turns=TURNS):
     from sandbox_ai_app.ui import ConnectionsPage
-    path, record = logged(env / "logs")
+    path, record = logged(env / "logs", turns)
     page = ConnectionsPage(backend.SandboxAI())
     page.load = lambda force=False: None  # (the records are the test's: no listing or read of the folder replaces them)
     page.source_changed = lambda: None
@@ -128,3 +128,19 @@ def test_the_notes_of_a_capture_in_the_apps_words(qapp, env):
     assert note_text({"kind": "capture-masked", "count": 2}).startswith("2 credential(s)")
     assert note_text({"kind": "capture-port", "protocol": "postgres"}) == "postgres: told by the port alone."
     assert note_text({"kind": "capture-unknown", "text": "as it is"}) == "as it is"
+
+
+def test_terminal_and_bidi_controls_of_the_captured_bytes_are_shown_escaped(qapp, env):
+    """What a server sent (ESC ]52, cursor up + erase line, a lone CR, the C1 CSI, a bidi override) is plain text,
+    its controls escaped - in the conversation and with Parsed on (review 2026-12-19)."""
+    hostile = b"+OK\r\n\x1b]52;c;cHduZWQ=\x07\x1b[1A\x1b[2K\rhidden\xc2\x9b2J \xe2\x80\xae evil\r\n"
+    page = shown_page(qapp, env, [TURNS[0], (b"<", 3, hostile)])
+    assert wait_for(qapp, lambda: "hidden" in page.detail.toPlainText())
+    for parsed in (False, True):
+        page.parsed.setChecked(parsed)
+        assert wait_for(qapp, lambda: "hidden" in page.detail.toPlainText())
+        text = page.detail.toPlainText()
+        assert not [c for c in ("\x1b", "\x07", "\r", "\x9b", "\u202e") if c in text], repr(text)
+        assert "\\x1b]52;c;" in text and "\\u202e" in text
+    from PySide6.QtCore import Qt
+    assert page.request_notes.textFormat() == Qt.TextFormat.PlainText

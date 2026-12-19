@@ -2077,4 +2077,13 @@ TEXTS = {
     'Not kept: {why}': 'Nie zachowano: {why}',
     'Not readable: {why}': 'Nie do odczytania: {why}',
     'What a choice brings is pairs of --pentest-scope, --pentest-rate or --pentest-window and a value.': 'Wybór wnosi pary z --pentest-scope, --pentest-rate lub --pentest-window i wartości.',
+    'The capture keeps {limit} bytes each way per flow: {cut} datagram(s) kept in part, {more} more only counted.': 'Przechwytywanie zachowuje {limit} bajtów w każdą stronę na przepływ: {cut} datagram(ów) zachowanych częściowo, {more} kolejnych tylko policzonych.',
+    "+{ms} ms: {error} (an ICMP error to the relay's datagram; the client saw none).": '+{ms} ms: {error} (błąd ICMP na datagram przekaźnika; klient go nie widział).',
+    'The flow ended: {why}.': 'Przepływ zakończył się: {why}.',
+    'IP:PORT (UDP)': 'IP:PORT (UDP)',
+    "UDP targets: each datagram goes through sandbox-ai's relay, which records it (Connections); separated by commas or spaces": 'Cele UDP: każdy datagram przechodzi przez przekaźnik sandbox-ai, który go zapisuje (Połączenia); oddzielone przecinkami lub spacjami',
+    'UDP port (relayed, recorded)': 'Port UDP (przez przekaźnik, zapisywany)',
+    "HTTP/3 (QUIC connection {connection}, stream {stream}): first the frames as the proxy's gateway received them, then the HTTP/1.1 it sent on to the server.": 'HTTP/3 (połączenie QUIC {connection}, strumień {stream}): najpierw ramki tak, jak odebrała je brama proxy, potem HTTP/1.1, które przekazało dalej do serwera.',
+    "HTTP/3 (QUIC connection {connection}, stream {stream}): the frames as the proxy's gateway received them.": 'HTTP/3 (połączenie QUIC {connection}, strumień {stream}): ramki tak, jak odebrała je brama proxy.',
+    'The stream was reset ({code}).': 'Strumień został przerwany ({code}).',
 }

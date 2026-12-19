@@ -26,6 +26,9 @@ and `sandbox-ai logs --connections --grep PATTERN [--regex] [--case] --host --me
 The search also reads the bytes captured of a connection that was no HTTP (capture_view.py) once they are attached to
 its record ("_capture": capture_view.attach - the reader of the log does that, the file is beside the log).
 
+The search also reads a UDP flow's datagrams (the run's UDP relay, --allow-udp: datagram_view.py) and what the light
+reading says of them (an SNMP community, an OID, a DNS name).
+
 Pure functions on JSON values; the run or session is the log chosen (one log per run).
 """
 import base64
@@ -256,6 +259,8 @@ def haystack(record):
         text = body_text(part.get("body"))
         if text:
             found.append(text)
+    if record.get("event") == "udp":  # (a UDP flow: its datagrams, and what the light reading says of them)
+        found += views.datagram_view().haystack(record)
     turns = record.get("_capture")  # (a connection that was no HTTP: its bytes, each turn as latin-1 text)
     if isinstance(turns, list):
         found += [bytes(turn[2]).decode("latin-1") for turn in turns if isinstance(turn, (list, tuple))

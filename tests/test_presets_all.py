@@ -246,6 +246,8 @@ def sample_values(preset, root, dev, agent, full):
             values[name] = "192.0.2.44"
         elif kind == "port":
             values[name] = "8443"
+        elif kind == "ports":
+            values[name] = "161,53"  # (UDP ports of the target: --allow-udp, one item each)
         else:
             values[name] = "a task for the test"
     return values
@@ -272,7 +274,7 @@ def network_of(preset, values, agent):
         pairs.append((flag, value))
         index += 1
     team, providers, dns, vpn = [agent], True, False, None
-    hosts, tcp, ports, allow = [], [], [], []
+    hosts, tcp, udp, ports, allow = [], [], [], [], []
     for flag, value in pairs:
         profile = flag[len("--allow-"):] if flag.startswith("--allow-") else None
         if profile in s.PRESETS:
@@ -285,6 +287,8 @@ def network_of(preset, values, agent):
             hosts.append(value.split("=", 1)[0])  # the key's host, on TCP/443
         elif flag == "--allow-tcp":
             tcp.append(value)
+        elif flag == "--allow-udp":  # (one or more pairs: the UDP relay's, recorded)
+            udp += value.split(",")
         elif flag == "--allow-host-port":
             ports.append(int(value))
         elif flag == "--no-provider-defaults":
@@ -318,7 +322,7 @@ def network_of(preset, values, agent):
     expected_hosts = list(dict.fromkeys(expected_hosts + [host for host in hosts if not host.startswith("*.")]))
     return {"https_hosts": sorted(expected_hosts), "https_networks": sorted(s.host_networks(expected_hosts)),
             "host_wildcards": sorted(host for host in hosts if host.startswith("*.")), "allow_tcp": sorted(tcp),
-            "host_ports": sorted(set(ports)), "allow": sorted(allow), "nameservers": nameservers,
+            "allow_udp": sorted(udp), "host_ports": sorted(set(ports)), "allow": sorted(allow), "nameservers": nameservers,
             "egress_all_allow": False, "offline": False, "network_profiles": []}
 
 
@@ -1107,6 +1111,10 @@ def test_every_preset_with_bubblewrap(host, capsys, name, agent):
             plan = dry_run(capsys, work, agent, name, {**values, "variant": ""}, "--backend", "bwrap")
             assert plan["backend"] == "bwrap" and [e["name"] for e in plan["toolchains"]] == ["python", "pyside6", "qt"]
         return
+    if "--allow-udp" in options:  # (UDP goes through the connection proxy's relay, which Bubblewrap has not)
+        with pytest.raises(ValueError, match="Podman backend"):
+            dry_run(capsys, work, agent, name, values, "--backend", "bwrap")
+        values = {key: value for key, value in values.items() if preset["values"][key].get("kind") != "ports"}
     plan = dry_run(capsys, work, agent, name, values, "--backend", "bwrap")
     assert plan["backend"] == "bwrap" and plan["agent"] == agent
     assert_network(plan, network_of(preset, values, agent))

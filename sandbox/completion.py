@@ -885,7 +885,7 @@ FREE_TEXT = {
                     "a value you choose"),
     # the launcher's list options (LIST_OPTIONS): one or more in one word, separated by commas or spaces (quoted)
     **dict.fromkeys(("--allow", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp",
-                     "--allow-host-port", "--nameserver", "--no-inspect", "--vpn-bypass-tcp"),
+                     "--allow-udp", "--allow-host-port", "--nameserver", "--no-inspect", "--vpn-bypass-tcp"),
                     "addresses you name: one or more, separated by commas or spaces"),
     # addresses, hosts, domains, URLs and networks: anything on the network
     **dict.fromkeys(("--subnet", "--subnet6", "--network", "--ip", "--ip6", "--allow-private",

@@ -1862,7 +1862,8 @@ def parse_dry_run(status, out, err):
 # and the app passes each item as an option of its own, which every sandbox-ai version (an older host's too) takes.
 # Other options' values may hold a comma or a space by meaning (--api-key HOST=NAME=SECRET, --allow-http rules,
 # paths): never split.
-LIST_OPTIONS = ("--allow", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp", "--allow-host-port", "--no-inspect",
+LIST_OPTIONS = ("--allow", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp", "--allow-udp",
+                "--allow-host-port", "--no-inspect",
                 "--nameserver", "--vpn-bypass-tcp", "--dns-lists")
 
 

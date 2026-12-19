@@ -453,7 +453,8 @@ def option_values(tokens, names):
 
 
 REACH_OPTIONS = {"--allow-host": "lower", "--allow-domain": "lower", "--allow-shared-wildcard": "lower",
-                 "--allow-tcp": "", "--allow": "", "--allow-net": "", "--allow-host-port": "", "--nameserver": "", "--dns": None,
+                 "--allow-tcp": "", "--allow-udp": "", "--allow": "", "--allow-net": "", "--allow-host-port": "", "--nameserver": "",
+                 "--dns": None,
                  "--frontier": None, "--egress-all-allow": None, "--offline": None, "--profile": "",
                  **{f"--allow-{name}": None for name in PRESETS}}
 
@@ -469,7 +470,7 @@ def given_by(tokens):
         except ValueError:
             continue
         hosts |= {domain, "*." + domain}
-    return {"hosts": hosts, "tcp": set(values.get("--allow-tcp", [])),
+    return {"hosts": hosts, "tcp": set(values.get("--allow-tcp", [])), "udp": set(values.get("--allow-udp", [])),
             "nets": set(values.get("--allow", [])) | set(values.get("--allow-net", [])),
             "ports": set(values.get("--allow-host-port", [])), "nameservers": set(values.get("--nameserver", [])),
             "presets": {name for name in PRESETS if values.get(f"--allow-{name}")},
@@ -582,6 +583,8 @@ def reach(a):
     for target in dict.fromkeys(a.allow_tcp):
         if target not in named:
             add("tcp", target, *source_of("tcp", target, "tcp"))
+    for target in dict.fromkeys(getattr(a, "allow_udp", None) or []):
+        add("udp", target, *source_of("udp", target, "udp"))
     for net in dict.fromkeys(a.allow):
         add("network", net, *source_of("net", net, "nets"))
     for port in dict.fromkeys(str(p) for p in a.allow_host_port):
@@ -1689,6 +1692,33 @@ def tcp_targets(a):
         if not 1 <= port <= 65535:
             raise ValueError(f"--allow-tcp port out of range: {value!r}")
         result.append((str(address), port))
+    return result
+
+
+def udp_targets(a):
+    """[(address, port)] from --allow-udp: ADDRESS:PORT, [IPv6]:PORT, or a range ADDRESS:FIRST-LAST of at most
+    RUNTIME.UDP_RANGE_PORTS ports (one pair each); every pair is one host's address (runtime.udp_pair), each once.
+    The UDP relay serves RUNTIME.UDP_RELAY_PAIRS pairs at most."""
+    result = []
+    for value in getattr(a, "allow_udp", None) or []:
+        match = re.fullmatch(r"(?:\[([0-9A-Fa-f:.]+)\]|([0-9.]+)):(\d{1,5})(?:-(\d{1,5}))?", str(value))
+        if not match:
+            raise ValueError(f"--allow-udp expects IP:PORT, [IPv6]:PORT or IP:FIRST-LAST: {value!r}")
+        first, last = int(match[3]), int(match[4] or match[3])
+        if not 1 <= first <= last <= 65535:
+            raise ValueError(f"--allow-udp port out of range: {value!r}")
+        if last - first + 1 > RUNTIME.UDP_RANGE_PORTS:
+            raise ValueError(f"--allow-udp {value}: a range names at most {RUNTIME.UDP_RANGE_PORTS} ports")
+        for port in range(first, last + 1):
+            try:
+                pair = RUNTIME.udp_pair(match[1] or match[2], port)
+            except ValueError as exc:
+                raise ValueError(f"--allow-udp {value}: {exc}") from None
+            if pair not in result:
+                result.append(pair)
+    if len(result) > RUNTIME.UDP_RELAY_PAIRS:
+        raise ValueError(f"--allow-udp: at most {RUNTIME.UDP_RELAY_PAIRS} UDP targets (address and port), not "
+                         f"{len(result)}")
     return result
 
 

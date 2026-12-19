@@ -49,7 +49,8 @@ def group_help(p, agent=None):
 # everywhere: a second word after it is never another item (it would be the run of `net allow -A x RUN`, and every
 # reader of saved option lists - project files, presets, MCP definitions, kept starts, the app, older hosts - takes
 # one word per value); quoted, "a b" is the list.
-LIST_OPTIONS = ("--allow", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp", "--allow-host-port",
+LIST_OPTIONS = ("--allow", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp", "--allow-udp",
+                "--allow-host-port",
                 "--no-inspect", "--nameserver", "--vpn-bypass-tcp", "--dns-lists")
 LIST_HELP = "one or more, separated by commas or spaces; repeatable"
 
@@ -302,6 +303,11 @@ def build_parser(agent=None):
                    help="Allow one TCP port on one address or name, e.g. a local LLM server; IPv6 as [ADDR]:PORT; a "
                         "NAME:PORT opens every address the name points to, now and later (a private one too: you named "
                         f"it; never loopback or link-local); {LIST_HELP}")
+    p.add_argument("--allow-udp", action=ListOption, default=[], metavar="IP:PORT",
+                   help="Allow UDP to one port on one address (IP:FIRST-LAST: up to 64 ports), e.g. a target's SNMP "
+                        "(161) or nameserver (53): the datagrams go through the connection proxy's UDP relay, which "
+                        "records each one (the Connections view); not with Tor or --no-proxy; IPv6 as [ADDR]:PORT; "
+                        f"{LIST_HELP}")
     p.add_argument("--allow-host-port", action=ListOption, default=[], metavar="PORT",
                    help="Podman: forward 127.0.0.1:PORT in the sandbox to the same TCP port on the host's loopback, "
                         f"e.g. a local Git server; {LIST_HELP}")

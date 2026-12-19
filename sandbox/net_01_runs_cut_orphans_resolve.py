@@ -1320,6 +1320,9 @@ def request_for(args, op, resolver=resolve):
     https = sorted({address for addresses in names.values() for address in addresses}
                    | set(l.host_networks(hosts)))
     request = {"op": op, "nets": list(args.allow), "https": https, "tcp": [[a, p] for a, p in tcp]}
+    udp = l.udp_targets(argparse.Namespace(allow_udp=list(getattr(args, "allow_udp", None) or [])))
+    if udp:  # (through the run's UDP relay, recorded: runtime_17)
+        request["udp"] = [[a, p] for a, p in udp]
     # The names the human gave follow their addresses (runtime NameFollow): --allow-host NAME on HTTPS (private ones
     # too), --allow-tcp NAME:PORT on its port - resolved here, pinned, each address it may point to opened now.
     given = [h for h in args.allow_host if not h.startswith("*.") and h not in getattr(args, "domain_hosts", ())]

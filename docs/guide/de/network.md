@@ -68,6 +68,7 @@ veröffentlicht keine festen Netze; diese Ziele bleiben per DNS festgeschrieben.
 | `-ys`, `--yes` | Die Risikofrage des Starts mit Ja beantworten, für Skripte (eine Wildcard unter einem geteilten Dienst, mit `--allow-host` angegeben). |
 | `-a`, `--allow-net IP_ODER_CIDR` | Jeder Port und jedes Protokoll einer Adresse oder eines Netzes; `--allow` ist sein älterer Name (gilt weiter überall: Befehlszeile, Projektdateien, Vorlagen, Board-Dateien). |
 | `-t`, `--allow-tcp IP:PORT` | Genau einen TCP-Port auf einer Adresse (IPv6: `[ADR]:PORT`). `NAME:PORT`: diesen Port auf jeder Adresse, auf die der Name zeigt, jetzt und später (er folgt dem Namen; auch einer privaten - Sie haben ihn genannt). |
+| `-u`, `--allow-udp IP:PORT` | Einen UDP-Port auf einer Adresse (`[ADR]:PORT`; `IP:ERSTER-LETZTER`, bis 64 Ports), durch das UDP-Relay des Verbindungsproxys: jedes Datagramm mitgeschnitten (siehe [UDP-Ziele](#udp-ziele)). |
 | `-P`, `--allow-host-port PORT` | Podman: `127.0.0.1:PORT` in der Sandbox erreicht denselben Port am Host-Loopback (mehrfach). |
 | `-R`, `--dns` | Echtes DNS über `1.1.1.1` und `8.8.8.8` (nur UDP/TCP 53 zu diesen). |
 | `-ns`, `--nameserver IP` | Stattdessen diesen Resolver nutzen (mehrfach; impliziert `--dns`). |
@@ -293,6 +294,38 @@ sandbox-ai claude --git-token-secret https://github.com=GH_PUSH --token-proxy --
 ```bash
 ./sandbox-ai claude --git-credentials ~/.git-credentials --git-identity
 ```
+
+### UDP-Ziele
+
+Seit 0.2.84 erreicht ein Lauf UDP-Ports, die Sie nennen: SNMP (161), DNS zum eigenen Nameserver eines Ziels, NTP,
+TFTP, SIP, IKE, beliebiges Unicast-UDP. `--allow-udp 192.0.2.10:161` beim Start (mehrere:
+`192.0.2.10:161,192.0.2.53:53`, ein kurzer Bereich `192.0.2.10:5060-5061`), `sandbox-ai net allow LAUF --allow-udp
+IP:PORT` während er läuft (`net revoke` nimmt es zurück; die Netzwerk-Karte der App und des Webs: *IP:PORT (UDP)*),
+die Pentest-Presets mit `--preset-value udp=161,53`.
+
+- **Durch das Relay, mitgeschnitten**: die Firewall leitet die Datagramme jedes Paars auf einen eigenen Port am
+  Loopback des Proxys um (ab 15100, höchstens 128 Paare); das Relay schickt sie von seinem eigenen Socket weiter und
+  die Antworten zurück. Jedes Datagramm steht mit Richtung, Zeit und Bytes im Verbindungsprotokoll (`event` `udp`,
+  die ersten 256 KiB je Richtung und Fluss: die Einstellung `tcp_capture_limit`) - die Seite Verbindungen, *Anfragen
+  und Antworten* im Web und `sandbox-ai logs --connections` zeigen die Datagramme jedes Flusses als Hex-Dump,
+  *Geparst* liest SNMP (Version, Community, PDU, OIDs und Werte) und DNS (Frage, Antworten); ein Fluss heißt `snmp`,
+  `dns`, `ntp`, `tftp`, `sip`, `ike`, `dtls`, `quic` nach seinen ersten Bytes, sonst nach dem Port. *Als
+  Python-Skript kopieren* schickt die Datagramme des Clients erneut.
+- **Sonst verlässt kein UDP die Sandbox**: kein anderer Port, keine andere Adresse, auch nicht das Relay selbst zu
+  einem Port, der kein Paar ist. Die Datagramme von ARTEX nehmen denselben Weg und heißen ARTEX.
+- **Kill-Switch, ein strengerer Modus und ein Zurücknehmen** schließen ein Paar sofort (das Relay prüft den
+  Kill-Switch auch für jedes Datagramm); `high` und `paranoid` lehnen `--allow-udp` ab wie `--allow-tcp`.
+- **Nicht mit** `--no-proxy`, dem Bubblewrap-Backend (es hat keinen Proxy) oder Tor (Tor trägt kein UDP): der Start
+  sagt es. `--pentest-all` erweitert die Ziele nicht. Der DNS-Stub bleibt, wie er ist.
+- **Netze von `--allow-net`**: UDP zu einem erlaubten Netz geht weiter direkt, nicht durch das Relay, und wird nicht
+  mitgeschnitten (das Relay muss sein Ziel vorher kennen: der Proxy darf nicht lesen, wohin ein Datagramm sonst
+  wollte). Für mitgeschnittenes UDP zu einem solchen Host nennen Sie seine Ports zusätzlich mit `--allow-udp`: das
+  Paar geht dann durch das Relay.
+- Kein Broadcast oder Multicast, kein Loopback; eine Antwort von einem anderen Port oder einer anderen Adresse als
+  der des Paars erreicht den Agenten nicht (eine TFTP-Übertragung von einem neuen Port des Servers: diesen Port auch
+  erlauben).
+- **Ein Paar auf Port 443** geht als rohe Datagramme durch das Relay und wird mitgeschnitten wie jedes andere; das
+  übrige UDP/443 gehört HTTP/3 (unter [Verbindungs-Proxy](#verbindungs-proxy): das Gateway oder *port unreachable*).
 
 ### Git-Logins im Proxy (sandbox-ai git-logins)
 
@@ -840,7 +873,13 @@ Jede TCP-Verbindung des Agenten läuft durch einen Proxy, den sandbox-ai mit der
 - **Transparent:** Die Firewall leitet jede Verbindung um (nftables-NAT im Namespace der Sandbox); Programme brauchen keine Proxy-Einstellungen. Der Proxy verbindet sich selbst mit dem ursprünglichen Ziel, weiter hinter der Allow-Liste der Firewall, und lehnt sofort ab, was die Netzwerkoptionen nicht erlauben.
 - **TLS wird geöffnet** mit einer CA, die nur für diesen Lauf erzeugt wird (Schlüssel und Zertifikate bleiben im privaten Verzeichnis des Proxys und verschwinden mit dem Lauf).
   - Der Agent vertraut ihr über das System-Bundle und `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PIP_CERT`, `CARGO_HTTP_CAINFO`, `NODE_EXTRA_CA_CERTS` und ähnliche.
-  - Der Proxy prüft den echten Server gegen die CAs des Systems. Angeboten wird nur HTTP/1.1; WebSockets funktionieren; QUIC/HTTP3 (UDP) wird nicht geproxyt.
+  - Der Proxy prüft den echten Server gegen die CAs des Systems. Über TCP wird nur HTTP/1.1 angeboten; WebSockets funktionieren; HTTP/3 siehe unten.
+- **HTTP/3 (QUIC, UDP-Port 443):**
+  - Jedes Backend: UDP an Port 443, das der Lauf nicht erlaubt, wird sofort mit *port unreachable* beantwortet, so dass ein Programm, das zuerst HTTP/3 versucht, sofort auf HTTPS über TCP ausweicht (wo der Proxy und die Freigaben es sehen). Jeder Versuch ist ein abgelehntes Paket mit `"quic": true`.
+  - Podman auf diesem Rechner, sobald die Pakete des Gateways da sind: Der Proxy nimmt auch HTTP/3 an. `sandbox-ai build` und `sandbox-ai doctor --fix` laden sie (aioquic und was es braucht, per SHA-256 festgelegt in `sandbox/quic.lock`) nach `~/.local/share/sandbox-ai/extras/quic-HASH/`, schreibgeschützt eingebunden; ohne sie sagt ein Start das einmal und bleibt beim Ausweichen.
+  - Ein Gateway-Prozess des Proxys beendet QUIC mit der Sitzungs-CA; jede Anfrage durchläuft dieselben Regeln, Prüfungen, Zugangsdaten und Protokolle wie über TCP und geht als HTTP/1.1 über TLS an den Server. Die Einträge haben `"protocol": "h3"`; die Wire-Ansicht zeigt zuerst die HTTP/3-Frames, dann was weitergeschickt wurde.
+  - Über QUIC wird nichts gefragt: Eine Verbindung, die gefragt oder abgelehnt würde, wird verworfen (`quic-refused`), und das Programm weicht auf TCP aus, wo gefragt wird.
+  - Das Gateway hat die uid des Proxys (der Proxy hat das Wechseln vorher abgegeben), ist nicht dumpbar, und sein eigener seccomp-Filter erlaubt keinen Socket außer dem zum Proxy. Stirbt es mehr als dreimal in 10 Minuten, bleibt der Lauf beim Ausweichen. Nicht mit Bubblewrap, Tor oder entferntem Podman; der Browser lässt QUIC nur an, wenn das Gateway da ist.
 - **Protokolliert:** jede HTTP-Anfrage (Methode, volle URL, Status, Header, Bodys: die ersten 64 KiB der Anfrage, die ersten 512 KiB der Antwort, gzip/deflate entpackt), jede andere Verbindung (Ziel, Bytes, Dauer) und alles Abgelehnte.
   - **Wie auf der Leitung:** der Kopf jeder Anfrage genau so, wie der Proxy ihn an den Server schrieb, und der Kopf jeder Antwort, wie er kam, mit der Chunk-Rahmung ihrer Inhalte: die vorgegebene Ansicht (App, Web, `sandbox-ai logs VERZ --connections`), durchsuchbar und filterbar, und *Als curl / Python / Ruby kopieren*. Die Zugangsdaten, die der Proxy einsetzte, sind dort Sternchen ([die Ansicht wie auf der Leitung](observe.md#die-ansicht-wie-auf-der-leitung-suche-und-kopieren-als)).
   - Ein Body, den das Log schon enthält (eine Modell-Anfrage wiederholt ihren System-Prompt und die Tools), wird ein Verweis (`"same_as"`: Verbindung, Zeit, Digest). Eine binäre Antwort (ein Download) wird bis zur selben Grenze protokolliert; Bilder, Videos und Audio nur mit Typ, Größe und SHA-256, außer `response_media` ist true; `connection_bodies text` hält Downloads nur mit Größe, Digest und ersten 64 Bytes. Was gesendet wurde (ein binärer Upload), wird bis 64 KiB protokolliert.

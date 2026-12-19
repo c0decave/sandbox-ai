@@ -523,6 +523,12 @@ def launcher_tor(a):
     return (getattr(a, "vpn_profile", None) or {}).get("type") == "tor"
 
 
+def launcher_quic(a):
+    """The proxy's HTTP/3 gateway carries the pod's QUIC (the launcher's quic_folder); a stand-in A without a backend
+    (a test's, the app's) has none."""
+    return getattr(a, "backend", None) == "podman" and launcher().quic_folder(a) is not None
+
+
 def vnc_dir(a, l=None):
     """The folder of the browser's VNC socket on the host: beside the run's directory (only you can open it)."""
     if getattr(a, "control_dir", None):
@@ -547,6 +553,8 @@ def config(a):
     found = {"kind": a.browser, "control": control_of(a), "screen": SCREEN, "display": DISPLAY,
              "screen_max": f"{MAX_SCREEN[0]}x{MAX_SCREEN[1]}x24",
              "cdp_port": CDP_PORT if agent_drives(a) else None, "profile": kind, "tor": launcher_tor(a)}
+    if launcher_quic(a):  # QUIC where the proxy's HTTP/3 gateway carries it (the pod's firewall sends UDP/443 there)
+        found["quic"] = True
     if is_tor_browser(a):
         found.update({"socks_port": TOR_BROWSER_SOCKS_PORT, "security": security_of(a)})
     # (where a file may be opened from: its workspaces' paths as mounted, mounts(); the runtime's gate, open_roots)
@@ -863,7 +871,8 @@ def settings_text(a):
                 "(no tor of its own: TOR_PROVIDER=none, TOR_SKIP_LAUNCH=1, its launcher off), its security level "
                 f"{security_of(a)}; its policies: no updater, no telemetry, no extension updates"]
     found = ["DNS: only the pod's resolv.conf and hosts - " + (
-        "DNS over HTTPS off (Local State dns_over_https.mode off), QUIC off" if a.browser == "chromium" else
+        "DNS over HTTPS off (Local State dns_over_https.mode off), " +
+        ("QUIC through the proxy's HTTP/3 gateway" if launcher_quic(a) else "QUIC off") if a.browser == "chromium" else
         "DNS over HTTPS off (network.trr.mode 5), HTTP/3 off"),
              "no prefetching, Safe Browsing lists, telemetry, crash reports, updates or other calls of its own"]
     if launcher_tor(a):

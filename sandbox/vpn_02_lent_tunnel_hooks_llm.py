@@ -977,6 +977,10 @@ def validate_tor(a, profile, option, l):
     if getattr(a, "no_proxy", False):
         raise ValueError(f"{option} {a.vpn} is a Tor profile, which needs the connection proxy: it hands the agent's "
                          "connections to Tor's TransPort; drop --no-proxy")
+    if getattr(a, "allow_udp", None):
+        raise ValueError(f"--allow-udp: {option} {a.vpn} is a Tor profile, and Tor carries no UDP at all (only TCP "
+                         "streams and its own DNS) - a UDP target cannot be reached behind it; drop --allow-udp, or use "
+                         "a WireGuard or Tailscale profile")
     ports = {rt.TOR_TRANS_PORT, *([rt.TOR_SOCKS_PORT] if profile["tor"].get("socks") else []),
              *([rt.TOR_BROWSER_SOCKS_PORT] if tor_browser_wanted(a) else [])}
     for port in sorted(ports & set(l.host_ports(a))):

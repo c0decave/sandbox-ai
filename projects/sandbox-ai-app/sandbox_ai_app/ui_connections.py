@@ -32,6 +32,7 @@ SEARCH_MARKS_MOST = 2000  # matches of the search marked in the panes of one rec
 EXPORTS = (("curl", N_("Copy as curl command")), ("python", N_("Copy as Python script")),
            ("ruby", N_("Copy as Ruby script")), ("hex", N_("Copy as hex dump")))
 CAPTURE_EXPORTS = ("python", "hex")  # what a connection that was no HTTP can be copied as (capture_view.py)
+UDP_EXPORTS = ("python", "hex")  # and a UDP flow of the UDP relay (datagram_view.py)
 METHODS = ("", "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT")
 OUTCOMES = (("", N_("any outcome")), ("allowed", N_("allowed")), ("refused", N_("refused")),
             ("asked", N_("asked")), ("pentest-all", N_("passed by pentest-all")), ("error", N_("error")))
@@ -1044,6 +1045,8 @@ class ConnectionsPage(QWidget):
         its conversation as it went (Parsed: the light reading of its protocol, then the record)."""
         from .response_panes import note_text, shown_text, wrapped
         parsed = self.captured_parsed(record) if self.parsed.isChecked() else []
+        udp = isinstance(record, dict) and record.get("event") == "udp"  # (a flow of the UDP relay, --allow-udp)
+        datagrams = self.datagrams_parsed(record) if udp and self.parsed.isChecked() else None
         if isinstance(record, dict) and ("_capture" in record or "_capture_error" in record):
             record = {key: value for key, value in record.items() if key not in ("_capture", "_capture_error")} \
                 if self.parsed.isChecked() else record  # (bytes: never in the JSON of the record)
@@ -1062,6 +1065,8 @@ class ConnectionsPage(QWidget):
                    if not pane.isHidden()]
             request = {key: value for key, value in self.viewed(record, mode).items() if key not in own} \
                 if own and isinstance(record, dict) else self.viewed(record, mode)
+            if datagrams is not None:  # (a UDP flow: each datagram read - SNMP, DNS -, then the record with them)
+                parsed, request = datagrams
             text = json.dumps(request, indent=2, ensure_ascii=True)
             if parsed:
                 text = "\n".join(printable_text(line) for line in parsed) + "\n\n" + text
@@ -1074,6 +1079,16 @@ class ConnectionsPage(QWidget):
             if not self.proxy.isHidden():
                 self.proxy.show_record(record, views)
         self.mark_search()
+
+    def datagrams_parsed(self, record):
+        """([line], record) of a UDP flow with Parsed on: the light reading of its datagrams (datagram_view.parsed:
+        SNMP's community and OIDs, DNS's question and answers), and the record with each datagram as text and read in
+        place of its base64; None where this sandbox-ai has no datagram_view (an older one: the record as it is)."""
+        try:
+            views = self.sai.module("datagram_view")
+        except (OSError, ImportError, AttributeError):
+            return None
+        return views.parsed(record.get("protocol"), views.turns(record)), views.parsed_record(record)
 
     def replay(self):
         """sandbox-ai's replay_export module (Copy as curl / Python / Ruby), None where this sandbox-ai has none."""
@@ -1095,6 +1110,9 @@ class ConnectionsPage(QWidget):
                 return
             self.copy_state(True, kinds=CAPTURE_EXPORTS)
             return
+        if isinstance(record, dict) and record.get("event") == "udp":  # (its datagrams: a Python script, a hex dump)
+            self.copy_state(True, kinds=UDP_EXPORTS)
+            return
         try:
             exports.request_of(record)
         except ValueError:
@@ -1104,7 +1122,7 @@ class ConnectionsPage(QWidget):
 
     def copy_state(self, enabled, why=None, kinds=None):
         """Copy as… and its entries on or off (WHY: the reason, its tooltip); KINDS: only those entries on (a
-        connection that was no HTTP: Python and hex dump)."""
+        connection that was no HTTP, a UDP flow: Python and hex dump)."""
         self.copy_why = None if enabled else why
         self.copy_kinds = kinds
         widgets.set_enabled(self.copy_as, enabled, why)

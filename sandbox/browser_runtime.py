@@ -338,12 +338,14 @@ def chromium_command(cfg, profile, url=None):
             # read-only root, the pod's firewall) is the boundary.
             "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
             "--disable-dev-shm-usage",  # its shared memory in /tmp: nothing in the pod's shared /dev/shm
-            "--disable-gpu", "--disable-quic",  # QUIC (UDP) would not pass the proxy anyway
+            "--disable-gpu",
             # Nothing of its own on the network (approvals and Tor runs would see it): no updates, pings, metrics.
             "--disable-background-networking", "--disable-component-update", "--disable-sync", "--no-pings",
             "--disable-domain-reliability", "--disable-breakpad", "--metrics-recording-only",
             "--disable-client-side-phishing-detection", "--disable-features=" + ",".join(CHROMIUM_FEATURES_OFF),
             "--window-position=0,0", f"--window-size={width},{height}"]
+    if not cfg.get("quic"):  # (QUIC passes the proxy only through its HTTP/3 gateway: config.json "quic")
+        argv.append("--disable-quic")
     if cfg.get("tor"):
         argv += list(CHROMIUM_TOR)
     if cfg.get("cdp_port"):

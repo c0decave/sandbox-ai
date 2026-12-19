@@ -285,6 +285,24 @@ CA, and what parse safety off relays raw. What is allowed does not change.
 - Not recorded: a connection passed through unopened (`--no-inspect`: only its
   encrypted bytes went by).
 
+### UDP flows
+
+The flows of the UDP relay (`--allow-udp`, see [UDP targets](network.md#udp-targets)) are records of their own
+(`event` `udp`): the client, the pair, what it spoke (`protocol`: by the first bytes, else the port), the datagrams
+and bytes each way, and each datagram as it went (`chunks`: direction, milliseconds since the flow began, its bytes).
+A long flow is recorded in parts (each 30 s, or after a second of quiet).
+
+- **The default view**: each datagram with who sent how many bytes when, then a hex dump (offset, hex, ASCII);
+  *Parsed* (on request) reads SNMP - version, community or v3 user, PDU, request id, the OIDs and their values - and
+  DNS - id, question, answers.
+- **Search and filters** as for any connection: the search reads the datagrams and what *Parsed* says (a community,
+  an OID, a DNS name); `--host`, `--outcome`, the size and time filters apply.
+- **Copy as Python script** (a socket script that sends the client's datagrams to the target again, in order, and
+  prints each answer) or **hex dump**: right-click, the web's buttons, `--as python|hex --id ID`.
+- **Kept**: the first 256 KiB each way per flow (the setting `tcp_capture_limit`); a datagram beyond it is counted,
+  one cut at it is kept in part - both said. An ICMP error to the relay's datagram (a closed port) is noted.
+- **Who sent it**: the agent, or ARTEX (its own user), as for TCP.
+
 ### A start's own logs
 
 `sandbox-ai logs NAME --supervisor` prints the newest lines of the start NAME's

@@ -20,11 +20,14 @@ LIVE, OPTIONS, RESTART = "live", "options", "restart"
 # The options whose Add now the app gives (the Sessions page's calls; board_live_parts.add_now).
 ADD = ("--workspace", "--toolchain", "--device", "--mcp", "--helper", "--with", "--service", "--browser", "--kit",
        "--api-key", "--secret-env", "--git-token-secret", "--git-token-env", "--git-token-file",
-       "--allow-host", "--allow-domain", "--allow", "--allow-tcp", "--allow-host-port", "--dns", "--nameserver")
+       "--allow-host", "--allow-domain", "--allow", "--allow-tcp", "--allow-udp", "--allow-host-port", "--dns",
+       "--nameserver")
 # What can be taken out again while it runs (what was added during the run).
 REMOVE = ("--workspace", "--toolchain", "--device", "--mcp", "--helper", "--with", "--service", "--kit", "--secret-env",
-          "--allow-host", "--allow-domain", "--allow", "--allow-tcp", "--allow-host-port", "--dns", "--nameserver")
-NET = ("--allow-host", "--allow-domain", "--allow", "--allow-tcp", "--allow-host-port", "--dns", "--nameserver")
+          "--allow-host", "--allow-domain", "--allow", "--allow-tcp", "--allow-udp", "--allow-host-port", "--dns",
+          "--nameserver")
+NET = ("--allow-host", "--allow-domain", "--allow", "--allow-tcp", "--allow-udp", "--allow-host-port", "--dns",
+       "--nameserver")
 # Shown and acted on by the part's own rows (the Limits part's "Apply these limits now", the MCP part's "Apply this
 # board's limits now"), or a detail of another value (the browser's control and profile, a toolchain offline, the
 # workspaces read-only): not listed here a second time.

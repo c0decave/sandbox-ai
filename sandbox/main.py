@@ -875,6 +875,11 @@ def main(argv):
             say("sandbox-ai build: note: built as root, the image goes into root's Podman store "
                 "(/var/lib/containers/storage); starts by another user do not see it - run sandbox-ai build as "
                 f"the user who starts the sandboxes{' (' + who + ')' if who and who != 'root' else ''}")
+        if rest[:1] not in (["-h"], ["--help"]):  # the proxy's HTTP/3 gateway's parts (sandbox/quic.lock), if missing
+            try:
+                module("quic_extras").fetch_for_command(lambda text: say(f"sandbox-ai build: {text}"))
+            except Exception as exc:  # noqa: BLE001 - never a reason for a build to fail
+                say(f"sandbox-ai build: note: HTTP/3 interception's parts were not fetched ({exc})")
         if build_all_wanted(rest) or build_several(rest):
             return logged_command(command, rest, lambda: build_all(rest))
         bash(os.path.join(HERE, "build_image.sh"), rest)  # (it logs what it was asked and how it ended itself)

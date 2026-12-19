@@ -3331,5 +3331,15 @@ addLanguage("pl", {
   "redact_activity masked something: not byte for byte.": "redact_activity coś zamaskował: nie bajt w bajt.",
   "{protocol}: told by the port alone.": "{protocol}: rozpoznany tylko po porcie.",
   "Not kept: {why}": "Nie zachowano: {why}",
-  "Not readable: {why}": "Nie do odczytania: {why}"
+  "Not readable: {why}": "Nie do odczytania: {why}",
+  "The capture keeps {limit} bytes each way per flow: {cut} datagram(s) kept in part, {more} more only counted.": "Przechwytywanie zachowuje {limit} bajtów w każdą stronę na przepływ: {cut} datagram(ów) zachowanych częściowo, {more} kolejnych tylko policzonych.",
+  "+{ms} ms: {error} (an ICMP error to the relay's datagram; the client saw none).": "+{ms} ms: {error} (błąd ICMP na datagram przekaźnika; klient go nie widział).",
+  "The flow ended: {why}.": "Przepływ zakończył się: {why}.",
+  "Datagrams": "Datagramy",
+  "through the UDP relay, every datagram recorded": "przez przekaźnik UDP, każdy datagram zapisany",
+  "UDP to {targets} (through the relay, recorded)": "UDP do {targets} (przez przekaźnik, zapisywane)",
+  "SNMP, DNS, NTP, TFTP, SIP, IKE: through the connection proxy's UDP relay, every datagram in the connection log": "SNMP, DNS, NTP, TFTP, SIP, IKE: przez przekaźnik UDP proxy połączeń, każdy datagram w dzienniku połączeń",
+  "HTTP/3 (QUIC connection {connection}, stream {stream}): first the frames as the proxy's gateway received them, then the HTTP/1.1 it sent on to the server.": "HTTP/3 (połączenie QUIC {connection}, strumień {stream}): najpierw ramki tak, jak odebrała je brama proxy, potem HTTP/1.1, które przekazało dalej do serwera.",
+  "HTTP/3 (QUIC connection {connection}, stream {stream}): the frames as the proxy's gateway received them.": "HTTP/3 (połączenie QUIC {connection}, strumień {stream}): ramki tak, jak odebrała je brama proxy.",
+  "The stream was reset ({code}).": "Strumień został przerwany ({code})."
 });

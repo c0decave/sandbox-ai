@@ -3547,7 +3547,18 @@ const TEXTS = {
   "redact_activity masked something: not byte for byte.": { "de": "redact_activity hat etwas maskiert: nicht Byte für Byte." },
   "{protocol}: told by the port alone.": { "de": "{protocol}: nur am Port erkannt." },
   "Not kept: {why}": { "de": "Nicht aufbewahrt: {why}" },
-  "Not readable: {why}": { "de": "Nicht lesbar: {why}" }
+  "Not readable: {why}": { "de": "Nicht lesbar: {why}" },
+  // == the flows of the UDP relay (--allow-udp, 2026-12-19) ==
+  "The capture keeps {limit} bytes each way per flow: {cut} datagram(s) kept in part, {more} more only counted.": { "de": "Der Mitschnitt behält {limit} Bytes je Richtung und Fluss: {cut} Datagramm(e) nur teilweise behalten, {more} weitere nur gezählt." },
+  "+{ms} ms: {error} (an ICMP error to the relay's datagram; the client saw none).": { "de": "+{ms} ms: {error} (ein ICMP-Fehler auf das Datagramm des Relays; der Client sah keinen)." },
+  "The flow ended: {why}.": { "de": "Der Fluss endete: {why}." },
+  "Datagrams": { "de": "Datagramme" },
+  "through the UDP relay, every datagram recorded": { "de": "durch das UDP-Relay, jedes Datagramm mitgeschnitten" },
+  "UDP to {targets} (through the relay, recorded)": { "de": "UDP zu {targets} (durch das Relay, mitgeschnitten)" },
+  "SNMP, DNS, NTP, TFTP, SIP, IKE: through the connection proxy's UDP relay, every datagram in the connection log": { "de": "SNMP, DNS, NTP, TFTP, SIP, IKE: durch das UDP-Relay des Verbindungs-Proxys, jedes Datagramm im Verbindungsprotokoll" },
+  "HTTP/3 (QUIC connection {connection}, stream {stream}): first the frames as the proxy's gateway received them, then the HTTP/1.1 it sent on to the server.": { "de": "HTTP/3 (QUIC-Verbindung {connection}, Stream {stream}): zuerst die Frames, wie das Gateway des Proxys sie empfing, dann das HTTP/1.1, das er an den Server weiterschickte." },
+  "HTTP/3 (QUIC connection {connection}, stream {stream}): the frames as the proxy's gateway received them.": { "de": "HTTP/3 (QUIC-Verbindung {connection}, Stream {stream}): die Frames, wie das Gateway des Proxys sie empfing." },
+  "The stream was reset ({code}).": { "de": "Der Stream wurde abgebrochen ({code})." }
 };
 
 loadLanguage(LANGUAGE);

@@ -798,7 +798,9 @@ store (`sandbox-ai login AGENT`). Open:
 ## Connection proxy: next steps
 
 - HTTP/2 towards clients that insist on it (gRPC); today only HTTP/1.1 is offered.
-- QUIC/HTTP3 is not proxied; UDP stays with the firewall rules.
+- HTTP/3 (0.2.84): stage 2 (the proxy's gateway) only with a local Podman; Bubblewrap, Tor and a remote Podman keep
+  the fast fallback to TCP. The UDP relay should hand UDP/443 to `QuicGateway.datagram` (runtime_18_quic.py) instead
+  of the gateway's own listener. Firefox keeps HTTP/3 off. The gateway shares the proxy's uid (see runtime_18_quic.py).
 - The push check finds what its rules describe. An agent that deliberately encodes data (base64,
   archives, encryption) gets past any pattern check; the connection log records what was sent.
 - Live tests of the NAT redirect on real Podman and Bubblewrap hosts.

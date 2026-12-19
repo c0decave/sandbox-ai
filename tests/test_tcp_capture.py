@@ -83,7 +83,8 @@ def test_capture_keeps_each_direction_up_to_its_limit_and_says_so():
 
 
 def test_capture_within_the_memory_budget_only():
-    budget = rt.CaptureBudget(4)
+    budget = rt.CaptureBudget(16)
+    assert budget.take(12) == 12  # (other connections hold 12 of the 16)
     capture = rt.TcpCapture(100, budget=budget)
     capture.outbound(b"abcdef")
     assert bytes(capture.turns[0][2]) == b"abcd" and capture.cut == {"out": "memory"}
@@ -498,3 +499,185 @@ def test_the_real_command_shows_and_exports_a_captured_connection(tmp_path):
                           "5.1"], capture_output=True, text=True, env=env, timeout=120)
     assert run.returncode == 0, run.stderr
     assert "HOST, PORT = '127.0.0.1', 6379" in run.stdout
+
+
+# --- review of the capture (2026-12-19): what a server or the agent sends cannot drive the terminal -----------------
+
+HOSTILE = (b"+OK\r\n\x1b]52;c;cHduZWQ=\x07\x1b[1A\x1b[2K\rrefused? no\xc2\x9b2J \xe2\x80\xae dlrow \xe2\x81\xa6x"
+           b"\xe2\x81\xa9\r\n")
+TERMINAL_CONTROLS = ("\x1b", "\x07", "\r", "\x9b", "\u202e", "\u2066", "\u2069")
+
+
+def test_logs_cli_shows_terminal_controls_of_captured_bytes_escaped(tmp_path, capsys):
+    """ESC ]52 (the clipboard), cursor up and erase line, a lone CR, the 8-bit CSI (U+009B) and the bidi overrides a
+    server put in its answer are shown as escapes - never sent to the terminal as they are."""
+    logged(tmp_path, [(0, b"PING\r\n"), (1, HOSTILE)])
+    assert logs.cli([str(tmp_path), "--connections", "--protocol", "redis"]) == 0
+    out = capsys.readouterr().out
+    assert "--- conversation (redis)" in out and "refused? no" in out
+    assert not [control for control in TERMINAL_CONTROLS if control in out], repr(out)
+    assert "\\x1b]52;c;" in out and "\\x9b" in out and "\\u202e" in out and "\\x0d" in out
+    assert logs.cli([str(tmp_path), "--connections", "--as", "hex", "--id", "5.1"]) == 0
+    assert not [control for control in TERMINAL_CONTROLS if control in capsys.readouterr().out]
+
+
+def test_python_export_keeps_the_server_name_in_its_comment_harmless():
+    """The TLS server name (the agent's choice) in the script's comment: escaped, never a line of code."""
+    record = {"connection": 4, "event": "tls", "protocol": "redis", "destination": "127.0.0.1:6379",
+              "host": "db.example\nimport os; os.system('id')  #\u202e", "capture": {"turns": 1},
+              "_capture": [("out", 0, b"PING\r\n")]}
+    script = cv.python_script(record)
+    assert "\nimport os" not in script and "\u202e" not in script
+    assert f"server_hostname={record['host']!r}" in script and "\\u202e" in script
+    compile(script, "export", "exec")
+    lines = [line for line in script.splitlines() if "db.example" in line]
+    assert lines[0].startswith("# ") and "db.example\\x0aimport os" in lines[0]
+
+
+def test_the_real_command_prints_terminal_controls_of_a_capture_escaped(tmp_path):
+    """Through the real entry point (./sandbox-ai logs --connections), as a human runs it in a terminal."""
+    import subprocess
+    logged(tmp_path, [(0, b"PING\r\n"), (1, HOSTILE)])
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "XDG_STATE_HOME": str(tmp_path / "state"),
+           "XDG_CONFIG_HOME": str(tmp_path / "config"), "XDG_RUNTIME_DIR": str(tmp_path)}
+    run = subprocess.run([str(ROOT / "sandbox-ai"), "logs", str(tmp_path), "--connections"], capture_output=True,
+                         env=env, timeout=120)
+    assert run.returncode == 0, run.stderr
+    out = run.stdout.decode("utf-8")
+    assert "refused? no" in out and "\\x1b]52;c;" in out
+    assert not [control for control in TERMINAL_CONTROLS if control in out], repr(out)
+
+
+# --- review of the capture (2026-12-19, L3): one connection cannot take the budget, masking of encoded secrets --------
+
+def test_one_connection_holds_at_most_its_share_of_the_budget():
+    """A connection of a 64 MiB tcp_capture_limit cannot hold all the proxy's capture memory: at most
+    1/CAPTURE_SHARE of it - the next connection is still captured."""
+    budget = rt.CaptureBudget(1000)
+    greedy = rt.TcpCapture(10000, budget=budget)
+    greedy.outbound(b"x" * 600)
+    greedy.inbound(b"y" * 600)
+    share = 1000 // rt.CAPTURE_SHARE
+    assert greedy.held == sum(greedy.sizes) == share == budget.used
+    assert greedy.cut == {"out": "memory", "in": "memory"}
+    later = rt.TcpCapture(10000, budget=budget)
+    later.outbound(b"z" * 100)
+    assert later.sizes == [100, 0] and later.cut == {}
+    greedy.release()
+    later.release()
+    assert budget.used == 0
+
+
+def test_a_cut_connection_takes_no_more_of_the_budget(monkeypatch):
+    """Beyond the turn limit and after a cut for memory nothing more is charged (an agent's chatty connection
+    starved every later one into "cut: memory" while its sizes stayed the same), and nothing more is kept."""
+    monkeypatch.setattr(rt, "CAPTURE_TURNS_MOST", 3)
+    budget = rt.CaptureBudget(1 << 20)
+    chatty = rt.TcpCapture(1 << 20, budget=budget)
+    for _ in range(50):
+        chatty.outbound(b"a" * 100)
+        chatty.inbound(b"b" * 100)
+    assert len(chatty.turns) == 3 and chatty.cut == {"in": "turns", "out": "turns"}
+    assert budget.used == chatty.held == sum(chatty.sizes) == 300
+    chatty.release()
+    small = rt.CaptureBudget(4 * 100)
+    small.take(380)
+    starved = rt.TcpCapture(1000, budget=small)
+    starved.outbound(b"c" * 50)
+    assert starved.sizes == [20, 0] and starved.cut == {"out": "memory"}
+    small.give(380)  # (the others ended: the budget is free again)
+    starved.outbound(b"d" * 50)  # (no gap in what is kept: the direction stays cut)
+    starved.inbound(b"e" * 10)
+    assert bytes(starved.turns[0][2]) == b"c" * 20 and small.used == starved.held == 30
+    starved.release()
+
+
+def block_turns(block):
+    """[(way, ms, bytes)] of a capture BLOCK, as capture_view reads them."""
+    head, found, at = len(cv.CAPTURE_MAGIC) + cv.HEAD.size, [], len(cv.CAPTURE_MAGIC) + cv.HEAD.size
+    assert block.startswith(cv.CAPTURE_MAGIC) and head <= len(block)
+    for _ in range(cv.HEAD.unpack_from(block, len(cv.CAPTURE_MAGIC))[1]):
+        way, ms, size = cv.TURN.unpack_from(block, at)
+        found.append((cv.WAYS[way], ms, block[at + cv.TURN.size:at + cv.TURN.size + size]))
+        at += cv.TURN.size + size
+    assert at == len(block)
+    return found
+
+
+def plain_login(user, secret):
+    import base64
+    return base64.b64encode(b"\x00" + user + b"\x00" + secret)
+
+
+@pytest.mark.parametrize("offset", ["", "u", "us"])
+def test_encoded_forms_of_an_injected_secret_are_stars_across_turns(offset):
+    """What sandbox-ai put in itself is stars in its encodings too: base64 (SMTP AUTH PLAIN's \\0user\\0pass at each
+    offset, HTTP Basic in raw TCP), URL-encoded, UTF-16LE - also where it went in two turns."""
+    import base64
+    import urllib.parse
+    secret = "tok/Secret+value=1234"
+    plain = plain_login(offset.encode() + b"ser", secret.encode())
+    basic = base64.b64encode(b"user:" + secret.encode())
+    capture = rt.TcpCapture(1 << 16, budget=None)
+    capture.outbound(b"AUTH PLAIN " + plain[:9])
+    capture.inbound(b"334 \r\n")
+    capture.outbound(plain[9:] + b"\r\nAuthorization: Basic " + basic + b"\r\nq=" +
+                     urllib.parse.quote(secret, safe="").encode() + b"&w=" + secret.encode("utf-16-le"))
+    block = capture.block(1, rt.capture_forms([secret]))
+    found = b"".join(data for way, _, data in block_turns(block) if way == "out")
+    decoded = base64.b64decode(found.split(b"AUTH PLAIN ")[1].split(b"\r\n")[0].replace(b"*", b"A") + b"==")
+    assert secret.encode()[3:-3] not in decoded, decoded
+    assert secret.encode()[3:-3] not in base64.b64decode(found.split(b"Basic ")[1].split(b"\r\n")[0]
+                                                         .replace(b"*", b"A") + b"==")
+    assert urllib.parse.quote(secret, safe="").encode() not in found
+    assert secret.encode("utf-16-le") not in found and b"Secret" not in found
+    assert capture.masked >= 4
+
+
+def test_redaction_patterns_across_turns(monkeypatch):
+    """redact_activity's patterns over each direction as one stream: a Bearer token the client sent in two turns is
+    masked (the turn it began in holds the mask, the rest of it is gone from the next)."""
+    monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", True)
+    capture = rt.TcpCapture(1 << 16, budget=None)
+    capture.outbound(b"Authorization: Bearer abcd")
+    capture.inbound(b"+OK\r\n")
+    capture.outbound(b"efgh12345678\r\nPING\r\n")
+    block, changed = rt.redacted_block(capture.block(2))
+    assert changed
+    found = block_turns(block)
+    assert found[0][2] == b"Authorization: Bearer [redacted]" and found[1][2] == b"+OK\r\n"
+    assert found[2][2] == b"\r\nPING\r\n"
+    assert b"abcd" not in block and b"efgh1234" not in block
+
+
+@pki_needed
+def test_the_proxy_masks_an_injected_key_sent_as_smtp_auth_plain(tmp_path):
+    """End to end through the real ProxyServer: a key sandbox-ai puts in (api_keys) that went over a plain SMTP
+    connection as AUTH PLAIN (base64 of \\0user\\0key, in two pieces) is stars in the capture file."""
+    import base64
+    key = "key-Inject3d-Value-0987"
+
+    def server(connection):
+        connection.sendall(b"220 mx ESMTP\r\n")
+        read_until(connection, b"\r\n")
+        connection.sendall(b"334 \r\n")
+        read_until(connection, b"\r\n")
+        connection.sendall(b"235 ok\r\n")
+    port = serve_once(server)
+    proxy = Proxy(tmp_path, port, config={"api_keys": [{"host": "api.example", "header": "x-api-key", "key": key}]})
+    try:
+        login = base64.b64encode(b"\x00someone\x00" + key.encode())
+        with socket.create_connection(("127.0.0.1", proxy.port), timeout=10) as client:
+            assert read_until(client, b"\r\n").startswith(b"220")
+            client.sendall(b"AUTH PLAIN\r\n")
+            assert read_until(client, b"\r\n") == b"334 \r\n"
+            client.sendall(login[:7])
+            time.sleep(0.2)
+            client.sendall(login[7:] + b"\r\n")
+            assert read_until(client, b"\r\n") == b"235 ok\r\n"
+        record = proxy.record("tcp")
+        assert record["protocol"] == "smtp" and record["capture"].get("masked", 0) >= 1
+        sent = b"".join(data for way, _, data in cv.turns(record, tmp_path) if way == "out")
+        assert login[12:-4] not in sent and b"*" * 8 in sent
+    finally:
+        proxy.close()

@@ -244,6 +244,7 @@ def network_of(found):
             "wildcards": [str(w).lower() for w in found.get("host_wildcards") or []],
             "nets": [net(n) for n in found.get("allow") or []],
             "tcp": [str(t) for t in found.get("allow_tcp") or []],
+            "udp": [str(t) for t in found.get("allow_udp") or []],
             "dns": [str(n) for n in found.get("nameservers") or []],
             "ports": [int(p) for p in found.get("host_ports") or []]}
 
@@ -267,10 +268,20 @@ def base_for(want, allow, pinned):
             target = split_target(value)
             if target in started_tcp:
                 tcp.append([target[0], target[1]])
+    # The UDP pairs (--allow-udp: the proxy's allow-list names each with its relay port) the mode's start has too.
+    started_udp = {(str(entry[0]), int(entry[1])) for entry in allow.get("udp") or []
+                   if isinstance(entry, list) and len(entry) >= 2}
+    udp = []
+    for value in want.get("udp") or []:
+        with contextlib.suppress(ValueError):
+            target = split_target(value)
+            if target in started_udp and [target[0], target[1]] not in udp:
+                udp.append([target[0], target[1]])
     return {"all": want["all"] and bool(allow.get("all")),
             "nets": sorted(set(want["nets"]) & started["nets"]), "https": sorted(https & started["https"]),
             "tcp": tcp, "dns": [ns for ns in want["dns"] if (ns, 53) in started_tcp],
-            "loopback": sorted(set(want["ports"]) & {int(p) for p in allow.get("loopback") or []})}
+            "loopback": sorted(set(want["ports"]) & {int(p) for p in allow.get("loopback") or []}),
+            **({"udp": udp} if udp else {})}
 
 
 def started_wildcards(record):

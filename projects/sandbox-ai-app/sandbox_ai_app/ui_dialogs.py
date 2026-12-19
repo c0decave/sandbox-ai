@@ -22,7 +22,7 @@ from .ui_options import ListField, MountRows
 
 def given_network(text):
     """What a run may reach now, from `sandbox-ai net show RUN --json` (TEXT): {"hosts": names and wildcards, "tcp":
-    ["ADDRESS:PORT"], "nets": [...], "host_ports": [...]}; None when TEXT is no such answer (an older sandbox-ai)."""
+    ["ADDRESS:PORT"], "udp": ["ADDRESS:PORT"] (--allow-udp, relayed), "nets": [...], "host_ports": [...]}; None when TEXT is no such answer (an older sandbox-ai)."""
     try:
         shown = json.loads(text)
     except (TypeError, ValueError, RecursionError):
@@ -35,8 +35,11 @@ def given_network(text):
     hosts = {str(n) for e in items("https") + items("tcp") if isinstance(e, dict)
              for n in (e.get("names") if isinstance(e.get("names"), list) else [])}
     hosts |= {str(w) for w in items("host_wildcards")}
+    def pairs(key):
+        return [f"[{e.get('address')}]:{e.get('port')}" if ":" in str(e.get("address")) else
+                f"{e.get('address')}:{e.get('port')}" for e in items(key) if isinstance(e, dict)]
     tcp = [f"{e.get('address')}:{e.get('port')}" for e in items("tcp") if isinstance(e, dict)]
-    return {"hosts": hosts, "tcp": tcp, "nets": [str(n) for n in items("all_ports")],
+    return {"hosts": hosts, "tcp": tcp, "udp": pairs("udp"), "nets": [str(n) for n in items("all_ports")],
             "host_ports": [str(p) for p in items("host_ports")]}
 
 
@@ -59,7 +62,7 @@ class NetworkDialog(QDialog):
         parts = []
         if current:
             for label, values in ((tr("names"), sorted(current.get("hosts") or ())), ("IP:PORT", current.get("tcp")),
-                                  (tr("networks"), current.get("nets")),
+                                  (tr("IP:PORT (UDP)"), current.get("udp")), (tr("networks"), current.get("nets")),
                                   (tr("ports on this computer"), current.get("host_ports"))):
                 if values:
                     parts.append(f"{label}: {', '.join(values)}")
@@ -76,11 +79,17 @@ class NetworkDialog(QDialog):
         self.tcp = QLineEdit()
         self.tcp.setPlaceholderText("192.0.2.10:5432 192.0.2.11:22")
         self.tcp.setToolTip(safe_tooltip(tr("One or more, separated by commas or spaces")))
+        self.udp = QLineEdit()  # --allow-udp: relayed and recorded (Connections), where the installed one takes it
+        self.udp.setPlaceholderText("192.0.2.10:161 192.0.2.10:53")
+        self.udp.setToolTip(safe_tooltip(tr("UDP targets: each datagram goes through sandbox-ai's relay, which records "
+                                            "it (Connections); separated by commas or spaces")))
         self.nets = QLineEdit()
         self.nets.setPlaceholderText("192.0.2.0/24 198.51.100.0/24")
         self.nets.setToolTip(safe_tooltip(tr("One or more, separated by commas or spaces")))
         form.addRow(tr("Host names (TCP/443)"), self.hosts)
         form.addRow(tr("IP:PORT (TCP)"), self.tcp)
+        if "--allow-udp" in self.supported:
+            form.addRow(tr("IP:PORT (UDP)"), self.udp)
         form.addRow(tr("Addresses or networks, every port (--allow-net)"), self.nets)
         # What later versions of sandbox-ai can change during the run: shown only where the installed one can.
         self.domains = QLineEdit()
@@ -150,7 +159,7 @@ class NetworkDialog(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
         self.draft = None if draft is None else drafts.Draft(self, draft, {
-            "hosts": self.hosts, "tcp": self.tcp, "nets": self.nets, "domains": self.domains,
+            "hosts": self.hosts, "tcp": self.tcp, "udp": self.udp, "nets": self.nets, "domains": self.domains,
             "host_ports": self.host_ports, "dns": self.dns, "nameservers": self.nameservers, "keep": self.keep,
             **{f"preset:{name}": box for name, box in self.presets.items()}})
         if prefill:  # what the question asks for, over what a draft had (the human chose this question now)
@@ -172,6 +181,8 @@ class NetworkDialog(QDialog):
         if "--allow-domain" in self.supported:
             args += each("--allow-domain", self.domains)
         args += each("--allow-tcp", self.tcp) + each("--allow", self.nets)
+        if "--allow-udp" in self.supported:
+            args += each("--allow-udp", self.udp)
         args += [f"--allow-{name}" for name, box in self.presets.items() if box.isChecked() and box.isEnabled()]
         if "--allow-host-port" in self.supported:
             args += each("--allow-host-port", self.host_ports)

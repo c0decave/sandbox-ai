@@ -40,41 +40,7 @@ class ProxyServerExchange:
         try:
             key = (address, port, (name or address).lower())
             handshake = time.monotonic()
-            if isinstance(upstream, ssl.SSLSocket):  # one kept idle from an earlier connection (handle)
-                server = upstream
-            else:
-                context = self.upstream_context(name or address, port)
-                with self.lock:
-                    kept = self.__dict__.setdefault("sessions", {}).get(key)
-                    legacy = key in self.__dict__.setdefault("legacy_targets", {})
-                legacy = legacy and not self.strict_upstream(key[2], port)
-                if legacy:  # (an old target already met: legacy_handshake)
-                    context = self.legacy_context(key[2])
-                cas = tuple(self.upstream_cas((name or address).lower()))
-                try:
-                    server = context.wrap_socket(upstream, server_hostname=name or address,
-                                                 session=kept[1] if kept and kept[0] is context else None)
-                    server.legacy = legacy
-                except (ssl.SSLError, ConnectionResetError) as modern:
-                    # An old target (TLS 1.0, old ciphers, a short key): once more with what it speaks, still verified
-                    server = self.legacy_handshake(modern, address, port, name, record)
-                    if server is None:
-                        raise
-                server.cas = cas  # (the CAs of yours it was verified against: pool_take)
-            if self.config.get("tls_debug") is True:  # (the debug record: what the proxy negotiated with the server)
-                with contextlib.suppress(Exception):
-                    facts = AnswerRecord.upstream_tls(server, name or address, handshake)
-                    if server is upstream:
-                        facts["pooled"] = True  # (kept idle from an earlier connection: no handshake of this one)
-                    self.tls_notes.setdefault(record.get("connection"), {})["upstream"] = facts
-            failure = self.revocation_failure(server, (name or address).lower(), address, port, record)
-            if failure is not None:  # (verified, and withdrawn by its CA: handled as a certificate that did not verify)
-                with contextlib.suppress(OSError):
-                    server.close()
-                try:
-                    raise failure
-                finally:
-                    del failure  # (the frame must not hold the exception: its traceback holds the frame, and the agent's socket with it)
+            server = self.upstream_tls(upstream, name, address, port, record, handshake)
         except (ssl.SSLError, OSError) as exc:
             if self.config.get("tls_debug") is True:
                 self.tls_notes.setdefault(record.get("connection"), {})["upstream"] = {
@@ -195,6 +161,52 @@ class ProxyServerExchange:
         relay(agent, server, counts, **captured.hooks())
         self.log({**record, "event": "tls", **captured.fields(record), "bytes_out": counts[0], "bytes_in": counts[1],
                   "ms": int((time.monotonic() - started) * 1000)})
+
+    def upstream_tls(self, upstream, name, address, port, record, handshake=None):
+        """The TLS connection to the server NAME (else ADDRESS) at PORT over the TCP connection UPSTREAM, verified for
+        that name (an old target's legacy handshake, still verified; the revocation check), or UPSTREAM itself when it
+        is one kept idle from an earlier connection. ssl.SSLError or OSError when it is none - the caller decides what
+        follows (intercept: the mirror, the record, the hint; quic_admit: a QUIC flow dropped, HTTPS over TCP instead).
+        HANDSHAKE: when it began (the debug record's time)."""
+        import ssl
+        key = (address, port, (name or address).lower())
+        handshake = time.monotonic() if handshake is None else handshake
+        if isinstance(upstream, ssl.SSLSocket):  # one kept idle from an earlier connection (handle)
+            server = upstream
+        else:
+            context = self.upstream_context(name or address, port)
+            with self.lock:
+                kept = self.__dict__.setdefault("sessions", {}).get(key)
+                legacy = key in self.__dict__.setdefault("legacy_targets", {})
+            legacy = legacy and not self.strict_upstream(key[2], port)
+            if legacy:  # (an old target already met: legacy_handshake)
+                context = self.legacy_context(key[2])
+            cas = tuple(self.upstream_cas((name or address).lower()))
+            try:
+                server = context.wrap_socket(upstream, server_hostname=name or address,
+                                             session=kept[1] if kept and kept[0] is context else None)
+                server.legacy = legacy
+            except (ssl.SSLError, ConnectionResetError) as modern:
+                # An old target (TLS 1.0, old ciphers, a short key): once more with what it speaks, still verified
+                server = self.legacy_handshake(modern, address, port, name, record)
+                if server is None:
+                    raise
+            server.cas = cas  # (the CAs of yours it was verified against: pool_take)
+        if self.config.get("tls_debug") is True:  # (the debug record: what the proxy negotiated with the server)
+            with contextlib.suppress(Exception):
+                facts = AnswerRecord.upstream_tls(server, name or address, handshake)
+                if server is upstream:
+                    facts["pooled"] = True  # (kept idle from an earlier connection: no handshake of this one)
+                self.tls_notes.setdefault(record.get("connection"), {})["upstream"] = facts
+        failure = self.revocation_failure(server, (name or address).lower(), address, port, record)
+        if failure is not None:  # (verified, and withdrawn by its CA: handled as a certificate that did not verify)
+            with contextlib.suppress(OSError):
+                server.close()
+            try:
+                raise failure
+            finally:
+                del failure  # (the frame must not hold the exception: its traceback holds the frame, and the agent's socket with it)
+        return server
 
     def not_http(self, agent, server, stream, origin, record, reason, started=None):
         """What the client of STREAM sent on a port where only HTTP the proxy reads goes is none (REASON: another protocol,

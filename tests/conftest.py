@@ -44,6 +44,8 @@ def pytest_configure(config):
     """Before any test module is imported: the real logins are fingerprinted and HOME is moved to a temporary
     directory for the session (home_guard), so no test can write over them. Live tests keep the real HOME (their
     sandboxes need the real Podman storage and logins); their own fixtures keep them apart."""
+    # `sandbox-ai build` and `doctor --fix` fetch the HTTP/3 gateway's parts (quic_extras): never in a test's command.
+    os.environ.setdefault("SANDBOX_AI_NO_QUIC_FETCH", "1")
     if config.getoption("--agent-live"):
         os.environ.setdefault(home_guard.MARKER, "live")
     else:

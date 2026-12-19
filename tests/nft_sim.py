@@ -476,7 +476,13 @@ def m_port(self, words, at, p):
     negate = words[at + 2] == "!="
     values, nxt = braces(words, at + 3 if negate else at + 2)
     port = p.dport if what == "dport" else p.sport
-    return p.proto == proto and (port in {int(v) for v in values}) != negate, nxt
+    return p.proto == proto and any(in_port_range(port, v) for v in values) != negate, nxt
+
+
+def in_port_range(port, value):
+    """PORT is VALUE (a port) or within it (a range FIRST-LAST, as nft writes one: the UDP relay's loopback ports)."""
+    first, _, last = str(value).partition("-")
+    return int(first) <= port <= int(last or first)
 
 
 MATCHES = {"meta": m_meta, "oifname": m_ifname, "iifname": m_ifname, "ct": m_ct, "ip": m_ip, "ip6": m_ip,

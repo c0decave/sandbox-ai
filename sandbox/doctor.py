@@ -1597,6 +1597,11 @@ def cli(argv):
         # (the builds; a login or the plugin installer talks to you: its command is in the block, yours to run)
         own = [item for item in plan if item["verdict"] == "offered" and item["needed"]]
         print("")
+        fetched = launcher().load_quic_module().fetch_for_command(  # (the proxy's HTTP/3 gateway: sandbox/quic.lock)
+            lambda text: print(f"sandbox-ai doctor: {launcher().printable(text)}", file=sys.stderr))
+        if not own and fetched is not None:
+            print("sandbox-ai doctor --fix: nothing else here is sandbox-ai's own to fix")
+            return status
         if not own:
             print("sandbox-ai doctor --fix: nothing here is sandbox-ai's own to fix")
             return status
