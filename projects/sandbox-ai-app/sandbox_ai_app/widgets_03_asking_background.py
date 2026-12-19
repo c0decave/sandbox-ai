@@ -749,8 +749,14 @@ class ThreadCall(QObject):
         deleted by the worker thread dropping the last reference), every connection is cut (a receiver that refers to
         this call would keep both alive for good: the connection is held by the Qt object), and the Qt object is
         deleted later, on this thread. Python attributes (abandoned, thread, work) stay readable for whoever still
-        holds the call."""
-        self.function, self.args, self.state = None, (), None
+        holds the call.
+
+        The connections are cut first, and only then is anything let go of: background()'s state is the receiver of
+        finished (a method of a plain object, held weakly), and PySide deletes the receiver of a method that went with
+        the GIL released - its QObject destructor, holding one of Qt's signal-slot locks, called this call's Python
+        disconnectNotify and waited for the GIL, while a worker that held the GIL waited for the same lock (a connect:
+        markdown_view's image reads): both for good (app part 2 of 0.2.84, test_background_deadlock). Cut here, with
+        the GIL held, the receiver has no sender left to ask when it goes."""
         import warnings
         with warnings.catch_warnings():  # PySide warns (RuntimeWarning) about a signal with nothing connected
             warnings.simplefilter("ignore", RuntimeWarning)
@@ -759,6 +765,7 @@ class ThreadCall(QObject):
                     signal_.disconnect()
                 except (RuntimeError, TypeError):  # nothing connected
                     pass
+        self.function, self.args, self.state = None, (), None
         try:
             self.deleteLater()
         except RuntimeError:

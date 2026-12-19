@@ -214,6 +214,47 @@ SVG_ENCODING = re.compile(rb"""<\?xml[^>]*?encoding\s*=\s*["']([^"']*)["']""", r
 ASCII_ENCODINGS = {b"utf-8", b"utf8", b"us-ascii", b"ascii", b"iso-8859-1", b"latin1", b"latin-1"}
 SVG_FORMATS = (b"svg", b"svgz")
 
+# The formats told by an image's first bytes (told_format), by Qt's names: decode gives Qt the one told, and Qt asks no
+# image plugin. Asked for the format, Qt asks every plugin, the SVG one reading the start through a QTextStream - which
+# connects a signal, taking one of Qt's signal-slot locks - and PySide keeps the GIL all the while (QImageReader.format,
+# size: only read() lets it go): in a worker (ImageSource.read) that waited for good beside a GUI thread holding such a
+# lock and waiting for the GIL - an object deleted there asks its sender's Python side (disconnectNotify), and
+# processEvents and sendPostedEvents run Qt with the GIL released (app part 2 of 0.2.84: test_background_deadlock).
+TOLD = ((b"\x89PNG\r\n\x1a\n", b"png"), (b"\xff\xd8\xff", b"jpeg"), (b"GIF87a", b"gif"), (b"GIF89a", b"gif"),
+        (b"BM", b"bmp"), (b"\x00\x00\x01\x00", b"ico"), (b"\x00\x00\x02\x00", b"cur"), (b"II*\x00", b"tiff"),
+        (b"MM\x00*", b"tiff"), (b"icns", b"icns"), (b"/* XPM */", b"xpm"))
+PORTABLE = {b"1": b"pbm", b"4": b"pbm", b"2": b"pgm", b"5": b"pgm", b"3": b"ppm", b"6": b"ppm"}
+# (an SVG: its <svg> element first - after an XML declaration, comments, a DOCTYPE without an internal subset)
+SVG_START = re.compile(rb"(?:<\?xml[^>]*>|<!--.*?-->|<!DOCTYPE[^>\[]*>|\s)*<(?:[A-Za-z_][\w.-]*:)?svg[\s/>]", re.DOTALL)
+
+
+def told_format(data):
+    """The image format DATA's first bytes tell (Qt's name: b"png", b"svg", ...), or None - Qt is asked then (decode)."""
+    for start, name in TOLD:
+        if data.startswith(start):
+            return name
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return b"webp"
+    if data[:1] == b"P" and data[1:2] in PORTABLE and data[2:3].isspace():
+        return PORTABLE[data[1:2]]
+    head = data[:4096]
+    if SVG_START.match(head[3:] if head.startswith(b"\xef\xbb\xbf") else head):
+        return b"svg"
+    return None
+
+
+def image_reader(data, told=None):
+    """(the buffer, a QImageReader) of DATA - of the format TOLD (told_format) and no other, no plugin asked; or, TOLD
+    None, of the format Qt finds (every plugin asked, the GIL held: see TOLD)."""
+    buffer = QBuffer()
+    buffer.setData(QByteArray(data))
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    if told is None:
+        return buffer, QImageReader(buffer)
+    reader = QImageReader(buffer, told)
+    reader.setAutoDetectImageFormat(False)
+    return buffer, reader
+
 
 def svg_refers(data):
     """Whether the SVG DATA (bytes, not compressed) may name another file (see SVG_NAMES)."""
@@ -338,11 +379,12 @@ def decode(data, budget=None):
     """A QImage of DATA (bytes), or (None, why): never more than IMAGE_PIXELS pixels are decoded - nor more than
     BUDGET["left"] (the pixels all the images of a document may still take: taken from it, under BUDGET["lock"]). An
     SVG that may name other files is not decoded (svg_refers)."""
-    buffer = QBuffer()
-    buffer.setData(QByteArray(data))
-    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-    reader = QImageReader(buffer)
-    if bytes(reader.format().data()).lower() in SVG_FORMATS or data.startswith(b"\x1f\x8b"):
+    packed = data.startswith(b"\x1f\x8b")
+    told, reader = told_format(data), None
+    if told is None and not packed:  # (not told by its first bytes: Qt finds it - with the GIL held, see TOLD)
+        buffer, reader = image_reader(data)
+        told = bytes(reader.format().data()).lower()
+    if told in SVG_FORMATS or packed:
         plain = unpacked(data)
         if plain is None:
             return None, tr("too big")
@@ -350,13 +392,13 @@ def decode(data, budget=None):
             return None, tr("refers to other files")
         if svg_draws_too_much(plain):
             return None, tr("draws too much")
-        if plain is not data:  # (an .svgz: read as the SVG it holds - what was looked at)
-            buffer.close()
-            buffer.setData(QByteArray(plain))
-            buffer.open(QIODevice.OpenModeFlag.ReadOnly)
-            reader = QImageReader(buffer)
-            if bytes(reader.format().data()).lower() not in SVG_FORMATS:
+        if plain is not data or reader is None:  # (an .svgz: read as the SVG it holds - what was looked at)
+            told = told_format(plain)
+            buffer, reader = image_reader(plain, b"svg" if told == b"svg" else None)
+            if told != b"svg" and bytes(reader.format().data()).lower() not in SVG_FORMATS:
                 return None, tr("not an image")
+    elif reader is None:
+        buffer, reader = image_reader(data, told)
     size = reader.size()
     pixels = size.width() * size.height() if size.isValid() else 0
     if pixels > IMAGE_PIXELS:
