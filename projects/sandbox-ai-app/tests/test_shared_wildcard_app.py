@@ -144,3 +144,22 @@ def test_allowed_now_marks_it_as_the_risk():
                                             "shared_wildcards": {WILD: "blob.core.windows.net"}})
     kinds = {row["destination"]: row["kind"] for row in rows}
     assert "below the shared service blob.core.windows.net" in kinds[WILD] and kinds["*.example.org"] == "host wildcard"
+
+
+def test_a_domain_below_a_shared_service_is_asked_and_passed_as_the_cli_wants_it(qapp, monkeypatch):
+    """--allow-domain githubusercontent.com in the network dialog (user 2026-12-20: "geht das auch in der app?"): the
+    domain stands for the name and every name below it - asked as the wildcard it holds, a yes passes the name and
+    --allow-shared-wildcard *.D (what sandbox-ai's refusal names), never the refused --allow-domain."""
+    supported = {"--allow-host", "--allow-domain", "--allow-shared-wildcard"}
+    typed = ["--allow-domain", "githubusercontent.com", "--allow-domain", "example.org"]
+    ran, asked = run_dialog(monkeypatch, typed, [True, True], supported=supported)
+    assert [a[0] for a in asked] == ["net-allow", "shared-wildcard"]
+    assert "githubusercontent.com" in asked[1][1] and asked[1][2] == "Allow anyway"
+    assert ran == [("local", "net", "allow", "web", "--allow-host", "githubusercontent.com",
+                    "--allow-shared-wildcard", "*.githubusercontent.com", "--allow-domain", "example.org")]
+    # No to the risk: nothing is sent.
+    ran, asked = run_dialog(monkeypatch, typed, [True, False], supported=supported)
+    assert ran == [] and [a[0] for a in asked] == ["net-allow", "shared-wildcard"]
+    # An own domain: one question, sent as typed.
+    ran, asked = run_dialog(monkeypatch, ["--allow-domain", "example.org"], [True], supported=supported)
+    assert [a[0] for a in asked] == ["net-allow"] and ran[0][-2:] == ("--allow-domain", "example.org")

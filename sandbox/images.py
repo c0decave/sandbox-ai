@@ -1805,10 +1805,11 @@ def remove(target, keep_image=False, podman_url=None, run=subprocess.run):
 
 def podman(podman_url=None):
     """The podman command line; without a systemd user session (no user bus) with --cgroup-manager=cgroupfs, as
-    sandbox-ai build builds then (a build's RUN steps would ask systemd for their cgroup and fail)."""
+    sandbox-ai build builds then (a build's RUN steps would ask systemd for their cgroup and fail). On macOS never:
+    podman is the client of podman machine's VM there (its own systemd), which does not know the flag."""
     if podman_url:
         return ["podman", "--remote", "--url", podman_url]
-    return ["podman", *([] if user_bus() else ["--cgroup-manager=cgroupfs"])]
+    return ["podman", *([] if sys.platform == "darwin" or user_bus() else ["--cgroup-manager=cgroupfs"])]
 
 
 def user_bus(uid=None):

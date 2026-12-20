@@ -959,8 +959,10 @@ class SessionLiveMixin:
                                      ".sandbox-ai.json.")
         if not ask_first(self, "net-allow", title, question, tr("Allow")):
             return
-        wildcards = [value for option, value in zip(arguments, arguments[1:])
-                     if option == "--allow-host" and value.startswith("*.")]
+        # (--allow-domain D stands for D and every name below it: asked as the wildcard *.D it holds)
+        wildcards = [value if option == "--allow-host" else "*." + value.lower().lstrip(".")
+                     for option, value in zip(arguments, arguments[1:])
+                     if option == "--allow-host" and value.startswith("*.") or option == "--allow-domain"]
 
         def shared_asked(found):
             """FOUND (sai.shared_wildcards): the wildcards below a shared service, with their risk - asked by itself
@@ -975,9 +977,21 @@ class SessionLiveMixin:
                     "{risks}\n\nAllow it anyway?", run=printable(run), where=where, risks=risks),
                     tr("Allow anyway")):
                 return
-            # (each --allow-host *.D it names becomes --allow-shared-wildcard *.D; flags such as --dns stay as they are)
-            send(["--allow-shared-wildcard" if token == "--allow-host" and index + 1 < len(arguments)
-                  and arguments[index + 1].lower() in found else token for index, token in enumerate(arguments)])
+            # (each --allow-host *.D it names becomes --allow-shared-wildcard *.D, each --allow-domain D the name and
+            # --allow-shared-wildcard *.D - what sandbox-ai's refusal names; flags such as --dns stay as they are)
+            confirmed, index = [], 0
+            while index < len(arguments):
+                token, value = arguments[index], arguments[index + 1] if index + 1 < len(arguments) else None
+                wildcard = None if value is None else value.lower() if token == "--allow-host" else \
+                    "*." + value.lower().lstrip(".") if token == "--allow-domain" else None
+                if wildcard is not None and wildcard in found:
+                    confirmed += ["--allow-shared-wildcard", value] if token == "--allow-host" else \
+                        ["--allow-host", value, "--allow-shared-wildcard", "*." + value.lstrip(".")]
+                    index += 2
+                    continue
+                confirmed.append(token)
+                index += 1
+            send(confirmed)
 
         def send(arguments):
             background(self.sai.host_run, host, "net", "allow", run, *arguments, *(["--keep"] if keep else []),

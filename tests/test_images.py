@@ -40,6 +40,14 @@ def test_without_a_user_session_podman_uses_cgroupfs(monkeypatch):
     assert im.podman() == ["podman"]
 
 
+def test_on_macos_podman_never_says_cgroupfs(monkeypatch):
+    """macOS (live check of 0.2.84 on a Mac: `session delete` failed with "unknown flag: --cgroup-manager"): podman
+    there is the client of podman machine's VM, which has a systemd of its own - never the flag, as build_image.sh."""
+    monkeypatch.setattr(im, "user_bus", lambda uid=None: False)
+    monkeypatch.setattr(im.sys, "platform", "darwin")
+    assert im.podman() == ["podman"]
+
+
 def fake(argv, **kwargs):
     if argv[1:3] == ["image", "inspect"]:
         if argv[-1] == "localhost/claude-sandbox:latest":
