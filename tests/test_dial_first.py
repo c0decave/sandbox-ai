@@ -261,7 +261,9 @@ def test_answers_go_into_the_firewall_together_and_a_refusal_switches_dial_first
     failing = rt.ProbeResults(None, apply=refuse, wait=0.01)
     failing.put({"address": "198.51.100.7", "port": 22, "state": "open"})
     deadline = time.monotonic() + 5
-    while failing.off is None and time.monotonic() < deadline:
+    # (off is set first, then the chain switched and the safeguard said, on the worker's thread: wait for all of it -
+    # under load the check came between them, core shard 2026-12-20)
+    while (failing.off is None or not said) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert "nft refused" in failing.off and calls[-1] == rt.PROBE_OFF
     assert said and said[0][:2] == ("guard", "dial first") and "connect scan" in said[0][2]

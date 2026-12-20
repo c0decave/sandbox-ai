@@ -433,12 +433,19 @@ def call():
             if message.get("id") == 1:
                 stream.readline()
         return json.loads(stream.readline() or b"{}")
-for index in range(90):  # (the human changes the server's limits while this runs: sandbox-ai mcp change demo NAME)
+import os
+index, after = 0, None
+while index < 300:  # (the human changes the server's limits while this runs: sandbox-ai mcp change demo NAME)
+    if after is None and os.path.exists("/work/changed"):  # (the test says the change is done: two calls more)
+        after = index + 2
+    if after is not None and index >= after:
+        break
     try:
         answer = call()
-        print("RESULT call%02d" % index, "ok" if "result" in answer else "error", flush=True)
+        print("RESULT call%03d" % index, "ok" if "result" in answer else "error", flush=True)
     except (OSError, ValueError) as exc:
-        print("RESULT call%02d" % index, "failed", type(exc).__name__, flush=True)
+        print("RESULT call%03d" % index, "failed", type(exc).__name__, flush=True)
+    index += 1
     time.sleep(2)
 EOF
 """
@@ -461,22 +468,26 @@ def test_live_an_mcp_servers_limits_changed_while_its_start_runs(tmp_path):
     try:
         # (until the start is registered - its MCP server's image may be built first, minutes on a CI runner: 240 s
         # were not enough there, CI 2026-12-02 - or until the start has ended without that)
-        deadline = time.monotonic() + 600
+        deadline, took = time.monotonic() + 600, None
         while time.monotonic() < deadline:
+            began = time.monotonic()
             changed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "change", "demo", name, "--limits",
                                       "memory=1g", "--json"], capture_output=True, text=True, timeout=900)
+            took = time.monotonic() - began
             if not not_up_yet(changed) or process.poll() is not None:
                 break
             time.sleep(2)
         if changed is None or changed.returncode != 0:
             stdout, stderr = ended = finish(process)
-            pytest.fail(f"mcp change: {(changed.stdout + changed.stderr) if changed else 'not tried'}\nthe start: "
+            pytest.fail(f"mcp change ({took and round(took)} s): "
+                        f"{(changed.stdout + changed.stderr) if changed else 'not tried'}\nthe start: "
                         f"exit {process.returncode}\nSTDOUT:\n{stdout[-3000:]}\nSTDERR:\n{stderr[-3000:]}")
         result = json.loads(changed.stdout)
         assert result["changed"] and result["instance"].startswith("demo."), result
         listed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "list", "--json"], capture_output=True, text=True,
                                 timeout=120)
         assert result["instance"] in listed.stdout, listed.stdout[-3000:]
+        (work / "changed").write_text("")  # (the agent's loop: two calls more through the new instance, then it ends)
     finally:
         stdout, stderr = ended or finish(process)
         subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "stop", "demo"], capture_output=True, timeout=300)
