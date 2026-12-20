@@ -1032,7 +1032,9 @@ def test_soak_the_web_interface_holds_nothing_after_requests_and_connections_tha
     one()
     assert wait_until(lambda: web["server"].active == 0)
     threads, open_files = threading.active_count(), descriptors()
-    grown = traced_growth(one, 105)
+    # measured once the server's threads are done, the median of three rounds: tracemalloc counts every thread of the
+    # process, and a GitHub runner caught 3.8 MB in flight in one round (release 0.2.84; ci.yml passed the same commit)
+    grown = traced_growth(one, 105, settled=lambda: web["server"].active == 0, attempts=3)
     assert wait_until(lambda: web["server"].active == 0 and threading.active_count() <= threads + SLACK), \
         (web["server"].active, [thread.name for thread in threading.enumerate()])
     assert wait_until(lambda: descriptors() <= open_files + SLACK), (descriptors(), open_files)
