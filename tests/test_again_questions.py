@@ -119,10 +119,13 @@ def test_an_older_again_without_its_destinations_still_reads_right():
 def test_a_reopened_question_keeps_when_it_was_asked_and_counts_down_from_the_reopen(host):
     """S3/E4: the retry of a timed-out question listed it as asked now, with its old ordinal, above newer ones."""
     broker = host["broker"]
-    broker.timeout = 3
+    broker.timeout = 6
     thread, one = ask_and_get(host)
-    thread.join(10)  # (timed out: nobody answered)
+    thread.join(15)  # (timed out: nobody answered)
     time.sleep(1.1)
+    # On a slow runner seconds pass between the reopen and the look at it (CI, 2026-12-25: "seconds_left >= 2" of 3
+    # failed): what is left is compared with what the reopen itself leaves - from the first ask nothing would be.
+    reopened = time.time()
     reopen, _ = ask(host, details())
     deadline = time.monotonic() + 5
     listed = []
@@ -135,9 +138,11 @@ def test_a_reopened_question_keeps_when_it_was_asked_and_counts_down_from_the_re
     again = listed[0]
     assert again["time"] == one["time"], "asked when it was asked first"
     assert again["waiting_since"] > one["time"]
-    assert ap.question_times(again)["seconds_left"] >= 2, "the countdown runs from the reopen"
+    from_reopen = 6 - (time.time() - reopened)
+    assert ap.question_times(again)["seconds_left"] >= max(1, from_reopen - 2), "the countdown runs from the reopen"
     entry = [e for e in ap.listed(runs=host["runs"]) if e["id"] == one["id"]][0]
-    assert entry["time"] == one["time"] and entry["seconds_left"] >= 2 and entry["age"] >= 4
+    from_reopen = 6 - (time.time() - reopened)
+    assert entry["time"] == one["time"] and entry["seconds_left"] >= max(1, from_reopen - 2) and entry["age"] >= 7
     answer(host, again)
     reopen.join(5)
 

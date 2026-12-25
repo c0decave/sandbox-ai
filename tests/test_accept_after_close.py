@@ -159,7 +159,8 @@ def test_a_listener_closed_under_its_accept_loop_takes_the_next_servers_connecti
     loop, and the guard of conftest.py sees that thread in accept() on a closed socket."""
     result = scenario("closed only", tmp_path)
     assert result["same_number"], result
-    assert result["left"] == ["Thread-1 (accept_loop)"] and result["taken"], result
+    # (Python 3.9 names the thread "Thread-1", later ones "Thread-1 (accept_loop)")
+    assert result["left"] in (["Thread-1 (accept_loop)"], ["Thread-1"]) and result["taken"], result
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the kernel's restart of accept() shown is Linux's")
