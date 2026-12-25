@@ -83,6 +83,49 @@ WATCHED = (
     ".zcode/v2/provider_config.json", ".zcode/v2/credentials.json", ".zcode/cli/config.json", ".zcode/skills",
     ".zcode/plugins", ".zcode/AGENTS.md",
 )
+# Files in a watched folder that run nothing and that an agent writes itself at its first start: not named (OpenCode's
+# list of what git ignores in its folder asked at every first resume of a new session).
+RUNS_NOTHING = frozenset({".config/opencode/.gitignore",
+                          # Letta Code's report of loading its mods (its time and problems, JSON), new at every start
+                          ".letta/mods/diagnostics/latest.json"})
+# What an agent's first start writes itself in a watched folder (by its SHA-256): an added file of exactly that content
+# is not named at the next resume (each new session asked about them). Hermes: sandbox-ai's own shared-metrics answer
+# (hermes.TELEMETRY_ANSWER_SCRIPT, through Hermes' writer) and Hermes' default persona (Hermes 0.23.6; another version's
+# text is named again until it is added here). A change of them later is named, as any.
+FIRST_START = {
+    ".hermes/config.yaml": {"352f32130711bbd2caa5b41ec1b94f4eab43ee9827bcaac9796b82ae8b716f12"},
+    ".hermes/SOUL.md": {"36c1f5a2e92cd1d018311eaf4c8f1e8886672eae78212e033c681d0e3d5d506f"},
+    # Qwen Code: its note of the auto mode shown ({"ui": {"autoModeAcknowledged": true}}), no extension enabled ({})
+    # (and the same with its "$version": 4, which a later start of it adds)
+    ".qwen/settings.json": {"62d984211691070710ce4b06deb4f7c8b35394736db306cd7c9d15d4290023bb",
+                            "622b5977d3dc1083bdce29a681dec651ec5bfb1ec82164ed3c8860aa9bcbdcd9"},
+    ".qwen/extensions/extension-enablement.json": {"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+    # nanobot 0.4.2: its workspace's templates (persona, user profile, instructions, heartbeat tasks) and no cron job
+    ".nanobot/workspace/AGENTS.md": {"fde77eda8d85d4c8cdcc39b1acaa9b18f30db0a86d7c30a18c1a30a95a671989"},
+    ".nanobot/workspace/HEARTBEAT.md": {"1971955dd818361d44f48c8e8da9cddfaf64bc5dcca246d38fcdbb6dffeea043"},
+    ".nanobot/workspace/SOUL.md": {"d58b7ed68cc05c8aaa1e0b97f6f78411e1959efbebb53f53f047f1a911632151"},
+    ".nanobot/workspace/USER.md": {"bfd7f7a5e129a86f1d392374669e5375986b830fce9d0d591de15c296845725e"},
+    ".nanobot/workspace/cron/jobs.json": {"ea6cc17571249da884b90c04bda03f64154422e59b0821e16c11e8209e34ab68"},
+    # Pi 1.8.0: the changelog it showed ({"lastChangelogVersion": "1.8.0"})
+    ".pi/agent/settings.json": {"987306201f9ce4b9893fcc084c216020a0a98c805b0b68e9604e75e5eb92df32"},
+    # Mistral Vibe 3.2.1: no folder trusted, none refused ("trusted = []", "untrusted = []")
+    ".vibe/trusted_folders.toml": {"c1be9b448d9da5ef13e31061dbc36be756fd48c474c885eba5d209a07f272980"},
+    # sandbox-ai's own mod of the run's note in Letta Code (letta.START_SCRIPT's NOTE_MOD, for the intro's note file
+    # and for the network note's alone)
+    ".letta/mods/sandbox-ai-network.mjs": {"fc6acb83f156cb6010c67bb5c6e68db6b054723c6abf61e56d046ad90fdefc0f",
+                                           "a385e5462fecb9e3c9f0999f45698353b8a15f23536d402314e01c5ff9fe32bc"},
+}
+# Files that an agent rewrites at every start or turn in parts that run nothing: compared by a view without those
+# parts (VIEWS: its SHA-256 in the manifest's "view"); FIRST_START_VIEWS: such a view of a first start's file. Letta
+# Code's settings: the agent it used last and the conversation (lastAgent, sessionsByServer), the models chosen
+# (recentModels), each agent's id (a new one at a first start); its hooks, permissions, agents' servers and the rest
+# are compared as they are.
+LETTA_VOLATILE = ("lastAgent", "sessionsByServer", "recentModels")
+VIEWS = {".letta/settings.json": "letta"}
+FIRST_START_VIEWS = {
+    # Letta Code 0.34.93: its defaults and the local agent sandbox-ai's start makes ("Tutor": memfs, pinned)
+    ".letta/settings.json": {"9f585ccc4c4ce4a2328485d6dc32be0c7a9aeb97db4d25c9dfa80f1139b1cb0f"},
+}
 # Python runs these at every start of an interpreter (site-packages of the user).
 PYTHON_STARTUP = re.compile(r"\.local/lib/python[0-9.]+/site-packages/(?:[^/]+\.pth|sitecustomize\.py|usercustomize\.py)")
 # ~/.claude.json changes at every start (counters, tips); only these keys decide what runs or is allowed.
@@ -159,7 +202,7 @@ def walk(home):
 
     def add(relative):
         nonlocal complete
-        if relative in seen:
+        if relative in seen or relative in RUNS_NOTHING:
             return True
         if len(found) >= ENTRY_LIMIT or budget[0] <= 0:
             complete = False
@@ -235,6 +278,8 @@ def snapshot(home):
                 continue  # replaced meanwhile
             data, size, mode = found
             files[relative] = {"type": "file", "size": size, "mode": mode, "sha256": hashlib.sha256(data).hexdigest()}
+            if relative in VIEWS:
+                files[relative]["view"] = view(relative, data)
             if not SECRET.search(relative) and size <= TEXT_LIMIT and total + size <= TEXT_TOTAL and b"\0" not in data:
                 texts[relative] = data.decode("utf-8", "replace")
                 total += size
@@ -248,6 +293,22 @@ def snapshot(home):
     return {"files": files, "texts": texts, "complete": complete}
 
 
+def view(relative, data):
+    """The SHA-256 of the view of the file RELATIVE (VIEWS) with the content DATA, or None (not such JSON)."""
+    try:
+        document = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    if VIEWS.get(relative) == "letta":
+        document = {key: value for key, value in document.items() if key not in LETTA_VOLATILE}
+        if isinstance(document.get("agents"), list):
+            document["agents"] = [{**agent, "agentId": ""} if isinstance(agent, dict) and "agentId" in agent else agent
+                                  for agent in document["agents"]]
+    return hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
+
+
 def write_private(path, data):
     fd, temporary = tempfile.mkstemp(prefix=".home-", dir=Path(path).parent)
     with os.fdopen(fd, "w") as stream:
@@ -255,9 +316,18 @@ def write_private(path, data):
     os.replace(temporary, path)
 
 
-def record(home, directory, run=None):
-    """Record the manifest of HOME in DIRECTORY (the start's directory, outside HOME) at a start."""
-    write_private(Path(directory) / MANIFEST, {"version": VERSION, "recorded": now(), "run": run, **snapshot(home)})
+def record(home, directory, run=None, written=None):
+    """Record the manifest of HOME in DIRECTORY (the start's directory, outside HOME) at a start. WRITTEN: {path below
+    HOME: bytes} that the start itself writes there before the agent runs (nanobot's config, laid over by sandbox-ai's
+    pin in the sandbox): recorded as they will be, a private file each, so sandbox-ai's own write is no change."""
+    found = snapshot(home)
+    for relative, data in (written or {}).items():
+        found["files"][relative] = {"type": "file", "size": len(data), "mode": 0o600,
+                                    "sha256": hashlib.sha256(data).hexdigest()}
+        found["texts"].pop(relative, None)
+        if not SECRET.search(relative) and len(data) <= TEXT_LIMIT and b"\0" not in data:
+            found["texts"][relative] = data.decode("utf-8", "replace")
+    write_private(Path(directory) / MANIFEST, {"version": VERSION, "recorded": now(), "run": run, **found})
 
 
 def load(directory):
@@ -283,7 +353,8 @@ def describe(before, after):
         return "type"
     if before.get("type") == "link":
         return "changed" if before.get("target") != after.get("target") else None
-    if before.get("sha256") != after.get("sha256") or before.get("size") != after.get("size"):
+    if (before.get("sha256") != after.get("sha256") or before.get("size") != after.get("size")) and not (
+            before.get("view") is not None and before.get("view") == after.get("view")):
         return "changed"
     if before.get("mode") != after.get("mode"):
         return "mode"
@@ -306,12 +377,13 @@ def compare(home, directory, with_diffs=False):
     if manifest is None:
         return None
     current = snapshot(home)
-    changes = []
-    for path in sorted(set(manifest["files"]) | set(current["files"])):
+    changes, more = [], holding_more(current["files"])
+    for path in sorted((set(manifest["files"]) | set(current["files"])) - RUNS_NOTHING):
         before, after = manifest["files"].get(path), current["files"].get(path)
         change = describe(before, after)
-        if change is None:
-            continue
+        if change is None or (change == "added" and first_start(path, after, more)) or (
+                change == "changed" and first_start_file(path, before) and first_start_file(path, after)):
+            continue  # (an agent's own first-start file, or one such content for another: nothing new runs)
         entry = {"path": path, "change": change, "kind": (after or before or {}).get("type"),
                  "before": before, "after": after}
         if with_diffs and change in ("added", "removed", "changed") and (after or before or {}).get("type") == "file":
@@ -331,6 +403,30 @@ def compare(home, directory, with_diffs=False):
         changes.append(entry)
     return {"since": manifest.get("recorded"), "run": manifest.get("run"), "changes": changes,
             "complete": bool(manifest.get("complete", True)) and current["complete"]}
+
+
+def first_start_file(path, entry):
+    """PATH (ENTRY) is a file an agent's first start writes itself (FIRST_START, by its content)."""
+    return entry.get("type") == "file" and (entry.get("sha256") in FIRST_START.get(path, ())
+                                            or entry.get("view") in FIRST_START_VIEWS.get(path, ()))
+
+
+def holding_more(files):
+    """The folders of FILES (a snapshot's) that hold more than folders and first-start files (first_start_file)."""
+    found = set()
+    for path, entry in files.items():
+        if entry.get("type") != "dir" and not first_start_file(path, entry):
+            parts = PurePosixPath(path).parts
+            found.update(str(PurePosixPath(*parts[:index])) for index in range(1, len(parts)))
+    return found
+
+
+def first_start(path, after, more):
+    """The added entry PATH (AFTER) runs nothing new: a file an agent's first start writes itself, or a folder not in
+    MORE (holding_more): nothing but such files and folders in it (what comes into it later is named)."""
+    if after.get("type") == "dir":
+        return path not in more
+    return first_start_file(path, after)
 
 
 def watched(relative):

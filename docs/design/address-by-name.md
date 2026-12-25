@@ -32,7 +32,8 @@ host wildcard once it is looked up, names approved always (`approved.json`, `--a
 
 So the questions came from programs that resolve on their own (DoH, `--dns`, c-ares), from wildcards, from kept
 caches and from rotations - each address a question of its own, although the human had released the name. An
-"Allow always" kept the name for later starts only when proven, and opened only the address in this run.
+"Allow always" kept the name for later starts only when proven, and opened only the address in this run (until
+0.2.85: section 4b).
 
 ## 2. The rule
 
@@ -179,18 +180,40 @@ agent's claim - passes only where its connection proves it (certificate, this ho
 claim alone.
 
 **The waiting connection** (`runtime.ApprovalBroker.covered`, every 0.5 s while a connection question waits): its
-address allowed meanwhile (any `net allow`, Add a release…, a name pinned to it) -> it goes on (`released meanwhile:
-its address`); its claimed name released (pinned, below a wildcard) and proven now (`NameRelease.decide`, which opens
+address allowed meanwhile for any connection (`net allow --allow-tcp`, `--allow`, Add a release…) or for its claimed
+name (that name pinned to it) -> it goes on (`released meanwhile: its address`). Such an answer is nobody's answer
+for its name: on an address the human opened, the name is asked about as a new one there (`name_gate`), and one let
+through for its name pinned there is held to it as every connection of an address open only for names is (a Host
+naming another site is refused; review round 2 of 0.2.85: a stranger rode on another name's answer, and fronted
+another site). An address open only for OTHER names
+(a released name's on 443, one a name follows to, one opened by name: `RuntimeNetwork.allows_directly` is false) covers
+nothing: the proxy asks about such a connection precisely because its name is none of the run's (until 0.2.85 the
+question was closed as allowed within half a second, nobody having answered, and asked again on the next connection:
+review 2026-12-20, F1). Its claimed name released (pinned, below a wildcard) and proven now (`NameRelease.decide`, which opens
 the address for that name) -> it goes on by name (`released meanwhile: NAME (*.example.com)`); else it waits for
 the human. A question that timed out is closed when a release covers it (`released_late`), so it is not listed open
 any more; the request's next try passes by the release itself. A domain released from a question that offers its
 name, whose connection did not go on within a few seconds, is answered with the name once (as Allow the name once:
 the connection must prove it).
 
-**Again.** The supervisor counts a run's connection questions per claimed name (`again`: count, released, allowed;
-1024 names): the 2nd and later question for a name, or one whose name is released or was allowed in another question,
-says `NAME again, at another address: release the name to end these questions (the 4th question for this name)` (a
-released name: `... at an address that did not prove to be it (the name is released)`).
+**A connection allowed once** (`once_allowed`, the proxy's `tracked["once"]`) is that connection, for the name its
+question showed: its address is in no list, yet `name_gate` judges it as an address the human opened - the shown name
+is allowed with the answer (`host`), any other name a request on it gives in its Host (keep-alive, plain HTTP or inside
+the TLS) is asked about as a new name there, and refused unless allowed (review R4 of 0.2.85, P1: it was served
+unasked; *Allow for this run* asked already, its address being open). The proxy asks the server for, and checks its
+certificate against, a server name without the dot of its absolute form (`cdn.example.com.`): the name the questions
+and the rules judged (R4, P2: "Hostname mismatch" upstream).
+
+**Again.** The supervisor counts a run's connection questions per claimed name and per destination once each question
+is filed (`again`: count, addresses, here, address_only, released, allowed; 1024 names; an address literal is no
+name): the 2nd and later question for a name, or one whose name is released or was allowed in another question, says
+`NAME again, at another address: use Allow the name to end these questions (the 2nd address for this name)`, or `NAME
+again at this address: ... (the 2nd question for it at this address)` for the same destination; on a port a name does
+not open (`address_only`: not 443, or UDP) `... a name opens HTTPS (port 443) only, so this address has to be allowed
+itself` (a released name: `... at an address that did not prove to be it (the name is released)`). The name offer is
+said right after the claimed name, before the again note and what Allow always remembers (a list that cuts its cells
+still shows it). From the 2nd question for a name that offers it, *Allow the name* for this run is the main answer
+(approvals.name_first: the app's emphasis and Enter, the notifications' first button); the address buttons stay.
 
 **What holds now**: `net show` *Released from a question* (`--json` `from_questions`, `added_wildcards`), the app's
 Allowed now (`example.com and below, released from a question`; Revoke = `net revoke RUN --allow-domain DOMAIN`). An
@@ -201,6 +224,48 @@ web's Remembered answers) takes `--allow-domain D` (below a shared service its `
 (`net.drop_from_project`); the release's own output names that command. The
 run directory's `from-questions.json` records it (written by the host). The web's version gate
 (`webui.RELEASE_FROM_QUESTION_SINCE`) is set by the lead at the merge.
+
+## 4b. "Allow always" of an address releases the name it proved (0.2.85)
+
+The user's app (2026-12-20, S1): `mobile.events.data.microsoft.com` asked 83 times in one run, at one address after
+another, every answer "Allow always" - and beside each a second question, "a new name on an address you opened", about
+the very name the first one showed. Three causes, all fixed:
+
+- **The second question.** The answer opened the address (`tcp`), so the proxy's `name_gate` judged the name the
+  connection sent as new on an address the human opened, and asked about it - on the same connection, which then held
+  the TLS: the certificate was never checked, `await_proof` gave up after 15 s, and the "always" was remembered as the
+  address (and the host's answer waited those seconds per click). Now the name the question showed counts as allowed
+  at that destination with the answer: the proxy adds it to the connection's names (only when the broker's answer
+  names it - `host`, given for the human's answer to the question that showed this very name, never for one
+  closed by a release meanwhile or by the run's decision another name's question made), and the broker keeps the name
+  question's decision for the run (`ApprovalBroker.name_with`: `name` at `[destination, name]`, "allowed with its
+  connection question"). Another server name at the address is still asked about. Also for "Allow for this run".
+- **The running run.** A name the approved connection's certificate proves is released for the run too: the host
+  (`approvals.answer`, after the `.done` says `remember: {"host", "verified": "certificate"}`) releases it as "Allow
+  the name for this run" does (`release_remembered` -> `release_from_question`: `net allow RUN --allow-host NAME
+  --public-only`, the policy, the mode and the run's canaries checked again; `from-questions.json` lists it). Its
+  other addresses then pass by name where each proves it on its own connection (section 2: pinned, next to a pin, this
+  host's resolver; the certificate checked every time, a failure closes); one far from all is still asked about. The
+  same for a name question answered always (nothing proved its name before the answer: its note says it is only the
+  agent's word). "Allow for this run" of an address releases no name: the question offers
+  "Allow the name" for that.
+- **A late "always".** Answered after the question timed out, nothing proved the name (the approved connection had
+  gone): the address was remembered. Now the request's next try passes on the answer (its name allowed there with
+  it), its certificate is reported as for an approved connection, and the name is remembered and released when it
+  proves it within `VERIFY_SECONDS`. A try that arrives while the answer is applied waits for it and goes on before
+  the proof is awaited: it is the connection that proves the name (until round 2 it was held until the proof timed
+  out).
+
+S2 (the same address asked 66 times, "Allow the name for this run" among the answers): the answer opened that
+address for the name (`by_name`), but the next connection went through `NameRelease.decide` again, whose
+`reachable` refused a CDN address outside the /24 of this host's resolver answer - and before the host's pin landed
+the proxy did not ask the supervisor at all (`by_name_asks`: no released name yet). Now an address open for the
+claimed name passes by it (`ProxyServer.by_name_pass`, `NameRelease.reachable`/`opened_for`): the address was
+reached by the human's own answer, the certificate is still checked on every connection, and a failure closes it for
+the name again. A sibling name at the address is asked about.
+
+Tests: `tests/test_allow_always_name.py` (the real proxy with TLS upstreams, broker, NameRelease, control server and
+`approvals.answer`).
 
 ## 5. Threat model: what an agent can and cannot do with a released name
 
@@ -277,7 +342,7 @@ report), `tests/test_release_from_question.py` (section 4a: the levels, the doma
 net allow and supervisor, the waiting connection, again), `tests/test_mcp_targets.py` (re-pin), the app's
 `tests/test_approvals_name.py` and `tests/test_approvals_release.py`, the web's `tests/test_web_release_from_question.py`
 and its matrix
-(`tests/test_web_address_by_name.py`). What only the live check proves (`scripts/live_check.sh`, check
+(`tests/test_web_address_by_name.py`), `tests/test_allow_always_name.py` (section 4b). What only the live check proves (`scripts/live_check.sh`, check
 `address-by-name-live`, optional): a real CDN name, one release, a second address of it reached without a question.
 
 ## 8. Open points and decisions for the user

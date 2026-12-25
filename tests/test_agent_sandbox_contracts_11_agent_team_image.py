@@ -1562,3 +1562,20 @@ def test_load_updates_module(scenario):
         assert set(s.UPDATE_KEYS) == set(module.KEYS) and set(s.UPDATE_KEYS) <= s.DEFAULTS_KEYS
         with pytest.raises(ValueError, match="at least 15 minutes"):
             module.check_setting("update_window", "03:00-03:10", "defaults.json")
+
+
+def test_checker_env(scenario, tmp_path, monkeypatch):
+    """The privacy checkers' environment: PUSH_CHECK_DIR made anew, empty and 0700, as their TMPDIR."""
+    folder = tmp_path / "push-check"
+    monkeypatch.setattr(rt, "PUSH_CHECK_DIR", folder)
+    if scenario == "happy":
+        env = rt.checker_env()
+        assert env["TMPDIR"] == str(folder) and env["HOME"] == "/nonexistent" and folder.stat().st_mode & 0o777 == 0o700
+    elif scenario == "sad":
+        folder.mkdir(mode=0o755)
+        (folder / "left-by-someone").write_text("x")
+        rt.checker_env()
+        assert list(folder.iterdir()) == [] and folder.stat().st_mode & 0o777 == 0o700
+    else:
+        monkeypatch.setattr(rt, "PUSH_CHECK_DIR", tmp_path / "a" / "b" / "c")
+        assert rt.checker_env()["TMPDIR"].endswith("/a/b/c") and (tmp_path / "a/b/c").is_dir()

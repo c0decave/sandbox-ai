@@ -786,7 +786,8 @@ und `sandbox-ai list` zeigt ihn. Er läuft mit `--cap-drop=ALL`,
 `no-new-privileges`, schreibgeschütztem Root, den Volumes des Images als
 tmpfs, eigenen Limits und immer mit einem numerischen Benutzer, der keine der
 IDs ist, die die Firewall an ihren Prüfungen vorbeilässt (die des Proxys, des
-Soundservers, von tor); seine Ports können nicht die des Proxys, von DNS, von
+Soundservers, von tor), und nicht die des Browsers der Sitzung (953, dessen
+Sockets die Fragen als die des Browsers nennen); seine Ports können nicht die des Proxys, von DNS, von
 Tor oder ein weitergeleiteter Host-Port sein. Die meisten Images laufen als
 ihr eigener Benutzer ohne die Capabilities von root (`user=` der Benutzer des
 Images; das Postgres-Image braucht `PGDATA` unterhalb des Datenordners).

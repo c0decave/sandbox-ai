@@ -1376,7 +1376,7 @@ class SandboxAICore:
             return None
 
     def answer(self, ident, decision, scope="once", name=False, domain=None, yes=False, all_of_kind=False,
-               keep_host=False):
+               keep_host=False, every_address=False, address=False):
         """Answer question IDENT through `sandbox-ai approvals allow|deny --scope SCOPE` - an open one, one nobody
         answered in time, or one answered already (the run's decision changed; SCOPE None: sandbox-ai's default, for
         the run); DECISION "ask-again": `sandbox-ai approvals ask-again` (what the run decided is forgotten). Deny
@@ -1386,8 +1386,16 @@ class SandboxAICore:
         domain and every name below it (--domain DOMAIN; YES: a shared service's risk confirmed, --yes). ALL_OF_KIND:
         this answer for every question of its kind in the run (--all-of-kind: young-packages, new-packages, pushes):
         for the run, an allow or a deny, nothing else with it. KEEP_HOST (an allow of a push's kind): only for the
-        push's host (--host: pushes@HOST) and kept in the project file (--keep): later starts never ask."""
+        push's host (--host: pushes@HOST) and kept in the project file (--keep): later starts never ask.
+        EVERY_ADDRESS (with NAME, for the run): the name at every address (--every-address), where the question offers
+        it. ADDRESS: every port of a connection question's address (--address: net allow --allow-net ADDRESS), run or
+        always."""
         if keep_host and (not all_of_kind or decision != "allow"):
+            return 2, "", "invalid question or answer"
+        if every_address and (not name or decision != "allow" or scope not in ("run", "always")):
+            return 2, "", "invalid question or answer"
+        if address and (decision != "allow" or scope not in ("run", "always") or name or domain or all_of_kind
+                        or every_address):
             return 2, "", "invalid question or answer"
         if not self.question_id.fullmatch(str(ident)) or decision not in ("allow", "deny", "ask-again") or \
                 scope not in (*SCOPES, None) or (name or domain) and decision != "allow" or name and domain or \
@@ -1400,7 +1408,8 @@ class SandboxAICore:
         if decision == "allow" and scope is not None and SCOPES.index(scope) > SCOPES.index(self.max_scope()):
             return 2, "", f"the administrator's policy allows answers up to {self.max_scope()!r}"
         return self.call("approvals", decision, ident, *(["--scope", scope] if scope else []),
-                         *(["--name"] if name else []), *(["--domain", domain] if domain else []),
+                         *(["--name"] if name else []), *(["--every-address"] if every_address else []),
+                         *(["--domain", domain] if domain else []), *(["--address"] if address else []),
                          *(["--yes"] if domain and yes else []), *(["--all-of-kind"] if all_of_kind else []),
                          *(["--host", "--keep"] if keep_host else []), timeout=90)
 

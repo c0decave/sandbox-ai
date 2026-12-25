@@ -1,0 +1,35 @@
+{
+  "lastAgent": null,
+  "tokenStreaming": false,
+  "reasoningTabCycleEnabled": false,
+  "showCompactions": false,
+  "conversationSwitchAlertEnabled": false,
+  "sessionContextEnabled": true,
+  "autoConversationTitles": false,
+  "autoConversationTitlesRollbackApplied": true,
+  "autoSwapOnQuotaLimit": true,
+  "includeWorktreeTool": true,
+  "recentModels": [],
+  "memoryReminderInterval": 25,
+  "reflectionTrigger": "step-count",
+  "reflectionStepCount": 25,
+  "reflectionMerge": "auto",
+  "reflectionMergeInstructions": "",
+  "agents": [
+    {
+      "agentId": "agent-local-fbcd1e61-041c-4fcd-947e-f5a0d4e47797",
+      "baseUrl": "local:/root/.letta/lc-local-backend",
+      "systemPromptPreset": "default",
+      "systemPromptHash": "sha256:lPoS_4F_T2p_h4Y1S_oVWoXiY7ECtP4zkRQFv8o5CX4",
+      "systemPromptVersion": "0.34.93",
+      "pinned": true,
+      "memfs": true
+    }
+  ],
+  "sessionsByServer": {
+    "local:/root/.letta/lc-local-backend": {
+      "agentId": "agent-local-fbcd1e61-041c-4fcd-947e-f5a0d4e47797",
+      "conversationId": "default"
+    }
+  }
+}

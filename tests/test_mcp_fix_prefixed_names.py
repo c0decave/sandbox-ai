@@ -68,3 +68,22 @@ def test_an_entry_that_has_a_name_of_its_own_is_never_taken_for_an_alias(tmp_pat
     fixes = fixes_of(made, "duckduckgo")
     assert fixes["mcp:duckduckgo"]["commands"][0][:4] == ["sandbox-ai", "mcp", "add", "duckduckgo"]
     assert "--as" not in fixes["mcp:duckduckgo"]["commands"][0]
+
+
+def test_on_a_mac_an_image_published_for_amd64_only_is_pulled_as_that_and_said(tmp_path):
+    """Live matrix 2026-12-21 (macOS, Apple silicon): `sandbox-ai mcp add time` (calculator, files: every catalog
+    image, built for linux/amd64 only) failed - "no image found in image index for architecture arm64". Podman's
+    machine runs amd64 images emulated: the pull is made again for linux/amd64, and that is said."""
+    made = world(tmp_path)
+    made.env["FAKE_PODMAN_AMD64_ONLY"] = "arm64"
+    try:
+        done = made.run("mcp", "add", "mcp:binwalk", "--unsigned")
+        assert done.returncode == 0, (done.stdout + done.stderr)[-2500:]
+        said = done.stdout + done.stderr
+        assert "only for linux/amd64" in said and "emulated" in said and "Error" not in said, said[-2000:]
+        pulls = [argv for argv in map(json.loads, made.log_path.read_text().splitlines()) if argv[:1] == ["pull"]]
+        assert [argv[:2] for argv in pulls] == [["pull", pulls[0][1]], ["pull", "--platform=linux/amd64"]], pulls
+        listed = json.loads(made.run("mcp", "list", "--json").stdout)
+        assert any(entry["name"] == "binwalk" for entry in listed), listed
+    finally:
+        F.end_everything(tmp_path)

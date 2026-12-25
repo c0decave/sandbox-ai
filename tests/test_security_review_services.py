@@ -18,6 +18,7 @@ import time
 
 import pytest
 from test_proxy import complete_records  # noqa: E402
+import socket_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -134,6 +135,7 @@ def test_the_proxy_serves_a_bounded_number_of_connections_and_resets_one_more(tm
     finally:
         for connection in held:
             connection.close()
+        proxy.server.close([proxy.listener])  # (its accept loops end before the listener is closed)
         proxy.listener.close()
         proxy.echo.close()
 
@@ -238,6 +240,7 @@ def test_a_scan_cannot_take_the_places_of_the_runs_named_destinations(tmp_path, 
     finally:
         for connection in held:
             connection.close()
+        proxy.server.close([proxy.listener])  # (its accept loops end before the listener is closed)
         proxy.listener.close()
         proxy.echo.close()
 
@@ -421,7 +424,7 @@ def test_the_hook_client_reads_the_servers_refusal_when_its_message_found_the_so
                                 socket_path=path)
     finally:
         thread.join(5)
-        listener.close()
+        socket_guard.close_listener(listener)
     assert status == 2 and "not a hook of this sandbox: test" in said.getvalue(), said.getvalue()
 
 
@@ -489,6 +492,7 @@ class OnceProxy:
         return socket.create_connection(("127.0.0.1", self.port), timeout=5)
 
     def close(self):
+        self.server.close([self.listener])  # (its accept loops end before the listener is closed)
         self.listener.close()
         self.echo.close()
 

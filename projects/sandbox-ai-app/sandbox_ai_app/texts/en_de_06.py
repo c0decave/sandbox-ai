@@ -979,12 +979,12 @@ TEXTS = {
     'Your AI agent works inside a sandbox.': {
         'en': 'Your AI agent works inside a sandbox.',
         'de': 'Ihr KI-Agent arbeitet in einer Sandbox.'},
-    'Every connection goes through the proxy and its allow-list.': {
-        'en': 'Every connection goes through the proxy and its allow-list.',
-        'de': 'Jede Verbindung geht durch den Proxy und seine Erlaubnisliste.'},
-    'Anything else is blocked, or waits for your approval.': {
-        'en': 'Anything else is blocked, or waits for your approval.',
-        'de': 'Alles andere wird gesperrt oder wartet auf Ihre Freigabe.'},
+    'Every connection passes the proxy.': {
+        'en': 'Every connection passes the proxy.',
+        'de': 'Jede Verbindung läuft über den Proxy.'},
+    'Anything else is blocked or asks you.': {
+        'en': 'Anything else is blocked or asks you.',
+        'de': 'Alles andere wird gesperrt oder fragt Sie.'},
     'Let AI agents work freely. Your machine stays protected.': {
         'en': 'Let AI agents work freely. Your machine stays protected.',
         'de': 'Lassen Sie KI-Agenten frei arbeiten. Ihr Rechner bleibt geschützt.'},
@@ -1025,54 +1025,66 @@ TEXTS = {
     'Vault': {
         'en': 'Vault',
         'de': 'Tresor'},
-    'Your AI agent thinks and works inside a sandbox.': {
-        'en': 'Your AI agent thinks and works inside a sandbox.',
-        'de': 'Ihr KI-Agent denkt und arbeitet in einer Sandbox.'},
-    'Its walls hold. The only way out is through the proxy.': {
-        'en': 'Its walls hold. The only way out is through the proxy.',
-        'de': 'Die Wände halten. Der einzige Weg hinaus führt durch den Proxy.'},
-    'Allowed hosts pass; anything else bounces off.': {
-        'en': 'Allowed hosts pass; anything else bounces off.',
-        'de': 'Erlaubte Hosts kommen durch; alles andere prallt ab.'},
-    'Your AI agent works in its sandbox. Outside: the internet.': {
-        'en': 'Your AI agent works in its sandbox. Outside: the internet.',
-        'de': 'Ihr KI-Agent arbeitet in seiner Sandbox. Draußen: das Internet.'},
-    'Its requests reach only the hosts you allow; a new one asks you first.': {
-        'en': 'Its requests reach only the hosts you allow; a new one asks you first.',
-        'de': 'Seine Anfragen erreichen nur Hosts, die Sie erlauben; ein neuer fragt zuerst.'},
-    'A decoy key is taken? The canary sings: the leak is refused, the run paused.': {
-        'en': 'A decoy key is taken? The canary sings: the leak is refused, the run paused.',
-        'de': 'Köder-Schlüssel genommen? Der Canary schlägt an: Leck verweigert, Lauf pausiert.'},
-    'Run paused': {
-        'en': 'Run paused',
-        'de': 'Lauf angehalten'},
+    'Your AI agent works inside the glass.': {
+        'en': 'Your AI agent works inside the glass.',
+        'de': 'Ihr KI-Agent arbeitet im Glas.'},
+    'The only way out is the proxy.': {
+        'en': 'The only way out is the proxy.',
+        'de': 'Der einzige Weg hinaus ist der Proxy.'},
+    'Allowed hosts pass. Others bounce off.': {
+        'en': 'Allowed hosts pass. Others bounce off.',
+        'de': 'Erlaubte Hosts kommen durch. Andere prallen ab.'},
+    "Your agent's sandbox sits beside the internet.": {
+        'en': "Your agent's sandbox sits beside the internet.",
+        'de': 'Die Sandbox Ihres Agenten steht neben dem Internet.'},
+    'Known hosts pass. New ones need approval.': {
+        'en': 'Known hosts pass. New ones need approval.',
+        'de': 'Bekannte Hosts dürfen durch. Neue brauchen Ihre Freigabe.'},
+    'A stolen decoy key never leaves.': {
+        'en': 'A stolen decoy key never leaves.',
+        'de': 'Ein gestohlener Köder-Schlüssel kommt nie hinaus.'},
+    'Run stopped': {
+        'en': 'Run stopped',
+        'de': 'Lauf gestoppt'},
+    'Firejail: mount and PID namespaces': {
+        'en': 'Firejail: mount and PID namespaces',
+        'de': 'Firejail: Mount- und PID-Namespaces'},
+    'Allowed hosts pass. The rest is blocked or asks you.': {
+        'en': 'Allowed hosts pass. The rest is blocked or asks you.',
+        'de': 'Erlaubte Hosts kommen durch. Der Rest wird gesperrt oder fragt Sie.'},
+    'The walls hold. Only allowed hosts get out.': {
+        'en': 'The walls hold. Only allowed hosts get out.',
+        'de': 'Die Wände halten. Nur erlaubte Hosts kommen hinaus.'},
+    'Allowed requests pass. A stolen key never leaves.': {
+        'en': 'Allowed requests pass. A stolen key never leaves.',
+        'de': 'Erlaubte Anfragen kommen durch. Ein gestohlener Schlüssel bleibt drin.'},
+    'Each layer is verified. The proxy adds your key.': {
+        'en': 'Each layer is verified. The proxy adds your key.',
+        'de': 'Jede Schicht ist geprüft. Der Proxy fügt Ihren Schlüssel ein.'},
+    'Claude Code, Codex, OpenCode and more': {
+        'en': 'Claude Code, Codex, OpenCode and more',
+        'de': 'Claude Code, Codex, OpenCode und mehr'},
+    'Rogue script': {
+        'en': 'Rogue script',
+        'de': 'Schadskript'},
     'Decoy key': {
         'en': 'Decoy key',
         'de': 'Köder-Schlüssel'},
-    "The sandbox's layers lock around your AI agent, each one verified.": {
-        'en': "The sandbox's layers lock around your AI agent, each one verified.",
-        'de': 'Die Schichten der Sandbox schließen sich um Ihren KI-Agenten, jede geprüft.'},
-    'Each layer stops something: a system call, a privilege, your files, a host.': {
-        'en': 'Each layer stops something: a system call, a privilege, your files, a host.',
-        'de': 'Jede Schicht hält etwas auf: einen Systemaufruf, ein Privileg, Ihre Dateien, einen Host.'},
-    'Allowed requests pass; the proxy adds your key outside the sandbox.': {
-        'en': 'Allowed requests pass; the proxy adds your key outside the sandbox.',
-        'de': 'Erlaubte Anfragen kommen durch; Ihren Schlüssel fügt der Proxy draußen ein.'},
-    'Firejail namespaces': {
-        'en': 'Firejail namespaces',
-        'de': 'Firejail-Namespaces'},
-    'Firewall · proxy': {
-        'en': 'Firewall · proxy',
-        'de': 'Firewall · Proxy'},
+    'Each layer locks and is verified.': {
+        'en': 'Each layer locks and is verified.',
+        'de': 'Jede Schicht rastet ein und wird geprüft.'},
+    'Every layer stops a different threat.': {
+        'en': 'Every layer stops a different threat.',
+        'de': 'Jede Schicht stoppt eine andere Gefahr.'},
+    'The proxy adds your key outside.': {
+        'en': 'The proxy adds your key outside.',
+        'de': 'Ihren Schlüssel fügt der Proxy draußen ein.'},
     'Seccomp filter': {
         'en': 'Seccomp filter',
         'de': 'Seccomp-Filter'},
     'capabilities dropped, NoNewPrivs': {
         'en': 'capabilities dropped, NoNewPrivs',
         'de': 'Capabilities entzogen, NoNewPrivs'},
-    'mount and PID namespaces': {
-        'en': 'mount and PID namespaces',
-        'de': 'Mount- und PID-Namespaces'},
     'rootless Podman or Bubblewrap': {
         'en': 'rootless Podman or Bubblewrap',
         'de': 'Podman ohne Root-Rechte oder Bubblewrap'},

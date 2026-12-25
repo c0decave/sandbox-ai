@@ -41,48 +41,55 @@ def asker(asked):
 # --- what works: HTTPS on port 443 -----------------------------------------------------------------------------------
 
 @needs_openssl
-def test_https_the_proxy_opens_passes_where_this_hosts_lookup_gives_the_address(tmp_path, pki):  # noqa: F811
-    """The agent's own DNS gave PUBLIC; this host's lookup gives it too: the certificate proves the name."""
+def test_https_the_proxy_opens_passes_by_the_domain_allow(tmp_path, pki):  # noqa: F811
+    """The agent's own DNS gave PUBLIC: the name lies below the allowed domain, which wins at any address (the user's
+    decision 2026-12-24, tests/test_domain_allow_wins.py) - checked "domain", this host's lookup is not needed."""
     run = below(tmp_path, pki)
     assert tb.https(run.port, pki["ca"], tb.get()).startswith(b"HTTP/1.1 200")
     assert run.record("http")["by_name"] == {"name": NAME, "proof": "certificate", "released": "*.example.com",
-                                             "checked": "resolver"}
+                                             "checked": "domain"}
     assert run.allow()["by_name"] == [[PUBLIC, 443, [NAME]]]
 
 
 @needs_openssl
-def test_https_next_to_what_this_hosts_lookup_gives_passes_too(tmp_path, pki):  # noqa: F811
-    """Another resolver (the real DNS the agent asks) gave a neighbouring address of the same CDN."""
+def test_https_next_to_what_this_hosts_lookup_gives_passes_by_the_domain_too(tmp_path, pki):  # noqa: F811
+    """Another resolver (the real DNS the agent asks) gave a neighbouring address of the same CDN: the domain wins."""
     run = below(tmp_path, pki, destination=(FAR, 443), resolve=lambda name: ["151.101.1.9"])
     assert tb.https(run.port, pki["ca"], tb.get()).startswith(b"HTTP/1.1 200")
-    assert run.record("http")["by_name"]["checked"] == "near"
+    assert run.record("http")["by_name"]["checked"] == "domain"
 
 
 @needs_openssl
-def test_https_far_from_what_this_host_resolves_is_asked_about(tmp_path, pki):  # noqa: F811
+def test_https_far_from_what_this_host_resolves_passes_by_the_domain_unasked(tmp_path, pki):  # noqa: F811
+    """Before the user's decision of 2026-12-24 an address far from what this host resolves was asked about; now the
+    domain allow wins there too (a certificate that does not prove the name is logged: test_domain_allow_wins.py)."""
     asked = []
     run = below(tmp_path, pki, destination=(FAR, 443), resolve=lambda name: [PUBLIC], asker=asker(asked))
-    with pytest.raises((ssl.SSLError, OSError)):
-        tb.https(run.port, pki["ca"], tb.get())
-    assert asked and asked[0]["address"] == FAR and asked[0]["host"] == NAME
-    assert not run.allow().get("by_name")
+    assert tb.https(run.port, pki["ca"], tb.get()).startswith(b"HTTP/1.1 200")
+    assert asked == [] and run.record("http")["by_name"]["checked"] == "domain"
 
 
 @needs_openssl
 @pytest.mark.parametrize("pattern", [NAME, "*.example.com"])
-def test_no_inspect_below_the_domain_passes_by_this_hosts_lookup(tmp_path, pki, pattern):  # noqa: F811
+def test_no_inspect_below_the_domain_passes_by_the_domain_allow(tmp_path, pki, pattern):  # noqa: F811
+    """--no-inspect: the proxy never sees the server's certificate - the name is the TLS server name (SNI) the agent
+    sent, unproven ("proof": "resolver" names what could prove it). The domain allow wins: checked "domain"."""
     run = below(tmp_path, pki, no_inspect=[pattern])
     assert tb.https(run.port, pki["upstream_ca"], tb.get()).startswith(b"HTTP/1.1 200")
     assert run.record("tls-passthrough")["by_name"] == {"name": NAME, "proof": "resolver",
-                                                        "released": "*.example.com", "checked": "resolver"}
+                                                        "released": "*.example.com", "checked": "domain"}
 
 
 @needs_openssl
-def test_no_inspect_where_this_hosts_lookup_says_another_address_is_refused(tmp_path, pki):  # noqa: F811
+def test_no_inspect_below_the_domain_passes_at_any_address_on_the_server_name_alone(tmp_path, pki):  # noqa: F811
+    """What "the domain wins at any address" means with --no-inspect (stated here, reported to the user 2026-12-24):
+    the proxy sees no certificate, so nothing proves the name - a connection whose TLS server name (SNI) CLAIMS a name
+    below the allowed domain is relayed, unopened, to whatever address the agent connected to, even one this host's
+    lookup says is not that name's (it used to be refused). The claim alone opens the way: whoever controls the agent
+    reaches any server on port 443 by sending such a name."""
     run = below(tmp_path, pki, no_inspect=[NAME], resolve=lambda name: ["93.184.216.99"])
-    with pytest.raises((ssl.SSLError, OSError)):
-        tb.https(run.port, pki["upstream_ca"], tb.get())
-    assert "does not give cdn.example.com the address" in run.record("denied")["by_name_refused"]["why"]
+    assert tb.https(run.port, pki["upstream_ca"], tb.get()).startswith(b"HTTP/1.1 200")
+    assert run.record("tls-passthrough")["by_name"]["checked"] == "domain"
 
 
 @needs_openssl
@@ -123,13 +130,12 @@ def test_address_by_name_ask_asks_about_every_address(tmp_path, pki):  # noqa: F
 
 
 @needs_openssl
-def test_without_this_hosts_lookup_nothing_below_the_domain_opens(tmp_path, pki):  # noqa: F811
-    """--ask off: no launcher watches the run, so this host is never asked - and a name below a wildcard has no pins
-    to lie next to. (The start refuses a wildcard with --ask off anyway.)"""
+def test_without_this_hosts_lookup_the_domain_allow_still_opens_below_it(tmp_path, pki):  # noqa: F811
+    """--ask off: no launcher watches the run, so this host is never asked (it used to open nothing below the
+    wildcard then); the domain allow needs no lookup. (The start refuses a wildcard with --ask off anyway.)"""
     run = tb.Run(tmp_path, pki, tb.serve(pki["servers"][NAME]), hosts="", wildcards={DOMAIN})
-    with pytest.raises((ssl.SSLError, OSError)):
-        tb.https(run.port, pki["ca"], tb.get())
-    assert "could not be asked" in run.record("denied")["by_name_refused"]["why"]
+    assert tb.https(run.port, pki["ca"], tb.get()).startswith(b"HTTP/1.1 200")
+    assert run.record("http")["by_name"]["checked"] == "domain"
 
 
 def test_a_mode_that_narrowed_the_run_releases_no_name_below_a_wildcard(tmp_path):

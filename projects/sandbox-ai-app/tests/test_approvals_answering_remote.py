@@ -206,7 +206,7 @@ def test_a_connection_of_another_host_allowed_as_a_name_keeps_the_flag_on_that_h
 
 
 @pytest.mark.parametrize("options", [["--name"], ["--domain", "example.org"], ["--all-of-kind"],
-                                     ["--all-of-kind", "--host", "--keep"]])
+                                     ["--all-of-kind", "--host", "--keep"], ["--address"]])
 def test_an_older_host_is_told_to_update_not_sent_an_option_it_does_not_know(env, qapp, monkeypatch, options):
     """Every option an answer sends is one newer sandbox-ai versions brought (--no-open 0.1.78, --name, --domain,
     --all-of-kind, --host/--keep): an older host said "unrecognized arguments" and the human read that the answer was

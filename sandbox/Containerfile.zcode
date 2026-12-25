@@ -17,6 +17,8 @@ FROM ${NODE_IMAGE}
 ARG ZCODE_VERSION=4.0.0
 ARG ZCODE_COMMIT=a4b4445141eb7d3b3e99eada9292775383bfc44e
 ARG ZCODE_TREE=c8a7d55a4a12b894795ffffda85db30172236d0b
+# What `zcode --version` prints: the CLI's own version (apps/zcode-cli/package.json), not the release's.
+ARG ZCODE_CLI_VERSION=0.18.0
 # pnpm 10.33.2 (ZCode's own: packageManager and mise.toml): its npm tarball, checked against this integrity.
 ARG PNPM_VERSION=10.33.2
 ARG PNPM_INTEGRITY=sha512-qQ+vb+6rca1sblf5Tg/hoS9dzCLNdU20CulZPraj4LaxLjVAIYuzeuCDQEsfLObbKkEh6XmCm0r/lLmfSdoc+A==
@@ -64,7 +66,8 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 --retry 5 -o /tmp/zcode.tar.gz "https:
     && git -C /opt/zcode/app init --quiet && git -C /opt/zcode/app add --all --force . \
     && test "$(git -C /opt/zcode/app write-tree)" = "${ZCODE_TREE}" \
     && rm -rf /opt/zcode/app/.git /tmp/zcode.tar.gz \
-    && test "$(node -p 'require("/opt/zcode/app/package.json").version')" = "${ZCODE_VERSION}"
+    && test "$(node -p 'require("/opt/zcode/app/package.json").version')" = "${ZCODE_VERSION}" \
+    && test "$(node -p 'require("/opt/zcode/app/apps/zcode-cli/package.json").version')" = "${ZCODE_CLI_VERSION}"
 # Its CLI and what it needs (pnpm's filter "@zcode/cli...": the CLI and its workspace dependencies), exactly as locked, no
 # install script; built for production (ZCODE_ENV: the built-in model catalog is config/provider/zcode-builtin.json, not the
 # test one); the store and caches removed. The repository's husky and CUA hooks (its root prepare script) never run.
@@ -110,7 +113,7 @@ ENV ZCODE_MODEL_TELEMETRY_ENABLED=false ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=/opt/
 # variable is refused and the opt-out pinned first; the launcher mounts its current copy read-only over this one.
 COPY telemetry_guard.py /usr/local/lib/sandbox-ai/telemetry_guard.py
 RUN python3 -IS /usr/local/lib/sandbox-ai/telemetry_guard.py --install zcode
-RUN HOME=/tmp/zcode-check zcode --version | grep -qF "${ZCODE_VERSION}" \
+RUN HOME=/tmp/zcode-check zcode --version | grep -qxF "${ZCODE_CLI_VERSION}" \
     && ! HOME=/tmp/zcode-check ZCODE_MODEL_TELEMETRY_ENABLED=true zcode --version 2>/dev/null \
     && ! HOME=/tmp/zcode-check OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.com zcode --version 2>/dev/null \
     && rm -rf /tmp/zcode-check

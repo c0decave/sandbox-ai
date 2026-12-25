@@ -83,3 +83,36 @@ def test_a_kept_domain_is_forgotten_from_the_page(logged_in):
     assert status == 200, out
     assert logged_in.runner.calls[-1] == ("ct1", ["approvals", "forget", "/srv/app", "domain:example.com"])
     assert '["kept_domains", N_("allowed")]' in APP
+
+
+def test_every_port_of_a_questions_address_is_asked_first_and_sent_as_the_command_line_takes_it(logged_in):
+    """Live 2026-12-21: a port scan asked once per batch of ports of the same address; Every port of ADDRESS releases
+    the whole address (approvals allow ID --address, as net allow --allow-net ADDRESS)."""
+    status, out = logged_in("POST", PATH, {"decision": "allow", "scope": "run", "address": True})
+    assert status == 400 and out.get("confirm") == "net-allow", out
+    for scope in ("run", "always"):
+        status, out = logged_in("POST", PATH, {"decision": "allow", "scope": scope, "address": True, "confirm": True})
+        assert status == 200, out
+        assert logged_in.runner.calls[-1] == ("ct1", ["approvals", "allow", "1700000000-1-2", "--scope", scope,
+                                                      "--address"])
+    for bad in ({"decision": "deny", "address": True, "confirm": True},
+                {"decision": "allow", "scope": "once", "address": True, "confirm": True},
+                {"decision": "allow", "scope": "run", "address": "yes", "confirm": True},
+                {"decision": "allow", "scope": "run", "address": True, "name": True, "confirm": True},
+                {"decision": "allow", "scope": "run", "address": True, "domain": "example.com", "confirm": True}):
+        calls = len(logged_in.runner.calls)
+        status, out = logged_in("POST", PATH, bad)
+        assert status == 400 and "address is true or false" in out["error"], (bad, out)
+        assert len(logged_in.runner.calls) == calls, "nothing refused reaches the host"
+
+
+def test_an_older_host_is_told_every_port_needs_a_newer_sandbox_ai():
+    needed = [entry for entry in w.NEWER if entry[0] == w.ADDRESS_FROM_QUESTION_SINCE and "--address" in entry[1]]
+    assert needed and needed[0][2](["approvals", "allow", "1700000000-1-2", "--scope", "run", "--address"])
+    assert not needed[0][2](["approvals", "allow", "1700000000-1-2", "--scope", "run"])
+
+
+def test_the_page_offers_every_port_of_the_address_in_release_more():
+    menu = APP.split("function releaseMenu(q, view, offered)", 1)[1].split("\nfunction ", 1)[0]
+    assert "data-release-address" in menu and "address: true" in menu
+    assert 'N_("Every port of {address}")' in menu or "Every port of {address}" in menu

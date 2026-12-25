@@ -1340,8 +1340,11 @@ class Gatherer:
                 return f"passed by name: you allowed the name {named['name']} ({named['answered']}); proven by {proof}"
             return f"passed by name: {named['name']} is released for the run; this address proven by {proof}"
         if approval and approval.get("decision") == "allow":
-            if str(approval.get("reason") or "").startswith("allowed automatically (released at the start"):
-                return str(approval["reason"])  # the host's own answer for what the start released
+            if str(approval.get("reason") or "").startswith(("allowed automatically (released at the start",
+                                                              "released meanwhile")):
+                # the host's own answer for what the start released; a release made while it was asked (net allow, a
+                # name): no answer of yours
+                return str(approval["reason"])
             if str(approval.get("reason") or "").startswith("allowed automatically"):
                 return "allowed automatically (--ask allow)"
             return f"you approved it ({approval.get('scope') or 'once'})"

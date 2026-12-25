@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """sandbox-ai defaults: your defaults for every start (~/.config/sandbox-ai/defaults.json), without editing it.
 
-  sandbox-ai defaults [show [--json]]     what the file says, and which keys and values there are
+  sandbox-ai defaults [show [--json]]     every key: what the file sets, else sandbox-ai's own value (default)
   sandbox-ai defaults set KEY VALUE       VALUE as JSON (strict, ["credentials","home"], false, 90) or plain text
   sandbox-ai defaults unset KEY           back to sandbox-ai's own default
 
@@ -146,6 +146,40 @@ import threading
 LOADING = threading.RLock()  # the lazily loaded helper modules below
 
 HERE = Path(__file__).resolve().parent
+
+# sandbox-ai's own value of each key: what holds while the key is not in the file (`defaults` shows it, marked
+# "(default)"; `show --json` as "builtin"). None: nothing literal - WORDS says what holds. tests/test_defaults_cmd.py
+# checks every key has one and that those with a constant in the code are that constant.
+BUILTIN = {
+    "address_by_name": "follow", "again_at_resume": "ask", "agent_intro": True, "ask_timeout": 60, "budget": None,
+    "canaries": ["credentials", "home"], "checkpoint_count": 50, "checkpoint_days": 30, "checkpoint_every": 0,
+    "checkpoint_exclude": ["node_modules", ".venv", "target", "__pycache__", ".pytest_cache", ".mypy_cache",
+                           ".ruff_cache", ".tox", ".gradle", ".next", ".parcel-cache", ".turbo"],
+    "checkpoint_gb": 10, "checkpoint_mounts": False, "checkpoint_start": True, "connection_bodies": "all",
+    "decide": {}, "desktop_notifications": "all", "dns_lists": None, "file_reads": "folders",
+    "fix_questions": "all", "hide_secrets": False, "instructions": None, "keep_at_stop": "ask", "keep_days": 90,
+    "llm_traffic": "llm", "llm_traffic_limit": 4, "log_days": 30, "loop_guard": None, "mcp_auto_update": True,
+    "mcp_egress_default": "session", "mcp_tls_check": False, "mcp_update_mode": "notify", "mode": "medium",
+    "monitor_interval": 10, "name_style": "codename", "package_min_age_days": 14, "packages_sync": "daily",
+    "pentest_profile": None, "preset_dirs": [], "privacy_rules": None, "privacy_writes": "every",
+    "prune_caches": True, "redact_activity": False, "response_body_limit": 512, "response_media": False,
+    "safeguard_mute": [], "storage_caches_days": None, "storage_check": "weekly", "storage_compact_days": None,
+    "storage_growth_gb": 2, "storage_logs_days": None, "storage_pack_days": None, "storage_threshold_gb": 5,
+    "subnet": None, "subnet6": None, "tcp_capture_limit": 256, "telemetry": "off", "tls_debug": False,
+    "toolchain_update_mode": "notify", "update_mode": "notify", "update_source": "https://github.com/c0decave/sandbox-ai",
+    "update_window": "03:00-05:00", "upstream_ca": {}, "usage_limits": None,
+}
+WORDS = {"budget": "no budget", "dns_lists": "the lists ticked in sandbox-ai dns-lists", "instructions": "none",
+         "loop_guard": "sandbox-ai's layers (sandbox-ai llm)", "pentest_profile": "none", "privacy_rules": "none",
+         "storage_caches_days": "off", "storage_compact_days": "off", "storage_logs_days": "off",
+         "storage_pack_days": "off", "subnet": "chosen at each start", "subnet6": "chosen at each start",
+         "usage_limits": "read from the answers, told at 80 %"}
+
+
+def builtin_text(key):
+    """What holds for KEY while the file does not set it, for the listing."""
+    value = BUILTIN.get(key)
+    return WORDS.get(key, "none") if value is None else json.dumps(value)
 _launcher = None
 
 
@@ -350,7 +384,7 @@ def cli(argv, out=print):
         document, path = read()
         values = {k: v for k, v in document.items() if k != "version"}
         if getattr(a, "json", False):
-            out(json.dumps({"path": str(path), "values": values, **describe()}, indent=2))
+            out(json.dumps({"path": str(path), "values": values, "builtin": BUILTIN, **describe()}, indent=2))
         else:
             out(f"{path}{'' if path.exists() else ' (none yet)'}")
             retired = getattr(launcher(), "TELEMETRY_RETIRED", None)
@@ -358,7 +392,9 @@ def cli(argv, out=print):
             for key in keys():
                 note = "  (ignored: telemetry is always off since 0.1.95; sandbox-ai defaults unset telemetry)" \
                     if key == "telemetry" and retired is not None and values.get(key) == retired else ""
-                out(f"  {key:{width}} {json.dumps(values[key]) if key in values else '-'}{note}")
+                # A key the file does not set: sandbox-ai's own value, marked (it was "-": nothing said what holds).
+                shown = json.dumps(values[key]) if key in values else f"{builtin_text(key)}  (default)"
+                out(f"  {key:{width}} {shown}{note}")
         return 0
     if a.key not in keys():
         raise ValueError(f"no key {a.key!r}; the keys are {', '.join(keys())}")

@@ -42,6 +42,46 @@ EMBED_JSON_KEY = LazyRegex(r"\"([A-Za-z0-9_.-]{1,40})\"\s*:\s*(?:\[\s*(?:\"[^\"]
 EMBED_HARMLESS_PARAMS = frozenset({"redirect_uri", "post_logout_redirect_uri", "redirect_uris", "post_logout_redirect_uris",
                                    "redirect_url", "return_to", "returnto",
                                    "return_url", "returnurl", "next", "continue", "back"})
+# Identifier URIs: constants that name a protocol, a namespace or a licence and are never fetched (OpenID 2.0 and its
+# extensions' namespaces, Launchpad's and Ubuntu SSO's, the AX attribute types, XML namespaces, Creative Commons and SPDX
+# licences). A login form at login.ubuntu.com/+openid carries several (review D 2026-12-20, D7). Only the exact constant
+# as the whole value of a parameter or a quoted value of a body is exempt (embed_identifier): any path, query or text
+# added is a finding as before, and so is one in base64, hex, a header or a path.
+EMBED_IDENTIFIERS = frozenset({
+    "http://specs.openid.net/auth/2.0", "http://specs.openid.net/auth/2.0/identifier_select",
+    "http://specs.openid.net/auth/2.0/server", "http://specs.openid.net/auth/2.0/signon",
+    "http://specs.openid.net/extensions/pape/1.0", "http://specs.openid.net/extensions/ui/1.0",
+    "http://openid.net/signon/1.0", "http://openid.net/signon/1.1", "http://openid.net/sreg/1.0",
+    "http://openid.net/extensions/sreg/1.1", "http://openid.net/srv/ax/1.0",
+    "http://ns.launchpad.net/2007/openid-teams", "http://ns.login.ubuntu.com/2016/openid-macaroon",
+    "http://axschema.org/contact/email", "http://axschema.org/namePerson", "http://axschema.org/namePerson/first",
+    "http://axschema.org/namePerson/last", "http://axschema.org/namePerson/friendly", "http://axschema.org/pref/language",
+    "http://schema.openid.net/contact/email", "http://schema.openid.net/namePerson",
+    "http://www.w3.org/2000/svg", "http://www.w3.org/1999/xhtml", "http://www.w3.org/1999/xlink",
+    "http://www.w3.org/XML/1998/namespace", "http://www.w3.org/2000/xmlns/", "http://www.w3.org/2001/XMLSchema",
+    "http://www.w3.org/2001/XMLSchema-instance", "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+    "http://www.w3.org/2000/01/rdf-schema#", "http://www.w3.org/2005/Atom", "http://www.w3.org/1998/Math/MathML",
+    "http://www.w3.org/2000/09/xmldsig#", "http://www.w3.org/2001/04/xmlenc#", "http://www.w3.org/1999/XSL/Transform",
+    "http://schemas.xmlsoap.org/soap/envelope/", "http://www.w3.org/2003/05/soap-envelope",
+    "http://purl.org/dc/elements/1.1/", "http://purl.org/dc/terms/"})
+# The SPDX licences whose page (spdx.org/licenses/ID, .html or .json) is such a constant: the common ones, as SPDX writes
+# their ids (its License List 3.27). Any other path there is a finding: a pattern of free characters (48 of
+# [A-Za-z0-9.+-] before review round 2, R2 #6) was a channel out for what the agent chose, one parameter at a time.
+EMBED_SPDX_LICENSES = frozenset({
+    "0BSD", "AFL-3.0", "AGPL-3.0", "AGPL-3.0-only", "AGPL-3.0-or-later", "Apache-1.1", "Apache-2.0", "Artistic-2.0",
+    "BlueOak-1.0.0", "BSD-1-Clause", "BSD-2-Clause", "BSD-2-Clause-Patent", "BSD-3-Clause", "BSD-3-Clause-Clear",
+    "BSD-4-Clause", "BSL-1.0", "CC-BY-3.0", "CC-BY-4.0", "CC-BY-SA-3.0", "CC-BY-SA-4.0", "CC-BY-NC-4.0",
+    "CC-BY-NC-SA-4.0", "CC-BY-ND-4.0", "CC-BY-NC-ND-4.0", "CC0-1.0", "CDDL-1.0", "CDDL-1.1", "ECL-2.0", "EPL-1.0",
+    "EPL-2.0", "EUPL-1.1", "EUPL-1.2", "GFDL-1.3-only", "GFDL-1.3-or-later", "GPL-2.0", "GPL-2.0-only",
+    "GPL-2.0-or-later", "GPL-3.0", "GPL-3.0-only", "GPL-3.0-or-later", "HPND", "ISC", "LGPL-2.0-only",
+    "LGPL-2.0-or-later", "LGPL-2.1", "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0", "LGPL-3.0-only",
+    "LGPL-3.0-or-later", "LPPL-1.3c", "MIT", "MIT-0", "MPL-1.1", "MPL-2.0", "MS-PL", "MS-RL", "MulanPSL-2.0", "NCSA",
+    "ODbL-1.0", "OFL-1.1", "OpenSSL", "PostgreSQL", "PSF-2.0", "Python-2.0", "Ruby", "Unicode-3.0", "Unicode-DFS-2016",
+    "Unlicense", "UPL-1.0", "Vim", "W3C", "WTFPL", "X11", "Zlib", "ZPL-2.1"})
+EMBED_IDENTIFIER_PATTERNS = LazyRegex(
+    r"https?://creativecommons\.org/(?:licenses/(?:by|by-sa|by-nd|by-nc|by-nc-sa|by-nc-nd)/(?:1\.0|2\.0|2\.5|3\.0|4\.0)"
+    r"|publicdomain/(?:zero|mark)/1\.0)/?"
+    r"|https?://spdx\.org/licenses/(?:" + "|".join(map(re.escape, sorted(EMBED_SPDX_LICENSES))) + r")(?:\.html|\.json)?")
 # Hosts whose requests carry the agent's own words, never a target the server could be made to fetch from: the code hosts'
 # and registries' APIs (a pull request's description links to the docs, a comment shows a loopback address, a release's
 # README links to its homepage: npm's publish, PyPI's upload, a model card) and the model APIs beyond SPEND_HOSTS
@@ -405,6 +445,21 @@ def embed_found(text, path=False):
     return (url for url, _, _ in embed_found_at(text, path))
 
 
+def embed_identifier(url, candidate, start, read, where, param, encoding):
+    """URL (CANDIDATE as found at START of READ, the text of a place WHERE) is an identifier URI (EMBED_IDENTIFIERS,
+    EMBED_IDENTIFIER_PATTERNS) and the whole of its value: of the parameter PARAM (a query's, a form's), or - in a body
+    without parameters - a value in quotes. Plain or percent-encoded only (ENCODING); nothing in a path or a header."""
+    if where not in ("query", "body") or encoding not in ("", "percent") or url != candidate or \
+            read[start:start + len(candidate)].lower() != candidate.lower():
+        return False
+    if url not in EMBED_IDENTIFIERS and not EMBED_IDENTIFIER_PATTERNS.fullmatch(url):
+        return False
+    if param is not None:
+        return read.strip() == url
+    before, after = read[start - 1:start] if start else "", read[start + len(candidate):start + len(candidate) + 1]
+    return before in ("\"", "'") and after == before
+
+
 def embed_urls_in(text, where, found, budget, param=None, judge=None):
     """Look for URLs in TEXT (a place of the request: WHERE) in every form of embed_forms, add each as {"url", "host",
     "port", "scheme", "where", "encoding", "param"} to FOUND (at most EMBED_FOUND of those JUDGE says matter - all, where
@@ -416,6 +471,8 @@ def embed_urls_in(text, where, found, budget, param=None, judge=None):
     for encoding, form in embed_forms(text):
         for candidate, start, read in embed_found_at(form, where == "path"):
             url = candidate.rstrip(".,;:)]}")
+            if embed_identifier(url, candidate, start, read, where, param, encoding):
+                continue  # (a constant that names something, never fetched: not found, so it hides nothing beside it)
             try:
                 split = urllib.parse.urlsplit(url)
                 host, port = (split.hostname or "").lower().rstrip("."), split.port

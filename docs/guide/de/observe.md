@@ -645,7 +645,11 @@ Stellen:
   sie überspringen (`--no-verify`, ein eigenes `core.hooksPath`), und sie
   kennen die eingebauten Regeln und was der Agent ohnehin bekommt, nicht Ihre
   Home-Pfade, E-Mail oder den Rechnernamen. Der Proxy prüft jeden Push mit
-  allen Regeln, mit oder ohne Hooks.
+  allen Regeln, mit oder ohne Hooks: Er liest das Pack, das der Push sendet,
+  jedes Objekt darin, jedes gegen seine ID geprüft (der Git-Speicher des
+  Arbeitsbereichs, den der Agent schreiben kann, ist keine Quelle dafür, was
+  hinausgeht). Eine Binärdatei wird nach den Canary-Token des Laufs durchsucht
+  (wie sie sind, hex, base64, UTF-16) und im Log als nicht ganz gelesen genannt.
 - **Von Hand**: `sandbox-ai privacy-check [PFAD ...]`, auch für Repositorys,
   die Sie vom Host aus pushen.
 
@@ -752,6 +756,15 @@ sagen „Pushes nach REPOSITORY mit der Warnung REGEL“), `sandbox-ai approvals
 forget PROJEKT push:REGEL@REPOSITORY` oder „Vergessen“ nimmt einen zurück; eine
 laufende Sandbox behält, was sie hält, bis sie endet.
 
+**Ein Push, den die Prüfung nicht ganz lesen kann** (mehr als 1000 neue
+Commits, eine Textdatei über 32 MiB oder über die 256 MiB, die ein Push liest,
+ein Pack über 2 GiB), wird ebenfalls gefragt: Die Frage sagt, was nicht gelesen
+wurde; *Erlauben* sendet ihn ungeprüft, einmal oder für den Lauf, nie immer.
+`--decide pushes=allow` (oder `pushes@HOST=allow`) sendet solche Pushes ohne
+Frage, `deny` verweigert sie; ohne jemanden, der gefragt werden kann (`--ask
+off`), werden sie verweigert. Blockierende Funde und Canary-Token daneben
+verweigern den Push weiterhin.
+
 ### Was der Agent über eine API veröffentlicht
 
 Ein Push ist nicht der einzige Weg zu veröffentlichen: `gh issue create`, ein
@@ -772,10 +785,14 @@ eingebaut, abgeleitet und Ihre eigenen, mit Ihren `[[allow]]`-Regeln:
 
 JSON (`\uXXXX`-Escapes aufgelöst), GraphQL-Variablen und -Literale,
 Formulare, Multipart-Teile, gzip- und deflate-Bodys, Chunked-Bodys und
-base64-Dateiinhalte werden gelesen. Ein Text-Body, der sich nicht lesen lässt
-(über 1 MiB, 32 MiB bei einem Paket oder Release-Anhang, eine Kodierung wie
-`br`), wird an einem Veröffentlichungs-Endpunkt mit dem Grund verweigert und bei
-jedem anderen Schreibzugriff aufgezeichnet. Ein binärer Body (ein AppImage, ein
+base64-Dateiinhalte werden gelesen. Ein Text-Body, der sich nicht ganz lesen
+lässt (über 1 MiB, 32 MiB bei einem Paket oder Release-Anhang, eine Kodierung
+wie `br` oder `zstd`), wird an einem Veröffentlichungs-Endpunkt gefragt - die
+Frage sagt, was nicht gelesen wurde; `--decide pushes[@HOST]` entscheidet ihn,
+und ohne jemanden, der gefragt werden kann, wird er verweigert - und bei jedem
+anderen Schreibzugriff aufgezeichnet. Ein Body, der sich nicht so lesen lässt,
+wie der Server ihn liest (Typ oder Kodierung doppelt genannt, gzip, das sich
+nicht entpacken lässt), wird mit dem Grund verweigert. Ein binärer Body (ein AppImage, ein
 Disk-Image, ein Archiv, ein Bild) geht in jeder Größe durch - ein Release-Anhang
 auch mit dem Formular-Typ, den `curl --data-binary` ihm gibt -, und das
 Verbindungsprotokoll sagt „not text“. Auf dem Weg wird nichts

@@ -6,17 +6,59 @@ and bounces a third. Ripples and the port are drawn in the plane of their face (
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QTransform
+import math
 
-from . import intro_glass_timeline as G, intro_timeline as T, theme
+from PySide6.QtCore import QPointF, QRectF, QSizeF, Qt
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF, QTransform
+
+from . import intro_glass_timeline as G, intro_timeline as T
 from .i18n import tr
-from .intro import Layout, Renderer, faded, glow, grain, mix, partial, stroke, vignette
+from .intro import AGENT_MARK, Layout, Renderer, faded, from_top, glow, mix, partial, resample_corners, stroke
 
 def captions():
-    return (tr("Your AI agent thinks and works inside a sandbox."),
-            tr("Its walls hold. The only way out is through the proxy."),
-            tr("Allowed hosts pass; anything else bounces off."))
+    return (tr('Your AI agent works inside the glass.'),
+            tr('The only way out is the proxy.'),
+            tr('Allowed hosts pass. Others bounce off.'))
+
+
+RIPPLE_MAX = 0.35  # a ripple's largest radius (face units: a wall is 2 across)
+BACK_RIPPLE = 0.25  # ... on a wall seen from behind, at most this strong (review 7: it read as on the network)
+
+LABEL_HALF, LABEL_GAP = 14.0, 12.0  # the port's name: half its height, its gap to the cube's outline
+LABEL_BEAM = 6.0  # ... and at least this far under the lowest beam
+
+
+def letters_from(cube):
+    """Where the agent's letters are on their way into the mark (their middle; stage units): from the agent's node
+    to the middle of the cube's front face over the first half of its way in, then with it - the letters centre in
+    the square as it forms and land with it (review 9: from the node, upper right, straight for the title card,
+    they rode on the square's right edge)."""
+    x, y, _ = G.project(G.NODES[0], cube)
+    y -= (62.7 - 60) / 84 * AGENT_MARK * 1.5  # (the tile's letters sit above its middle)
+    front = [G.project(corner, cube)[:2] for corner in G.CORNERS if corner[2] == 1]
+    cx, cy = sum(a for a, _ in front) / len(front), sum(b for _, b in front) / len(front)
+    f = T.ease_out_cubic(T.clamp(cube["into_mark"] / 0.5))
+    return T.lerp(x, cx, f), T.lerp(y, cy, f)
+
+
+def beam_path(index, cube):
+    """The beam from the port to host INDEX's chip (stage units)."""
+    x, y, _ = G.project(G.on_face(G.PORT[0], G.PORT[1], G.PORT[2], -0.04), cube)
+    start, end = QPointF(x, y), QPointF(G.CHIP[0] - 4, G.CHIP_Y[index])
+    path = QPainterPath(start)
+    path.cubicTo(start + QPointF(120, 0), end - QPointF(120, 0), end)
+    return path
+
+
+def silhouette_right(cube, top, bottom):
+    """The cube's outline (all of it, projected) at its rightmost between heights TOP and BOTTOM (stage units)."""
+    points = [G.project(corner, cube)[:2] for corner in G.CORNERS]
+    found = [x for x, y in points if top <= y <= bottom]
+    for (xa, ya), (xb, yb) in ((a, b) for a in points for b in points if a < b):
+        for y in (top, bottom):
+            if min(ya, yb) <= y <= max(ya, yb) and ya != yb:
+                found.append(xa + (xb - xa) * (y - ya) / (yb - ya))
+    return max(found) if found else max(x for x, _ in points)
 
 
 class GlassLayout(Layout):
@@ -25,23 +67,40 @@ class GlassLayout(Layout):
     def captions(self):
         return captions()
 
+    def summary(self):
+        return tr('The walls hold. Only allowed hosts get out.')
+
     def build_story(self):
-        medium = QFont.Weight.Medium
         left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         cx, cw, ch = G.CHIP
         for k, (host, _, _) in enumerate(G.SIGNALS):
-            self.add(f"host{k}", host, 20, self.rect(cx + 56, G.CHIP_Y[k] - ch / 2 + 12, cw - 72, ch - 24), left,
-                     mono=True, least=10)
-        x, y = self.port_label_at(G.cube_state(5.0))
-        self.add("proxy", tr("Proxy"), 18, self.centred(x, y, 150, 28), weight=medium, least=10)
+            self.add(f"host{k}", host, 20, self.rect(cx + 52, G.CHIP_Y[k] - ch / 2 + 7, cw - 68, ch - 14), left,
+                     mono=True, least=12)
+        self.proxy_below = 0.0
+        settled = G.cube_state(5.0)
+        for _ in range(2):  # (a long name - "Välityspalvelin" - set lower, under the lowest beam: review 8)
+            x, y = self.port_label_at(settled, self.proxy_below)
+            text = self.add("proxy", tr("Proxy"), 18, self.rect(x, y - 13, 180, 26), left, least=12)
+            right = x + text.rect.width() / self.s + 6
+            beam = beam_path(len(G.SIGNALS) - 1, settled)
+            under = max(beam.pointAtPercent(j / 200).y() for j in range(201)
+                        if x - 6 <= beam.pointAtPercent(j / 200).x() <= right)
+            need = under + LABEL_BEAM + LABEL_HALF - y
+            if need <= 0:
+                break
+            self.proxy_below += need
 
     @staticmethod
-    def port_label_at(cube):
-        """Where the port's name is (stage units): right below the port, outside the cube."""
-        x, y, _ = G.project(G.on_face(G.PORT[0], G.PORT[1], G.PORT[2]), cube)
-        return x + 118, y + 62
+    def port_label_at(cube, below=0.0):
+        """Where the port's name starts (its left, its middle; stage units): close below the port (BELOW further: a
+        long name, under the beams), set tight to the right of the cube's outline there - no line to it: any line
+        from the port out would cross the glass (review 7)."""
+        _x, y, _ = G.project(G.on_face(G.PORT[0], G.PORT[1], G.PORT[2]), cube)
+        y += G.PORT_RADIUS * cube["size"] + 18 + below  # (close under the port: its name, not the corner's -
+        # review 8, 40 under it it read as the corner's)
+        return silhouette_right(cube, y - LABEL_HALF, y + LABEL_HALF) + LABEL_GAP, y
 
-    GROUPS = (("host0", "host1", "host2", "proxy", "caption0", "skip", "esc"),
+    GROUPS = (("host0", "host1", "host2", "host3", "proxy", "caption0", "skip", "esc"),
               ("word", "tag", "agents", "skip", "esc"))
 
 
@@ -52,23 +111,37 @@ class GlassRenderer(Renderer):
     def ground(self):
         return mix(self.pal.bg, self.pal.accent, 0.09 if self.pal.dark else 0.05)
 
-    def paint_background(self, p, width, height):
-        """A calm gradient with a soft light behind the cube, a vignette and a fine grain (no grid: the cube is
-        the only geometry)."""
-        pal, L = self.pal, self.layout
-        top = mix(pal.bg, pal.accent, 0.06 if pal.dark else 0.03)
-        bottom = mix(pal.bg, QColor("#000000"), 0.34) if pal.dark else mix(pal.bg, pal.fg, 0.035)
-        gradient = QLinearGradient(0, 0, 0, height)
-        gradient.setColorAt(0, top)
-        gradient.setColorAt(1, bottom)
-        p.fillRect(QRectF(0, 0, width, height), gradient)
-        centre = QPointF(L.ox + G.CENTRE[0] * L.s, L.oy + G.CENTRE[1] * L.s)
-        glow(p, centre, 520 * L.s, pal.accent, 0.16 if pal.dark else 0.08)
-        glow(p, QPointF(width * 0.8, L.oy + 360 * L.s), 420 * L.s, pal.ok, 0.05 if pal.dark else 0.03)
-        p.fillRect(QRectF(0, 0, width, height), vignette(width, height, pal, 0.5, 100, 16))
-        p.setOpacity(0.022 if pal.dark else 0.018)
-        p.drawTiledPixmap(QRectF(0, 0, width, height), grain())
-        p.setOpacity(1.0)
+    def paint_bridge(self, p, L, s):
+        """The shrinking cube, face-on, its front face becoming the mark's square: one shape, its line turning from
+        the glass's teal hairline to the mark's ink brackets; the other edges fading."""
+        st = s.get("story")
+        if not st or s["reduced"]:
+            return
+        cube = st["cube"]
+        if cube["into_mark"] <= 0:
+            return
+        if s["mark"]["square"] >= 1:
+            if st["seed"] > 0 and (s["mark"]["shield"] < 1 or s["mark"]["tick"] < 1):  # (its letters until the mark's)
+                self.agent_into_mark(p, L, QPointF(*T.MARK_TITLE[:2]), 1.5, 1.0, s["mark"])
+            return
+        points = [G.project(corner, cube) for corner in G.CORNERS]
+        g = cube["bridge"]
+        if g < 1:
+            self.stage(p, L)
+            p.setOpacity(p.opacity() * (1 - g))
+            self.paint_edges(p, points, cube, back=True)
+            self.paint_edges(p, points, cube, back=False)
+            p.restore()
+        front = [(x, y) for (x, y, _z), corner in zip(points, G.CORNERS) if corner[2] == 1]
+        colour = QColor("#7fd3c9") if self.pal.dark else mix(self.pal.accent, self.pal.fg, 0.15)
+        self.morph(p, L, resample_corners(from_top(front)), g, colour, 1.75, shape=cube["shape"])
+        if st["seed"] > 0:  # the agent inside the glass becomes the mark's letters (review 8: it vanished from the
+            # box, its letters coming 0.25 s later; a grey tile on light)
+            self.agent_into_mark(p, L, QPointF(*letters_from(cube)), 1.5 * st["seed"], cube["into_mark"], s["mark"],
+                                 here=True)
+
+    def paint_backdrop(self, p, width, height):
+        """(No grid: the cube is the only geometry.)"""
 
     # -- the story --
 
@@ -87,7 +160,8 @@ class GlassRenderer(Renderer):
         for face, *_ in G.FACES:  # (their glass is too faint to be drawn: only their ripples)
             if seen[face] <= 0:
                 self.paint_face(p, face, quads[face], cube, st, front=False)
-        self.paint_edges(p, points, cube, back=True)
+        if cube["into_mark"] <= 0:  # (then: paint_bridge, over the receding scene)
+            self.paint_edges(p, points, cube, back=True)
         if inner > 0.01:
             p.save()
             p.setOpacity(p.opacity() * inner)
@@ -98,11 +172,13 @@ class GlassRenderer(Renderer):
         for face, *_ in G.FACES:
             if seen[face] > 0:
                 self.paint_face(p, face, quads[face], cube, st, front=True)
-        self.paint_edges(p, points, cube, back=False)
+        if cube["into_mark"] <= 0:
+            self.paint_edges(p, points, cube, back=False)
         if inner > 0.01:
             p.save()
             p.setOpacity(p.opacity() * inner)
             self.paint_port(p, quads[G.PORT[0]], cube, st)
+            p.setOpacity(p.opacity() * st["hosts"])
             self.paint_outside(p, L, cube, st, s)
             p.restore()
         p.restore()
@@ -148,26 +224,32 @@ class GlassRenderer(Renderer):
         projected quad itself, its gradients from corner to corner (cheap at every size); only the ripples are
         drawn in the face's plane, clipped to it, while there are any."""
         pal = self.pal
-        glass = cube["glass"]
+        glass = cube["glass"] * cube["fade"]
         if glass <= 0:
             return
         corner, opposite = quad[0], quad[2]
         p.setPen(Qt.PenStyle.NoPen)
-        if front:  # one flat tint per wall, lighter the more it faces the viewer (its edges hide its own edge)
-            light = T.clamp(G.facing(face, cube))
-            p.setBrush(faded(mix(pal.accent, QColor("#ffffff"), 0.15 + 0.35 * light),
-                             (0.05 + 0.06 * light if pal.dark else 0.05 + 0.07 * light) * glass))
+        impact = max([t["flash"] for t in st["tendrils"] if t["face"] == face] or [0.0])
+        if front or impact > 0:  # a tint from the top down (teal 6% to nothing); a wall flashes where it is hit
+            box = quad.boundingRect()
+            tint = QLinearGradient(0, box.top(), 0, box.bottom())
+            top = (0.06 + 0.15 * impact) * glass if front else 0.15 * impact * glass
+            tint.setColorAt(0, faded(pal.accent, top))
+            tint.setColorAt(1, faded(pal.accent, 0.15 * impact * glass))
+            p.setBrush(tint)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             p.drawPolygon(quad)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if front and 0 < cube["gleam"] < 1:  # a light passing over the glass, once
             f = -1.1 + 3.2 * T.ease_in_out_cubic(cube["gleam"])
             band = QLinearGradient(corner, opposite)
-            for at, alpha in ((f - 0.25, 0), (f, 60 if pal.dark else 110), (f + 0.25, 0)):
+            shine = mix(pal.accent, QColor("#ffffff"), 0.6)  # (a cool light, at most 6 %: no grey smear)
+            peak, half = 0.06, 0.14
+            for at, alpha in ((f - half, 0.0), (f, peak), (f + half, 0.0)):
                 if 0 <= at <= 1:
-                    band.setColorAt(at, QColor(255, 255, 255, alpha))
-            band.setColorAt(0, QColor(255, 255, 255, int(max(0, 1 - abs(f) / 0.25) * (60 if pal.dark else 110))))
-            band.setColorAt(1, QColor(255, 255, 255, int(max(0, 1 - abs(1 - f) / 0.25) * (60 if pal.dark else 110))))
+                    band.setColorAt(at, faded(shine, alpha))
+            band.setColorAt(0, faded(shine, max(0.0, 1 - abs(f) / half) * peak))
+            band.setColorAt(1, faded(shine, max(0.0, 1 - abs(1 - f) / half) * peak))
             p.setBrush(band)
             p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
             p.drawPolygon(quad)
@@ -195,14 +277,22 @@ class GlassRenderer(Renderer):
             g = (f - k * 0.16) / (1 - (rings - 1) * 0.16)
             if not 0 < g < 1:
                 continue
-            r = 0.04 + reach * T.ease_out_cubic(g) * 0.75
-            alpha = (1 - g) ** 1.4 * (0.95 if front else 0.55)
-            p.setPen(QPen(self.solid(colour, alpha), 0.028 * (1 - 0.5 * g)))
+            r = 0.04 + (RIPPLE_MAX - 0.04) * min(1.0, reach) * T.ease_out_cubic(g)  # (on its wall, not over it all)
+            alpha = (1 - g) ** 1.4 * (0.95 if front else BACK_RIPPLE)  # (fading to nothing; a far wall's faint)
+            p.setPen(QPen(faded(colour, alpha), 0.028 * (1 - 0.5 * g)))
             p.drawEllipse(centre, r, r)
 
     def paint_edges(self, p, points, cube, back):
-        """The cube's edges: the ones behind thin and faint, the near ones bright, each drawing itself."""
+        """The cube's edges: the ones behind thin and faint, the near ones crisp (a highlight on the top front
+        one), each drawing itself."""
         pal = self.pal
+        fade = cube["fade"]
+        if fade <= 0:
+            return
+        front = QColor("#7fd3c9") if pal.dark else mix(pal.accent, pal.fg, 0.15)
+        p.save()
+        p.setOpacity(p.opacity() * fade)
+        top_front = None
         for k, (a, b) in enumerate(G.EDGES):
             f = cube["edges"][k]
             if f <= 0:
@@ -212,24 +302,44 @@ class GlassRenderer(Renderer):
             if behind != back:
                 continue
             end = QPointF(T.lerp(xa, xb, f), T.lerp(ya, yb, f))
-            colour = mix(pal.accent, pal.fg, 0.15) if not back else self.solid(pal.accent, 0.38)
-            p.setPen(stroke(colour, 1.4 if back else 2.3))
+            if back:
+                p.setPen(stroke(faded(pal.accent, 0.35), 1.0))
+            else:
+                p.setPen(stroke(front, 1.75))
+                if G.CORNERS[a][1] == G.CORNERS[b][1] == 1 and f >= 1 and \
+                        (top_front is None or za + zb > top_front[0]):
+                    top_front = (za + zb, QPointF(xa, ya), end)
             p.drawLine(QPointF(xa, ya), end)
             if 0 < f < 1 and not back:  # the drawing point glows
-                self.glow(p, end, 18, pal.accent, 0.8)
-        if not back:  # the near corners catch the light
-            for x, y, z in points:
-                if z > 0.4 and cube["edges"][-1] >= 1:
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(mix(pal.accent, QColor("#ffffff"), 0.5))
-                    p.drawEllipse(QPointF(x, y), 2.6, 2.6)
+                self.glow(p, end, 16, pal.accent, 0.7)
+        if top_front is not None and pal.dark:
+            p.setPen(stroke(QColor(255, 255, 255, 128), 1.0))
+            p.drawLine(top_front[1] + QPointF(0, 1.2), top_front[2] + QPointF(0, 1.2))
+        p.restore()
 
     @staticmethod
     def depth_alpha(z):
         return 0.38 + 0.62 * T.clamp((z + 1.4) / 2.8)
 
+    def link_points(self, k, cube, f=1.0):
+        """The link to node K, projected, its first F drawn."""
+        path = G.LINK_PATHS[k]
+        lengths = [math.dist(a, b) for a, b in zip(path, path[1:])]
+        walk = f * sum(lengths)
+        points = [G.project(path[0], cube)]
+        for (a, b), length in zip(zip(path, path[1:]), lengths):
+            if walk >= length:
+                points.append(G.project(b, cube))
+                walk -= length
+            else:
+                g = walk / length if length else 0.0
+                points.append(G.project(tuple(T.lerp(x, y, g) for x, y in zip(a, b)), cube))
+                break
+        return points
+
     def paint_network(self, p, cube, st):
-        """The network of light: links, then nodes (the far ones fainter and smaller), signals running."""
+        """The agent's work: links along the grid, square corners; nodes in three sizes, only the hubs glowing;
+        signals running along the links; the agent at the root."""
         pal = self.pal
         projected = [G.project(node, cube) for node in G.NODES]
         bright = mix(pal.accent, QColor("#ffffff"), 0.45 if pal.dark else 0.1)
@@ -237,39 +347,37 @@ class GlassRenderer(Renderer):
             f = st["tree"][k]
             if f <= 0:
                 continue
-            (xa, ya, za), (xb, yb, zb) = projected[G.PARENTS[k]], projected[k]
-            alpha = self.depth_alpha((za + zb) / 2)
-            p.setPen(stroke(self.solid(pal.accent, 0.62 * alpha), 1.3 + 0.9 * alpha))
-            p.drawLine(QPointF(xa, ya), QPointF(T.lerp(xa, xb, f), T.lerp(ya, yb, f)))
-        for (a, b), f in zip(G.LINKS, st["cross"]):
-            if f > 0:
-                (xa, ya, za), (xb, yb, zb) = projected[a], projected[b]
-                pen = QPen(self.solid(pal.accent, 0.32 * f * self.depth_alpha((za + zb) / 2)), 1.0)
-                pen.setDashPattern([2, 3])
-                p.setPen(pen)
-                p.drawLine(QPointF(xa, ya), QPointF(xb, yb))
+            points = self.link_points(k, cube, f)
+            alpha = self.depth_alpha(sum(z for _, _, z in points) / len(points))
+            path = QPainterPath(QPointF(points[0][0], points[0][1]))
+            for x, y, _ in points[1:]:
+                path.lineTo(x, y)
+            pen = stroke(faded(pal.accent, 0.3 + 0.45 * alpha), 1.0 + 0.6 * alpha)
+            pen.setJoinStyle(Qt.PenJoinStyle.MiterJoin)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
         for k, f, strength in st["pulses"]:
-            (xa, ya, za), (xb, yb, zb) = projected[G.PARENTS[k]], projected[k]
-            point = QPointF(T.lerp(xa, xb, f), T.lerp(ya, yb, f))
-            if strength > 0.55:
-                self.glow(p, point, 11, bright, 0.75 * strength)
+            points = self.link_points(k, cube, f)
+            x, y, _ = points[-1]
+            point = QPointF(x, y)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(faded(bright, strength))
-            p.drawEllipse(point, 2.2, 2.2)
-        order = sorted(range(G.NODE_COUNT), key=lambda k: projected[k][2])
+            p.drawEllipse(point, 2.0, 2.0)
+        order = sorted(range(1, G.NODE_COUNT), key=lambda k: projected[k][2])
         for k in order:
             f = st["nodes"][k]
             if f <= 0:
                 continue
             x, y, z = projected[k]
             alpha = self.depth_alpha(z)
-            radius = (3.0 + 2.6 * alpha) * f * (1.9 if k == 0 else 1.0)
-            if alpha > 0.86:  # (the nearest ones: a soft halo)
-                self.glow(p, QPointF(x, y), radius * 4.2, pal.accent, pal.glow * 1.6 * alpha * min(f, 1.0))
-            self.dot(p, QPointF(x, y), radius, mix(pal.accent, bright, round(alpha * 6) / 6))
-        if st["seed"] > 0:  # the seed: the agent's core, with a breathing four-pointed spark
-            x, y, _ = projected[0]
-            self.spark(p, QPointF(x, y), 16 * st["seed"] * (0.92 + 0.08 * st["breath"]))
+            radius = (5.0 if k in G.HUBS else 3.5 if G.CHILDREN[k] else 2.5) * f
+            if k in G.HUBS:
+                self.glow(p, QPointF(x, y), 22, pal.accent, pal.glow * 2.2 * min(f, 1.0))
+            self.dot(p, QPointF(x, y), radius, mix(pal.accent, bright, round(alpha * 4) / 4))
+        if st["seed"] > 0 and st["cube"]["into_mark"] <= 0:  # the agent, at the root of its work (then: paint_bridge,
+            x, y, _ = projected[0]  # its letters flying into the mark)
+            self.agent_tile(p, QPointF(x, y), 1.5 * st["seed"], st.get("blink", 1.0), 0.0, 0.0)
 
     def dot(self, p, centre, radius, colour):
         """A round dot, from a small pixmap per colour and size (in half steps): the network has many."""
@@ -283,21 +391,8 @@ class GlassRenderer(Renderer):
         pixmap = self.sprite(("dot", colour.rgb(), radius), QSizeF(size, size), paint)
         self.blit(p, QRectF(centre.x() - size / 2, centre.y() - size / 2, size, size), pixmap)
 
-    def spark(self, p, centre, r):
-        pal = self.pal
-        self.glow(p, centre, r * 3.4, pal.accent, pal.glow * 2.2)
-        q = r * 0.18
-        path = QPainterPath(centre + QPointF(0, -r))
-        path.quadTo(centre + QPointF(q, -q), centre + QPointF(r, 0))
-        path.quadTo(centre + QPointF(q, q), centre + QPointF(0, r))
-        path.quadTo(centre + QPointF(-q, q), centre + QPointF(-r, 0))
-        path.quadTo(centre + QPointF(-q, -q), centre + QPointF(0, -r))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(mix(pal.accent, QColor("#ffffff"), 0.6))
-        p.drawPath(path)
-
     def paint_tendrils(self, p, cube, st):
-        """The tendrils reaching for the walls (a bright tip; it draws back a little where a wall holds)."""
+        """The tendrils reaching for the walls (a bright tip; it recoils from a wall that holds)."""
         pal = self.pal
         for tendril in st["tendrils"]:
             f = tendril["grow"] * (1 - tendril["back"])
@@ -307,15 +402,14 @@ class GlassRenderer(Renderer):
             xb, yb, zb = G.project(tendril["end"], cube)
             tip = QPointF(T.lerp(xa, xb, f), T.lerp(ya, yb, f))
             alpha = self.depth_alpha((za + zb) / 2)
-            colour = pal.ok if tendril["port"] else pal.accent
             path = QPainterPath(QPointF(xa, ya))
             path.lineTo(tip)
-            p.setPen(stroke(self.solid(mix(pal.accent, colour, 0.5), 0.75 * alpha), 1.8))
+            p.setPen(stroke(faded(pal.accent, 0.75 * alpha), 1.6))
             p.drawPath(path)
-            self.glow(p, tip, 16, colour, 0.7 * alpha)
+            self.glow(p, tip, 14, pal.accent, 0.6 * alpha)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(mix(colour, QColor("#ffffff"), 0.4))
-            p.drawEllipse(tip, 3.0, 3.0)
+            p.setBrush(mix(pal.accent, QColor("#ffffff"), 0.4))
+            p.drawEllipse(tip, 2.6, 2.6)
 
     def signal_point(self, signal, cube):
         """Where SIGNAL is on the stage (inside: along the network to the port; outside: on its beam)."""
@@ -326,12 +420,7 @@ class GlassRenderer(Renderer):
         return self.beam(signal["host"], cube).pointAtPercent(T.clamp(signal["u"] - 1))
 
     def beam(self, host, cube):
-        index = [h for h, _, _ in G.SIGNALS].index(host)
-        x, y, _ = G.project(G.on_face(G.PORT[0], G.PORT[1], G.PORT[2], -0.04), cube)
-        start, end = QPointF(x, y), QPointF(G.CHIP[0] - 4, G.CHIP_Y[index])
-        path = QPainterPath(start)
-        path.cubicTo(start + QPointF(120, 0), end - QPointF(120, 0), end)
-        return path
+        return beam_path([h for h, _, _ in G.SIGNALS].index(host), cube)
 
     def paint_signals_inside(self, p, cube, st):
         pal = self.pal
@@ -354,39 +443,29 @@ class GlassRenderer(Renderer):
             p.restore()
 
     def paint_port(self, p, quad, cube, st):
-        """The port in the right wall: a ring with a slot, lit when its tendril arrives, flashing per signal."""
+        """The port in the right wall: a round opening (a ring, softly filled), lit when its tendril arrives,
+        flashing per signal."""
         pal = self.pal
         port = st["port"]
         if port["in"] <= 0:
             return
         colour = mix(pal.accent, getattr(pal, port["kind"]), port["flash"])
         x, y, _ = G.project(G.on_face(G.PORT[0], G.PORT[1], G.PORT[2]), cube)
-        self.glow(p, QPointF(x, y), 46 + 30 * port["flash"], colour, (pal.glow * 1.4 + 0.5 * port["flash"]) *
-                  port["in"])
+        light = pal.glow + 0.5 * port["flash"] + 0.35 * port.get("pulse", 0.0)  # (softly calling until it is found)
+        self.glow(p, QPointF(x, y), 34 + 24 * port["flash"], colour, light * port["in"])
         p.save()
         p.setTransform(self.face_transform(quad), True)
-        centre, r = QPointF(G.PORT[1], G.PORT[2]), G.PORT_RADIUS
+        centre, r = QPointF(G.PORT[1], G.PORT[2]), G.PORT_RADIUS * (0.6 + 0.4 * port["in"])
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(faded(self.pal.surface, 0.85 * port["in"]))
-        p.drawEllipse(centre, r * port["in"], r * port["in"])
+        p.setBrush(faded(pal.accent, 0.16 * port["in"]))
+        p.drawEllipse(centre, r, r)
+        if port["flash"] > 0 or 0 < port["reach"] < 1:  # lit inside as a signal passes (or the tendril arrives)
+            light = max(port["flash"], 1 - T.clamp(port["reach"])) if port["reach"] > 0 else port["flash"]
+            p.setBrush(faded(colour, 0.6 * light))
+            p.drawEllipse(centre, r * 0.8, r * 0.8)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(self.solid(colour, port["in"]), 0.045))
-        p.drawEllipse(centre, r * port["in"], r * port["in"])
-        p.setPen(QPen(self.solid(colour, 0.5 * port["in"]), 0.02))
-        p.drawEllipse(centre, r * 0.62 * port["in"], r * 0.62 * port["in"])
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(faded(colour, 0.9 * port["in"]))
-        p.drawEllipse(centre, r * 0.22 * (1 + 0.4 * port["flash"]), r * 0.22 * (1 + 0.4 * port["flash"]))
-        if port["reach"] > 0 and port["reach"] < 1.2:  # the tendril has arrived: a ring goes out once
-            g = T.clamp(port["reach"])
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(faded(pal.ok, 0.7 * (1 - g)), 0.03))
-            p.drawEllipse(centre, r * (1 + 1.4 * g), r * (1 + 1.4 * g))
-        if port["flash"] > 0:
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.setPen(QPen(faded(colour, 0.8 * port["flash"]), 0.035))
-            rr = r * (1.1 + (1 - port["flash"]) * 1.3)
-            p.drawEllipse(centre, rr, rr)
+        p.setPen(QPen(faded(colour, port["in"]), 2.0 / max(1.0, cube["size"])))  # (2 units wide on the stage)
+        p.drawEllipse(centre, r, r)
         p.restore()
 
     def paint_outside(self, p, L, cube, st, s):
@@ -395,18 +474,23 @@ class GlassRenderer(Renderer):
         pal = self.pal
         shown = st["port"]["in"]
         if shown > 0:
-            x, y = GlassLayout.port_label_at(cube)
-            x0, y0 = GlassLayout.port_label_at(G.cube_state(5.0))
+            x, y = GlassLayout.port_label_at(cube, getattr(L, "proxy_below", 0.0))
+            x0, y0 = GlassLayout.port_label_at(G.cube_state(5.0), getattr(L, "proxy_below", 0.0))
             p.save()
             p.setOpacity(p.opacity() * shown)
-            self.texts(p, L, (("proxy", pal.muted),), dx=(x - x0) * L.s, dy=(y - y0) * L.s)
+            self.texts(p, L, (("proxy", faded(pal.fg, 0.75)),), dx=(x - x0) * L.s, dy=(y - y0) * L.s)
             p.restore()
         for index, signal in enumerate(st["signals"]):
             chip = st["chips"][index]
-            if chip <= 0:
+            ghost = st.get("ghosts", st["chips"])[index]  # (there faintly first, while the cube waits)
+            if max(chip, ghost) <= 0:
                 continue
             p.save()
-            p.setOpacity(p.opacity() * chip)
+            p.setOpacity(p.opacity() * max(chip, G.GHOST * ghost + (1 - G.GHOST) * chip))
+            if chip <= 0:
+                self.paint_chip(p, L, index, signal, (1 - ghost) * 20)
+                p.restore()
+                continue
             path = partial(self.beam(signal["host"], cube), T.clamp(shown * chip), 40)
             colour, dashed = pal.line, False
             if signal["badge"] > 0:
@@ -419,7 +503,7 @@ class GlassRenderer(Renderer):
             p.setPen(pen)
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawPath(path)
-            self.paint_chip(p, L, index, signal, (1 - chip) * 20)
+            self.paint_chip(p, L, index, signal, (1 - max(chip, ghost)) * 20)
             p.restore()
         for signal in st["signals"]:
             if signal["alpha"] <= 0 or signal["u"] <= 1:
@@ -438,52 +522,16 @@ class GlassRenderer(Renderer):
             p.restore()
 
     def paint_chip(self, p, L, index, signal, dx):
-        """Host INDEX: a glassy pill with its name and, once decided, a tick or a lock."""
-        pal = self.pal
+        """Host INDEX: the chip (every intro's) with its name and, once decided, its status."""
         cx, cw, ch = G.CHIP
         rect = QRectF(cx + dx, G.CHIP_Y[index] - ch / 2, cw, ch)
         if dx == 0:  # (still: from a pixmap made once)
-            self.cached(p, ("glass-chip", index), rect.adjusted(-40, -40, 40, 40), lambda q: self.chip_body(q, L, index))
+            self.cached(p, ("glass-chip", index), rect.adjusted(-40, -40, 40, 40),
+                        lambda q: self.glass_chip(q, L, index, rect))
         else:
-            self.chip_body(p, L, index, dx)
-        f = signal["badge"]
-        if f <= 0:
-            return
-        colour = pal.bad if signal["verdict"] == "block" else pal.ok
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(mix(pal.surface, colour, 0.6 * f), 1.4))
-        p.drawRoundedRect(rect, ch / 2, ch / 2)
-        centre = QPointF(rect.left() + 29, rect.center().y())
-        radius = 12 * T.spring(f, 6, 1.5)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(colour)
-        p.drawEllipse(centre, radius, radius)
-        ink = pal.on_accent if theme.luminance(colour) < 0.5 else pal.bg
-        if signal["verdict"] == "block":
-            self.paint_lock(p, centre, radius / 13, ink)
-        else:
-            tick = QPainterPath(centre + QPointF(-5.2, 0.3))
-            tick.lineTo(centre + QPointF(-1.5, 4.1))
-            tick.lineTo(centre + QPointF(5.5, -4.0))
-            p.setPen(stroke(ink, 2.5))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawPath(partial(tick, T.clamp(f * 1.6), 16))
+            self.glass_chip(p, L, index, rect, dx)
+        self.chip_status(p, rect, signal)
 
-    def chip_body(self, p, L, index, dx=0.0):
-        pal = self.pal
-        cx, cw, ch = G.CHIP
-        rect = QRectF(cx + dx, G.CHIP_Y[index] - ch / 2, cw, ch)
-        self.shadow(p, rect, ch / 2, 0.6, spread=18, drop=6)
-        fill = QLinearGradient(0, rect.top(), 0, rect.bottom())
-        fill.setColorAt(0, mix(pal.surface, pal.accent, 0.06))
-        fill.setColorAt(1, pal.surface)
-        p.setBrush(fill)
-        p.setPen(QPen(mix(pal.hairline, pal.accent, 0.3), 1.2))
-        p.drawRoundedRect(rect, ch / 2, ch / 2)
-        pen = QPen(pal.line, 1.5)
-        pen.setDashPattern([2, 3])
-        p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QPointF(rect.left() + 29, rect.center().y()), 12, 12)
-        self.texts(p, L, ((f"host{index}", pal.fg),), dx=dx * L.s)
-
+    def glass_chip(self, p, L, index, rect, dx=0.0):
+        self.chip_body(p, rect)
+        self.texts(p, L, ((f"host{index}", self.pal.fg),), dx=dx * L.s)

@@ -666,6 +666,7 @@ def test_proxy_main(scenario, tmp_path, monkeypatch):
     monkeypatch.setattr(rt, "PROXY_DIR", proxy_dir)
     monkeypatch.setattr(rt, "PROXY_RUN", run)
     monkeypatch.setattr(rt, "CA_DIR", tmp_path / "ca")
+    monkeypatch.setattr(rt, "PUSH_CHECK_DIR", tmp_path / "push-check")
     chowned, popen, real_popen = [], Mock(), subprocess.Popen
     monkeypatch.setattr(rt.os, "chown", lambda path, uid, gid: chowned.append((str(path), uid, gid)))
     # openssl really runs (through subprocess.run); only the checker process is recorded.
@@ -692,6 +693,8 @@ def test_proxy_main(scenario, tmp_path, monkeypatch):
             command = popen.call_args.args[0]
             assert command[:len(rt.DROP_ALL)] == rt.DROP_ALL and command[-2:] == ["serve", str(proxy_dir / "push.json")]
             assert popen.call_args.kwargs["env"]["HOME"] == "/nonexistent"
+            # (the pushed pack is indexed in a folder of the checker's alone, hidden from the agent)
+            assert popen.call_args.kwargs["env"]["TMPDIR"] == str(tmp_path / "push-check")
         else:
             popen.assert_not_called()
     finally:
@@ -914,18 +917,63 @@ def test_syn_gate(scenario):
     the proxy before its destination is known (a wildcard with real DNS: the proxy opens each address as it proves the
     name)."""
     if scenario == "happy":  # (and dial first: off only behind Tor - test_dial_first_scope)
-        assert s.syn_gate(s.parse_args(["claude"]), "connections.jsonl") == {"ask": True, "dial_first": True}
+        assert s.syn_gate(s.parse_args(["claude"]), "connections.jsonl") == {"ask": True, "dial_first": True, "peek": {"agent": True}}
         assert s.syn_gate(s.parse_args(["claude", "--ask", "off"]), "connections.jsonl") == \
-            {"ask": False, "dial_first": True}
+            {"ask": False, "dial_first": True, "peek": {"agent": True}}
     elif scenario == "sad":  # no proxy (its log has no name): no redirect, no gate
         assert s.syn_gate(s.parse_args(["claude"]), None) is None
     else:
         wild = s.parse_args(["claude", "--allow-host", "*.example.org", "--dns"])
         assert s.syn_gate(wild, "connections.jsonl") is None  # (real DNS: the names below it prove themselves)
         assert s.syn_gate(s.parse_args(["claude", "--allow-host", "*.example.org"]), "connections.jsonl") == \
-            {"ask": True, "dial_first": True}
+            {"ask": True, "dial_first": True, "peek": {"agent": True}}
         assert s.syn_gate(s.parse_args(["claude", "--allow-host", "api.example.org", "--dns"]),
-                          "connections.jsonl") == {"ask": True, "dial_first": True}
+                          "connections.jsonl") == {"ask": True, "dial_first": True, "peek": {"agent": True}}
+
+
+def test_peek_lines(scenario):
+    """The chain "peek": whose HTTPS and HTTP reach the proxy first - the agent's; ARTEX's (its user) only when on."""
+    accept = "meta l4proto tcp ct original proto-dst { 80, 443 } accept"
+    if scenario == "happy":  # the start's: the agent on, ARTEX off (returns: held and asked at its SYN)
+        assert rt.peek_lines({"agent": True, "artex": False}, 1000) == ["meta skuid 1000 return", accept]
+        assert rt.peek_lines({"agent": True}) == [accept]
+    elif scenario == "sad":  # nothing on: nothing peeked
+        assert rt.peek_lines({"agent": False, "artex": False}, 1000) == ["meta skuid 1000 return"]
+        assert rt.peek_lines({}) == []
+    else:  # ARTEX alone, or both
+        assert rt.peek_lines({"agent": False, "artex": True}, 1000) == [f"meta skuid 1000 {accept}"]
+        assert rt.peek_lines({"agent": True, "artex": True}, 1000) == [accept]
+
+
+def test_peek_parts(scenario):
+    """The chain "peek" replaced as a whole (RuntimeNetwork._commit); it has no sets."""
+    if scenario == "happy":
+        rules, sets = rt.peek_parts({"agent": True, "artex": False}, 1000)
+        assert rules == ["flush chain inet agent_sandbox peek",
+                         "add rule inet agent_sandbox peek meta skuid 1000 return",
+                         "add rule inet agent_sandbox peek meta l4proto tcp ct original proto-dst { 80, 443 } accept"]
+        assert sets == {}
+    elif scenario == "sad":
+        assert rt.peek_parts({}) == (["flush chain inet agent_sandbox peek"], {})
+    else:
+        with pytest.raises(ValueError):
+            rt.peek_parts({"agent": False}, "1000; accept")
+
+
+def test_peek_setup(scenario):
+    """The supervisor's peek as the start set it (config.json "peek", proxy.json "artex")."""
+    network = rt.RuntimeNetwork({"https": [], "nets": [], "tcp": [], "loopback": []}, None, lambda rules: None)
+    if scenario == "happy":
+        rt.peek_setup(network, {"gate": True, "proxy": True, "peek": {"agent": True, "artex": False}},
+                      {"artex": {"uid": 1000}})
+        assert (network.peek, network.artex_uid) == ({"agent": True, "artex": False}, 1000)
+    elif scenario == "sad":  # no SYN gate, or a start before 0.2.86 (no "peek"): none
+        rt.peek_setup(network, {"proxy": True, "peek": {"agent": True}}, {})
+        assert (network.peek, network.artex_uid) == (None, None)
+    else:  # what is not a part or not a user is left out
+        rt.peek_setup(network, {"gate": True, "proxy": True, "peek": {"agent": 1, "evil": True}},
+                      {"artex": {"uid": True}})
+        assert (network.peek, network.artex_uid) == ({"agent": True}, None)
 
 
 def test_join_streams(scenario):

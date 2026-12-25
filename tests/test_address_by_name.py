@@ -289,23 +289,25 @@ def test_a_name_below_a_wildcard_of_the_run_passes(tmp_path, pki):
     assert run.record("http")["by_name"]["released"] == "*.example.com"
 
 
-def test_an_untrusted_certificate_under_a_wildcard_is_refused_with_what_lifts_it(tmp_path, pki):
+def test_an_untrusted_certificate_under_a_wildcard_is_logged_and_shown_as_the_server_shows_it(tmp_path, pki):
     """A target reached by its name under a wildcard of the run whose certificate nothing trusts (a lab's self-signed
-    one): it cannot prove the name, so it is not mirrored - and the program is told why and what lifts it, never left
-    with a bare end of the connection (ARTEX review r2, finding 9)."""
+    one): the domain the human allowed wins (the user's decision 2026-12-24) - no question, the failed proof is logged
+    with what lifts it, and the program is shown a certificate nothing trusts, as by any allowed host whose certificate
+    does not verify: it fails as it would on the server itself (ARTEX review r2, finding 9: never a bare end)."""
     rt.create_ca(tmp_path / "lab-run", tmp_path / "lab-ca", bundles=())
     lab = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     lab.load_cert_chain(str(rt.server_certificate(tmp_path / "lab-run", NAME)), str(tmp_path / "lab-run" / "leaf.key"))
-    run = Run(tmp_path, pki, serve(lab), hosts="", wildcards={"example.com"}, resolve=lambda name: [PUBLIC])
-    answer = https(run.port, pki["ca"], get())
-    assert answer.startswith(b"HTTP/1.1 403") and b"sandbox-ai: refused:" in answer
-    for lift in (f"--upstream-ca {NAME}=FILE", f"--allow-tcp {PUBLIC}:443"):
-        assert lift.encode() in answer
+    asked = []
+    run = Run(tmp_path, pki, serve(lab), hosts="", wildcards={"example.com"}, resolve=lambda name: [PUBLIC],
+              asker=lambda kind, details: asked.append((kind, details)) or {"decision": "deny", "scope": "once"})
+    with pytest.raises(ssl.SSLCertVerificationError):
+        https(run.port, pki["ca"], get())
     record = run.record("tls-upstream-failed")
-    assert record["by_name"]["name"] == NAME and record["failure"] == "certificate" and "mirrored" not in record
-    assert f"--upstream-ca {NAME}=FILE" in record["hint"] and f"--allow-tcp {PUBLIC}:443" in record["hint"]
-    assert "untrusted-certs" not in record["hint"]  # (it would not lift it: a name nobody proved is never mirrored)
+    assert record["by_name"]["name"] == NAME and record["by_name"]["checked"] == "domain"
+    assert record["failure"] == "certificate" and record["mirrored"] is True
+    assert f"--upstream-ca {NAME}=FILE" in record["hint"] and f"untrusted-certs@{NAME}=allow" in record["hint"]
     assert not [r for r in run.records(lambda r: False, wait=0.3) if r.get("event") == "http"]
+    assert asked == []
 
 
 @pytest.mark.parametrize("address", [PRIVATE, "127.0.0.9", "169.254.169.254", "100.64.0.1", "fd00::1", "fe80::1",

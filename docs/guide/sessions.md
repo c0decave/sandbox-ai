@@ -545,7 +545,18 @@ differences instead of starting (`--json` for the app: `changes` with `path`,
 yourself, or that the agent made at your request (a setting, a plugin), are
 expected; anything else is a reason to look before going on. Keys and tokens
 (`~/.ssh/id_*`, `.git-credentials`, `.netrc`, ...) are compared by hash only
-and never shown.
+and never shown. What an agent's first start writes itself is not named: an
+empty folder, OpenCode's `~/.config/opencode/.gitignore`, Hermes' default
+`SOUL.md` and sandbox-ai's telemetry answer in its `config.yaml`, Qwen Code's
+first `settings.json` and `extensions/extension-enablement.json`, nanobot's
+workspace templates (`SOUL.md`, `USER.md`, `AGENTS.md`, `HEARTBEAT.md`,
+`cron/jobs.json`), Pi's first `settings.json`,
+Mistral Vibe's first `trusted_folders.toml`,
+sandbox-ai's own note mod of Letta Code; Letta Code's report of loading its
+mods (`mods/diagnostics/latest.json`) is never named, its `settings.json` is
+compared without who it used last, the models chosen and the agents' ids;
+nanobot's `config.json` is compared with what sandbox-ai's own settings make
+of it at the start; a later change of them is.
 
 **Pause and stop.** `sandbox-ai pause NAME` freezes the whole Podman pod (cgroup freezer) or,
 with Bubblewrap, sends SIGSTOP to every process of the sandbox tree (for a

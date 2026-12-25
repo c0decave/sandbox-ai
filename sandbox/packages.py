@@ -11,7 +11,8 @@ packages you allow.
                                                      newer one, else OSV's dumps (--if-missing, --if-due: their steps)
   sandbox-ai packages check SPEC... [--json]         is this package on the list? Looked up here, nothing is sent
   sandbox-ai packages allow SPEC... [--project DIR]  allow a package in every run of the project
-  sandbox-ai packages forget SPEC... [--project DIR] take that back
+  sandbox-ai packages allow SPEC@VERSION... --everywhere   allow that exact version in every project
+  sandbox-ai packages forget SPEC... [--project DIR | --everywhere]   take that back
   sandbox-ai packages list [--project DIR | --all] [--json]     what is allowed
   sandbox-ai packages build --from DIR --out DIR [--sign KEY]   maintainers: make a copy to publish from OSV's dumps
 
@@ -52,7 +53,8 @@ start (their files live on until it ends): a new copy is seen by the next start.
 of OSV's dumps of your own (https, or http to this machine).
 
 The allow-list (~/.config/sandbox-ai/packages.json, per project; --allow-package for one start) lets a package pass
-the age check and the new-name check. It never covers a version on the malicious list: that one is allowed by your
+the age check and the new-name check. An exact version can be allowed in every project (--everywhere; "Allow always"
+of a package question does that): a young version you checked once is not asked about again elsewhere. It never covers a version on the malicious list: that one is allowed by your
 answer to its question only, for that one download.
 
 Standard library only.
@@ -977,9 +979,22 @@ def read_allowed(path=None):
     return result
 
 
+def allowed_everywhere(path=None):
+    """The exact versions allowed in every project (packages.json "everywhere")."""
+    data = read_json(path or allow_file(), 4 << 20) or {}
+    entry = data.get("everywhere") if isinstance(data.get("everywhere"), dict) else {}
+    specs = []
+    for spec in entry.get("allow", []) if isinstance(entry.get("allow"), list) else []:
+        with contextlib.suppress(ValueError):
+            if runtime().package_spec(spec)[2]:  # (an exact version only, as allow() takes it)
+                specs.append(spec_text(spec))
+    return list(dict.fromkeys(specs))
+
+
 def allowed_for(project, path=None):
-    """The packages allowed in every run of PROJECT (its folder)."""
-    return read_allowed(path).get(project_key(project), [])
+    """The packages allowed in every run of PROJECT (its folder): the project's, and the exact versions allowed in
+    every project."""
+    return list(dict.fromkeys([*read_allowed(path).get(project_key(project), []), *allowed_everywhere(path)]))
 
 
 @contextlib.contextmanager
@@ -1010,16 +1025,25 @@ def allow_store(path=None):
 
 
 def allow(project, specs, path=None, directory=None):
-    """Allow SPECS in every run of PROJECT; returns (added, refused): REFUSED [(spec, why)] are those on the
-    malicious list here - an allow-list never covers them."""
+    """Allow SPECS in every run of PROJECT - PROJECT None: in every project, an exact version only (ECOSYSTEM:NAME@VERSION:
+    a version you checked, never a package's later ones); returns (added, refused): REFUSED [(spec, why)] are those on
+    the malicious list here - an allow-list never covers them."""
     wanted = [spec_text(spec) for spec in specs]
+    if project is None:
+        loose = [spec for spec in wanted if not runtime().package_spec(spec)[2]]
+        if loose:
+            raise ValueError(f"{', '.join(loose)}: every project takes an exact version only (ECOSYSTEM:NAME@VERSION)")
     refused = [(spec, ", ".join(found["malicious"])) for spec in wanted
                for found in [lookup(spec, directory, whole=True)] if found["malicious"]]
     taken = [spec for spec in wanted if spec not in {spec for spec, _ in refused}]
     added = []
     if taken:
         with allow_store(path) as data:
-            entry = data["projects"].setdefault(project_key(project), {})
+            if project is None:
+                entry = data["everywhere"] if isinstance(data.get("everywhere"), dict) else {}
+                data["everywhere"] = entry
+            else:
+                entry = data["projects"].setdefault(project_key(project), {})
             listed = entry.get("allow") if isinstance(entry.get("allow"), list) else []
             details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
             for spec in taken:
@@ -1032,12 +1056,12 @@ def allow(project, specs, path=None, directory=None):
 
 
 def forget(project, specs, path=None):
-    """Take SPECS off PROJECT's allow-list; returns those that were on it."""
+    """Take SPECS off PROJECT's allow-list (PROJECT None: off every project's); returns those that were on it."""
     wanted = [spec_text(spec) for spec in specs]
     gone = []
     with allow_store(path) as data:
-        key = project_key(project)
-        entry = data["projects"].get(key)
+        key = None if project is None else project_key(project)
+        entry = data.get("everywhere") if project is None else data["projects"].get(key)
         if isinstance(entry, dict) and isinstance(entry.get("allow"), list):
             gone = [spec for spec in wanted if spec in entry["allow"]]
             entry["allow"] = [spec for spec in entry["allow"] if spec not in wanted]
@@ -1045,7 +1069,7 @@ def forget(project, specs, path=None):
                 for spec in gone:
                     entry["details"].pop(spec, None)
             if not entry["allow"]:
-                data["projects"].pop(key, None)
+                data.pop("everywhere", None) if project is None else data["projects"].pop(key, None)
     return gone
 
 
@@ -1178,8 +1202,12 @@ def parser():
                        ("forget", "Take packages off the project's allow-list")):
         command = sub.add_parser(name, help=text)
         command.add_argument("spec", nargs="+", metavar="SPEC")
-        command.add_argument("--project", metavar="DIR", default=".",
-                             help="The project's folder: the first workspace of its starts (default: this one)")
+        where = command.add_mutually_exclusive_group()
+        where.add_argument("--project", metavar="DIR", default=None,
+                           help="The project's folder: the first workspace of its starts (default: this one)")
+        where.add_argument("--everywhere", action="store_true",
+                           help="Every project: an exact version only (ECOSYSTEM:NAME@VERSION)" if name == "allow"
+                           else "The list of every project")
     listed = sub.add_parser("list", help="The packages allowed for the project")
     listed.add_argument("--project", metavar="DIR", default=".",
                         help="The project's folder: the first workspace of its starts (default: this one)")
@@ -1272,9 +1300,11 @@ def main(argv=None, out=print):
                         if entry["malicious"] else "not on the list"))
             return 1 if any(entry["malicious"] for entry in found) else 0
         if a.command == "allow":
-            added, refused = allow(a.project, a.spec)
+            project = None if a.everywhere else (a.project or ".")
+            added, refused = allow(project, a.spec)
+            where = "every project" if project is None else project_key(project)
             for spec in added:
-                out(f"allowed {spec} in every run of {project_key(a.project)} (its age and a new name are not asked "
+                out(f"allowed {spec} in every run of {where} (its age and a new name are not asked "
                     "about; from the next start on)")
             for spec in sorted(set(spec_text(s) for s in a.spec) - set(added) - {spec for spec, _ in refused}):
                 out(f"{spec} was allowed already")
@@ -1284,26 +1314,29 @@ def main(argv=None, out=print):
                       file=sys.stderr)
             return 1 if refused else 0
         if a.command == "forget":
-            gone = forget(a.project, a.spec)
+            project = None if a.everywhere else (a.project or ".")
+            gone = forget(project, a.spec)
             for spec in gone:
                 out(f"forgot {spec}")
             missing = sorted(set(spec_text(s) for s in a.spec) - set(gone))
             for spec in missing:
-                print(f"sandbox-ai packages: {spec} is not on the allow-list of {project_key(a.project)}",
-                      file=sys.stderr)
+                print(f"sandbox-ai packages: {spec} is not on the allow-list of "
+                      f"{'every project' if project is None else project_key(project)}", file=sys.stderr)
             return 1 if missing else 0
         if a.command == "list":
             known = read_allowed()
             if not a.all:
                 key = project_key(a.project)
                 known = {key: known[key]} if key in known else {}
+            everywhere = allowed_everywhere()  # (they hold in this project too: listed with it)
             if a.json:
-                out(json.dumps(known, indent=2))
-            elif not known:
+                out(json.dumps({**known, **({"*": everywhere} if everywhere else {})}, indent=2))
+            elif not known and not everywhere:
                 out("(none)" + ("" if a.all else f" for {project_key(a.project)}; --all: every project's"))
             else:
-                module("textout").table(["PROJECT", "PACKAGE"], [[printable(project), spec] for project, specs in
-                                                                 sorted(known.items()) for spec in specs], out, indent=0)
+                module("textout").table(["PROJECT", "PACKAGE"], [["(every project)", spec] for spec in everywhere] +
+                                        [[printable(project), spec] for project, specs in sorted(known.items())
+                                         for spec in specs], out, indent=0)
             return 0
         if a.command == "build":
             manifest, files = build(a.origin)

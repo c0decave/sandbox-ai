@@ -51,3 +51,21 @@ def test_an_older_host_is_told_it_needs_a_newer_sandbox_ai():
 def test_the_page_offers_the_name_and_lists_what_passed_by_name():
     assert "NAME_BUTTONS" in APP and 'answer("allow", { scope, name: true }' in APP
     assert "q.name_offer" in APP and "d.by_name" in APP and '"address_by_name"' in APP
+
+
+def test_the_name_at_every_address_is_sent_for_the_run_only_with_the_name(logged_in):
+    """The user's B2 (2026-12-21): where a question offers its name at every address (name_offer "every_address"),
+    the page's button sends it; the API passes it on as --every-address and refuses it without the name or once."""
+    status, out = logged_in("POST", "/api/hosts/ct1/approvals/1700000000-1-3",
+                            {"decision": "allow", "scope": "run", "name": True, "every_address": True})
+    assert status == 200, out
+    assert logged_in.runner.calls[-1] == ("ct1", ["approvals", "allow", "1700000000-1-3", "--scope", "run", "--name",
+                                                  "--every-address"])
+    for bad in ({"decision": "allow", "scope": "run", "every_address": True},
+                {"decision": "allow", "scope": "once", "name": True, "every_address": True},
+                {"decision": "allow", "scope": "run", "name": True, "every_address": "yes"}):
+        calls = len(logged_in.runner.calls)
+        status, out = logged_in("POST", "/api/hosts/ct1/approvals/1700000000-1-3", bad)
+        assert status == 400 and "every_address" in out["error"], (bad, out)
+        assert len(logged_in.runner.calls) == calls, "nothing refused reaches the host"
+    assert "offer.every_address === true" in APP and "every_address: true" in APP

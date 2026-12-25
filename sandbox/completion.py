@@ -785,6 +785,7 @@ def hide_globs():
 # it, the words before) -> candidates. "[RUN] X": a run's name first (it may be left out), then X.
 POSITIONS = {
     ("net", "cut"): lambda index, given: [*(run_names() if index == 0 else []), *(CUT_MODES if index < 2 else ())],
+    ("net", "peek"): lambda index, given: [*(run_names() if index == 0 else []), *(("on", "off") if index < 2 else ())],
     # sandbox-ai mode [RUN] [MODE]: a running sandbox first (it may be left out), then the security mode
     ("mode", None): lambda index, given: [*(run_names() if not given else []),
                                           *(module("modes").NAMES if len(given) < 2 else ())],

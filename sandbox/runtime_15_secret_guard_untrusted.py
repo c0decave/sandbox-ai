@@ -1313,17 +1313,50 @@ def confined_agent(command):
     return [*SUPERVISOR_PYTHON, "/sandbox/runtime.py", AGENT_CONFINE, "--", *command]
 
 
+AGENT_FROM_CONFIG = "--from-config"
+
+
+def confined_from_config(key):
+    """The command KEY ("agent", or "companion:NAME") of the session's config (SESSION_CONFIG: the host writes it,
+    read-only for the sandbox) behind agent_window_confine, as a tmux window starts it whose command line is longer
+    than one tmux command carries (tmux_command)."""
+    return [*SUPERVISOR_PYTHON, "/sandbox/runtime.py", AGENT_CONFINE, AGENT_FROM_CONFIG, str(SESSION_CONFIG), key]
+
+
+def config_command(path, key):
+    """The command KEY names in the session's config PATH: "agent" its command, "companion:NAME" that companion's
+    (companion_tabs); ValueError (or OSError) when there is none."""
+    with open(path, "rb") as stream:
+        cfg = json.loads(stream.read(16 << 20))
+    command = None
+    if isinstance(cfg, dict) and key == "agent":
+        command = cfg.get("command")
+    elif isinstance(cfg, dict) and key.startswith("companion:"):
+        command = next((item[1] for item in cfg.get("companion_tabs") or []
+                        if isinstance(item, list) and len(item) == 2 and item[0] == key[len("companion:"):]), None)
+    if not (isinstance(command, list) and command and all(isinstance(word, str) for word in command)):
+        raise ValueError(f"the session's config {path} has no command {key}")
+    return command
+
+
 def agent_window_confine(arguments, environ=None, execute=None, out=None, libc=None):
-    """--internal-confine-agent [--] COMMAND ...: COMMAND in this process's place, without a way to the tmux server's
-    socket (above). A kernel that cannot, or a socket in the agent's scratch folders: COMMAND as it is, with one line
+    """--internal-confine-agent [--] COMMAND ... (or --from-config CONFIG KEY: config_command): COMMAND in this
+    process's place, without a way to the tmux server's socket (above). A kernel that cannot, or a socket in the agent's scratch folders: COMMAND as it is, with one line
     on why; never a refusal to start. 127 / 126 when COMMAND cannot be started, 2 for no command."""
     environ = dict(os.environ if environ is None else environ)
     out = out or sys.stderr
     arguments = list(arguments)
     if arguments[:1] == ["--"]:
         arguments.pop(0)
+    elif arguments[:1] == [AGENT_FROM_CONFIG] and len(arguments) == 3:  # (confined_from_config)
+        try:
+            arguments = config_command(arguments[1], arguments[2])
+        except (OSError, ValueError, RecursionError) as exc:
+            print(f"agent-sandbox: the agent's command was not found: {printable_text(str(exc), 300)}", file=out)
+            return 2
     if not arguments:
-        print("agent-sandbox: no command; usage: --internal-confine-agent [--] COMMAND [ARGUMENT]...", file=out)
+        print("agent-sandbox: no command; usage: --internal-confine-agent [--] COMMAND [ARGUMENT]... or "
+              f"{AGENT_FROM_CONFIG} CONFIG KEY", file=out)
         return 2
     hidden, why = agent_hidden(environ)
     try:

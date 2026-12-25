@@ -27,7 +27,7 @@ Ein mit `sandbox-ai ssh-keys` verwahrter SSH-Schlüssel bleibt im Speicher eines
 ## Schnellstart
 
 ```bash
-base64 -w0 ~/.ssh/deploy_ed25519 | sandbox-ai secrets set DEPLOY_KEY    # der private Schlüssel als Geheimnis (ohne Passphrase)
+base64 < ~/.ssh/deploy_ed25519 | tr -d '\n' | sandbox-ai secrets set DEPLOY_KEY    # der private Schlüssel als Geheimnis (ohne Passphrase)
 sandbox-ai ssh-keys add deploy --secret DEPLOY_KEY --for deploy@www.example.org \
     --known-host "www.example.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample"
 sandbox-ai build ssh                                                    # das Image, einmal (asyncssh, liboqs)
@@ -85,7 +85,7 @@ sandbox-ai ssh-keys replay brisk-otter-lantern s0001 --speed 2    # oder --text:
 
 - Ein Container pro Schlüssel (`POD-service-sp-NAME`) des SSH-Images neben dem Agenten: schreibgeschütztes Root, keine Capabilities, no-new-privileges, im Netz der Sandbox (deren Firewall, Erlaubnisliste, Notschalter und VPN gelten auch für ihn).
 - Der Schlüssel kommt in der Umgebung des Containers beim Start an, wird in den Speicher gelesen und aus der Umgebung entfernt; er ist nie eine Datei dieses Rechners oder der Sandbox.
-- Die Aufzeichnungen und ein Steuer-Socket sind Ordner dieses Rechners, nur in diesen Container eingehängt; unter macOS überquert der Socket die VM nicht, die Befehle laufen dort über `podman exec`.
+- Die Aufzeichnungen und ein Steuer-Socket sind Ordner dieses Rechners, nur in diesen Container eingehängt; unter macOS liegt der Steuer-Socket im eigenen tmpfs des Containers (in einem in die VM geteilten Ordner lässt sich kein Socket anlegen), die Befehle laufen dort über `podman exec`.
 - Der Proxy ist [asyncssh](https://github.com/ronf/asyncssh) (EPL-2.0 OR GPL-2.0+), per Hash festgelegt mit `cryptography`; liboqs wird aus seinem festgelegten Release gebaut ([THIRD-PARTY.md](../../../THIRD-PARTY.md)). Entwurf: [docs/design/ssh-proxy.md](../../design/ssh-proxy.md).
 
 ## Grenzen

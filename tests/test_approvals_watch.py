@@ -2,6 +2,7 @@
 describes, at the timeout otherwise, and prints what `approvals list --state all --json` prints, with a new stamp."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -79,6 +80,41 @@ def test_a_state_change_returns_too(tmp_path, monkeypatch):
     timer.join()
     assert time.monotonic() - began < 2.5
     assert entries[0]["state"] == "allowed" and new != stamp
+
+
+def test_an_answer_looked_at_while_it_is_written_is_listed_once_it_is_there(tmp_path, monkeypatch):
+    """The race behind test_a_state_change_returns_too failing in a full run (0.2.86, alone it passed): a writer
+    creates the answer's file before it writes it (open, then write), and a look between the two read an empty
+    answer - listed at once as "refused" (an answer without a decision), or, the folder's stamp unchanged by the write,
+    the right state only at the next full listing (WATCH_FULL_EVERY, 5 s later). Here the window is held open on
+    purpose: the watch waits for the answer instead, and lists it as given as soon as it is written."""
+    folder = make_run(tmp_path, monkeypatch)
+    ask(folder, "1-1-1")
+    _, stamp = ap.watched_list("all", since=None, timeout=1)
+    done = folder / "1-1-1.done"
+    done.write_text("")  # (created, not written yet)
+    timer = threading.Timer(0.8, lambda: done.write_text(json.dumps({"decision": "allow"})))
+    timer.start()
+    began = time.monotonic()
+    entries, new = ap.watched_list("all", since=stamp, timeout=20)
+    timer.join()
+    assert entries[0]["state"] == "allowed" and new != stamp
+    assert time.monotonic() - began < 2.5
+
+
+def test_an_answer_that_stays_unreadable_is_listed_as_before(tmp_path, monkeypatch):
+    """Only an answer written just now is waited for: an old one that cannot be read (a disk that filled up) is listed
+    as it always was, and the watch returns."""
+    folder = make_run(tmp_path, monkeypatch)
+    ask(folder, "1-1-1")
+    _, stamp = ap.watched_list("all", since=None, timeout=1)
+    done = folder / "1-1-1.done"
+    done.write_text("{")
+    old = time.time() - 60
+    os.utime(done, (old, old))
+    began = time.monotonic()
+    entries, new = ap.watched_list("all", since=stamp, timeout=20)
+    assert time.monotonic() - began < 2 and entries[0]["state"] == "refused" and new != stamp
 
 
 def test_a_stamp_that_is_old_returns_at_once(tmp_path, monkeypatch):

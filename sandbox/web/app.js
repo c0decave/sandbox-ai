@@ -1373,7 +1373,29 @@ function questionToast() {
 const HOST_KINDS = { "telemetry": N_("kind|telemetry"), "analytics": N_("kind|analytics"), "crash-reporting": N_("kind|crash reporting"),
   "ads": N_("kind|ads"), "tracker": N_("kind|tracker"), "model-provider": N_("kind|model provider"), "package-registry": N_("kind|package registry"),
   "code-host": N_("kind|code host"), "cdn": N_("kind|CDN"), "os-update": N_("kind|OS update"), "auth": N_("kind|sign-in"), "web-search": N_("kind|web search API") };
+// A connection, a lookup and a name question in the page's language, from the fields the host lists with it (as the
+// desktop app says them); English, another kind or a question without its fields (an older host): the host's sentence.
+function fieldsText(q) {
+  if (!q || LANGUAGE === "en") return null;
+  if (q.kind === "connect" && q.destination) {
+    let text = t("connect to {destination}", { destination: q.destination });
+    if (q.protocol && q.protocol !== "tcp") text += ` (${String(q.protocol).slice(0, 10)})`;
+    if (q.claimed) text += " " + t("(named {host} by the agent, not verified)", { host: q.claimed });
+    if (q.https_only) text += " " + t("({name} is released for HTTPS (port 443) only: this port asks)", { name: q.https_only });
+    return text;
+  }
+  if (q.kind === "name" && q.name && q.destination) {
+    return t("use the name {name} at {destination} (the address is open because you opened it; the name is the agent's choice, not verified: the address may serve other sites too)", { name: q.name, destination: q.destination });
+  }
+  if (q.kind === "dns" && q.name) {
+    return t("look up the name {name} (allowing opens HTTPS (port 443) of its addresses; another port asks again)", { name: q.name });
+  }
+  return null;
+}
+
 function questionText(q) {
+  const fields = fieldsText(q);
+  if (fields !== null) return fields;
   const text = String((q && q.question) || "");
   const kind = q && q.host_kind;
   if (!kind || !kind.label || !Object.prototype.hasOwnProperty.call(HOST_KINDS, kind.category)) return text;
@@ -4081,6 +4103,23 @@ function networkCard(main, s, prefill) {
       holder.append(resume);
       pause = el("div", { class: "notice warn" }, t("Writes paused by the privacy check until {until}", { until: d.privacy_pause.until || "?" }), " ", holder);
     }
+    // whose HTTPS and HTTP the proxy reads the name of before it asks (net show's "peek"; sandbox-ai net peek): each
+    // part's setting, switched with one press (ARTEX's is off at a start: its port scans see what is really open)
+    let peek = null;
+    if (d.peek && typeof d.peek === "object") {
+      const parts = ["agent", "artex"].filter(part => typeof d.peek[part] === "boolean").map((part) => {
+        const on = d.peek[part];
+        const flip = el("button", { title: t("the proxy reads the name an HTTPS or HTTP connection sends before it asks; off: it is asked about by its address, and a port scan sees what is really open (sandbox-ai net peek)"), onclick: async () => {
+          try {
+            const r = await api("POST", hostPath(`/net/${encodeURIComponent(name)}/peek`, host), { part, on: !on });
+            toast("success", t("Changed"), (r && r.output) || "");
+            await refresh();
+          } catch (e) { failed(t("Could not change the network of {name} on {host}", { name, host }))(e); }
+        } }, on ? t("Turn off") : t("Turn on"));
+        return el("span", { class: "inline-ask" }, `${part === "artex" ? "ARTEX" : t("Agent")}: ${on ? t("on") : t("off")} `, flip);
+      });
+      peek = el("div", { class: "notice" }, t("Name before the question:"), " ", ...parts);
+    }
     // what its start opened, each with its source and how long it holds (net show's "started", where its
     // sandbox-ai records it): the one place that says what this sandbox may reach and why; never revoked here
     const started = list(d.started).filter(e => e && typeof e === "object").map((e) => {
@@ -4100,7 +4139,7 @@ function networkCard(main, s, prefill) {
     const byName = named.length ? el("div", {}, el("h4", {}, t("Passed by name (not released by you)")),
       el("p", { class: "hint" }, t("Addresses of a released name that proved to be it (its certificate, or the host's resolver); each connection there proves its name again.")),
       table([t("Address"), t("Name")], named, "", t("Passed by name (not released by you)"))) : "";
-    clear(shown).append(taint || "", pause || "", fromStart, table([t("Kind"), t("What"), "", ""], rows, t("Nothing was allowed during this run."), t("Allowed during this run")), byName);
+    clear(shown).append(taint || "", pause || "", peek || "", fromStart, table([t("Kind"), t("What"), "", ""], rows, t("Nothing was allowed during this run."), t("Allowed during this run")), byName);
   };
   // approvals blocked NAME --json there: what it was refused and why; a destination can be allowed for the run
   const drawBlocked = (data) => {
@@ -5307,6 +5346,9 @@ const NAME_BUTTONS = [["once", N_("Allow the name once"), N_("The name allowed o
   ["run", N_("Allow the name for this run"), N_("The name allowed for this run")],
   ["always", N_("Allow the name always"), N_("The name allowed always")]];
 const NAME_PROOFS = { certificate: N_("its certificate, checked on this connection"), resolver: N_("this host's resolver, asked when you answer") };
+// The NAME at every address for this run (approvals list --json "name_offer"."every_address"; approvals allow ID
+// --every-address): offered where the name keeps asking at new addresses (a CDN's) - the one answer that ends that.
+const EVERY_ADDRESS = [N_("Allow the name at every address"), N_("{name} at any address until this sandbox stops: the agent picks the address (not checked before the connection); each connection must show the name's certificate"), N_("The name allowed at every address for this run")];
 
 // Why question Q (still open, or answered: PAST) cannot be allowed with SCOPE, or null - as sandbox-ai caps it: a
 // canary's alarm and a page to open once; its max_scope (the policy, the run's security mode, the kind) otherwise.
@@ -5486,7 +5528,7 @@ function approvalRow(q, view) {
     el("summary", {}, t("The call's arguments in full")),
     el("div", { class: "hint" }, t("As the call will send them (pretty-printed JSON; credentials redacted).")),
     el("pre", { class: "mono", tabindex: 0, "aria-label": t("The call's arguments in full") }, q.details)) : null;
-  const question = el("td", {}, questionText(q), details, link ? el("div", {}, link) : null, destination, refused, tooOld,
+  const question = el("td", fieldsText(q) !== null ? { title: String(q.question || "") } : {}, questionText(q), details, link ? el("div", {}, link) : null, destination, refused, tooOld,
     packageNote(q), secretNote(q),
     q.url_truncated ? el("div", { class: "hint" }, t("the URL was cut")) : null,
     q.always ? el("div", { class: "hint" }, q.always) : null,
@@ -5545,6 +5587,11 @@ function approvalRow(q, view) {
     const title = why || t("{name} at every address that proves to be it ({proof})", { name: offer.name, proof: t(NAME_PROOFS[offer.proof]) });
     return el("button", { disabled: Boolean(why), title, "data-name-scope": scope, onclick: (event) => answer("allow", { scope, name: true }, t(note))(event) }, t(label));
   }) : [];
+  if (offer && offer.every_address === true) {
+    const why = scopeRefused(q, "run", false);
+    nameButtons.unshift(el("button", { disabled: Boolean(why), title: why || t(EVERY_ADDRESS[1], { name: offer.name }), "data-name-scope": "every",
+      onclick: (event) => answer("allow", { scope: "run", name: true, every_address: true }, t(EVERY_ADDRESS[2]))(event) }, t(EVERY_ADDRESS[0])));
+  }
   // All of this kind in this run (approvals allow|deny ID --all-of-kind): a young package version, a brand-new package,
   // a push with warnings - the buttons the list gives (kind_choices); none for a known malicious package.
   const kindButtons = (Array.isArray(q.kind_choices) ? q.kind_choices : []).filter(c => c && ["allow", "deny"].includes(c.decision)).map(c => {
@@ -5639,6 +5686,20 @@ function releaseMenu(q, view, offered) {
         })));
     }
   }
+  // Every port of its address (a port scan: the question covers the ports that wait now, not the scan's next ones -
+  // user 2026-12-21): approvals allow ID --address (net allow --allow-net ADDRESS), asked first
+  if (typeof q.address === "string" && q.address && q.this_host !== true) {
+    const address = q.address;
+    items.push(el("div", { class: "release-group" }, el("span", {}, t("Every port of {address}", { address })),
+      ...["run", "always"].map(scope => {
+        const why = scopeRefused(q, scope, false);
+        const button = el("button", { disabled: Boolean(why), title: why || t("As --allow-net {address}: no port of it is asked about any more.", { address }), "data-release-address": scope }, label(scope));
+        const text = t("Allow every port of {address} for {run}? Its next ports are not asked about any more (as --allow-net {address}).", { address, run: q.sandbox || run })
+          + (scope === "always" ? ` ${t("Also for its later starts: written into the project's trusted .sandbox-ai.json (--allow-net {address}).", { address })}` : "");
+        button.onclick = () => confirmIn(holder, text, t("Allow"), () => send({ scope, address: true, confirm: true }, address)({ target: button }), { kind: "primary", trigger: button });
+        return button;
+      })));
+  }
   // what the question asks for: the name on port 443, else its address and port (the domain is the entries above)
   const prefill = name && q.port === 443 ? { hosts: [name] } : typeof q.destination === "string" && q.destination ? { tcp: [q.destination] } : {};
   items.push(el("button", { "data-release-add": id, title: t("The network card of this question's sandbox, filled in with what it asks for: another port, a network, a port on the host, DNS"),
@@ -5680,7 +5741,7 @@ function pastRow(q, view) {
   const select = selectCell(q, view);
   const row = el("tr", { "data-id": String(q.id), "data-host": host, "data-state": approvalState(q) },
     select, el("td", { class: "mono" }, host),
-    el("td", {}, questionText(q), result.reason && result.reason !== "answered" ? el("div", { class: "hint" }, result.reason) : null),
+    el("td", fieldsText(q) !== null ? { title: String(q.question || "") } : {}, questionText(q), result.reason && result.reason !== "answered" ? el("div", { class: "hint" }, result.reason) : null),
     el("td", { class: "mono" }, where),
     el("td", { class: approvalState(q) === "allowed" ? "status-ok" : approvalState(q) === "refused" ? "status-bad" : "status-warn" }, said), actions);
   row.box = select.box;

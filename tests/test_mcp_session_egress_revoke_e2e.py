@@ -148,4 +148,5 @@ def test_e2e_a_net_revoke_of_the_session_closes_what_its_mcp_server_had_open(tmp
     reader.join(5)
     text = "".join(said)
     assert guard.returncode == 0, text
-    assert f"its session no longer allows {ADDRESS}:{PORT}" in text, text
+    # (the network itself, opened whole in its table, and the address pinned at its refusal)
+    assert f"its session no longer allows 198.51.100.0/24, {ADDRESS}:{PORT}: closed" in text, text

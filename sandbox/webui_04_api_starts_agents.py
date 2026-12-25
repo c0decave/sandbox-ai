@@ -164,6 +164,8 @@ class Api(ApiChanges, ApiSettings):
             ("GET", H + r"/blocked/(?P<name>[^/]+)", self.blocked, ()),
             ("POST", H + r"/net/(?P<name>[^/]+)", self.net_change, ("net-allow", "net-keep", "shared-wildcard")),
             ("POST", H + r"/net/(?P<name>[^/]+)/untaint", self.net_untaint, ("net-untaint",)),
+            # whose HTTPS and HTTP a running start's proxy reads the name of first: sandbox-ai net peek
+            ("POST", H + r"/net/(?P<name>[^/]+)/peek", self.net_peek, ()),
             # the pause of a running start's writes (repeated privacy refusals) lifted: sandbox-ai net resume-writes
             ("POST", H + r"/net/(?P<name>[^/]+)/resume-writes", self.net_resume_writes, ("net-resume-writes",)),
             # a running start's security mode: shown; changed while it runs or with a restart (sandbox-ai mode there)

@@ -394,7 +394,9 @@ def companion_plan(start, agent):
     lead = record.get("agent") or data.get("agent")
     if agent == lead:
         raise Refused(f"{title(agent)} is the agent of {shown} already")
-    restart = ["resume", entry["name"], "--restart", "--with", agent]
+    # (the companions added while it runs come along: a restart for this one ended their terminals without a word)
+    restart = ["resume", entry["name"], "--restart", "--with", agent,
+               *[word for other in live_companions(record) if other != agent for word in ("--with", other)]]
     revive = False
     if agent in tab_companions(record):
         if tab_session_there(entry, record, agent) is not False:

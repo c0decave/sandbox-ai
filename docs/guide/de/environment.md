@@ -84,12 +84,50 @@ trägt das Label `sandbox-ai.base=docker.io/library/debian@sha256:...`). Er
 startet wie ein [Service](install.md#eigene-images-services-neben-dem-agenten-basis-von-varianten):
 angelegt, initialisiert, als im Benutzer-Namensraum des Pods nachgewiesen und -
 mit `--vpn` - hinter dem Notaus des VPN, erst dann gestartet, sobald Firewall
-und Proxy des Supervisors stehen. Er läuft als root des Pods (Ihr Benutzer auf
-dem Host, wie die Prozesse des Agenten) ohne Capabilities, ohne neue Rechte,
-mit schreibgeschütztem Root und `/tmp` als tmpfs; Chromiums eigene Sandbox
-läuft nicht als root, die Grenze ist also der Container (Chromium zeigt einen
-Hinweis zu `--no-sandbox`). Bubblewrap hat keinen Pod: `--browser` wird dort
+und Proxy des Supervisors stehen. Seine Laufzeit läuft als root des Pods (Ihr
+Benutzer auf dem Host, wie die Prozesse des Agenten), damit der Ordner des
+Anzeige-Sockets und ein behaltenes Profil Ihnen gehören; ohne neue Rechte, mit
+schreibgeschütztem Root und `/tmp` als tmpfs. Chromium und Firefox mit frischem
+Profil (der Standard) laufen als eigener Benutzer (uid 953) ohne
+Capabilities: ihr Container teilt mit dem Agenten nur das Netz des Pods, darum
+können die Freigabefragen ihre Abfragen und Verbindungen nur an diesem Benutzer
+erkennen - "asked by the session's browser" -, nie als die des Agenten. Nur
+dafür hat seine Laufzeit die Capabilities, zu diesem Benutzer zu wechseln und
+den Browser zu beenden (`setuid`, `setgid`, `kill`, und `setpcap`, mit dem die
+Prozesse der Anzeige jede Capability abgeben); Anzeige und Browser haben keine.
+Ein behaltenes Profil (`session`, ein Ordner von Ihnen) und Tor Browser laufen
+als root des Pods ohne Capabilities (Dateien eines anderen Benutzers in Ihrem
+Ordner gehörten auf dem Host nicht Ihnen). Ebenso ein Browser, der doch nicht
+sein eigener Benutzer werden kann (ein Container eines älteren sandbox-ai, ein
+Kernel, der den Wechsel ablehnt): er startet trotzdem, ohne Capabilities, seine
+Laufzeit gibt dann ihre eigenen ab, und `sandbox-ai browser status` und die
+Ansicht des Browsers in der App sagen, warum. Eine Datei eines Workspaces, die nur
+Sie lesen dürfen (Modus 0600), öffnet sich in einem Browser mit eigenem
+Benutzer nicht. Chromiums eigene Sandbox läuft nicht (die Grenze ist der
+Container; Chromium zeigt einen Hinweis zu `--no-sandbox`); Firefox und Tor Browser behalten
+ihre seccomp-Sandbox ohne eigenen User-Namespace (`MOZ_ASSUME_USER_NS=0`: im Container
+stürzte damit jeder Tab ab). Bubblewrap hat keinen Pod: `--browser` wird dort
 abgelehnt.
+
+**Ein Browser, der endet, wird gesagt.** Seine Laufzeit startet ihn neu, wenn er
+endet (ein geschlossenes Fenster, ein Absturz), und sagt, wie er endete (`signal
+SIGSEGV`, `exit status 1`); nach 20 Enden in 10 Minuten wird er nicht mehr
+gestartet, und das wird gesagt. `sandbox-ai browser status NAME` und die Ansicht
+des Browsers in der App zeigen beides (die App: „Sein Browser läuft nicht: …“
+statt neu zu verbinden); `browser stop`, dann `browser start` startet ihn neu.
+
+**Nichts Eigenes im Netz.** Jeder eigene Ruf des Browsers nach Hause wäre eine
+Freigabefrage (und hinter Tor eine Verbindung zwischen Ihren Besuchen), darum
+sind sie aus: Chromiums Schalter (kein Hintergrund-Netzwerk, keine
+Komponenten-Updates, Pings, Netzwerkzeit) und seine Richtlinien (kein Sync und
+keine Anmeldung, Metriken, Safe Browsing, Variationen, Netzwerkzeit,
+Passwort-Leak-Prüfung, DNS über HTTPS, QUIC, und keine Erweiterung darf
+installiert werden) - die Richtlinien werden bei jedem Start aus dem Ordner der
+Sitzung eingebunden, ein Image von vor einer neuen Richtlinie hat sie also auch;
+Firefox' `user.js` (kein DNS über HTTPS, HTTP/3, Vorausladen,
+Safe-Browsing-Listen, Telemetrie, Studien, Push-Dienst, keine Installation und
+kein Update von Erweiterungen, keine Warnungen zu Datenlecks) und seine
+Richtlinien. Der Browser der Sitzung hat keine Erweiterungen.
 
 **Ein Browser auf einem anderen Host.** Die App zeigt den Browser eines Starts auf einem [Host](hosts.md) wie einen lokalen (*Browser*, *Browser ▸* im Menü eines Terminal-Tabs): Der Socket der Anzeige liegt auf jenem Host, darum leitet die App ihn mit `ssh -N -L` (die eigenen SSH-Einstellungen des Hosts, eine eigene Verbindung, `ExitOnForwardFailure`) auf einen Socket in einem privaten Ordner von Ihnen weiter (0700, unter `$XDG_RUNTIME_DIR/sandbox-ai/fwd`, ein Pfad, kurz genug für macOS). Sie endet mit dem Tab oder Fenster des Browsers und mit der App; eine abgebrochene Weiterleitung steht im Tab, und *Neu verbinden* baut sie neu auf. Der Host braucht ein sandbox-ai, das die Anzeige seines Browsers nennt (*sandbox-ai aktualisieren*); die Weboberfläche zeigt keine Anzeige eines Browsers.
 
@@ -137,6 +175,8 @@ verbieten. Unter macOS (podman machine) liegt der Socket in der VM der
 Maschine, mit der sich macOS über einen geteilten Ordner nicht verbinden kann:
 Die Live-Ansicht gibt es vorerst nur unter Linux, dort wird nur
 `--browser-control agent` angenommen.
+Tor Browser läuft unter macOS gar nicht: Kein Tor-Start öffnet dort seinen
+SocksPort.
 
 **Im Lauf.** Ein Start ohne `--browser` bekommt ihn auch später, denselben
 Container in seinem Pod - dieselben Prüfungen, dasselbe Image, Netz,

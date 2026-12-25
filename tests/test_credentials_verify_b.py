@@ -294,6 +294,7 @@ class RunProxy:
         self.server.serve([self.listener])
 
     def close(self):
+        self.server.close([self.listener])  # (its accept loops end before the listener is closed)
         self.listener.close()
         os.close(self.fd)
 

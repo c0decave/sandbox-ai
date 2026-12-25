@@ -1539,6 +1539,7 @@ def dns_lists_plan(a):
                                          getattr(a, "dns_lists_default", None))
         with contextlib.suppress(ValueError):  # (--no-dns-lists: your choices are not read; a damaged file said above)
             plan["ticked"] = lists.enabled_ids()
+            plan["builtin"] = lists.builtin_ids()
         if ids:
             # Your choices and the lists themselves are read (and mounted) as the host's: where the agent could write
             # them (XDG_CONFIG_HOME or XDG_DATA_HOME inside a workspace) it could add its own exceptions or empty a
@@ -1634,7 +1635,9 @@ def dns_lists_notes(a, covered=()):
     mode = getattr(a, "mode", None)
     return load_dns_lists_module().start_notes(
         plan["ids"], plan["missing"], plan["unknown"], plan["stale"], covered,
-        recommend=mode in ("high", "paranoid") and not plan["ticked"] and not getattr(a, "no_dns_lists", False)
+        # (the built-in list is ticked by default: the recommendation is of the lists you tick yourself)
+        recommend=mode in ("high", "paranoid") and not set(plan["ticked"]) - set(plan.get("builtin") or ())
+        and not getattr(a, "no_dns_lists", False)
         and getattr(a, "dns_lists", None) is None, empty=plan["empty"])
 
 
@@ -2009,8 +2012,12 @@ def mcp_relay_config(a, name):
     held = (getattr(a, "helper_definitions", None) or {}).get(name)
     ssh = {"ssh": {"key": held["ssh_key"].get("name")}} if isinstance(held, dict) and isinstance(held.get("ssh_key"), dict) \
         else {}  # (an SSH key's server: this run's relay counts what was refused - and tells the human - for this run)
+    # roots/list (the agent's folder names, for a server in a sandbox of its own) passes without a question where no
+    # rule names it - asked in the strict modes, as before (review D 2026-12-20, D8), and for a server outside a sandbox
+    # of its own (review round 2, R2 #7: one reached at its endpoint, on this host or your network)
+    quiet = {} if strict_mode(a) or not mcp_sandboxed(a, name) else {"quiet_requests": ["roots/list"]}
     return {"server": name, "rules": sources, "server_requests": "ask", "request_rules": requests,
-            "redact_activity": redact_activity(a),
+            "redact_activity": redact_activity(a), **quiet,
             "remembered_requests": remembered, **ssh, **({"network": True} if mcp_reaches_on_its_own(a, name) else {}),
             **({"tools_pin": mcp_tools_pin(a, name)} if kits_apply(a) and a.workspaces else {})}
 
@@ -2099,19 +2106,37 @@ def pin_mcp_tools_after_run(a, say=None):
     return notes
 
 
-def mcp_reaches_on_its_own(a, name):
-    """MCP server NAME reaches the network from a container of its own that its bridge starts on the host (an image
-    server with network, behind a VPN or not): no sandbox and supervisor of its own that the run's kill switch (net
-    cut) reaches, so the run's relay holds the cut for it (runtime.McpGateway.cut_refusal). A command server or a
-    helper has its own (net.related_runs cuts it). A definition that cannot be read counts as one."""
-    servers = getattr(a, "relay_definitions", None)  # read once per start (the relays of all its servers)
+def relay_definitions(a):
+    """{name: definition} of the MCP servers this start's relays may serve (the project's and yours, its helpers' and
+    SSH keys'), read once per start (a.relay_definitions); None where they cannot be read."""
+    servers = getattr(a, "relay_definitions", None)
     if servers is None:
         try:
             servers = {**load_mcp_module().definitions(getattr(a, "project_document", None)),
                        **(getattr(a, "helper_definitions", None) or {})}
         except (OSError, ValueError):
-            return True
+            return None
         a.relay_definitions = servers
+    return servers
+
+
+def mcp_sandboxed(a, name):
+    """Whether MCP server NAME runs in a sandbox of its own that sandbox-ai made: an image's or a root file system's
+    container, a command's sandbox, a helper's or an SSH key's run - not one reached at its endpoint (mcp.is_endpoint:
+    a server of yours on this host or your network, Burp's, x64dbg's). Unknown or unreadable: not."""
+    definition = (relay_definitions(a) or {}).get(name)
+    return isinstance(definition, dict) and "endpoint" not in definition and any(
+        key in definition for key in ("image", "rootfs", "command", "helper"))
+
+
+def mcp_reaches_on_its_own(a, name):
+    """MCP server NAME reaches the network from a container of its own that its bridge starts on the host (an image
+    server with network, behind a VPN or not): no sandbox and supervisor of its own that the run's kill switch (net
+    cut) reaches, so the run's relay holds the cut for it (runtime.McpGateway.cut_refusal). A command server or a
+    helper has its own (net.related_runs cuts it). A definition that cannot be read counts as one."""
+    servers = relay_definitions(a)  # read once per start (the relays of all its servers)
+    if servers is None:
+        return True
     definition = servers.get(name)
     if not isinstance(definition, dict) or not ("image" in definition or "rootfs" in definition):
         return False

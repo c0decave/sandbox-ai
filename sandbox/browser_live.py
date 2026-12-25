@@ -497,6 +497,10 @@ def tor_browser_refusal(entry, record, option):
                        f"tor of its own - its connections go to the Tor container's SocksPort alone; {way}",
                        "restart" if tor else "refused",
                        restart_words(entry["name"], ["--vpn", tor[0], *option]) if tor else None)
+    if not record.get("tor_browser_socks") and launcher().machine_record(record):
+        return Refused("Tor Browser does not run on macOS yet: no Tor start there opens its SocksPort (its view is a "
+                       f"Linux host's only); Chromium or Firefox the agent drives: sandbox-ai browser start --control agent "
+                       f"{shown}", "refused")
     if not record.get("tor_browser_socks"):
         restart = restart_words(entry["name"], option)
         return Refused(f"{shown}'s Tor has no SocksPort for Tor Browser - started by an older sandbox-ai, or in the "
@@ -772,7 +776,8 @@ def status(name):
                                                                          run_id=record["run"])))
     return {"ok": True, "start": entry["name"], "run": record.get("run"),
             "browser": shown_record(have) if have else None,
-            # its display's word (display.json): "refused" with why - the name of its X socket was another process's
+            # its display's word (display.json): "refused" with why - the name of its X socket was another process's -
+            # and "root": why its browser runs as the pod's root (without capabilities), not as its own user
             "display": state,
             "added_live": bool(have and have.get("live")),
             "can_start": have is None and COMPONENT in (record.get("components_live") or []),
@@ -1028,8 +1033,19 @@ def main(argv, out=print):
                                                      f"; sandbox-ai browser start {printable(result['start'])} gives "
                                                      "it one now" if result["can_start"] else "")))
         shown = result.get("display") or {}
+        name = printable(result["start"])
+        if shown.get("gone"):  # (its runtime gave up: said first, with what starts it anew - browser_runtime.main)
+            out(f"  error: its browser does not run: {printable(shown['gone'])} - sandbox-ai browser stop {name}, "
+                f"then sandbox-ai browser start {name}")
+        elif shown.get("ended"):
+            count = shown["ended"]["count"]
+            out(f"  its browser ended {'once' if count == 1 else f'{count} times'} (last: "
+                f"{printable(shown['ended']['why'])}); started again")
         if shown.get("refused"):
             out(f"  its display was refused: {printable(shown.get('why') or '?')}")
+        if shown.get("root"):  # (its own user could not be had: said by its runtime, browser_runtime.main)
+            out(f"  its browser runs as the pod's root (without capabilities), not as its own user: "
+                f"{printable(shown['root'])}")
     elif args.command == "start" and result.get("dry_run"):
         out(result["message"])
         for line in result["notes"]:

@@ -256,6 +256,27 @@ def test_the_podman_create_line_of_the_proxy(tmp_path):
     cleanup.close()
 
 
+def test_on_macos_the_control_socket_lies_in_the_containers_own_tmpfs(tmp_path, monkeypatch):
+    """Live (0.2.87 matrix, a Mac): every start with a key of mode proxy failed - 'ssh proxy: [Errno 22] Invalid
+    argument: /run/ssh-ctl/ctl.sock', 'the service sp-... did not accept connections on port 22101 within 60 s': a socket
+    cannot be made in a folder of the Mac shared into podman machine's VM. There the control folder is a tmpfs of the
+    container (0700); the host reaches the socket through podman exec of the server's ctl (link_for), as before."""
+    a, state, session, cleanup = prepared(tmp_path)
+    member = a.ssh_proxy_members[0]
+    member["record"]["id"] = "a" * 64
+    l = P.launcher()
+    monkeypatch.setattr(l, "on_machine", lambda a_: True)
+    argv, _ = P.create_command(a, "agent-run-1", member, session, l, limits=set())
+    binds = [value for value in argv if value.startswith("type=bind")]
+    assert not any("dst=/run/ssh-ctl" in value for value in binds), binds
+    tmpfs = [argv[index + 1] for index, value in enumerate(argv) if value == "--tmpfs"]
+    assert any(value.startswith("/run/ssh-ctl:") and "mode=0700" in value for value in tmpfs), tmpfs
+    assert any("dst=/rec" in value for value in binds) and any("dst=/run/ssh-approvals" in value for value in binds)
+    link = P.link_for({"ssh_proxy": P.record(a, "agent-run-1")})
+    assert link.exec_argv[-1] == "ctl" and not Path(link.socket_path).exists()
+    cleanup.close()
+
+
 def test_the_dry_run_and_the_notes_tell_what_is_recorded_and_what_is_possible(tmp_path):
     a, state, session, cleanup = prepared(tmp_path)
     shown = P.plan(a)

@@ -130,3 +130,59 @@ def test_the_why_of_the_display_is_plain_text_never_rich_text_review_2026_12_02_
         assert "<a href" in panel.status.text()  # (shown as the text it is)
     finally:
         panel.close()
+
+
+def test_a_browser_that_runs_as_the_pods_root_is_said_when_its_display_connects(qapp, tmp_path):
+    """Review round 2 (R2 #2): the browser's runtime could not run it as its own user and runs it as the pod's root
+    (without capabilities) - said in display.json ("root"); the view says it when it connects and logs it, instead of
+    the container's log alone. Plain text, escaped: the container writes it."""
+    (tmp_path / V.DISPLAY_STATE).write_text(json.dumps({"size": [1280, 800], "resizable": True, "why": None,
+                                                        "root": "it could not run as its own user (refused)\x1b"}))
+    assert V.display_state(tmp_path)["root"] == "it could not run as its own user (refused)\\x1b"
+    panel = V.BrowserPanel("Browser", tmp_path / "vnc.sock", tor=None)
+    try:
+        panel.on_connected(1280, 800, "x")
+        assert panel.status.text() == ("Its browser runs as the pod's root (without capabilities), not as its own "
+                                       "user: it could not run as its own user (refused)\\x1b")
+        assert panel.link_state == V.LINK_INFO
+    finally:
+        panel.close()
+    (tmp_path / V.DISPLAY_STATE).write_text(json.dumps({"size": [1280, 800], "resizable": True, "why": None}))
+    assert V.display_state(tmp_path)["root"] is None
+    panel = V.BrowserPanel("Browser", tmp_path / "vnc.sock", tor=None)
+    try:
+        panel.on_connected(1280, 800, "x")
+        assert panel.status.text() == "Connected: 1280×800" and panel.link_state == V.LINK_OK
+    finally:
+        panel.close()
+
+
+def test_a_browser_that_ended_is_said_and_one_not_started_again_is_said_instead_of_reconnecting(qapp, tmp_path):
+    """The user's report (2026-12-21): the browser's window was there briefly and closed, no error anywhere. Its runtime
+    says each end of the browser ("ended": how, how often - it starts it again) and why it does not start it again
+    ("gone"): the view says the first while it shows the display, the second instead of "the run ended?" and
+    reconnecting. Plain text, escaped: the container writes it."""
+    state = {"size": [1280, 800], "resizable": True, "why": None}
+    (tmp_path / V.DISPLAY_STATE).write_text(json.dumps(state))
+    panel = V.BrowserPanel("Browser", tmp_path / "vnc.sock", tor=None)
+    opened = []
+    panel.client.open = opened.append
+    try:
+        panel.check_ended()  # (the first look: nothing ended)
+        (tmp_path / V.DISPLAY_STATE).write_text(json.dumps({**state, "ended": {"why": "signal SIGSEGV", "count": 1}}))
+        panel.check_ended()
+        assert panel.status.text() == "Its browser ended (signal SIGSEGV); it starts again."
+        assert panel.link_state == V.LINK_INFO
+        gone = "it ended (signal SIGSEGV) 21 times within 10 minutes; not started again\x1b"
+        (tmp_path / V.DISPLAY_STATE).write_text(json.dumps({**state, "ended": {"why": "signal SIGSEGV", "count": 21},
+                                                            "gone": gone}))
+        assert V.display_state(tmp_path)["gone"] == gone.replace("\x1b", "\\x1b")
+        panel.retries = 0
+        panel.lost("The browser's display was closed (the run ended?)")
+        assert panel.status.text() == ("Its browser does not run: it ended (signal SIGSEGV) 21 times within 10 minutes;"
+                                       " not started again\\x1b. Stop it and start it again (right click).")
+        assert panel.link_state == V.LINK_LOST and not panel.timer.isActive()
+        panel.connect_now()  # (Reconnect: said again, nothing opened)
+        assert opened == [] and panel.status.text().startswith("Its browser does not run:")
+    finally:
+        panel.close()

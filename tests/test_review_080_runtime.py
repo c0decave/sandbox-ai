@@ -28,6 +28,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 import llm_chat_only as chat  # noqa: E402 - the chat-only model server and the real proxy in front of it
+import socket_guard  # noqa: E402
 
 rt = chat.rt
 needs_openssl = pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
@@ -485,7 +486,7 @@ def test_a_fetch_ends_at_its_deadline_whatever_the_server_drips(where):
         assert time.monotonic() - started < 3.0
     finally:
         stop.set()
-        listener.close()
+        socket_guard.close_listener(listener)
 
 
 # --- the loop guard: a tool result of line breaks ----------------------------------------------------------------------
@@ -920,7 +921,7 @@ class WebSocketServer:
             pass
 
     def close(self):
-        self.listener.close()
+        socket_guard.close_listener(self.listener)
 
 
 def websocket_through(proxy, ca, pieces, wait=0.4):

@@ -585,6 +585,19 @@ def test_podman_machine(scenario):
     assert found == (MACHINE if scenario == "happy" else {})
 
 
+def test_machine_mounts(scenario, tmp_path, monkeypatch):
+    """Podman 6's `podman machine inspect` has no "Mounts": they are read from the machine's own file."""
+    (tmp_path / "podman-machine-default.json").write_text(json.dumps({"Mounts": [{"Source": "/Users"}]}))
+    found = {"happy": MACHINE, "edge": {"Name": "podman-machine-default", "ConfigDir": {"Path": str(tmp_path)}},
+             "sad": {"Name": "../podman-machine-default", "ConfigDir": {"Path": str(tmp_path / "x")}}}[scenario]
+    assert s.machine_mounts(found) == {"happy": MACHINE["Mounts"], "edge": [{"Source": "/Users"}], "sad": []}[scenario]
+    if scenario == "edge":  # (the start's check of its folders sees those shares too)
+        monkeypatch.setattr(s, "machine_paths", lambda a_: [("--mount", Path("/Volumes/Data"))])
+        monkeypatch.setattr(s.sys, "platform", "darwin")
+        with pytest.raises(ValueError, match="/Volumes/Data is not shared with podman machine"):
+            s.check_machine_shares(s.parse_args(["claude", "--backend", "podman"]), found)
+
+
 def test_machine_paths(scenario, tmp_path):
     (tmp_path / "m").mkdir()
     a = s.parse_args(["claude", "--workspace", str(tmp_path / "w"), *(["--mount", f"{tmp_path}/m:/mnt/m:ro"]

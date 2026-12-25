@@ -1489,10 +1489,10 @@ SETTING_TIPS = _terms(
      "small window - or in the app's login browser.",
      "Eine Anmeldung mit Einmal-Code (Codex) öffnet ihre Seite in Ihrem gewohnten Browser und zeigt den Code in "
      "einem kleinen Fenster - oder im Login-Browser der App."),
-    ("copy_on_select", "On: text selected in a terminal tab is on the clipboard at once (on Linux it is always the "
-     "primary selection).",
-     "An: in einem Terminal-Tab markierter Text liegt sofort in der Zwischenablage (unter Linux immer in der primären "
-     "Auswahl)."),
+    ("copy_on_select", "On (the default): text selected in a terminal tab is on the clipboard at once (on Linux it is "
+     "always the primary selection too).",
+     "An (Standard): in einem Terminal-Tab markierter Text liegt sofort in der Zwischenablage (unter Linux immer auch "
+     "in der primären Auswahl)."),
     ("paste_warn", "Asks before pasting several lines where each line break acts as Enter. Control characters are "
      "always asked about.",
      "Fragt vor dem Einfügen mehrerer Zeilen, wo jeder Zeilenumbruch als Enter wirkt. Nach Steuerzeichen wird immer "

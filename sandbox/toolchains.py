@@ -1157,8 +1157,11 @@ def install(entry, unsigned=False, out=print, opener=None, accepted=False, mode=
                 download(entry["url"], entry["sha256"], archive, opener)
                 try:
                     out(f"sandbox-ai toolchain: unpacking {label}")
+                    notes = []
                     with open(archive, "rb") as stream:
-                        rootfs.unpack(stream, target, case_sensitive=case_sensitive(store()))
+                        rootfs.unpack(stream, target, case_sensitive=case_sensitive(store()), notes=notes)
+                    for note in notes:
+                        out(f"sandbox-ai toolchain: {note}")
                 finally:
                     with contextlib.suppress(OSError):
                         os.unlink(archive)

@@ -151,9 +151,9 @@ def test_nothing_known_is_unknown_never_an_error(proc):
     who = attribution(proc)
     assert who.lookup("tcp", "10.0.2.100", 1)["process"] == {"unknown": "no such socket (closed already)"}
     assert who.lookup("tcp", "not an address", 1)["process"] == {"unknown": "not an address"}
-    # A socket nobody holds any more: its process ended.
+    # A socket still open that no process here holds: not seen from here (review D2: it was said to have ended).
     fake_socket(proc, "tcp", ("10.0.2.100", 40001), ("203.0.113.9", 443), 7777)
-    assert who.lookup("tcp", "10.0.2.100", 40001)["process"]["unknown"].startswith("the process ended")
+    assert who.lookup("tcp", "10.0.2.100", 40001)["process"] == {"unknown": rt.UNSEEN_WHY, "uid": 0}
     assert rt.Attribution(proc=proc / "absent").lookup("tcp", "10.0.2.100", 40000) == {
         "process": {"unknown": "no such socket (closed already)"}}
 
@@ -589,3 +589,148 @@ def test_a_connection_of_artex_is_labelled_artex_not_the_agents(proc):
     # The agent's own connection is the agent's, as before; without ARTEX (no uid) nothing is labelled so.
     assert who.lookup("tcp", "10.0.2.100", 40000)["process"]["comm"] == "curl"
     assert "artex" not in attribution(proc).lookup("tcp", "10.0.2.100", 41000)["process"]
+
+
+# --- who asked, when /proc does not show the process (review D, finding D2) --------------------------------------
+# Most DNS questions said "asked by a process not identified (the process ended or closed the socket before it was
+# found)", often wrongly: the session's browser (another container: its sockets in /proc/net, its processes not in
+# /proc), the connection proxy's own sockets (its user, not dumpable: not readable here), and a new socket of the
+# agent within 50 ms of the last scan (not looked for at all) were all said to have ended.
+
+def test_a_socket_opened_just_after_a_scan_is_found_not_said_to_have_ended(proc):
+    now = [100.0]
+    who = attribution(proc, clock=lambda: now[0])
+    assert who.lookup("tcp", "10.0.2.100", 40000)["process"]["comm"] == "curl"  # a scan at t=100
+    # 10 ms later a new process opens a socket for its lookup: not in the last scan, so it is looked for again.
+    fake_process(proc, 40, "python3", ["python3", "x.py"], ppid=10, sockets=[7001])
+    fake_socket(proc, "udp", ("127.0.0.1", 41234), ("127.0.0.1", 53), 7001, state=7)
+    now[0] += 0.01
+    assert who.lookup("udp", "127.0.0.1", 41234)["process"].get("comm") == "python3"
+
+
+def test_a_socket_whose_process_is_not_seen_here_is_said_so_never_ended(proc):
+    # Its socket is in /proc/net (the pod's network), its process in no /proc/PID here (another container, or a
+    # process that keeps itself from being read, as ssh does): open, not ended.
+    fake_socket(proc, "udp", ("127.0.0.1", 42000), ("127.0.0.1", 53), 9001, state=7, uid=0)
+    found = attribution(proc).lookup("udp", "127.0.0.1", 42000)
+    assert found["process"] == {"unknown": rt.UNSEEN_WHY, "uid": 0} and found["sandbox"] == SANDBOX
+    assert "ended" not in found["process"]["unknown"]
+    # A dropped packet's socket too.
+    fake_socket(proc, "tcp", ("10.0.2.100", 42001), ("198.51.100.7", 25), 9002, state=2, uid=0)
+    assert attribution(proc).by_remote("tcp", "198.51.100.7", 25)["process"] == {"unknown": rt.UNSEEN_WHY, "uid": 0}
+
+
+def test_ended_only_when_the_socket_is_really_gone(proc):
+    fake_socket(proc, "udp", ("127.0.0.1", 42002), ("127.0.0.1", 53), 9003, state=7)
+
+    class Closing(rt.Attribution):
+        """The socket is in /proc/net when the lookup starts and gone once the process was looked for."""
+        reads = 0
+
+        def sockets(self):
+            self.reads += 1
+            found = super().sockets()
+            return found if self.reads == 1 else [s for s in found if s["inode"] != 9003]
+    assert Closing(proc=proc).lookup("udp", "127.0.0.1", 42002)["process"] == {"unknown": rt.ENDED_WHY}
+
+
+def test_a_scan_out_of_time_says_so_never_ended(proc):
+    slow = [0.0]
+
+    def clock():
+        slow[0] += 1.0  # every look at the clock: one second later
+        return slow[0]
+    found = attribution(proc, budget=0.5, clock=clock).lookup("tcp", "10.0.2.100", 40000)["process"]
+    assert found == {"unknown": rt.SLOW_WHY}
+
+
+def test_an_unknown_is_not_cached_the_next_lookup_looks_again(proc):
+    now = [100.0]
+    who = attribution(proc, clock=lambda: now[0])
+    fake_socket(proc, "udp", ("127.0.0.1", 42003), ("127.0.0.1", 53), 9004, state=7)
+    assert who.lookup("udp", "127.0.0.1", 42003)["process"]["unknown"] == rt.UNSEEN_WHY
+    fake_process(proc, 41, "dig", ["dig", "example.org"], ppid=10, sockets=[9004])  # (now readable)
+    now[0] += 0.5
+    assert who.lookup("udp", "127.0.0.1", 42003)["process"].get("comm") == "dig"
+
+
+@pytest.mark.parametrize("uid, own, why", [(1, "proxy", "PROXY_WHY"), (953, "browser", "BROWSER_WHY")])
+def test_the_proxys_and_the_browsers_sockets_are_labelled_by_their_user(proc, uid, own, why):
+    """The connection proxy's sockets (its user, PROXY_UID: a certificate revocation check's lookup) and the session
+    browser's (its own user, BROWSER_UID, in its own container) are told apart by their owner, which no process of the
+    agent can take on (no CAP_SETUID): labelled, never "not identified" and never looked for in /proc."""
+    assert rt.PROXY_UID == 1 and rt.BROWSER_UID == 953
+    fake_socket(proc, "udp", ("127.0.0.1", 43000), ("127.0.0.1", 53), 9100, state=7, uid=uid)
+    fake_socket(proc, "tcp", ("10.0.2.100", 43001), ("198.51.100.8", 80), 9101, state=2, uid=uid)
+
+    class Counting(rt.Attribution):
+        scans = 0
+
+        def scan(self):
+            Counting.scans += 1
+            return super().scan()
+    who = Counting(proc=proc, sandbox=SANDBOX)
+    found = who.lookup("udp", "127.0.0.1", 43000)
+    assert found["process"] == {"unknown": getattr(rt, why), "own": own, "uid": uid}
+    assert found["sandbox"] == SANDBOX and Counting.scans == 0
+    assert who.by_remote("tcp", "198.51.100.8", 80)["process"]["own"] == own
+    # The agent's own socket stays the agent's.
+    assert who.lookup("tcp", "10.0.2.100", 40000)["process"]["comm"] == "curl"
+
+
+def test_a_question_names_the_proxy_and_the_browser_by_their_words():
+    for own, words in (("proxy", "asked by sandbox-ai's connection proxy"), ("browser", "asked by the session's browser")):
+        text = approvals.asked_by({"process": {"unknown": "x", "own": own, "uid": 1}, "sandbox": SANDBOX})
+        assert text.startswith(f"; {words}") and "not identified" not in text, text
+    text = approvals.asked_by({"process": {"unknown": rt.UNSEEN_WHY, "uid": 0}, "sandbox": SANDBOX})
+    assert "not identified" in text and "user 0" in text and "ended" not in text
+    # `sandbox-ai logs` says the same.
+    assert logs.by({"process": {"unknown": rt.PROXY_WHY, "own": "proxy", "uid": 1}}) == \
+        " by sandbox-ai's connection proxy"
+    assert logs.by({"process": {"unknown": rt.BROWSER_WHY, "own": "browser", "uid": 953}}) == " by the session's browser"
+
+
+# --- the connection proxy's own lookups (review D, finding D3) ------------------------------------------------------
+# The proxy's certificate revocation checks look up the OCSP responder, CRL and CA issuer names a certificate names
+# (ocsp.digicert.com, crl.serverid.telesec.de, ...) through the sandbox's resolver - the DNS stub. They were asked as
+# the agent's questions, and "Allow always" pinned those names for the AGENT.
+
+def test_a_lookup_of_the_proxys_own_is_never_asked_nor_pinned_it_is_recorded_as_its_own(tmp_path, monkeypatch):
+    monkeypatch.setattr(rt, "LOG_DIR", tmp_path)
+    packet = b"\x00\x01\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x04ocsp\x08digicert\x03com\x00\x00\x01\x00\x01"
+    sent = []
+
+    class Sock:
+        def __init__(self, *args):
+            self.packets = [(packet, ("127.0.0.1", 53001))]
+
+        def bind(self, address):
+            pass
+
+        def recvfrom(self, size):
+            if not self.packets:
+                raise StopLoop
+            return self.packets.pop()
+
+        def sendto(self, data, peer):
+            sent.append((data, peer))
+    monkeypatch.setattr(rt.socket, "socket", Sock)
+
+    class ProxyWho(Who):
+        def lookup(self, protocol, address, port):
+            self.calls.append((protocol, address, port))
+            return {"process": {"unknown": rt.PROXY_WHY, "own": "proxy", "uid": rt.PROXY_UID}, "sandbox": SANDBOX}
+    asked = []
+
+    class Broker:
+        def ask(self, kind, details, wait=True):
+            asked.append((kind, details))
+    with pytest.raises(StopLoop):
+        rt.dns_logger(set(), broker=Broker(), who=ProxyWho())
+    assert asked == []  # never a question (whose "always" pinned the name into the agent's /etc/hosts)
+    assert len(sent) == 1 and sent[0][1] == ("127.0.0.1", 53001)
+    assert sent[0][0][3] & 0x0F == 3  # refused at once (NXDOMAIN): the revocation status is unknown, soft passes it
+    assert not (tmp_path / "egress-denied.jsonl").exists()  # not a refusal of the agent's: nothing to allow there
+    record = json.loads((tmp_path / "dns.jsonl").read_text())
+    assert record["host"] == "ocsp.digicert.com" and record["error"] == rt.PROXY_LOOKUP_REASON
+    assert record["process"]["own"] == "proxy"

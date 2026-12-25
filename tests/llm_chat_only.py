@@ -196,6 +196,7 @@ class Relay:
             time.sleep(0.05)
 
     def close(self):
+        self.server.close([self.listener])  # (its accept loops end before the listener is closed)
         self.listener.close()
         if self.write_fd is not None:
             self.server.traffic.close()

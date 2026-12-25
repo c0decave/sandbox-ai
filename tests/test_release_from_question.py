@@ -115,14 +115,14 @@ def test_a_name_asked_about_again_says_so_and_counts(host):
     first.join(5)
     second, _ = ask(host, details(address="93.184.216.2"))
     two = question(host)
-    assert two["again"] == {"name": NAME, "count": 2, "allowed": True}
-    assert f"named {NAME} by the agent (not verified); {NAME} again, at another address: release the name to end " \
-           "these questions (the 2nd question for this name)" in ap.describe(two)
+    assert two["again"] == {"name": NAME, "count": 2, "addresses": 2, "here": 1, "allowed": True}
+    assert f"{NAME} again, at another address: use Allow the name to end these questions (the 2nd address for this " \
+           "name)" in ap.describe(two)
     ap.answer(two["id"], "deny", "once", runs=host["runs"], out=lambda line: None)
     second.join(5)
     third, _ = ask(host, details(address="93.184.216.3"))
     three = question(host)
-    assert three["again"]["count"] == 3 and "the 3rd question for this name" in ap.describe(three)
+    assert three["again"]["count"] == 3 and "the 3rd address for this name" in ap.describe(three)
     listed = [entry for entry in ap.listed(runs=host["runs"]) if entry["id"] == three["id"]][0]
     assert listed["again"]["count"] == 3 and listed["claimed"] == NAME
     assert [level["domain"] for level in listed["domains"]] == ["cdn.example.org", "example.org"]
@@ -147,7 +147,7 @@ def test_the_domain_for_the_run_is_net_allow_domain_and_the_waiting_connection_g
     thread.join(5)
     assert reply["released"] == ["example.org", "*.example.org"] and reply["went_on"]
     assert results[0]["decision"] == "allow" and results[0]["name"] == NAME and results[0]["proof"] == "certificate"
-    assert results[0]["reason"] == f"{rt.RELEASED_REASON}: {NAME} (*.example.org)"
+    assert results[0]["reason"] == f"{rt.COVERED_REASON}: {NAME} (*.example.org)"
     assert tn.net.run_wildcards(host["record"]) == ["*.example.org"]
     assert f"{OTHER} example.org" in host["hosts"].read_text()  # the domain itself pinned, as --allow-domain does
     assert "released example.org and every name below it (Allow for this run)" in said[0]
@@ -297,7 +297,7 @@ def test_a_name_only_claimed_is_released_and_the_connection_goes_on_where_it_is_
     reply = ap.answer(found["id"], "allow", "run", runs=host["runs"], out=said.append, resolver=resolver, name=True)
     thread.join(5)
     assert reply["went_on"] and results[0]["decision"] == "allow"
-    assert results[0]["reason"] == f"{rt.RELEASED_REASON}: its address"
+    assert results[0]["reason"] == f"{rt.COVERED_REASON}: its address"
     assert f"{ADDRESS} {NAME}" in host["hosts"].read_text()
     assert "is only the agent's word for this connection" in said[0] and "never on the claim alone" in said[0]
 
@@ -338,7 +338,7 @@ def test_net_allow_meanwhile_lets_the_waiting_connection_go_on(host):
     found = question(host)
     assert tn.run_net(["allow", "--allow-tcp", f"{ADDRESS}:8443"])[0] == 0
     thread.join(5)
-    assert results[0]["decision"] == "allow" and results[0]["reason"] == f"{rt.RELEASED_REASON}: its address"
+    assert results[0]["decision"] == "allow" and results[0]["reason"] == f"{rt.COVERED_REASON}: its address"
     assert json.loads((host["approvals"] / f"{found['id']}.done").read_text())["released"] is True
     assert not ap.questions(host["runs"]), "listed open no more"
 
@@ -355,7 +355,7 @@ def test_a_domain_released_meanwhile_closes_a_question_nobody_waits_for(host):
                       resolver=lambda name: [OTHER], domain=True)
     assert reply["went_on"]
     done = json.loads((host["approvals"] / f"{found['id']}.done").read_text())
-    assert done["late"] is True and done["reason"] == f"{rt.RELEASED_REASON}: {NAME}"
+    assert done["late"] is True and done["reason"] == f"{rt.COVERED_REASON}: {NAME}"
     assert not ap.questions(host["runs"], late=True)
 
 

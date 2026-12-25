@@ -179,8 +179,9 @@ def image_command(plan, engine="podman"):
     command = [engine, "run", *flags, *([f"--pids-limit={limits['pids']}"] if "pids" not in skipped else []),
                *([f"--memory={limits['memory']}"] if "memory" not in skipped else [])]
     if "cpus" not in skipped:
-        # Never more than this host has: Podman refuses that (a catalog's 2 on a machine with one CPU).
-        command.append(f"--cpus={min(float(limits['cpus']), float(os.cpu_count() or 1)):g}")
+        # Never more than the engine has (podman machine's VM on macOS): Podman refuses that (a catalog's 2 on a
+        # machine with one CPU).
+        command.append(f"--cpus={min(float(limits['cpus']), float(engine_cpus())):g}")
     command.append(network)
     if plan.get("vpn") and plan.get("vpn_type") == "tor":
         # Behind Tor (and only there): the server is told so, and which addresses tor gives .onion names, so that a

@@ -920,8 +920,31 @@ def table(headers, multi=False, stretch=None, numeric=(), sortable=True, compact
     widget.sortable = sortable
     widget.row_keys = []
     widget.setAlternatingRowColors(True)
-    widget.verticalHeader().setDefaultSectionSize(28)
+    widget.verticalHeader().setDefaultSectionSize(ROW_HEIGHT)
     return widget
+
+
+ROW_HEIGHT = 28  # px: a row of one line (table())
+
+
+def row_lines(view, lines):
+    """Every row of VIEW (a table()) LINES lines high: 1, a long text cut in the middle (its whole text on hover);
+    2 or more, wrapped over those lines and cut at the end of the last one. The rows keep one height, whatever their
+    text: a list read while it fills never jumps (user 2026-12-20: the Approvals page's names and URLs on two lines,
+    folded to one by a check box)."""
+    lines = max(1, int(lines))
+    view.setWordWrap(lines > 1)
+    view.setTextElideMode(Qt.TextElideMode.ElideRight if lines > 1 else Qt.TextElideMode.ElideMiddle)
+    spacing = view.fontMetrics().lineSpacing()
+    height = max(ROW_HEIGHT, lines * spacing + ROW_HEIGHT - spacing)
+    header = view.verticalHeader()
+    header.setDefaultSectionSize(height)
+    if not isinstance(view, ModelTable):  # (a ModelTable's rows take the default: thousands of them)
+        for row in range(view.rowCount()):
+            if view.rowHeight(row) != height:
+                view.setRowHeight(row, height)
+    view.row_lines = lines
+    view.viewport().update()
 
 
 def fill(widget, rows, colors=None, tooltips=None, icons=None, sort=None, keys=None):

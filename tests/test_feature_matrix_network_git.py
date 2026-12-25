@@ -5,7 +5,7 @@ import os  # noqa: F401
 import types  # noqa: F401
 from pathlib import Path  # noqa: F401
 from test_feature_matrix import (  # noqa: F401
-    GITHUB, TOKEN, accepts, address, fake_dev, m, provider, s, scenarios,
+    GITHUB, TOKEN, accepts, address, fake_dev, m, provider, reached, s, scenarios, without_peek,
 )
 
 
@@ -26,7 +26,12 @@ def defaults(m):
     run = m.run()
     for host in provider(m):
         assert f"{address(host)} {host}" in run.files["hosts"]
-        assert accepts(run.firewall, address(host), 443) and not accepts(run.firewall, address(host), 80)
+        assert reached(run.firewall, address(host), 443) == "proxy"
+        # Port 80 reaches the proxy only, which reads the name it sends before anything is decided (the chain "peek":
+        # tests/test_peek_before_asking.py) - never the address itself; the start allows it nothing there.
+        assert reached(run.firewall, address(host), 80) == "proxy"
+        assert reached(without_peek(run.firewall), address(host), 80) is None
+        assert reached(without_peek(run.firewall), address(host), 443) == "proxy"
     assert not listed(run.firewall, "start_dns4", "start_dns6") and "\n  accept\n" not in run.firewall
     assert "redirect to :" in run.firewall  # every TCP connection passes the proxy
     if m.backend == "podman":

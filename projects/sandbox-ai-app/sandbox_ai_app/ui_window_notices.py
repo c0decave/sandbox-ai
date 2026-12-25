@@ -150,7 +150,7 @@ class WindowNoticesMixin:
         # a notification has no default action: a click on its text answers nothing)
         from .pages import main_scope
         first = main_scope(approvals, entry) if entry is not None else "once"
-        scopes = sorted(ALLOW_SCOPES, key=lambda item: item[1] != first)
+        scopes = sorted(ALLOW_SCOPES, key=lambda item: item[1] != ("run" if first == "name" else first))
         allow = [(tr(label), lambda k=key, s=scope: self.answer_question(k, "allow", s))
                  for _, scope, label in scopes
                  if entry is None or approvals.scope_refused(entry, scope) is None] if whole else []
@@ -170,6 +170,8 @@ class WindowNoticesMixin:
         if where and kind_host_refused(approvals, entry) is None:
             kinds.append((kind_host_label(where), lambda k=key: self.answer_question(k, "allow", "run",
                                                                                       all_of_kind=True, keep_host=True)))
+        if first == "name":  # (from the second question for its name: Allow the name for this run first)
+            allow, named = named, allow
         return [*allow, *named,
                 (tr("Deny for this run"), lambda k=key: self.answer_question(k, "deny", "run")),
                 *kinds,

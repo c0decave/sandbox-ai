@@ -494,6 +494,12 @@ WHY_SINCE = (0, 2, 34)  # (the release sandbox-ai why came with: main.py's "why"
 # A question's domain, and a name it only claims, released from it (approvals allow ID --domain) - set by the lead at
 # the merge
 RELEASE_FROM_QUESTION_SINCE = (0, 2, 47)
+# Every port of a question's address released from it (approvals allow ID --address, as net allow --allow-net) - set
+# by the lead at the merge
+ADDRESS_FROM_QUESTION_SINCE = (0, 2, 86)
+# Whose HTTPS and HTTP the proxy reads the name of first, switched while it runs (net peek: ARTEX's off) - set by
+# the lead at the merge
+PEEK_SINCE = (0, 2, 86)
 # The release session parts lists what runs for a start (its "components": proxy, VPN, browser, Cairn, services, ...)
 # - set by the lead at the merge
 RUNNING_PARTS_SINCE = (0, 2, 49)
@@ -576,6 +582,9 @@ NEWER = (
     (RUNNING_PARTS_SINCE, "what runs for a start (sandbox-ai session parts)", lambda a: a[:2] == ["session", "parts"]),
     (RELEASE_FROM_QUESTION_SINCE, "a question's domain released from it (approvals allow --domain)",
      lambda a: a[:2] == ["approvals", "allow"] and "--domain" in a),
+    (PEEK_SINCE, "whose HTTPS and HTTP the proxy reads the name of first (net peek)", lambda a: a[:2] == ["net", "peek"]),
+    (ADDRESS_FROM_QUESTION_SINCE, "every port of a question's address (approvals allow --address)",
+     lambda a: a[:2] == ["approvals", "allow"] and "--address" in a),
     (WHY_SINCE, "why a start ended (sandbox-ai why)", lambda a: a[:1] == ["why"]),
     (AGAIN_AT_RESUME_SINCE, "what a session's last run released for the run, offered again at its resume (keep "
                             "--last-run, resume --again, --again-only, --no-again, the default again_at_resume)",

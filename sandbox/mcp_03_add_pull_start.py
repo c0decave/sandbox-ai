@@ -35,15 +35,39 @@ def progress_module():
     return _progress
 
 
+# What Podman says when an image index has no image for this host's processor (a Mac with Apple silicon: arm64)
+NO_IMAGE_FOR_HOST = LazyRegex(r"no image found in image index for architecture")
+CATALOG_PLATFORM = "linux/amd64"  # what the catalogs' CI builds (mcp_build.PLATFORM)
+
+
 def pull_image(image, local, out=print, popen=subprocess.Popen):
     """Pull IMAGE for the server LOCAL, what podman does said as it goes (its layers counted, the time it took);
-    CalledProcessError when it fails (its last lines said)."""
+    CalledProcessError when it fails (its last lines said). An image published for linux/amd64 only, on a host of
+    another processor (a Mac with Apple silicon), is pulled as that: Podman's machine runs it emulated."""
     progress = progress_module()
     argv = ["podman", "pull", image]
     begun = time.monotonic()
-    status = progress.stream(argv, f"pulling the image of {local}", progress.Progress(out=out, prefix="sandbox-ai mcp"),
-                             popen=popen)
+    seen, held = [], []
+
+    def said(line):  # (from its first error on held: not said when the pull is made again for linux/amd64)
+        if held or re.search(r"Error:| failed \(exit status", str(line)):
+            held.append(line)
+        else:
+            out(line)
+    status = progress.stream(argv, f"pulling the image of {local}", progress.Progress(out=said, prefix="sandbox-ai mcp"),
+                             popen=popen, seen=seen)
     LOG.ran("mcp", f"pull the image of {local}", argv, begun, returncode=status)
+    again = status != 0 and any(NO_IMAGE_FOR_HOST.search(str(line)) for line in seen)
+    for line in [] if again else held:
+        out(line)
+    if again:
+        out(f"sandbox-ai mcp: the image of {local} is published only for {CATALOG_PLATFORM}, not for this processor: "
+            "pulled as that (it runs emulated, slower)")
+        argv = ["podman", "pull", f"--platform={CATALOG_PLATFORM}", image]
+        begun = time.monotonic()
+        status = progress.stream(argv, f"pulling the {CATALOG_PLATFORM} image of {local}",
+                                 progress.Progress(out=out, prefix="sandbox-ai mcp"), popen=popen)
+        LOG.ran("mcp", f"pull the {CATALOG_PLATFORM} image of {local}", argv, begun, returncode=status)
     if status != 0:
         raise subprocess.CalledProcessError(status, argv)
 
@@ -213,6 +237,9 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
                if any(m["host"] == WORKSPACE_HOST for m in definition["mounts"]) else "")
             + f" (sandbox-ai mcp set {local} --mount TARGET=FOLDER chooses another; TARGET=default the default)")
     out(f"sandbox-ai mcp: {local} added ({form}); use it with --mcp {local}")
+    if sys.platform == "darwin" and ("image" in definition or "rootfs" in definition):
+        out(f"sandbox-ai mcp: warning: on macOS catalog servers do not run yet: a start here refuses {local} (a server "
+            "defined with a command runs; another host of yours runs it: sandbox-ai mcp copy)")
     return definition
 
 

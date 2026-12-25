@@ -445,6 +445,11 @@ def choices(question, record=None, widest=None):
                 pass  # remembered for the project (answer: approved.json "push_warnings")
             elif scope != "once" and malicious_package(question):
                 reason, why = "malicious-package", MALICIOUS_ONCE
+            elif scope == "always" and package_remembers(question) and (
+                    SCOPES.index(scope) > SCOPES.index(widest) or SCOPES.index(scope) > SCOPES.index(cap)):
+                reason, why = by_policy if SCOPES.index(scope) > SCOPES.index(widest) else by_mode
+            elif scope == "always" and package_remembers(question):
+                pass  # remembered in every project (answer: packages.json "everywhere")
             elif scope == "always" and package_of(question) and package_of(question).get("allow"):
                 reason, why = "package", "a download is approved at most for the run; to allow the package in " \
                                          f"every run of the project: {shown(package_of(question)['allow'], 300)}"
@@ -508,6 +513,10 @@ def choices(question, record=None, widest=None):
         elif enabled and decision == "allow" and scope == "always" and kind == "mcp" and question.get("server_request"):
             reason, why = "remembers", f"remembers {shown(question.get('remember'), 400)} for the project: the " \
                                        "server's same request is not asked about at its later starts"
+        elif enabled and decision == "allow" and scope == "always" and package_remembers(question):
+            reason, why = "remembers", f"remembers {shown(package_remembers(question), 400)} - this exact version - " \
+                                       "in every project: no later start asks about it (sandbox-ai packages forget " \
+                                       f"{shown(package_remembers(question), 400)} --everywhere)"
         elif enabled and decision == "allow" and scope == "always" and guard_question(question):
             key = guard_key(question)
             reason, why = "remembers", f"writes --decide {shown(key[0], 300)}={key[1]} into the project file: this run " \
@@ -560,7 +569,20 @@ def name_choices(question, found):
                else ""))
         extra.append({"decision": "allow", "scope": scope, "label": NAME_LABELS[scope], "enabled": not capped,
                       "why": why, "reason": cap.get("reason", "") if capped else "name", "name": offer["name"]})
+    if offer.get("every_address") is True:
+        # (the name keeps asking at new addresses: the one answer that ends it, for the run - the user's B2)
+        cap = caps.get("run", {})
+        capped = not cap.get("enabled", False)
+        extra.append({"decision": "allow", "scope": "run", "label": EVERY_ADDRESS_LABEL, "enabled": not capped,
+                      "why": cap.get("why") if capped else EVERY_ADDRESS_WHY.format(name=shown(offer["name"], 253)),
+                      "reason": cap.get("reason", "") if capped else "name", "name": offer["name"],
+                      "every_address": True})
     return extra
+
+
+EVERY_ADDRESS_LABEL = "Allow the name at every address"
+EVERY_ADDRESS_WHY = ("{name} at any address until this sandbox stops: the agent picks the address (not checked before "
+                     "the connection); each connection must show the name's certificate")
 
 
 def claimed_name(question):
@@ -630,14 +652,20 @@ def ordinal(number):
 
 
 def again_of(question):
-    """{"name", "count", "released"?, "allowed"?} of a connection QUESTION about a name the run asked about before, or
-    whose name is released or was allowed in another question (the supervisor's "again"), else None."""
+    """{"name", "count", "addresses"?, "here"?, "address_only"?, "released"?, "allowed"?} of a connection QUESTION about
+    a name the run asked about before, or whose name is released or was allowed in another question (the supervisor's
+    "again": COUNT its number for the name, ADDRESSES the destinations asked for it, HERE its number at its own
+    destination - an older sandbox-ai's has COUNT only), else None."""
     again = question.get("again") if isinstance(question, dict) and question.get("kind") == "connect" else None
     if not isinstance(again, dict) or not isinstance(again.get("name"), str) or not HOST.fullmatch(again["name"]):
         return None
-    count = again.get("count")
-    return {"name": again["name"], "count": count if isinstance(count, int) and not isinstance(count, bool) and
-            0 < count < 10 ** 6 else 1,
+
+    def number(key):
+        value = again.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 10 ** 6 else None
+    return {"name": again["name"], "count": number("count") or 1,
+            **{key: number(key) for key in ("addresses", "here") if number(key)},
+            **({"address_only": True} if again.get("address_only") is True else {}),
             **({"released": shown(again["released"], 260)} if isinstance(again.get("released"), str) else {}),
             **({"allowed": True} if again.get("allowed") is True else {})}
 
@@ -659,15 +687,17 @@ def dns_hint_of(question):
 
 
 def ports_note(question):
-    """"; the ports 22, 80, 443 and N more of this address wait too: the answer covers them" for the SYN gate's
-    question for an address ("ports", runtime.SynWatch: a scan), else ""."""
+    """"; N ports of this address wait (22, 80, 443 and N more): the answer covers these, not the scan's next ones"
+    for the SYN gate's question for an address ("ports", runtime.SynWatch: a scan), else "" - read as "every port", it
+    was asked again for each next batch (user 2026-12-21): every port is Every port of ADDRESS (allow --address)."""
     ports = question.get("ports") if isinstance(question, dict) and question.get("kind") == "connect" else None
     if not isinstance(ports, list) or len(ports) < 2 or not all(
             isinstance(port, int) and not isinstance(port, bool) for port in ports):
         return ""
     shown_ports = ", ".join(str(port) for port in ports[:12])
     more = f" and {len(ports) - 12} more" if len(ports) > 12 else ""
-    return f"; {len(ports)} ports of this address wait ({shown_ports}{more}): the answer covers them all"
+    return (f"; {len(ports)} ports of this address wait ({shown_ports}{more}): the answer covers these, not the scan's "
+            "next ones (every port of the address: allow --address)")
 
 
 def dns_hint_note(question):
@@ -682,16 +712,33 @@ def dns_hint_note(question):
 
 
 def again_note(question):
-    """"; NAME again, at another address: release the name to end these questions (the 4th question for this name)"
-    for a question about a name asked about before (again_of); a released name whose address did not prove to be it
-    says that instead. "" otherwise."""
+    """"; NAME again, at another address: use Allow the name to end these questions (the 2nd address for this name)"
+    for a question about a name asked about before (again_of) - "again at this address" where the same destination was
+    asked before; a port a released name does not open says its address has to be allowed; a released name whose
+    address did not prove to be it says that instead. "" otherwise."""
     again = again_of(question)
     if again is None:
         return ""
     name = shown(again["name"], 253)
-    text = f"; {name} again, at an address that did not prove to be it (the name is released)" if again.get(
-        "released") else f"; {name} again, at another address: release the name to end these questions"
-    return text + (f" (the {ordinal(again['count'])} question for this name)" if again["count"] >= 2 else "")
+    every = (name_offer(question) or {}).get("every_address") is True
+    if again.get("released"):
+        text = f"; {name} again, at an address that did not prove to be it (the name is released)" + (
+            ": use Allow the name at every address to end these questions" if every else "")
+        return text + (f" (the {ordinal(again['count'])} question for this name)" if again["count"] >= 2 else "")
+    here = again.get("here", 1)
+    where = "again at this address" if here >= 2 else "again, at another address"
+    by_address = again.get("address_only") or question.get("port") not in (None, 443) or \
+        question.get("protocol") in ("udp", "quic")
+    how = "a name opens HTTPS (port 443) only, so this address has to be allowed itself" if by_address else \
+        "use Allow the name at every address to end these questions" if every else \
+        "use Allow the name to end these questions"
+    if "here" not in again:  # (an older sandbox-ai's: its questions for the name counted, whatever the address)
+        count = f" (the {ordinal(again['count'])} question for this name)" if again["count"] >= 2 else ""
+    elif here >= 2:
+        count = f" (the {ordinal(here)} question for it at this address)"
+    else:
+        count = f" (the {ordinal(again['addresses'])} address for this name)" if again.get("addresses", 1) >= 2 else ""
+    return f"; {name} {where}: {how}{count}"
 
 
 _pins = []
@@ -701,6 +748,19 @@ def noun_of(kind):
     """What the entries of an MCP list of KIND (an mcp-tools question's "list") are called."""
     return {"prompts": "prompt", "resources": "resource", "resourceTemplates": "resource template",
             "instructions": "server instruction"}.get(kind, "tool")
+
+
+_packages = []
+
+
+def packages_module():
+    """packages.py: the package guard's allow-list (an "Allow always" of a package question: every project)."""
+    if not _packages:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_packages_for_approvals", HERE / "packages.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _packages.append(loaded)
+    return _packages[0]
 
 
 def pins_module():
@@ -1303,6 +1363,23 @@ def answered_at(path):
         return None
 
 
+# The answers a listing could not read although they were written just now (questions): their writer created the
+# file and has not written it yet (open, then write - a moment a look can fall into). watched_list looks again instead
+# of answering with what it read: an empty answer read as "refused", or the right one only at its next full listing.
+UNSETTLED = threading.local()
+ANSWER_WRITING_SECONDS = 5
+
+
+def answer_unsettled(path):
+    """Note PATH (an answer's file a listing could not read) for watched_list (UNSETTLED) if it was written just now."""
+    found = getattr(UNSETTLED, "paths", None)
+    if found is None:
+        return
+    with contextlib.suppress(OSError):
+        if time.time() - path.stat().st_mtime < ANSWER_WRITING_SECONDS:
+            found.append(str(path))
+
+
 def questions(runs=None, answered=False, late=False):
     """[(run, record, question)] of the running sandboxes, MCP servers and bridges: the open ones (a try waits for
     the answer); LATE: also those nobody answered in time, still answerable ("state": "timeout"); ANSWERED: every
@@ -1341,7 +1418,7 @@ def questions(runs=None, answered=False, late=False):
                 try:
                     question["result"] = json.loads(done.read_text())
                 except (OSError, ValueError, RecursionError):
-                    pass
+                    answer_unsettled(done)
                 result = question.get("result") if isinstance(question.get("result"), dict) else {}
                 question["state"] = result_state(result)
                 question["answered"] = answered_at(done)
@@ -1352,6 +1429,7 @@ def questions(runs=None, answered=False, late=False):
                     given = json.loads(path.with_suffix(".answer").read_text())
                 except (OSError, ValueError, RecursionError):
                     given = {}
+                    answer_unsettled(path.with_suffix(".answer"))
                 given = given if isinstance(given, dict) else {}
                 question["state"] = "allowed" if given.get("decision") == "allow" else "refused"
                 question["result"] = {k: given.get(k) for k in ("decision", "scope")} | {"reason": "answered"}
@@ -1367,8 +1445,10 @@ def questions(runs=None, answered=False, late=False):
                 else:
                     question["state"] = "open"
                     if state.get("state") == "open" and isinstance(state.get("time"), str):
-                        # Asked again (a later try waits for it): its time counts from then.
-                        question["asked_first"], question["time"] = question.get("time"), state["time"]
+                        # Asked again (a later try waits for it): its countdown runs from then ("waiting_since");
+                        # its "time" stays when it was asked first - the lists order by it, and a retry made an old
+                        # question (its "Nth question for this name" too) look newer than those asked after it.
+                        question["waiting_since"] = state["time"]
                         question["tries"] = state.get("tries")
             found.append((name, record, question))
     return found
@@ -1384,6 +1464,21 @@ def package_of(question):
     "version", "age_days", "malicious", "new_name_days", "allow"}), or None."""
     package = question.get("package") if isinstance(question, dict) and question.get("kind") == "http" else None
     return package if isinstance(package, dict) and package.get("name") else None
+
+
+PACKAGE_SPEC = LazyRegex(r"(npm|pypi|crates|go):[^\s@]{1,214}(?:@[^\s@]{1,128})?|npm:@[^\s@]{1,214}@[^\s@]{1,128}")
+
+
+def package_remembers(question):
+    """What "Allow always" of the package question QUESTION remembers - its exact version in every project
+    (ECOSYSTEM:NAME@VERSION: sandbox-ai packages allow SPEC --everywhere) -, or None: a known malicious version
+    (never on an allow-list), a question without a version, a spec that is no plain one."""
+    package = package_of(question)
+    if not package or package.get("malicious") or not package.get("version") or not package.get("ecosystem"):
+        return None
+    spec = f"{package['ecosystem']}:{package['name']}@{package['version']}"
+    return spec if PACKAGE_SPEC.fullmatch(spec) and spec.count("@") == (2 if spec.startswith("npm:@") else 1) \
+        else None
 
 
 def malicious_package(question):
@@ -1459,6 +1554,13 @@ def privacy_of(question):
     privacy = question.get("privacy") if isinstance(question, dict) and question.get("kind") == "http" else None
     found = privacy.get("found") if isinstance(privacy, dict) else None
     return privacy if isinstance(found, list) and found and all(isinstance(item, dict) for item in found) else None
+
+
+def unread_of(question):
+    """The publish check's question about a write it cannot read (kind "http", its "privacy": {"host", "kind",
+    "unchecked": why}), or None."""
+    privacy = question.get("privacy") if isinstance(question, dict) and question.get("kind") == "http" else None
+    return privacy if isinstance(privacy, dict) and isinstance(privacy.get("unchecked"), str) else None
 
 
 def privacy_text(privacy, method, url):
@@ -1567,6 +1669,11 @@ def because(question):
            f"{shown(taint.get('since', '?'), 40)}"
 
 
+# Who asked, where the supervisor told it by the socket's owner (runtime.Attribution.own_found): a label, not a process.
+OWN_WORDS = {"proxy": "sandbox-ai's connection proxy (its own lookup, such as a certificate revocation check)",
+             "browser": "the session's browser (--browser, its own container)"}
+
+
 def asked_by(question):
     """", asked by NAME (pid N) in RUN" for a question that names the process behind it, else "". The PID is
     the one the agent's own tools show (inside Firejail); name and command line are the process's own
@@ -1577,8 +1684,12 @@ def asked_by(question):
     sandbox = question.get("sandbox") if isinstance(question.get("sandbox"), dict) else {}
     where = sandbox.get("run") or sandbox.get("pod")
     where = f" in {shown(where, 80)}" if where else ""
+    if process.get("own") in OWN_WORDS:  # (told apart by its socket's owner: runtime.Attribution.own_found)
+        return f"; asked by {OWN_WORDS[process['own']]}{where}"
     if "unknown" in process:
-        return f"; asked by a process not identified ({shown(process['unknown'], 120)}){where}"
+        uid = process.get("uid")
+        user = f", user {uid}" if isinstance(uid, int) and not isinstance(uid, bool) else ""
+        return f"; asked by a process not identified ({shown(process['unknown'], 120)}{user}){where}"
     pid = process.get("ns_pid") or process.get("pid")
     exe = process.get("exe")
     return f"; asked by {shown(process.get('comm', '?'), 64)} (pid {shown(pid, 12)}" + \
@@ -1607,8 +1718,9 @@ def what(question, kinds=True):
         text = f"connect to {shown(question.get('destination'))}"
         if protocol and protocol != "tcp":
             text += f" ({shown(protocol, 10)})"
-        return text + (f", named {shown(host)}{kind_tag(question, kinds)} by the agent (not verified)" if host else "") + again_note(question) + \
-            ports_note(question) + dns_hint_note(question) + https_only(question) + always(question) + name_note(question)
+        # (the name offer before the rest: a list that cuts its cells after 300 characters still shows it)
+        return text + (f", named {shown(host)}{kind_tag(question, kinds)} by the agent (not verified)" if host else "") + name_note(question) + \
+            again_note(question) + ports_note(question) + dns_hint_note(question) + https_only(question) + always(question)
     if kind == "mcp-egress":  # an MCP server of a session wants a destination its session may not reach
         who = f" of session {shown(question.get('session'), 80)}" if question.get("session") else " (started on its own)"
         return (f"MCP server {shown(question.get('server'), 64)}{who} wants {shown(question.get('destination'), 300)}"
@@ -1623,6 +1735,9 @@ def what(question, kinds=True):
         return f"look up {shown(question.get('name'))}{kind_tag(question, kinds)} ({DNS_RELEASE})"
     if kind == "push":
         refs = question.get("refs") if isinstance(question.get("refs"), list) else []
+        if question.get("unchecked"):  # (R4-3) what the privacy check could not read, and why: the human decides
+            return f"push {', '.join(shown(r, 200) for r in refs[:10])} to {shown(question.get('url'), 500)} " \
+                   f"unchecked - the privacy check cannot read it in full: {shown(question['unchecked'], 600)}"
         return f"push {', '.join(shown(r, 200) for r in refs[:10])} to {shown(question.get('url'), 500)} " \
                "despite privacy warnings" + push_new_note(question)
     if kind == "http" and package_of(question):  # the package guard's: the package, its age, the advisory
@@ -1631,6 +1746,13 @@ def what(question, kinds=True):
         return secret_text(secret_of(question), question.get("method"), question.get("url"))
     if kind == "http" and privacy_of(question):  # the publish check's: the text, the destination, the rule
         return privacy_text(privacy_of(question), question.get("method"), question.get("url"))
+    if kind == "http" and unread_of(question):  # (R4-3) a write the publish check cannot read: what, where, why
+        privacy = unread_of(question)
+        host = shown(privacy.get("host"), 253)
+        return (f"publish this {shown(privacy.get('kind'), 40)} to {host} unchecked - the privacy check cannot read "
+                f"it: {shown(privacy['unchecked'], 300)} ({shown(question.get('method'), 20)} "
+                f"{shown(question.get('url'), 500)}) - allowed for the run, later writes to {host} it cannot read "
+                f"pass unasked until the run ends")
     if kind == "http" and guard_question(question):  # the URL guard's: what the request carries or asks for
         guard = question["guard"]
         return (f"{shown(question.get('method'), 20)} {shown(question.get('url'), 500)}: {shown(question.get('reason'), 500)}"

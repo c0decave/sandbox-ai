@@ -82,7 +82,7 @@ Local MCP servers run **in their own sandbox** (Podman pod or Bubblewrap, same F
 - Refused for a paused start (resume it first), a run of an older version (no read-only place for relays opened later: `--restart`), a run on another machine (`--podman-url`) and a run without a kept start.
 - With `--json` both print `{"server", "start", "run", "state", "attached": "live" | "already" (attach) / "detached": "live" | "next start" | "not attached" (detach), "agent", "agent_config", "agent_restart": "maybe" | "required", "relay", "kept" / "relay_closed", "removed_from_options", "message"}`.
 
-**Its limits and folders while it runs: `mcp change`.** `sandbox-ai mcp change NAME START [--limits KEY=VALUE,...] [--mount TARGET=HOST[:ro|rw]]... [--keep]` gives a server the running start reaches (from its start or `--live`) the limits and folders a start with `--mcp-limits NAME:KEY=VALUE,...` and `--mcp-mount NAME:TARGET=HOST` gives it.
+**Its limits and folders while it runs: `mcp change`.** `sandbox-ai mcp change NAME START [--limits KEY=VALUE,...] [--mount TARGET=HOST[:ro|rw]]... [--keep]` gives a server the running start reaches (from its start or `--live`) the limits and folders a start with `--mcp-limits NAME:KEY=VALUE,...` and `--mcp-mount NAME:TARGET=HOST` gives it. On macOS (podman machine) a running start cannot be switched over: `mcp change` and `mcp attach --live` say the exact restart instead (its conversation continues).
 
 - The same checks (policy, both security modes, the definition: only a target it mounts, never a read-only one made writable; a writable folder that is not there is made) and the same instance (`NAME.HASH` of the limits and folders) as a start starts it.
 - Only this start's instance changes: the supervisor switches the server's relay to the new instance (control op `mcp-switch`; its socket in the sandbox stays). The agent keeps running; a call it had open ends with an error that says why; its next connection reaches the new instance (whether its MCP client connects again by itself depends on the harness; Claude Code: `/mcp`).
@@ -495,6 +495,7 @@ The error says why in one short line (Podman's error line, the VPN guard's refus
 - A catalog that is not signed (one of your own) needs `--unsigned`; a signature that does not verify is refused whatever you pass.
 - `mcp catalog -c FILE|URL` (`--catalog`) and `mcp add NAME -c FILE|URL` read that catalog instead of the default ones (repeatable); `-a AS` names the server for `--mcp` (default: the entry's, `binwalk` for `hub:binwalk`); `-N` (`--no-pull`) uses an image that is there already.
 - The app and the web show such a refusal and offer to add the server anyway, asked first (`mcp-unsigned`).
+- The catalogs' images are built for `linux/amd64`: on an `arm64` host `add` pulls that image (said; it runs emulated, slower). On macOS catalog servers do not run yet: `add` says so.
 
 **No signed image yet: built here.** A catalog entry without a digest (pending: reviewed, its image not published and signed yet) is refused by `add`, which names `sandbox-ai mcp add NAME --build` (`-B`): that builds it on this host from its source and adds it **unsigned**.
 
@@ -589,7 +590,7 @@ The connection proxy cannot put a key into SSH (it sees encrypted bytes only), s
 - A secret is one line, so the key is kept as the base64 of its file (or its text with `\n` for line breaks). A key with a passphrase is refused (nobody could type it into a server).
 
 ```bash
-base64 -w0 ~/.ssh/deploy_ed25519 | sandbox-ai secrets set DEPLOY_KEY    # the private key, kept as a secret (no passphrase)
+base64 < ~/.ssh/deploy_ed25519 | tr -d '\n' | sandbox-ai secrets set DEPLOY_KEY    # the private key, kept as a secret (no passphrase)
 sandbox-ai ssh-keys add deploy --secret DEPLOY_KEY --for deploy@www.example.org,192.0.2.10:2222 --mode mcp \
     --known-host "www.example.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample"
 sandbox-ai build ssh                                                # the container's image, once
@@ -906,7 +907,7 @@ sandbox-ai agents remove web codex            # ended again (--helper: the helpe
 - **In this sandbox** (a companion, the default): the agent gets what `--with AGENT` gives it at a start (its defaults in the HOME, its telemetry off, its provider's hosts (said, through `sandbox-ai net allow` and its checks)) but not its login: a start copies one in and writes a refreshed one back to where it came from at the run's end, which an agent added later would miss (its used-up refresh token would leave your copy invalid). It signs in in its own terminal (Codex with its device sign-in), or a restart with `--with` gives it yours.
   - It runs in its own tmux session (`agent-AGENT`) in the sandbox: the same container, namespaces, workspace, rules, connection proxy, approvals and taint. The sandbox's own tmux server starts it, inside the agent's confinement; then its process is compared from inside with the lead's (namespaces, no_new_privs, seccomp filter, capabilities, user, LSM label), and one difference ends it again.
   - This works where the start has everything else for it: its image holds the agent (a team image, as `--with` at the start gives it), the agent needs no read-only configuration of its own (Claude Code, Codex, OpenCode), no rules hold for the agent's own tools (their hooks are read-only mounts), Podman. Otherwise it is refused with the new start that gives it: `sandbox-ai resume web --restart --with AGENT` (`agents add ... --restart` does that; its conversation continues).
-  - A companion added so goes with the run; what was opened for it stays open for the run (`sandbox-ai net revoke`).
+  - A companion added so goes with the run; what was opened for it stays open for the run (`sandbox-ai net revoke`). A restart for another companion takes it along (`--with` for each).
 - **As a helper** (`--helper`): what `sandbox-ai mcp attach --helper AGENT START --live` does (see "Another agent as a helper"); its tasks and answers are the lead's MCP calls (`sandbox-ai activity --session web --follow --kind mcp`).
 
 What `agents list` offers is checked as the add checks it (the mode, the policy, a kept start, the backend, `--offline`, `--llm`, a helper's own start), and each refusal says why (`can.why_helper`, `can.why_team`). A refusal names the start's state and what works:

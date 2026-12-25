@@ -577,6 +577,9 @@ ACTIONS = [
      [["gc", "--pack", "--home", "web", "--yes", "--json"]]),
     ("POST", "/net/web/untaint", {"confirm": True}, [["net", "untaint", "web"]]),
     ("POST", "/net/web/resume-writes", {"confirm": True}, [["net", "resume-writes", "web"]]),
+    # whose HTTPS and HTTP the proxy reads the name of before it asks (sandbox-ai net peek: ARTEX's off at a start)
+    ("POST", "/net/web/peek", {"part": "artex", "on": True}, [["net", "peek", "web", "--part", "artex", "on"]]),
+    ("POST", "/net/web/peek", {"part": "agent", "on": False}, [["net", "peek", "web", "--part", "agent", "off"]]),
     # a running start's security mode (sandbox-ai mode): shown, a change planned (its dry run: a read), made while it
     # runs (planned first; a laxer one after its confirmation), or with a restart
     ("GET", "/mode/web", None, [["mode", "web", "--json"]]),

@@ -3,6 +3,7 @@ import argparse  # noqa: F401
 import contextlib  # noqa: F401
 import copy  # noqa: F401
 import hashlib  # noqa: F401
+import io  # noqa: F401
 import json  # noqa: F401
 import os  # noqa: F401
 import pytest  # noqa: F401
@@ -1722,3 +1723,67 @@ def test_netlink_elem_count(scenario):
         assert s.RUNTIME.netlink_elem_count(FakeNetlink(done), 1, "agent_sandbox", "denied6") == 0
         with pytest.raises(OSError):
             s.RUNTIME.netlink_elem_count(FakeNetlink(netlink_elements(1)[:20]), 1, "agent_sandbox", "denied6")
+
+
+def test_lookup_image(scenario, tmp_path, monkeypatch):
+    """The image a dry run looks names up in: the start's, else the lead agent's own, else None (nothing built)."""
+    a = s.parse_args(["claude", "--workspace", str(tmp_path)])
+    a.image = "localhost/team-sandbox:latest"
+    there = {"happy": {"localhost/team-sandbox:latest"}, "edge": {"localhost/claude-sandbox:latest"}, "sad": set()}
+    asked = []
+
+    def exists(_a, image, _why):
+        asked.append(image)
+        return {"result": subprocess.CompletedProcess([], 0 if image in there[scenario] else 1, "", "")}
+    monkeypatch.setattr(s, "image_exists_run", exists)
+    found = s.lookup_image(a)
+    if scenario == "happy":
+        assert found == "localhost/team-sandbox:latest" and asked == ["localhost/team-sandbox:latest"]
+    elif scenario == "sad":
+        assert found is None and asked == ["localhost/team-sandbox:latest", "localhost/claude-sandbox:latest"]
+    else:
+        assert found == "localhost/claude-sandbox:latest"
+        monkeypatch.setattr(s, "image_exists_run", lambda *_: {"error": OSError("no podman")})
+        assert s.lookup_image(a) == a.image  # Podman cannot say: the start's image, Podman says what is wrong
+
+
+def test_config_command(scenario, tmp_path):
+    """The command a window names in the session's config (an agent's line too long for one tmux command): the
+    agent's, or a companion's by its name; none (no such entry, a damaged config) is a ValueError, never a guess."""
+    config = tmp_path / "config.json"
+    if scenario == "happy":
+        config.write_text(json.dumps({"command": ["codex", "-c", "x=1"],
+                                      "companion_tabs": [["qwen", ["qwen", "--yolo"]], ["pi", ["pi"]]]}))
+        assert rt.config_command(config, "agent") == ["codex", "-c", "x=1"]
+        assert rt.config_command(config, "companion:pi") == ["pi"]
+    elif scenario == "sad":
+        for document in ({"command": []}, {"command": "codex"}, {"command": ["codex", 1]}, [], "x",
+                         {"companion_tabs": [["qwen", ["qwen"]]]}):
+            config.write_text(json.dumps(document))
+            with pytest.raises(ValueError):
+                rt.config_command(config, "agent")
+        config.write_text("{not json")
+        with pytest.raises(ValueError):
+            rt.config_command(config, "agent")
+        with pytest.raises(OSError):
+            rt.config_command(tmp_path / "missing.json", "agent")
+    else:  # a companion not there, a damaged entry, a key of neither form
+        config.write_text(json.dumps({"command": ["claude"], "companion_tabs": [["qwen", "qwen"], "x", ["goose"]]}))
+        for key in ("companion:qwen", "companion:goose", "companion:", "other", "companion"):
+            with pytest.raises(ValueError):
+                rt.config_command(config, key)
+
+
+def test_confined_from_config(scenario):
+    """The window's short command: the confinement's entry with the session's config and the key - never the
+    command line itself."""
+    if scenario == "happy":
+        assert rt.confined_from_config("agent") == [*rt.SUPERVISOR_PYTHON, "/sandbox/runtime.py", rt.AGENT_CONFINE,
+                                                    "--from-config", str(rt.SESSION_CONFIG), "agent"]
+    elif scenario == "sad":  # what agent_window_confine makes of a config without the command: a word, no start
+        said = io.StringIO()
+        assert rt.agent_window_confine(["--from-config", "/nonexistent/config.json", "agent"], environ={},
+                                       execute=lambda *a: pytest.fail("started"), out=said) == 2
+        assert "the agent's command was not found" in said.getvalue()
+    else:
+        assert rt.confined_from_config("companion:qwen")[-1] == "companion:qwen"

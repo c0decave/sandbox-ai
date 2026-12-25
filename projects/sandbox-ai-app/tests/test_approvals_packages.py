@@ -1,6 +1,6 @@
 """The package guard's questions on the Approvals page (the real page, offscreen): the row names the package, its
 version, its age and the advisory; a known malicious version can be allowed once only, with the reason on the other
-buttons; a young version at most for the run, with the command that allows it for the project; German texts."""
+buttons; a young version also always - that exact version in every project (review D 2026-12-20, D6); German texts."""
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
@@ -40,8 +40,9 @@ def test_the_question_names_the_package_its_age_and_the_advisory(qapp):
     assert "list of known malicious packages (advisory MAL-2025-1" in pages.why_asked(MALICIOUS)
     assert "this one download only" in pages.why_asked(MALICIOUS)
     assert "sandbox-ai packages allow pypi:requests@2.32.0" in pages.why_asked(YOUNG)
-    # the widest answer: a malicious version once, a young one for the run
+    # the widest answer: a malicious version once, a young one always where its exact version is remembered
     assert pages.local_widest("always", {}, MALICIOUS) == "once" and pages.local_widest("always", {}, YOUNG) == "run"
+    assert pages.local_widest("always", {}, YOUNG, remembers=True) == "always"
 
 
 def test_german(qapp):
@@ -77,7 +78,6 @@ def test_a_malicious_version_is_allowed_once_at_most_on_the_page(env, qapp, page
     assert calls == [] and "one download at most" in page.message.text()
     select(page, "1763500000-7-2")
     assert page.allow_button.isEnabled() and page.allow_run_button.isEnabled()
-    assert not page.allow_always_button.isEnabled()
-    assert "sandbox-ai packages allow pypi:requests@2.32.0" in page.allow_always_button.toolTip()
+    assert page.allow_always_button.isEnabled()  # (its exact version on the allow-list of every project)
     page.allow_run_button.click()
     assert wait(lambda: calls == [("1763500000-7-2", "allow", "run")] and not page.answers)

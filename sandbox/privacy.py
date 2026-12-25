@@ -610,6 +610,16 @@ def remote_is_public(url, own_hosts=()):
 
 # --- git -------------------------------------------------------------------------------------------
 
+# Replacement objects and grafts would let the repository show the check other commits than a push sends. No transport
+# at all: a missing object must never make Git fetch it (partial clones run the remote's configured upload-pack command,
+# a program the repository names).
+GIT_SAFE_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C", "GIT_GRAFT_FILE": os.devnull,
+                "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "sandbox-ai-none"}
+GIT_SAFE_COMMAND = ("git", "--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=false",
+                    "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
+                    "-c", "core.alternateRefsCommand=", "-c", "core.sshCommand=false")
+
+
 class Git:
     """Git plumbing for one repository. On the host (HOST=True) the environment carries no GIT_* variable
     and no command starts a program the repository's configuration names."""
@@ -622,14 +632,8 @@ class Git:
         env = dict(os.environ)
         if self.host:
             env = {k: v for k, v in env.items() if not k.startswith("GIT_")}
-        # Replacement objects and grafts would let the repository show the check other commits than a push
-        # sends. No transport at all: a missing object must never make Git fetch it (partial clones run the
-        # remote's configured upload-pack command, a program the repository names).
-        env.update({"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C", "GIT_GRAFT_FILE": os.devnull,
-                    "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "sandbox-ai-none"})
-        command = ["git", "--no-pager", "--no-replace-objects", "-c", "core.fsmonitor=false",
-                   "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never",
-                   "-c", "core.alternateRefsCommand=", "-c", "core.sshCommand=false"]
+        env.update(GIT_SAFE_ENV)
+        command = list(GIT_SAFE_COMMAND)
         if self.host:
             command += ["-C", str(self.repo), "--work-tree", str(self.repo)]
         return command, env
@@ -1307,71 +1311,83 @@ def with_push_options(config, request, url, public, verdict):
 
 
 def push_findings(config, request, url, public):
-    """push_verdict's check of the commits: with the privacy rules for a PUBLIC remote, else the canary rules
-    alone (a private remote is no publication; then only what was checked counts)."""
+    """push_verdict's check of what the push sends (its pack, PushedPack): with the privacy rules for a PUBLIC remote,
+    else the canaries alone (a private remote is no publication; then only what was checked counts). The rules are
+    those of the workspace that has the pushed commits; the canaries are looked for in every object of the pack."""
     updates = [(str(new), str(ref)) for old, new, ref in request.get("commands", []) if not ZERO.fullmatch(str(new))]
     if not updates:
         return {"ok": True, "message": "nothing but deletions"}
     if any(not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", new) for new, _ in updates):
         return {"ok": False, "message": "the push names commits in an unknown format"}
     advertised = [str(oid) for oid in request.get("advertised", []) if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(oid))]
-    remaining, lines, blocking, incomplete, canaries = dict(updates), [], False, [], set()
-    rules_found = set()  # the ids of the rules whose warnings are in the push (the question "Allow always" binds to them)
+    remaining, groups, stores = dict(updates), [], []
     for workspace in config.get("workspaces", []):
-        if not remaining:
-            break
-        git = Git(workspace["path"])
         if not is_repository(workspace["path"]):
             continue
-        found = present(git, list(remaining))
-        if not found:
-            continue
-        rules = (builtin_rules().add(parse_rules(workspace["rules"], "derived")) if public else Rules()).add(
-            canary_rules(config))
-        report = Report(workspace["path"])
-        known = sorted(set(present(git, advertised).values()))
-        scan_commits(git, rules, [*sorted(set(found.values())), "--not", *known], report, [TOTAL_LIMIT],
-                     PUSH_FILE_LIMIT)
-        for oid, commit in found.items():
-            tag, depth = oid, 0
-            while tag != commit and depth < 32:  # annotated tags, also tags of tags: every message is published
-                text = decode(git.out("cat-file", "tag", tag)) or ""
-                report.add(scan_text(text, rules, "", lambda n, o=tag: f"tag {o[:10]}"))
-                target = re.match(r"object ([0-9a-f]+)\ntype (\w+)", text)
-                if not target or target[2] != "tag":
-                    break
-                tag, depth = target[1], depth + 1
-            remaining.pop(oid, None)
-        found = [f for f in report.findings if f.pattern.id.startswith(CANARY_PREFIX)]
-        canaries |= {f.pattern.id[len(CANARY_PREFIX):] for f in found}
-        report.findings = [f for f in report.findings if f not in found]
-        if not public:
-            continue
-        if report.notes:
+        git = Git(workspace["path"])
+        stores.append(git)
+        found = present(git, list(remaining)) if remaining else {}
+        if found:
+            groups.append((workspace, git, found))
+            for oid in found:
+                remaining.pop(oid, None)
+    built = None
+    if request.get("pack_path") is None:
+        # No pack handed (a caller other than the proxy): the pack a push of these commits would send, made from the
+        # workspaces. Every object is read against its id all the same.
+        built = [(git, [*found, *(f"^{commit}" for commit in sorted(set(present(git, advertised).values())))])
+                 for _, git, found in groups]
+    canaries, lines, blocking, incomplete, unread = set(), [], False, [], []
+    rules_found = set()  # the ids of the rules whose warnings are in the push (the question "Allow always" binds to them)
+    try:
+        pack = PushedPack(request.get("pack_path"), built, stores, 32 if len(updates[0][0]) == 64 else 20,
+                          canary_needles(config))
+    except RulesUnavailable as exc:
+        return {"ok": False, "message": f"this push cannot be checked: {exc}", "canaries": []}
+    try:
+        for workspace, git, found in groups if public and not remaining else ():
+            rules = builtin_rules().add(parse_rules(workspace["rules"], "derived")).add(canary_rules(config))
+            report = Report(workspace["path"])
+            unread += [name for name in scan_pushed(pack, rules, report, [TOTAL_LIMIT], PUSH_FILE_LIMIT)
+                       if name not in unread]
+            found = [f for f in report.findings if f.pattern.id.startswith(CANARY_PREFIX)]
+            canaries |= {f.pattern.id[len(CANARY_PREFIX):] for f in found}
+            report.findings = [f for f in report.findings if f not in found]
             # What was not read cannot be called clean.
             incomplete += [f"{workspace['path']}: {note}" for note in report.notes]
-        if report.findings:
-            blocking |= bool(report.blocking)
-            rules_found |= {finding.pattern.id for finding in report.findings}
-            lines += [f"{workspace['path']}: {line}" for line in format_report(report, rules)]
+            if report.findings:
+                blocking |= bool(report.blocking)
+                rules_found |= {finding.pattern.id for finding in report.findings}
+                lines += [f"{workspace['path']}: {line}" for line in format_report(report, rules)]
+        pack.search_rest()
+    except RulesUnavailable as exc:
+        return {"ok": False, "message": f"this push cannot be checked: {exc}",
+                "canaries": sorted(canaries | pack.canaries)}
+    finally:
+        pack.close()
+    canaries = sorted(canaries | pack.canaries)
     if not public:
-        return {"ok": True, "message": "not a public remote", "canaries": sorted(canaries)}
+        return {"ok": True, "message": "not a public remote", "canaries": canaries}
     if remaining:
         refs = ", ".join(sorted(set(remaining.values())))
         return {"ok": False, "message": f"the commits for {refs} are in no workspace, so they cannot be checked; "
-                                        "push from /work or /workspaces/NAME", "canaries": sorted(canaries)}
-    if incomplete and not blocking:
-        return {"ok": False, "message": "\n".join(["this push cannot be checked completely, so it is refused:",
-                                                   *incomplete, "Push it from the host after checking it with "
-                                                   "`sandbox-ai privacy-check`, or ask the user."]),
-                "canaries": sorted(canaries)}
+                                        "push from /work or /workspaces/NAME", "canaries": canaries}
+    shown = {"unread": unread[:UNREAD_SHOWN] + ([f"{len(unread) - UNREAD_SHOWN} more"]
+                                                if len(unread) > UNREAD_SHOWN else [])} if unread else {}
     if blocking:  # ("blocking": the proxy's throttle counts it, runtime.PrivacyThrottle)
         return {"ok": False, "blocking": True, "message": "\n".join([
             f"this push to {remote_host(url)} would publish what must stay private:", *lines,
             "Remove these from the commits (rewrite them), or ask the user whether they are meant to be published."]),
-            "canaries": sorted(canaries)}
+            "canaries": canaries, **shown}
+    if incomplete:
+        # Not read in full: the human's question (the proxy puts it; "unchecked"), never a pass of its own.
+        # "unchecked": what was not read, in short (the question's line, approvals.what).
+        return {"ok": False, "unchecked": "; ".join(incomplete)[:600], "message": "\n".join(
+            ["this push cannot be checked completely:", *incomplete, *lines,
+             "It goes out only if the user allows it unchecked; or check it on the host with "
+             "`sandbox-ai privacy-check` and push it from there."]), "canaries": canaries, **shown}
     return {"ok": True, "message": "\n".join(lines) if lines else "clean", "warnings": bool(lines),
-            "canaries": sorted(canaries), **({"rules": sorted(rules_found)} if lines and rules_found else {})}
+            "canaries": canaries, **({"rules": sorted(rules_found)} if lines and rules_found else {}), **shown}
 
 
 def present(git, oids):
@@ -1381,6 +1397,468 @@ def present(git, oids):
     data = "".join(f"{oid}^{{commit}}\n" for oid in oids).encode()
     answer = git.out("cat-file", "--batch-check=%(objectname) %(objecttype)", data=data).decode().splitlines()
     return {oid: line.split()[0] for oid, line in zip(oids, answer) if line.endswith(" commit")}
+
+
+# --- the pushed pack -----------------------------------------------------------------------------------------------------
+#
+# What a push publishes is the pack the proxy sends on, not what a workspace's Git store says: the agent can write that
+# store, and Git does not check an object against its id when it reads it (a loose object rewritten with harmless text
+# under the same id read back as harmless, and the secret went out; review round 1, R4-1). So the proxy hands the checker
+# the pack; it is indexed in a folder of the checker's own (git index-pack makes every id from the object's bytes; the
+# bases of a thin pack come from the workspaces' stores), and every object the check reads - from the pack or, for the
+# version before a change, from a workspace - is checked against its id: a mismatch refuses the push. Every object of
+# the pack is read, also one that no pushed commit names.
+
+UNREAD_SHOWN = 50          # files a verdict names as not read in full (the rest are counted)
+TREE_LIMIT = 64 << 20      # bytes of one tree object the check reads
+OBJECT_LIMIT = 32 << 20    # bytes of one commit or tag object the check reads (a larger one refuses the push)
+TREES_KEPT = 20000         # trees kept read at once (PushedPack.tree)
+TREE_MODE, GITLINK_MODE = 0o040000, 0o160000
+
+
+class Forged(RulesUnavailable):
+    """An object whose bytes are not those of its id: a Git store changed by hand."""
+
+    def __init__(self, oid):
+        super().__init__(f"the Git object {oid[:12]} does not match its id (a workspace's Git store was changed by "
+                         "hand)")
+
+
+class StoreGit(Git):
+    """Git on the checker's own store (DIRECTORY, a bare repository it made), reading from ALTERNATES (the workspaces'
+    object folders) too; no configuration but the store's own."""
+
+    def __init__(self, directory, alternates=()):
+        super().__init__(directory)
+        self.alternates = [str(path) for path in alternates]
+
+    def command(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env.update(GIT_SAFE_ENV, GIT_DIR=str(self.repo), GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+        if self.alternates:
+            # (C-quoted: a path with the separator or a quote in it is still one path)
+            env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.pathsep.join(
+                '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"' if any(c in path for c in ':;"\\')
+                else path for path in self.alternates)
+        return list(GIT_SAFE_COMMAND), env
+
+
+def object_folder(git):
+    """The object folder of the repository GIT (absolute), or None."""
+    result = git("rev-parse", "--path-format=absolute", "--git-path", "objects", check=False)
+    path = result.stdout.decode(errors="surrogateescape").strip() if result.returncode == 0 else ""
+    return path if path.startswith("/") and os.path.isdir(path) else None
+
+
+def read_index(path, hashlen):
+    """[(id, offset)] of a pack index (version 2), as git index-pack wrote it."""
+    data = Path(path).read_bytes()
+    if data[:4] != b"\xfftOc" or int.from_bytes(data[4:8], "big") != 2:
+        raise RulesUnavailable("git index-pack wrote an index of an unknown version")
+    count = int.from_bytes(data[8 + 255 * 4:8 + 256 * 4], "big")
+    names = 8 + 256 * 4
+    offsets = names + count * (hashlen + 4)
+    large = offsets + count * 4
+    found = []
+    for number in range(count):
+        offset = int.from_bytes(data[offsets + 4 * number:offsets + 4 * number + 4], "big")
+        if offset & 0x80000000:
+            at = large + 8 * (offset & 0x7FFFFFFF)
+            offset = int.from_bytes(data[at:at + 8], "big")
+        found.append((data[names + number * hashlen:names + (number + 1) * hashlen].hex(), offset))
+    return found
+
+
+def index_pack(store, path, alternates, hashlen):
+    """The ids of the objects the pack at PATH (as pushed) carries, indexed into STORE: git index-pack makes each id from
+    the object's bytes and completes a thin pack from ALTERNATES (the bases it adds are no object of the push). [] for
+    no pack at all."""
+    size = os.path.getsize(path)
+    if size == 0:
+        return []
+    with open(path, "rb") as stream:
+        header = stream.read(12)
+    if len(header) < 12 or header[:4] != b"PACK" or int.from_bytes(header[4:8], "big") not in (2, 3):
+        raise RulesUnavailable("what the push sends after its commands is no Git pack")
+    count = int.from_bytes(header[8:12], "big")
+    command, env = StoreGit(store, alternates).command()
+    with open(path, "rb") as stream:
+        try:
+            done = subprocess.run([*command, "index-pack", "--stdin", "--fix-thin"], stdin=stream, capture_output=True,
+                                  env=env, timeout=GIT_TIMEOUT)
+        except FileNotFoundError:
+            raise RulesUnavailable("git is not installed") from None
+        except subprocess.TimeoutExpired:
+            raise RulesUnavailable(f"git index-pack took longer than {GIT_TIMEOUT} s") from None
+    if done.returncode != 0:
+        said = done.stderr.decode(errors="replace").strip().splitlines()
+        last = said[-1] if said else f"exit {done.returncode}"
+        collision = re.search(r"COLLISION FOUND WITH ([0-9a-f]{40,64})", last)
+        if collision:  # (the pack's object differs from the workspace's under the same id: the workspace's is forged)
+            raise Forged(collision[1])
+        raise RulesUnavailable(f"its pack cannot be read (git index-pack: {last[:300]})")
+    name = done.stdout.decode(errors="replace").split()
+    if len(name) != 2 or name[0] not in ("pack", "keep") or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", name[1]):
+        raise RulesUnavailable("git index-pack named no pack")
+    sent = [oid for oid, offset in read_index(Path(store) / "objects" / "pack" / f"pack-{name[1]}.idx", hashlen)
+            if offset < size - hashlen]
+    if len(sent) != count:
+        raise RulesUnavailable(f"its pack says it holds {count} objects, {len(sent)} were found in it")
+    return sent
+
+
+class ObjectReader:
+    """Objects by id from one `git cat-file --batch` of GIT (it runs until close()), each checked against its id (HASHER
+    of "TYPE SIZE\\0" and the bytes; Forged where they differ). Stopped after SECONDS."""
+
+    def __init__(self, git, hasher, seconds=2 * GIT_TIMEOUT):
+        command, env = git.command()
+        try:
+            self.process = subprocess.Popen([*command, "cat-file", "--batch"], stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        except FileNotFoundError:
+            raise RulesUnavailable("git is not installed") from None
+        self.hasher = hasher
+        self.timer = threading.Timer(seconds, self.process.kill)  # (an object swapped for a FIFO hangs no check)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def broken(self, oid):
+        return RulesUnavailable(f"git cat-file ended while reading {oid[:12]} (it took too long, or a store is broken)")
+
+    def read(self, oid, keep, each=None):
+        """(type, its first KEEP bytes, size) of the object OID, or None where no store has it. EACH(piece) is given
+        all of its bytes."""
+        try:
+            self.process.stdin.write(oid.encode() + b"\n")
+            self.process.stdin.flush()
+            line = self.process.stdout.readline()
+        except (OSError, ValueError):
+            line = b""
+        fields = line.split()
+        if not line.endswith(b"\n") or not fields:
+            raise self.broken(oid)
+        if fields[1:] == [b"missing"]:
+            return None
+        if len(fields) != 3 or fields[0] != oid.encode() or not fields[2].isdigit():
+            raise RulesUnavailable(f"git cat-file gave no object for {oid[:12]}")
+        kind, size = fields[1], int(fields[2])
+        digest = self.hasher(b"%s %d\0" % (kind, size))
+        kept, held, left = [], 0, size
+        while left:
+            piece = self.process.stdout.read(min(left, 1 << 20))
+            if not piece:
+                raise self.broken(oid)
+            left -= len(piece)
+            digest.update(piece)
+            if each is not None:
+                each(piece)
+            if held < keep:
+                kept.append(piece[:keep - held])
+                held += len(kept[-1])
+        if self.process.stdout.read(1) != b"\n":
+            raise self.broken(oid)
+        if digest.hexdigest() != oid:
+            raise Forged(oid)
+        return kind.decode(), b"".join(kept), size
+
+    def close(self):
+        self.timer.cancel()
+        with contextlib.suppress(OSError, ValueError):
+            self.process.stdin.close()
+        self.process.kill()
+        self.process.wait()
+
+
+def canary_needles(config):
+    """{bytes: canary id}: the run's canary tokens as they are, in hex, in UTF-16 and in base64 (each of the three ways a
+    token falls in a base64 stream, standard and URL alphabet) - what a literal search finds in a file of any kind."""
+    import base64
+    needles = {}
+    for entry in config.get("canaries") or []:
+        for token in entry.get("tokens", []) if isinstance(entry, dict) else []:
+            if not isinstance(token, str) or len(token) < 8:
+                continue
+            raw = token.encode("utf-8")
+            forms = [raw, raw.hex().encode(), raw.hex().upper().encode(), token.encode("utf-16-le"),
+                     token.encode("utf-16-be")]
+            for shift in range(3):
+                core = base64.b64encode(b"\0" * shift + raw)[(shift + 2) // 3 * 4:(shift + len(raw)) // 3 * 4]
+                forms += [core, core.translate(bytes.maketrans(b"+/", b"-_"))]
+            for form in forms:
+                if len(form) >= 8:
+                    needles.setdefault(form, str(entry.get("id")))
+    return needles
+
+
+class NeedleSearch:
+    """Adds to FOUND the canary ids whose NEEDLES occur in a stream given piece by piece (also across two pieces)."""
+
+    def __init__(self, needles, found):
+        self.needles, self.found, self.tail = needles, found, b""
+        self.overlap = max(len(needle) for needle in needles) - 1
+
+    def __call__(self, piece):
+        data = self.tail + piece
+        for needle, canary in self.needles.items():
+            if canary not in self.found and needle in data:
+                self.found.add(canary)
+        self.tail = data[len(data) - self.overlap:] if self.overlap else b""
+
+
+class PushedPack:
+    """The objects of one push in a store of the checker's own (a temporary folder: TMPDIR, which the proxy makes the
+    checker's alone): SENT {id: type} of the pack at PATH, or of the packs BUILT [(git, rev-list arguments)] makes
+    from the workspaces where no pack was handed; every object read through one ObjectReader over that store and the
+    STORES (the workspaces' Git) - the pack's own come first. The canary NEEDLES are looked for in each object of the
+    pack as it is read (CANARIES: the ids found)."""
+
+    def __init__(self, path, built, stores, hashlen, needles):
+        import tempfile
+        self.hashlen, self.needles, self.canaries, self.searched = hashlen, needles, set(), set()
+        self.trees, self.commits, self.reader = {}, {}, None
+        self.store = Path(tempfile.mkdtemp(prefix="sandbox-ai-push-"))
+        try:
+            for sub in ("objects/pack", "objects/info", "refs"):
+                (self.store / sub).mkdir(parents=True)
+            (self.store / "HEAD").write_text("ref: refs/heads/main\n")
+            (self.store / "config").write_text("[core]\n\trepositoryformatversion = 1\n\tbare = true\n" +
+                                               ("[extensions]\n\tobjectformat = sha256\n" if hashlen == 32 else ""))
+            folders = [folder for folder in (object_folder(git) for git in stores) if folder]
+            paths = [path] if path is not None else []
+            for number, (git, revisions) in enumerate(built or ()):
+                made = self.store / f"built-{number}.pack"
+                made.write_bytes(git.out("pack-objects", "--revs", "--stdout",
+                                         data="".join(f"{r}\n" for r in revisions).encode()))
+                paths.append(made)
+            sent = []
+            for pack in paths:
+                sent += index_pack(self.store, pack, folders, hashlen)
+            kinds = {}
+            if sent:
+                own = StoreGit(self.store)  # (the pack's objects alone: their types)
+                for line in own.out("cat-file", "--batch-check", data="".join(f"{oid}\n" for oid in sent).encode()
+                                    ).splitlines():
+                    fields = line.decode(errors="replace").split()
+                    if len(fields) == 3:
+                        kinds[fields[0]] = fields[1]
+            if set(kinds) != set(sent):
+                raise RulesUnavailable("an object of its pack could not be read back")
+            self.sent = kinds
+            self.reader = ObjectReader(StoreGit(self.store, folders),
+                                       hashlib.sha256 if hashlen == 32 else hashlib.sha1)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        import shutil
+        if self.reader is not None:
+            self.reader.close()
+            self.reader = None
+        shutil.rmtree(self.store, ignore_errors=True)
+
+    def read(self, oid, keep):
+        """ObjectReader.read of OID; an object of the pack is searched for the canaries on its first reading."""
+        search = NeedleSearch(self.needles, self.canaries) \
+            if self.needles and oid in self.sent and oid not in self.searched else None
+        found = self.reader.read(oid, keep, search)
+        if search is not None and found is not None:
+            self.searched.add(oid)
+        return found
+
+    def search_rest(self):
+        """Every object of the pack not read yet, searched for the canaries."""
+        for oid in self.sent:
+            if self.needles and oid not in self.searched:
+                if self.read(oid, 0) is None:
+                    raise RulesUnavailable(f"the object {oid[:12]} of its pack is missing")
+
+    def whole(self, oid, limit):
+        """The bytes of the object OID (None where no store has it); RulesUnavailable where it is larger than LIMIT."""
+        found = self.read(oid, limit + 1)
+        if found is None:
+            if oid in self.sent:
+                raise RulesUnavailable(f"the object {oid[:12]} of its pack is missing")
+            return None
+        if found[2] > limit:
+            raise RulesUnavailable(f"the object {oid[:12]} is larger than {limit >> 20} MiB")
+        return found[1]
+
+    def tree(self, oid):
+        """{name: (mode, id)} of the tree OID, or None where no store has it (it does not leave with this push)."""
+        if oid in self.trees:
+            return self.trees[oid]
+        data = self.whole(oid, TREE_LIMIT)
+        entries = None if data is None else tree_items(data, self.hashlen)
+        if len(self.trees) >= TREES_KEPT:
+            self.trees.clear()
+        self.trees[oid] = entries
+        return entries
+
+    def commit(self, oid):
+        """commit_parts of the commit OID, or None where no store has it."""
+        if oid not in self.commits:
+            data = self.whole(oid, OBJECT_LIMIT)
+            self.commits[oid] = None if data is None else commit_parts(data)
+        return self.commits[oid]
+
+
+def tree_items(data, hashlen):
+    """{name: (mode, id)} of a tree object's bytes; the mode as a number."""
+    entries, position = {}, 0
+    while position < len(data):
+        space = data.index(b" ", position)
+        end = data.index(b"\0", space)
+        if end + 1 + hashlen > len(data):
+            raise RulesUnavailable("a tree object of the push is broken")
+        try:
+            mode = int(data[position:space], 8)
+        except ValueError:
+            raise RulesUnavailable("a tree object of the push is broken") from None
+        name = data[space + 1:end].decode("utf-8", "surrogateescape")
+        entries[name] = (mode, data[end + 1:end + 1 + hashlen].hex())
+        position = end + 1 + hashlen
+    return entries
+
+
+def commit_parts(data):
+    """{"tree", "parents", "author", "committer", "time", "extra", "message"} of a commit object's bytes: "extra" are
+    its header lines beyond the first tree, author and committer and the parents (gpgsig, mergetag, others)."""
+    head, _, message = data.partition(b"\n\n")
+    found = {"tree": None, "parents": [], "author": "", "committer": "", "time": 0, "extra": [],
+             "message": message.decode("utf-8", "replace")}
+    for line in head.split(b"\n"):
+        key, _, value = line.partition(b" ")
+        text = value.decode("utf-8", "replace")
+        if key == b"tree" and found["tree"] is None and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", text):
+            found["tree"] = text
+        elif key == b"parent" and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", text):
+            found["parents"].append(text)
+        elif key in (b"author", b"committer") and not found[key.decode()]:
+            person = text.rsplit(" ", 2)
+            found[key.decode()] = person[0] if len(person) == 3 else text
+            if key == b"committer" and len(person) == 3 and person[1].isdigit():
+                found["time"] = int(person[1])
+        else:
+            found["extra"].append(line.decode("utf-8", "replace"))
+    return found
+
+
+def tree_changes(pack, old, new, prefix, commit, changes, reached):
+    """CHANGES gets (blob id, id before or None, path, COMMIT) of what the tree NEW adds or changes against OLD (None:
+    an empty tree): every file below, no submodule. REACHED gets the ids of the trees and blobs seen."""
+    if new == old:
+        return
+    after = pack.tree(new)
+    if after is None:
+        return  # neither in the pack nor in a workspace: nothing of it leaves with this push
+    reached.add(new)
+    before = (pack.tree(old) if old else None) or {}
+    for name, (mode, oid) in after.items():
+        path = prefix + name
+        previous = before.get(name)
+        if previous == (mode, oid):
+            continue
+        kind = mode & 0o170000
+        if kind == TREE_MODE:
+            tree_changes(pack, previous[1] if previous and previous[0] & 0o170000 == TREE_MODE else None, oid,
+                         path + "/", commit, changes, reached)
+        elif kind != GITLINK_MODE:
+            reached.add(oid)
+            changes.append((oid, previous[1] if previous and previous[0] & 0o170000 not in (TREE_MODE, GITLINK_MODE)
+                            else None, path, commit))
+
+
+BINARY, SKIPPED, MISSING = object(), object(), object()
+
+
+def scan_pushed(pack, rules, report, budget, limit):
+    """What the pack (PushedPack) publishes, against RULES into REPORT: each commit's author, committer, message and other
+    header lines, what it adds or changes against each parent (file names and contents; the lines its parent's version
+    has already are not new), every tag's text, and every object of the pack no commit reached. BUDGET: [bytes left] of
+    file contents to read; a file over LIMIT or the budget is a note (not checked). The files not read in full (binary)
+    are returned, by name."""
+    texts, unread = {}, []
+
+    def text_of(oid):
+        if oid not in texts:
+            room = max(0, min(limit, budget[0]))
+            found = pack.read(oid, max(room + 1, 8000))
+            if found is None:
+                texts[oid] = MISSING
+            elif found[2] > room:
+                texts[oid] = BINARY if b"\0" in found[1][:8000] else SKIPPED
+            else:
+                budget[0] -= found[2]
+                text = decode(found[1])
+                texts[oid] = BINARY if text is None else text
+        return texts[oid]
+
+    commits = []
+    for oid, kind in pack.sent.items():
+        if kind == "commit":
+            commits.append((oid, pack.commit(oid)))
+        elif kind == "tag":
+            text = pack.whole(oid, OBJECT_LIMIT).decode("utf-8", "replace")
+            report.add(scan_text(text, rules, "", lambda n, o=oid: f"tag {o[:10]}"))
+    commits.sort(key=lambda item: (-item[1]["time"], item[0]))
+    if len(commits) > COMMITS_LIMIT:
+        report.notes.append(f"only the newest {COMMITS_LIMIT} commits were checked")
+    changes, reached = [], set()
+    for oid, parts in commits[:COMMITS_LIMIT]:
+        short = oid[:10]
+        labels = {1: f"commit {short} author", 2: f"commit {short} committer"}
+        report.add(scan_text(f"{parts['author']}\n{parts['committer']}\n{parts['message']}", rules, "",
+                             lambda n, s=short, l=labels: l.get(n, f"commit {s} message")))
+        if parts["extra"]:
+            report.add(scan_text("\n".join(parts["extra"]), rules, "", lambda n, s=short: f"commit {s} header"))
+        if parts["tree"] is None:
+            raise RulesUnavailable(f"the commit {short} of the push names no tree")
+        for parent in parts["parents"] or [None]:
+            before = pack.commit(parent) if parent else None
+            tree_changes(pack, before["tree"] if before else None, parts["tree"], "", oid, changes, reached)
+    for path, commit in sorted({(path, commit) for _, _, path, commit in changes}):
+        report.add(scan_text(path, rules, path, lambda n, c=commit[:10], p=path: f"file name {p} (commit {c})"))
+        report.add(trusted_path(path, f"file name {path} (commit {commit[:10]})"))
+    seen = set()
+    for oid, before, path, commit in changes:
+        # Once per path, not once per content: an allow limited to paths (the built-in kit's, a rule file's path_glob)
+        # covered the same lines at every other path the same content was pushed to, when the allowed path came first
+        # (review 2026-12-02 r5-2).
+        if (oid, before, path) in seen:
+            continue
+        seen.add((oid, before, path))
+        text = text_of(oid)
+        if text is SKIPPED:
+            report.notes.append(f"{path} (commit {commit[:10]}) not checked: larger than {limit >> 20} MiB "
+                                "or over the size budget")
+        elif text is BINARY:
+            if f"{path} (binary)" not in unread:
+                unread.append(f"{path} (binary)")
+        elif text is not MISSING:
+            known = text_of(before) if before else None
+            report.scanned += 1
+            report.add(scan_text(text, rules, path, lambda n, p=path, c=commit[:10]: f"{p}:{n} (commit {c})",
+                                 frozenset(known.split("\n")) if isinstance(known, str) and known else frozenset()))
+    for oid, kind in pack.sent.items():
+        # What no pushed commit (of those read) names goes out all the same.
+        if oid in reached or kind not in ("blob", "tree"):
+            continue
+        short = oid[:10]
+        if kind == "tree":
+            for name in (pack.tree(oid) or {}):
+                report.add(scan_text(name, rules, name, lambda n, s=short, p=name: f"file name {p} (object {s})"))
+            continue
+        text = text_of(oid)
+        if text is SKIPPED:
+            report.notes.append(f"object {short} not checked: larger than {limit >> 20} MiB or over the size budget")
+        elif text is BINARY:
+            unread.append(f"object {short} (binary)")
+        elif text is not MISSING:
+            report.scanned += 1
+            report.add(scan_text(text, rules, "", lambda n, s=short: f"object {s}:{n} (no pushed commit names it)"))
+    return unread
 
 
 ADDED_PUSH = "push-added.json"  # beside push.json: workspaces added during the run (sandbox-ai workspace add)
@@ -1543,21 +2021,57 @@ def answered_apart(config, request):
             "message": f"the privacy check of this request failed: {why}; nothing was published - try again"}
 
 
+PACK_PIECE = 1 << 20  # bytes of a pushed pack copied at once
+
+
+def received_pack(stream, size):
+    """(folder, path): the SIZE bytes of a pushed pack that follow a request on STREAM, in a file of a temporary folder
+    (TMPDIR: the checker's own, runtime's PUSH_CHECK_DIR). ValueError where the stream ends before."""
+    import tempfile
+    folder = tempfile.mkdtemp(prefix="sandbox-ai-pack-")
+    path = os.path.join(folder, "pushed.pack")
+    with open(path, "wb") as out:
+        left = size
+        while left:
+            piece = stream.read(min(left, PACK_PIECE))
+            if not piece:
+                raise ValueError("the pushed pack ended early")
+            out.write(piece)
+            left -= len(piece)
+    return folder, path
+
+
 def serve(config_path, stdin=sys.stdin, stdout=sys.stdout, apart=False):
     """Answer push checks and text checks, one JSON request per line, until stdin closes. APART: each check in a
-    child of its own (answered_apart), as the proxy's checker runs."""
+    child of its own (answered_apart), as the proxy's checker runs. A push's request {"pack": N} is followed by the N
+    bytes of the pack it sends (the proxy's), which the check reads instead of any workspace's store."""
+    import shutil
     config = json.loads(Path(config_path).read_text())
     started = [w.get("path") for w in config.get("workspaces", [])]
-    for line in stdin:
+    source = getattr(stdin, "buffer", stdin)  # (binary where it can be: a pack follows its request line)
+    for line in source:
+        folder = None
         try:
+            if isinstance(line, bytes):
+                line = line.decode("utf-8", "replace")
+            request = json.loads(line)
+            if isinstance(request, dict):
+                request.pop("pack_path", None)  # (only a pack this process received is read)
+                size = request.pop("pack", None)
+                if size is not None:
+                    if not isinstance(size, int) or isinstance(size, bool) or size < 0:
+                        raise ValueError("the size of the pushed pack is no number")
+                    folder, request["pack_path"] = received_pack(source, size)
             added = [w for w in added_workspaces(config_path) if w["path"] not in started]
             config_now = dict(config, workspaces=[*config.get("workspaces", []), *added])
-            request = json.loads(line)
         except Exception as exc:  # noqa: BLE001 - a check that cannot run refuses the push
             answer = {"ok": False, "checked": True, "error": str(exc),
                       "message": f"the privacy check failed: {exc}"}
         else:
             answer = (answered_apart if apart else answered)(config_now, request)
+        finally:
+            if folder is not None:
+                shutil.rmtree(folder, ignore_errors=True)
         stdout.write(json.dumps(answer) + "\n")
         stdout.flush()
     return 0

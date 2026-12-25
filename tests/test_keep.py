@@ -355,6 +355,20 @@ def test_approval_scopes_take_the_widest_answer_and_a_human_over_ask_allow(run):
     assert scopes == {("host", "a.example"): ("run", False), ("tcp", "192.0.2.9:443"): ("once", False)}
 
 
+def test_a_question_closed_by_a_release_made_meanwhile_is_no_approval_of_the_run(run):
+    """The broker closes a waiting question that a release covers ("released meanwhile", .done "released"): the
+    release itself is what the run was given, the question's close no answer to keep (review 2026-12-20, F2: its reason
+    was recorded as the start's own release, and only that skipped it)."""
+    directory = run["dir"] / "approvals"
+    directory.mkdir(exist_ok=True)
+    (directory / "1-1-1.json").write_text(json.dumps({"id": "1-1-1", "kind": "connect",
+                                                      "destination": "192.0.2.9:443"}))
+    (directory / "1-1-1.done").write_text(json.dumps({"decision": "allow", "scope": "run", "released": True,
+                                                      "reason": "released meanwhile: its address"}))
+    answered(run, "1-1-2", {"kind": "connect", "destination": "192.0.2.10:443"}, scope="run")
+    assert net.approval_scopes(run["record"]) == {("tcp", "192.0.2.10:443"): ("run", False)}
+
+
 def test_record_server_keeps_what_was_attached_live_apart_from_the_starts_own(run):
     mcp = load("mcp")
     rewrite(run, mcp_servers=["github"])

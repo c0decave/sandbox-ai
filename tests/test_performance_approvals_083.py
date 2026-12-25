@@ -71,7 +71,8 @@ def reference(runs, answered=False, late=False):
                 else:
                     question["state"] = "open"
                     if state.get("state") == "open" and isinstance(state.get("time"), str):
-                        question["asked_first"], question["time"] = question.get("time"), state["time"]
+                        # (0.2.85: its "time" stays when it was asked first; the reopen is "waiting_since")
+                        question["waiting_since"] = state["time"]
                         question["tries"] = state.get("tries")
             found.append((name, record, question))
     return found

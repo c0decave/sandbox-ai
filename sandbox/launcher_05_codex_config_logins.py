@@ -1791,6 +1791,29 @@ def podman_machine(runner=None):
     return _machine
 
 
+MACHINE_FILE_LIMIT = 1 << 20  # bytes of podman machine's own file read at most
+
+
+def machine_mounts(machine):
+    """The shares of podman machine MACHINE (its `podman machine inspect`): its "Mounts", or - Podman 6, whose inspect
+    lists none - those of the machine's own file (ConfigDir/NAME.json). [] when neither tells."""
+    mounts = machine.get("Mounts") if isinstance(machine, dict) else None
+    if isinstance(mounts, list):
+        return mounts
+    folder = (machine.get("ConfigDir") or {}).get("Path") if isinstance(machine, dict) and \
+        isinstance(machine.get("ConfigDir"), dict) else None
+    name = machine.get("Name") if isinstance(machine, dict) else None
+    if not isinstance(folder, str) or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+        return []
+    try:
+        with open(os.path.join(folder, name + ".json"), "rb") as file:
+            data = json.loads(file.read(MACHINE_FILE_LIMIT))
+    except (OSError, ValueError, RecursionError):
+        return []
+    found = data.get("Mounts") if isinstance(data, dict) else None
+    return [m for m in found if isinstance(m, dict)] if isinstance(found, list) else []
+
+
 def machine_paths(a):
     """[(what, host path)] a start mounts from this host into podman machine's VM."""
     paths = [("the workspace", Path(w).expanduser()) for w in a.workspaces if w]
@@ -1809,7 +1832,7 @@ def check_machine_shares(a, machine=None):
     if sys.platform != "darwin" or a.backend != "podman" or a.podman_url:
         return
     machine = podman_machine() if machine is None else machine
-    shares = [str(m.get("Source", "")).rstrip("/") for m in machine.get("Mounts") or [] if isinstance(m, dict)]
+    shares = [str(m.get("Source", "")).rstrip("/") for m in machine_mounts(machine) if isinstance(m, dict)]
     shares = [s for s in shares if s]
     if not shares:
         return  # no machine to ask (doctor says so); podman itself refuses then

@@ -11,11 +11,6 @@
     }
   },
   "category": "development",
-  "agents": [
-    "claude",
-    "codex",
-    "opencode"
-  ],
   "options": [
     "--toolchain",
     "cc",

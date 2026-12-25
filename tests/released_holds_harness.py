@@ -440,12 +440,12 @@ class Sandbox:
     def close(self):
         self.stop.set()
         self.network.allow_file = None  # a "once" that ends later writes nothing into a removed folder
+        with contextlib.suppress(Exception):
+            self.proxy.close([self.listener])  # (its accept loops end before the listener is closed)
         with contextlib.suppress(OSError):
             self.listener.close()
         with contextlib.suppress(OSError):
             self.echo.close()
-        with contextlib.suppress(Exception):
-            self.proxy.close([])
         for end in self.channel_ends:
             with contextlib.suppress(OSError):
                 end.close()

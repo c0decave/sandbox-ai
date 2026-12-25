@@ -52,6 +52,13 @@ CHANGES = {
         ("RUN HOME=/tmp/opencode2-check opencode2 --version && HOME=/tmp/opencode2-check opencode --version \\\n",
          "RUN HOME=/tmp/opencode2-check opencode2 --version \\\n"),
     ],
+    "zcode": [
+        # ZCode's own image has Node.js 24 (its mise.toml's), this one Node.js 26: its node:ffi, which OpenTUI takes
+        # first and cannot use ("Node FFI backend does not support usize"), is off for zcode - OpenTUI then takes its
+        # koffi backend, as on Node.js 24. (Node.js 24 does not know the option: only here.)
+        ("    && printf '%s\\n' '#!/usr/bin/env node' \\\n",
+         "    && printf '%s\\n' '#!/usr/bin/env -S node --no-experimental-ffi' \\\n"),
+    ],
 }
 
 

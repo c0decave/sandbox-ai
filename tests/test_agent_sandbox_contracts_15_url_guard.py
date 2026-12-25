@@ -1662,3 +1662,18 @@ def test_mirror_certificate(scenario, tmp_path):
         one = rt.mirror_certificate(run, "example.test", ["a.test"], "a.test")
         assert rt.mirror_certificate(run, "example.test", ["a.test"], "a.test") == one
         assert rt.mirror_certificate(run, "example.test", ["b.test"], "b.test") != one
+
+
+def test_embed_identifier(scenario):
+    url = "https://spdx.org/licenses/MIT.html"
+    if scenario == "happy":  # the whole value of a parameter, or a quoted value of a body
+        assert rt.embed_identifier(url, url, 0, url, "query", "license", "")
+        body = f'{{"license": "{url}"}}'
+        assert rt.embed_identifier(url, url, body.index(url), body, "body", None, "")
+    elif scenario == "sad":  # a licence SPDX does not list (free characters: review round 2, R2 #6), text beside it
+        other = "https://spdx.org/licenses/c2VjcmV0LXRva2Vu.html"
+        assert not rt.embed_identifier(other, other, 0, other, "query", "license", "")
+        assert not rt.embed_identifier(url, url, 0, url + " more", "query", "license", "")
+    else:  # in a path, a header, or base64: judged as before
+        assert not rt.embed_identifier(url, url, 0, url, "path", None, "")
+        assert not rt.embed_identifier(url, url, 0, url, "query", "license", "base64")

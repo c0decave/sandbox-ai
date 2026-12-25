@@ -147,8 +147,8 @@ REDACT_SINCE = (0, 2, 76)  # the release whose launcher takes it
 SCOPES = ("once", "run", "always")
 REMOTE_QUESTION_WAIT = 30  # seconds a host may take to list its open questions (over SSH)
 # The options of `approvals allow|deny` newer sandbox-ai versions brought: sent to another host only where its --help lists them.
-ANSWER_OPTIONS = ("--no-open", "--name", "--domain", "--yes", "--all-of-kind", "--host", "--keep", "--all", "--run",
-                  "--only", "--json")
+ANSWER_OPTIONS = ("--no-open", "--name", "--domain", "--address", "--yes", "--all-of-kind", "--host", "--keep", "--all",
+                  "--run", "--only", "--json")
 # The decisions per kind that "Block everything new" sets for a sandbox (approvals kinds RUN KIND=deny ...) and "Ask
 # again" takes back: the kinds a decision can cover whole (young-packages, new-packages, pushes). The URL guard's kinds
 # have values of their own and stay as they are.

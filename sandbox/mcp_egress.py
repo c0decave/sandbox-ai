@@ -802,6 +802,7 @@ class Watch:
         if gate is not None:
             gate.pin = self.pin
             gate.released = self.released_address
+            gate.open_nets = self.open_nets
         self.own = host_addresses() if own is None else own
         self.applied = {"allow_tcp": set(), "allow_private": set(), "allow_hosts": set()}
         self.answers = []
@@ -839,6 +840,9 @@ class Watch:
             return None
         watch.look_at_cut(wait=timeout)  # (a server that starts while the kill switch holds starts behind it)
         watch.release(wait=timeout)
+        if gate is not None and callable(getattr(gate, "open_session", None)):
+            with contextlib.suppress(Exception):  # (the session's networks open before the server dials them)
+                gate.open_session()
         watch.poller.start()
         return watch
 
@@ -1042,9 +1046,11 @@ class Watch:
         # (the look asks the session's supervisor; this thread applies the kill switch and your answers too)
         self.revoke_pause = max(REVOKE_LOOK_SECONDS, REVOKE_LOOK_SHARE * (clock() - began))
         if not gone:
+            if callable(getattr(self.gate, "open_session", None)):
+                self.gate.open_session()  # (a network the session allowed since: open before the server dials it)
             return False
         server = self.config.get("server") or "?"
-        shown = ", ".join(f"[{a}]:{p}" if ":" in a else f"{a}:{p}" for a, p in gone[:8]) + (
+        shown = ", ".join(a if "/" in a else f"[{a}]:{p}" if ":" in a else f"{a}:{p}" for a, p in gone[:8]) + (
             f" and {len(gone) - 8} more" if len(gone) > 8 else "")
         problem = self.flush_table(self.cut_held, wait)
         if problem:
@@ -1172,6 +1178,24 @@ class Watch:
             return False
         answer = self.send({"allow_tcp": [], "allow_private": [], "pins": [[a, int(port)] for a in usable]}, wait)
         return bool(answer) and "problem" not in answer
+
+    def open_nets(self, nets, wait=10.0):
+        """The gate's NETS (its session's networks, Gate.open_session) opened in the server's table, without this host's
+        own addresses and the metadata services in them (a network of yours holds this host: the rest of it is opened);
+        never every address. The networks it opened (Gate.nets: NETS, what is taken back is judged by them)."""
+        rt = runtime()
+        holes = [*rt.EGRESS_METADATA, *(ipaddress.ip_network(str(a)) for a in self.own)]
+        usable, whole = [], []
+        for net in map(ipaddress.ip_network, nets):
+            pieces = [net] if net.prefixlen > 0 else []
+            for hole in holes:
+                pieces = [rest for piece in pieces if not (piece.version == hole.version and piece.subnet_of(hole))
+                          for rest in (piece.address_exclude(hole) if piece.version == hole.version and
+                                       hole.subnet_of(piece) else [piece])]
+            usable += [str(piece) for piece in sorted(pieces)]
+            whole += [str(net)] if pieces else []
+        answer = self.send({"allow_tcp": [], "allow_private": usable, "pins": []}, wait) if usable else None
+        return whole if answer and "problem" not in answer else []
 
     def repin(self, address, port, wait=10.0):
         """The refused ADDRESS:PORT opened when one of the server's names for PORT (its catalog entry's hosts, the names

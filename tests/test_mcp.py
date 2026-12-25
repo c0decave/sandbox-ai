@@ -1383,6 +1383,22 @@ def live(tmp_path, monkeypatch):
 from types import SimpleNamespace  # noqa: E402
 
 
+def test_on_macos_attach_live_says_the_restart_and_starts_nothing(live, monkeypatch):
+    """macOS (podman machine): the server's socket folder cannot be handed to the running sandbox in the VM (live check
+    on a Mac, 2026-12-20: `mcp change` died with os.O_PATH after starting an instance; attach --live is the same
+    hand-over) - the restart with the server, said before anything starts."""
+    run, _ = live.make()
+    record = json.loads((run / "run.json").read_text())
+    (run / "run.json").write_text(json.dumps({**record, "backend": "podman", "podman_url": None}))
+    real = m.launcher().machine_record
+    monkeypatch.setattr(m.launcher(), "machine_record", lambda found: real(found) or (
+        found.get("backend") == "podman" and not found.get("podman_url")))  # (as on a Mac)
+    started = list(live.started)
+    with pytest.raises(ValueError, match="macOS.*sandbox-ai mcp attach demo web --restart"):
+        m.attach_live("demo", "web", out=live.out)
+    assert live.started == started
+
+
 def test_attach_live_opens_the_relay_now_and_detach_live_closes_it(live):
     run, relays = live.make()
     result = m.attach_live("demo", "web", out=live.out)
@@ -2833,3 +2849,80 @@ def test_a_server_attached_live_to_a_run_of_an_older_sandbox_ai_is_bridged_throu
     assert entry["args"][:2] == ["-I", "/sandbox/runtime.py"] and entry["args"][2:] == s.mcp_bridge_args("demo")[2:]
     assert m.bridge_module_mounted({"mcp_bridge_module": True}) and not m.bridge_module_mounted({})
     assert not m.bridge_module_mounted({"mcp_bridge_module": "yes"}) and not m.bridge_module_mounted(None)
+
+
+def test_a_servers_default_cpus_are_half_the_engines_on_macos(monkeypatch):
+    """macOS: the engine is podman machine's VM (here 4 CPUs on a Mac with 12): a server that names no CPU limit gets
+    half the VM's, never half the Mac's - the launcher refuses more than the engine has (live check on a Mac,
+    2026-12-20: `mcp change demo NAME --limits memory=1g` failed: "--cpus expects a number from 0.01 to 4")."""
+    launcher = m.launcher()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "cpu_count", lambda: 12)
+    monkeypatch.setattr(launcher, "podman_machine", lambda runner=None: {"Resources": {"CPUs": 4}})
+    assert m.host_cpus_default() == "2"
+    assert m.engine_cpus() == 4
+    monkeypatch.setattr(launcher, "podman_machine", lambda runner=None: {})  # (no machine to ask: this host's)
+    assert m.host_cpus_default() == "6"
+
+
+def test_a_pull_that_fails_for_another_reason_says_its_error_and_is_not_made_again():
+    """(The live matrix's amd64 fallback, 2026-12-21: only Podman's "no image found in image index for architecture"
+    pulls again for linux/amd64; any other failure is said as before, its error lines included.)"""
+    calls = []
+
+    class Failed:
+        def __init__(self, argv, **kwargs):
+            calls.append(argv)
+            self.stdout = io.StringIO("Error: initializing source docker://x: pinging container registry: timeout\n")
+
+        def wait(self):
+            return 125
+    out = []
+    with pytest.raises(subprocess.CalledProcessError):
+        m.pull_image("ghcr.io/x/y@sha256:" + "a" * 64, "y", out=out.append, popen=Failed)
+    assert len(calls) == 1 and any("pinging container registry" in line for line in out), out
+
+
+def test_on_macos_an_added_catalog_server_says_that_a_start_there_refuses_it(tmp_path, monkeypatch):
+    """Live matrix 2026-12-21: on a Mac `mcp add time` succeeded (amd64 image) and only the start said that catalog
+    servers do not run on macOS yet: `add` says it too."""
+    sources = catalog(tmp_path, [BINWALK], signed=False)
+    out = []
+    monkeypatch.setattr(m.sys, "platform", "darwin")
+    m.add("binwalk", catalogs=sources, pull=False, out=out.append, unsigned=True)
+    assert out[-1].startswith("sandbox-ai mcp: warning: on macOS catalog servers do not run yet: a start here refuses "
+                              "binwalk"), out
+    monkeypatch.setattr(m.sys, "platform", "linux")
+    out.clear()
+    m.add("binwalk", local="binwalk-linux", catalogs=sources, pull=False, out=out.append, unsigned=True)
+    assert not any("on macOS" in line for line in out), out
+
+
+def test_on_macos_claude_s_lock_is_taken_without_o_path(tmp_path, monkeypatch):
+    """Live matrix 2026-12-21 (macOS): `sandbox-ai agents remove START AGENT --helper` ended in a traceback -
+    "module 'os' has no attribute 'O_PATH'" (claude_config_lock: Linux has O_PATH, macOS does not). The lock is
+    taken through a plain directory descriptor there, never through a link."""
+    monkeypatch.delattr(m.os, "O_PATH", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    with m.claude_config_lock(home):
+        assert (home / ".claude.json.lock").is_dir()
+    assert not (home / ".claude.json.lock").exists()
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(OSError):
+        with m.claude_config_lock(tmp_path / "link"):
+            pass
+
+
+def test_on_macos_a_helper_refused_while_it_runs_names_the_restart_that_gives_it(live, monkeypatch):
+    """Live matrix 2026-12-21 (macOS): `agents add START codex --helper` said "restart it with the server (sandbox-ai
+    mcp attach helper-codex-0fd5833e START --restart)" - a server name `mcp attach` does not know ("Unknown MCP
+    server"). A helper's restart is `sandbox-ai resume START --restart --helper AGENT` (which works there)."""
+    live.make(agent="claude")
+    monkeypatch.setattr(m.launcher(), "machine_record", lambda record: True)
+    with pytest.raises(ValueError) as caught:
+        m.attach_live(None, "web", helper="codex", out=live.out)
+    assert "sandbox-ai resume web --restart --helper codex" in str(caught.value), str(caught.value)
+    with pytest.raises(ValueError, match=r"sandbox-ai mcp attach demo web --restart"):
+        m.attach_live("demo", "web", out=live.out)

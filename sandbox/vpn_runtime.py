@@ -28,6 +28,7 @@ but over loopback, and a relay to the lender) - see "the start's tunnel, lent" b
 """
 import base64
 import contextlib
+import errno
 import hmac
 import importlib.util
 import http.client

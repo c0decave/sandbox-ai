@@ -1,6 +1,7 @@
 """The package guard at a start, for every agent on both backends (the feature matrix's fixture `m`: a whole start
 through main(), the backend a recorder): what the proxy is given (proxy.json "packages"), the mount of the offline
 copy, the options, the modes, your defaults, rulesets and the project's allow-list."""
+import re
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,8 @@ def test_the_copy_is_mounted_for_the_proxy_alone(m):
     assert rt.open_package_lists(copy)["npm"].find("evil-pkg") == [("MAL-2025-1", None)]
     # hidden from the agent (Firejail's blacklist of the sandbox's private folders)
     source = runtime_source()
-    assert "MCP_UPSTREAM_DIR, VM_CONTROL_DIR,\n                    PACKAGES_DIR)" in source
+    blacklisted = re.search(r"for private in \(([^)]*)\):\n\s+if private\.is_dir\(\):", source)
+    assert blacklisted and "PACKAGES_DIR" in blacklisted.group(1).split(), source[:0]
 
 
 def test_no_package_guard_switches_it_off_and_the_strict_modes_refuse_that(m):

@@ -256,7 +256,9 @@ def test_every_help_page_is_docker_like_within_100_columns(pages):
         last = text.rstrip().splitlines()[-1]
         assert last.startswith("Run 'sandbox-ai "), (where, last)
         for line in text.splitlines():
-            assert len(line) <= 100, (where, line)
+            # (but a path of this machine argparse put on a line of its own: one word, as long as the machine's own
+            # folders are - a TMPDIR of the runner's below a long path made the test HOME's 104 columns)
+            assert len(line) <= 100 or (line.strip().startswith("/") and " " not in line.strip()), (where, line)
         description = text.split("\n\n")[1]
         assert description[:1].isupper() and not description.startswith("sandbox-ai"), (where, description[:80])
 

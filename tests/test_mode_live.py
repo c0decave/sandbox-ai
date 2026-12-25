@@ -424,7 +424,7 @@ def test_the_proxy_ends_open_connections_the_new_mode_does_not_allow(tmp_path, n
         for sock in (gone, late, again):
             sock.close()
     finally:
-        server.stopped.set()
+        server.close([listener])  # (its accept loops end before the listener is closed)
         listener.close()
         echo.close()
 

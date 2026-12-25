@@ -1261,6 +1261,9 @@ def terminal_snapshot(path, argv, limit=None, seconds=None):
             client.sendall(runtime.attach_frame(b"c", json.dumps({"argv": argv, "tty": False}).encode()))
             client.sendall(runtime.attach_frame(b"e", b""))
         except OSError as exc:
+            if exc.errno in (errno.ECONNREFUSED, errno.ENOENT):  # (its socket there, nobody listening; or gone)
+                raise Refused("the peer's session is not running: its terminal is gone (it ended, or is ending or "
+                              "starting); see: sandbox-ai list") from None
             raise Refused(f"the peer's terminal relay is not reachable ({shown(exc.strerror or exc, 120)})") from None
         try:
             while status is None and not cut:

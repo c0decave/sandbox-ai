@@ -71,6 +71,7 @@ def test_the_menu_of_a_question_whose_name_can_be_proven(env, qapp, page):
         ("The domain b.cdn.example.com and every name below it", True), ("  For this run", True), ("  Always", True),
         ("The domain cdn.example.com and every name below it", True), ("  For this run", True), ("  Always", True),
         ("The domain example.com and every name below it", True), ("  For this run", True), ("  Always", True),
+        ("Every port of 93.184.216.34", True), ("  For this run", True), ("  Always", True),
         ("Add a release…", True)]
     assert "Allow the name for this run" not in texts, "one entry for the name: not the button's menu again"
 
@@ -152,6 +153,7 @@ def test_a_bare_address_offers_only_add_a_release(env, qapp, page, monkeypatch):
     page.poll()
     select(page, "1763600000-6-1")
     assert group(page) == [("All addresses of the name", False), ("The domain and every name below it", False),
+                           ("Every port of 192.0.2.7", True), ("  For this run", True), ("  Always", True),
                            ("Add a release…", True)]
     action = next(a for a in widgets.menu_of(page.open).actions() if a.text() == "Release more").menu().actions()[0]
     assert "names no host name" in action.toolTip()
@@ -221,8 +223,8 @@ def test_an_answered_question_releases_its_name_and_domain_too(env, qapp, page, 
 
 def test_a_name_asked_about_again_says_so_and_counts(qapp):
     again = {**CLAIMED, "again": {"name": NAME, "count": 4}}
-    assert f"({NAME} again, at another address: release the name to end these questions) (the 4th question for " \
-           "this name)" in pages.describe(again)
+    assert f"({NAME} again, at another address: use Allow the name to end these questions) (the 4th question for " \
+           "this name)" in pages.describe(again)  # (an older sandbox-ai's count: its questions for the name)
     released = {**CLAIMED, "again": {"name": NAME, "count": 2, "released": "*.example.com"}}
     assert "did not prove to be it: the name is released) (the 2nd question for this name)" in pages.describe(released)
     assert "question for this name" not in pages.describe({**CLAIMED, "again": {"name": NAME, "count": 1}})
@@ -237,7 +239,8 @@ def test_a_name_asked_about_again_says_so_and_counts(qapp):
                                                         {"domain": "evil.org", "shared": None}],
                                             "again": {"name": NAME, "count": 3}})
     assert backend.claimed_name(remote) == NAME and remote["domains"] == [{"domain": "example.com", "shared": None}]
-    assert backend.again_of(remote) == (NAME, 3, False)
+    assert backend.again_of(remote) == {"name": NAME, "count": 3, "addresses": 1, "here": 1, "address_only": False,
+                                        "released": False, "legacy": True}
 
 
 def test_allowed_now_names_what_came_from_a_question_and_revokes_it(qapp):
@@ -255,7 +258,7 @@ def test_allowed_now_names_what_came_from_a_question_and_revokes_it(qapp):
 def test_every_new_text_is_in_every_language(qapp):
     for key in ("Release more", "All addresses of {name}", "The domain {domain} and every name below it",
                 "Add a release…", "Once (this connection)", "For this run", "Always", "(the {nth} question for "
-                "this name)", "({name} again, at another address: release the name to end these questions)",
+                "this name)", "({name} again, at another address: use Allow the name to end these questions)",
                 "example.com and below, released from a question".replace("example.com", "{domain}")):
         assert i18n.TEXTS[key]["de"] and i18n.TEXTS[key]["de"] != key
         for language in i18n.ADDED:

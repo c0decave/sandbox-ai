@@ -745,8 +745,12 @@ class ProxyServer(ProxyServerExchange):
         if any(ipaddress.ip_address(addr) == ip and (port is None or int(allowed_port) == port)
                for addr, allowed_port in ssh.get("allowed_tcp", []) + allow.get("ssh_tcp", [])):
             return None
+        # (an answer to a question never opens SSH - RuntimeNetwork.change(ssh=False) -: the human's own option does)
+        where = f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
         return ("SSH reaches only destinations you allowed with --allow or --allow-tcp IP:PORT, because a push "
-                "over SSH would bypass the privacy check; use HTTPS")
+                "over SSH would bypass the privacy check; use HTTPS. The human allows it (an answer to a question "
+                f"does not): --allow-tcp {where if port is not None else 'IP:PORT'} at the start, or sandbox-ai net "
+                f"allow RUN --allow-tcp {where if port is not None else 'IP:PORT'} (--keep: for the next starts too)")
 
     # -- connections --
 
@@ -756,7 +760,10 @@ class ProxyServer(ProxyServerExchange):
 
     def serve(self, listeners):
         for listener in listeners:
-            threading.Thread(target=self.accept_loop, args=(listener,), daemon=True).start()
+            thread = threading.Thread(target=self.accept_loop, args=(listener,), daemon=True)
+            thread.start()
+            with self.lock:
+                self.__dict__.setdefault("accepting", []).append((listener, thread))  # (close waits for it)
         threading.Thread(target=self.watch_cut, kwargs={"stop": self.stopped}, name="proxy-cut", daemon=True).start()
 
     # -- idle upstream connections --
@@ -854,14 +861,42 @@ class ProxyServer(ProxyServerExchange):
             while len(sessions) > PROXY_SESSIONS:
                 sessions.pop(next(iter(sessions)))
 
-    def close(self, listeners=()):
+    def close(self, listeners=(), wait=ACCEPT_STOP_WAIT):
         """End what serve started: the kill switch's watch, and the accept loops of LISTENERS, which are shut down
-        (an accept() blocked on one returns) - their sockets stay their owner's to close."""
+        (an accept() blocked on one returns) - their sockets stay their owner's to close, and may be closed once this
+        returns: their accept loops have ended by then (waited for at most WAIT seconds).
+
+        Never close a listener while its accept loop runs: a thread blocked in accept() on it stays blocked on the
+        old socket, and when a signal without a handler of the process reaches that thread (the SIGCHLD of any child
+        that ends while the other threads block it - CPython blocks every signal around its vfork), the kernel
+        restarts that accept() on the same descriptor NUMBER - by then another socket's, whose connections it takes
+        (2026-12-21: a test's token server lost its request to the accept loop of a relay closed minutes before, and
+        the server's own thread, woken for that request, waited in accept() for good)."""
         self.stopped.set()
         self.pool_drop()
         for listener in listeners:
             with contextlib.suppress(OSError):
                 listener.shutdown(socket.SHUT_RDWR)
+        with self.lock:
+            loops = [thread for listener, thread in self.__dict__.get("accepting", ())
+                     if any(listener is given for given in listeners) and thread is not threading.current_thread()]
+        deadline = time.monotonic() + wait
+        for thread in loops:
+            thread.join(0.2)
+            if thread.is_alive():  # (a listener shutdown does not wake: macOS) - a connection of its own does
+                with contextlib.suppress(OSError, ValueError, TypeError):
+                    listener = next(listener for listener, loop in self.__dict__.get("accepting", ())
+                                    if loop is thread)
+                    address = listener.getsockname()
+                    if listener.family in (socket.AF_INET, socket.AF_INET6) and address[0] in ("0.0.0.0", "::"):
+                        address = ("127.0.0.1" if listener.family == socket.AF_INET else "::1", *address[1:])
+                    with socket.socket(listener.family, socket.SOCK_STREAM) as waking:
+                        waking.settimeout(1)
+                        waking.connect(address)
+            thread.join(max(0.0, deadline - time.monotonic()))
+        with self.lock:
+            self.__dict__["accepting"] = [(listener, thread) for listener, thread in self.__dict__.get("accepting", ())
+                                          if thread.is_alive()]
 
     # -- the kill switch --
 
@@ -958,7 +993,9 @@ class ProxyServer(ProxyServerExchange):
             try:
                 client, _ = listener.accept()
             except OSError:
-                time.sleep(0.1)  # e.g. out of file descriptors: no busy loop
+                if listener.fileno() < 0:  # closed: it never accepts again
+                    return
+                stopped.wait(0.1)  # e.g. out of file descriptors: no busy loop (close: at once)
                 continue
             if stopped.is_set():  # (closed while it waited: the connection is not taken)
                 client.close()
@@ -1099,6 +1136,10 @@ class ProxyServer(ProxyServerExchange):
             if listed:  # an address on a list of the human's: refused before a question, whatever allows it
                 self.refuse(client, {**record, "event": "denied", **listed}, reset=True)
                 return
+            loopback = self.loopback_refusal(address, port)
+            if loopback:  # (no answer opens it: asked, it came again after every answer - the user's 2026-12-21, C)
+                self.refuse(client, {**record, "event": "denied", "reason": loopback}, reset=True)
+                return
             first, stranger = None, None
             if self.named_only(address, port):
                 # Open as an address of the run's hosts, not as an address of its own: the server name asked for must
@@ -1124,6 +1165,13 @@ class ProxyServer(ProxyServerExchange):
                 if listed:  # the name the program asks for is on a list of the human's: no question is asked
                     self.refuse(client, {**record, **self.origin(first), "event": "denied", **listed}, reset=True)
                     return
+                # SSH while it is blocked: an answer opens the destination without SSH (ssh=False), so a question
+                # could only end in this refusal - made at once, with how the human allows SSH (review D, D4).
+                ssh_refusal = self.ssh_refused(address, port) if ssh_banner(first) else None
+                if ssh_refusal:
+                    self.refuse(client, {**record, **self.origin(first), "event": "denied", "protocol": "ssh",
+                                         "reason": ssh_refusal})
+                    return
                 passed = self.by_name_pass(claimed, protocol, address, port, record) if by_name and claimed else None
                 if passed:
                     record["by_name"] = tracked["by_name"] = passed
@@ -1135,6 +1183,15 @@ class ProxyServer(ProxyServerExchange):
                                 "protocol": protocol, **self.asked_by(record)}
                     answer = self.asker("connect", {**question, **({"host": claimed} if claimed else {})})
                     record["approval"] = approval_record(answer)
+                    if claimed and isinstance(answer, dict) and answer.get("decision") == "allow" and \
+                            answer.get("host") == claimed:
+                        # The human saw this name in the question and allowed the connection: on the address it opened
+                        # (name_gate), the name is no new one for this connection - a second question about it held
+                        # the connection, and with it the certificate that proves the name (S1, review 2026-12-20 F5).
+                        # Only an answer to a question that showed THIS name says so ("host"): one that closed the
+                        # question because the address was opened meanwhile (covered), or the run's decision for the
+                        # address another name's question made, leaves a stranger name to name_gate (round 2, P0).
+                        tracked.setdefault("names", set()).add(claimed)
                     named = self.answered_name(answer, claimed)
                     if named:
                         record["by_name"] = tracked["by_name"] = named
@@ -1154,16 +1211,21 @@ class ProxyServer(ProxyServerExchange):
                 if answer and not passed and not allowed_destination(self.allow(), address, port) and \
                         once_allowed(answer, self.allow(), address, port):
                     tracked["once"] = True  # allowed for this connection alone: a revoke of something else keeps it
+                if not passed and not tracked.get("named") and self.named_only(address, port):
+                    # Let through as an address open only for the run's hosts now (its name pinned to it while the
+                    # question waited - covered): held to that claim as any connection there is - a Host naming another
+                    # site in it is refused (exchange), not domain fronting (review round 2 of 0.2.85, P2).
+                    tracked["named"] = True
             first = self.peek(client) if first is None else first
+            kind, name = client_hello_sni(first)
+            listed = self.dns_listed(host=question_name(name), way="sni") if kind == "tls" and name else None
+            if listed:  # (before the server is reached, and before a new name on an opened address is asked about)
+                self.refuse(client, {**record, "event": "denied", **listed}, reset=True)
+                return
             refusal = self.name_gate(first, address, port, record, tracked)
             if refusal:  # a new name on an address the human opened itself, and not allowed (F1b): said to the client
                 self.refuse_said(client, first, address, {**record, **self.origin(first), "event": "denied",
                                                           "reason": refusal})
-                return
-            kind, name = client_hello_sni(first)
-            listed = self.dns_listed(host=question_name(name), way="sni") if kind == "tls" and name else None
-            if listed:  # (before the server is reached)
-                self.refuse(client, {**record, "event": "denied", **listed}, reset=True)
                 return
             hello = self.client_hello(first)
             if hello and hello["alpn"]:
@@ -1220,6 +1282,12 @@ class ProxyServer(ProxyServerExchange):
                 if client in ready:
                     first = self.peek(client, wait=PEEK_TIMEOUT)
                     if not self.passthrough_allowed(first, address, port, record):
+                        return
+                    claimed, spoken_as = self.claimed_name(first)
+                    listed = self.dns_listed(host=claimed, way="sni" if spoken_as == "tls" else "host") \
+                        if claimed else None
+                    if listed:  # (a name on a list of the human's: refused before a new name is asked about)
+                        self.refuse(client, {**record, **self.origin(first), "event": "denied", **listed}, reset=True)
                         return
                     late = self.late_name(first, address, port, record, tracked)
                     if late and not tracked.get("named"):  # (judged as that of a client that spoke at once: said)
@@ -1325,6 +1393,21 @@ class ProxyServer(ProxyServerExchange):
 
     hosts_file = Path("/etc/hosts")  # the sandbox's pins, written by the host alone (read-only here): HostsPins
 
+    def loopback_refusal(self, address, port):
+        """Why a connection to ADDRESS:PORT is refused without a question, or None: the proxy's own port (15001) on the
+        sandbox's loopback, which a client dialled directly - the firewall sends the proxy no other loopback
+        destination than the host ports forwarded to the run, and an answer opens loopback only by those (the
+        allow-list's "loopback"), so the question came again after every answer (the user's history, 2026-12-21)."""
+        try:
+            if not ipaddress.ip_address(address).is_loopback or int(port) != int(self.config.get("port", PROXY_PORT)) \
+                    or allowed_destination(self.allow(), address, port):
+                return None
+        except (ValueError, TypeError):
+            return None
+        return (f"{printable_text(str(address), 60)}:{int(port)} is the connection proxy itself, on the sandbox's own "
+                "loopback (a client dialled it directly): no answer opens it, so nobody is asked; a port of the host "
+                "computer is reached with sandbox-ai net allow RUN --allow-host-port PORT")
+
     def named_only(self, address, port):
         """ADDRESS:PORT is open only as an address of the run's hosts - the allow-list's "https": what the released names
         resolved to, port 443 - and not as an address the human opened itself (--allow, --allow-tcp, a connection they
@@ -1376,7 +1459,10 @@ class ProxyServer(ProxyServerExchange):
                 return None
             name = claimed
         name = str(name or "").lower().rstrip(".")
-        if not name or maybe_address(name) or not self.directly_open(address, port):
+        # (a connection the human allowed once is this connection, for the name its question showed: its address is
+        # in no list, but another name in a later request's Host is a third site there all the same - asked about, as
+        # on an address open for the run; review R4 of 0.2.85, P1)
+        if not name or maybe_address(name) or not (self.directly_open(address, port) or tracked.get("once")):
             return None
         record.setdefault("address_name", printable_text(name, 253))
         if self.released_name(name) or name in tracked.setdefault("names", set()):
@@ -1637,8 +1723,11 @@ class ProxyServer(ProxyServerExchange):
         "names", which the supervisor writes)."""
         if self.who is None or self.config.get("address_by_name", "follow") not in ("follow", "verified"):
             return False
-        names = self.allow().get("names")
-        return isinstance(names, dict) and bool(names.get("pinned") or names.get("wildcards"))
+        allow = self.allow()
+        names = allow.get("names")
+        # (or an address is open for a name already - "Allow the name" opened it before the host's pin lands)
+        return isinstance(names, dict) and bool(names.get("pinned") or names.get("wildcards")) or \
+            bool(allow.get("by_name"))
 
     def released_claim(self, name, address, port):
         """None when NAME is no name the run releases for PORT (the allow file's "names": then nobody is asked and
@@ -1676,6 +1765,14 @@ class ProxyServer(ProxyServerExchange):
         or refused as before; RECORD keeps why not ("by_name_refused")."""
         if protocol not in ("tls", "http"):
             return None
+        if protocol == "tls" and not host_matches(name, self.no_inspect_hosts()) and \
+                by_name_allowed(self.allow(), address, port, name):
+            # Open for NAME already (the human's "Allow the name" at this address, or an earlier proof there): it
+            # passes by that name again without asking the supervisor - whose look at the host's resolver may not
+            # find a CDN's address the human's own answer opened (S2, review 2026-12-20 B4/E2), and before the
+            # host's pin lands there is no released name to ask about at all. The certificate is checked as on every
+            # connection by name (intercept: one that does not prove NAME is closed, and the address for it).
+            return {"name": name, "proof": "certificate", "released": "opened for it"}
         wait = self.released_claim(name, address, port)
         if wait is None:
             # (a name the run does not release: no request, no wait - as without the rule; one it releases, on
@@ -1696,7 +1793,7 @@ class ProxyServer(ProxyServerExchange):
                 (answer["proof"] != "certificate" or protocol == "tls" and not unopened):
             return {"name": name, "proof": answer["proof"],
                     **({"released": printable_text(answer["released"], 260)} if answer.get("released") else {}),
-                    **({"checked": answer["checked"]} if answer.get("checked") in ("near", "resolver") else {})}
+                    **({"checked": answer["checked"]} if answer.get("checked") in ("near", "resolver", "anywhere", "domain") else {})}
         if isinstance(answer.get("why"), str):
             record["by_name_refused"] = {"name": name, "why": printable_text(answer["why"], 300)}
         return None
@@ -2071,7 +2168,9 @@ class ProxyServer(ProxyServerExchange):
         any. RECORD says so, with the certificate."""
         import ssl
         host = (name or address).lower()
-        if isinstance(record.get("by_name"), dict) or self.strict_upstream(host, port):
+        by_name = record.get("by_name")
+        # (one that passed by a name below a domain the human allowed: the domain allow wins - as any allowed host's)
+        if isinstance(by_name, dict) and by_name.get("checked") != "domain" or self.strict_upstream(host, port):
             return None
         why = certificate_failure(exc)
         try:
@@ -2223,6 +2322,15 @@ def tor_browser_record(port):
                     "switch still stops them"}
 
 
+def checker_env():
+    """The environment of the privacy checkers: TMPDIR is PUSH_CHECK_DIR, made empty and the checker user's alone (the
+    agent's sandbox hides it: firejail_command), where a pushed pack is indexed and read."""
+    shutil.rmtree(PUSH_CHECK_DIR, ignore_errors=True)
+    PUSH_CHECK_DIR.mkdir(mode=0o700, parents=True)
+    PUSH_CHECK_DIR.chmod(0o700)
+    return {"PATH": base_env()["PATH"], "HOME": "/nonexistent", "LANG": "C.UTF-8", "TMPDIR": str(PUSH_CHECK_DIR)}
+
+
 def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
     """The proxy process: CA, listeners and push checker as root, then the proxy user for the rest. ASK_FD is
     the channel to the supervisor: questions (approvals, unless ASKING is False) and which process a
@@ -2233,11 +2341,10 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
     checker = None
     if config.get("push_check"):
         # The checker reads the workspaces as their owner, without any capability; nothing it is sent
-        # comes from the network unchecked.
+        # comes from the network unchecked. A pushed pack it indexes in a folder the agent cannot see (checker_env).
         checker = subprocess.Popen(DROP_ALL + [*SUPERVISOR_PYTHON, str(PROXY_DIR / "privacy.py"), "serve",
                                                str(PROXY_DIR / "push.json")],
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd="/",
-                                   env={"PATH": base_env()["PATH"], "HOME": "/nonexistent", "LANG": "C.UTF-8"})
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd="/", env=checker_env())
     text_checker, precheck = None, None
     if config.get("push_check"):
         # The publish check's (and the agent's pre-check's) own checker: the same program and rules as the push
@@ -2245,7 +2352,8 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
         text_checker = subprocess.Popen(DROP_ALL + [*SUPERVISOR_PYTHON, str(PROXY_DIR / "privacy.py"), "serve",
                                                     str(PROXY_DIR / "push.json")],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd="/",
-                                        env={"PATH": base_env()["PATH"], "HOME": "/nonexistent", "LANG": "C.UTF-8"})
+                                        env={"PATH": base_env()["PATH"], "HOME": "/nonexistent", "LANG": "C.UTF-8",
+                                             "TMPDIR": str(PUSH_CHECK_DIR)})
         precheck = precheck_listener()  # the agent's sandbox-ai-privacy-check (bound while this process may)
     allow = PROXY_RUN / "allow.json"  # `sandbox-ai net` changes it through the supervisor
     allow.write_text(json.dumps(config.get("allow", {})))
@@ -2462,6 +2570,21 @@ REFUSAL_WAIT = 0.2
 # (and dropped) before the close, up to this much and this long, so that it reads the reason, not a reset (linger).
 REFUSED_BODY_DRAIN = 256 << 20
 REFUSED_BODY_SECONDS = 20.0
+# The users whose sockets are told apart by their owner alone - no process of the agent can take one on (it has no
+# CAP_SETUID) -, never looked for in /proc: the connection proxy's (PROXY_UID: its own lookups and connections, such as a
+# certificate revocation check; its processes are not dumpable, so not readable here) and the session's browser's
+# (BROWSER_UID: its own container, browser.BROWSER_UID; its processes are in no /proc/PID here). ARTEX's comes from
+# proxy.json (--artex). A label only: what is asked is asked as before.
+BROWSER_UID = 953
+PROXY_WHY = "sandbox-ai's connection proxy: its own lookup or connection (a certificate revocation check, for one)"
+BROWSER_WHY = "the session's browser (--browser): its own container and user, whose processes are not seen from here"
+# Why a socket's process is not named: its socket is open, but no /proc/PID here holds it (another container of the
+# session, or a process that is not dumpable - ssh makes itself so - whose descriptors the supervisor may not read);
+# it ended (its socket is gone too); or the scan of /proc ran out of its time (ATTRIBUTION_BUDGET).
+UNSEEN_WHY = ("its socket is open, but its process is not seen from here: another container of the session (a service, "
+              "the session's browser with a kept profile) or a process that keeps itself from being read (as ssh does)")
+ENDED_WHY = "the process ended or closed the socket before it was found"
+SLOW_WHY = "not found in the time a lookup may take"
 TCP_STATES = {1: "ESTABLISHED", 2: "SYN_SENT", 3: "SYN_RECV", 4: "FIN_WAIT1", 5: "FIN_WAIT2", 6: "TIME_WAIT",
               7: "CLOSE", 8: "CLOSE_WAIT", 9: "LAST_ACK", 10: "LISTEN", 11: "CLOSING"}
 
@@ -2496,7 +2619,10 @@ class Attribution:
     the sandbox ({"run", "agent", "backend", "role", "pod"}); DEBUG adds the ancestors' command lines and the
     process's sockets; SECRET_VALUES are redacted from command lines by value (--env, --secret-env). ARTEX_UID (--artex:
     proxy.json's "artex"): ARTEX's user - its processes are in a container of their own, which /proc here does not
-    show, so a socket of that user is ARTEX's (artex_found), never "a process not identified" of the agent's sandbox."""
+    show, so a socket of that user is ARTEX's (artex_found), never "a process not identified" of the agent's sandbox.
+    The proxy's and the browser's users (PROXY_UID, BROWSER_UID) are labelled alike (own_found); a socket whose process
+    is not found says why - not seen from here (UNSEEN_WHY, with its user), ended (ENDED_WHY: only once its socket is
+    gone), or the scan's time ran out (SLOW_WHY) - and is never kept in the cache: the next lookup looks again."""
 
     def __init__(self, proc=Path("/proc"), sandbox=None, debug=False, secret_values=(), budget=ATTRIBUTION_BUDGET,
                  rate=ATTRIBUTION_RATE, clock=time.monotonic, artex_uid=None):
@@ -2507,6 +2633,10 @@ class Attribution:
         LIVE_SECRETS.hold(self)  # (and every value `secrets give --env` gives while it runs)
         self.lock = threading.Lock()
         self.owners, self.scanned = {}, None  # socket inode: (pid, fd), from the last scan
+        self.complete = True  # whether the last scan reached every process (within BUDGET)
+        # {uid: whose}: the users told apart by their owner alone (own_found)
+        self.own = {PROXY_UID: "proxy", BROWSER_UID: "browser",
+                    **({self.artex_uid: "artex"} if self.artex_uid is not None else {})}
         self.cache, self.window, self.count = {}, 0.0, 0
         memory_part("attribution cache", lambda: len(self.cache))
         memory_part("attribution sockets", lambda: len(self.owners))
@@ -2557,12 +2687,14 @@ class Attribution:
     def scan(self):
         """{inode: (pid, fd)} of every socket a process holds, as far as BUDGET allows."""
         owners, deadline = {}, self.clock() + self.budget
+        self.complete = True
         try:
             pids = [entry.name for entry in os.scandir(self.proc) if entry.name.isdigit()]
         except OSError:
             return owners
         for pid in pids:
             if self.clock() > deadline:
+                self.complete = False
                 break
             try:
                 fds = [entry.name for entry in os.scandir(self.proc / pid / "fd")]
@@ -2577,7 +2709,9 @@ class Attribution:
 
     def owner(self, inode):
         """The PID holding socket INODE now, or None. A cached owner is checked again (its fd may have closed
-        and its PID been reused); a socket not seen yet starts a new scan, at most every 50 ms."""
+        and its PID been reused); a socket the last scan did not see starts a new scan - a socket opened a moment
+        after a scan is that new (review D2: within 50 ms of the last scan it was not looked for and said to have
+        ended). The lookups' rate (RATE) and each scan's time (BUDGET) bound what that costs."""
         with self.lock:
             for attempt in range(2):
                 found = self.owners.get(inode)
@@ -2586,7 +2720,7 @@ class Attribution:
                     with contextlib.suppress(OSError):
                         if os.readlink(self.proc / str(pid) / "fd" / fd) == f"socket:[{inode}]":
                             return pid
-                if attempt or (self.scanned is not None and self.clock() - self.scanned < 0.05 and not found):
+                if attempt:
                     return None
                 self.owners, self.scanned = self.scan(), self.clock()
         return None
@@ -2695,6 +2829,31 @@ class Attribution:
                                        "not seen from here", "artex": True},
                 "sandbox": {**self.sandbox, "agent": "artex", "role": "artex"}}
 
+    def own_found(self, uid):
+        """What a socket of one of the users told apart by their owner (self.own) is, or None for any other user: ARTEX's
+        (artex_found), the connection proxy's or the session browser's (PROXY_WHY, BROWSER_WHY; "own" says whose)."""
+        whose = self.own.get(uid)
+        if whose == "artex":
+            return self.artex_found()
+        if whose is None:
+            return None
+        return {"process": {"unknown": PROXY_WHY if whose == "proxy" else BROWSER_WHY, "own": whose, "uid": uid},
+                **({"sandbox": self.sandbox} if self.sandbox else {})}
+
+    def not_found(self, sockets):
+        """Why none of SOCKETS (of /proc/net, read at the lookup's start) has a process found here: the scan ran out of
+        time (SLOW_WHY), their sockets are gone now (ENDED_WHY), or they are open with no /proc/PID here holding them
+        (UNSEEN_WHY, with their user)."""
+        if not self.complete:
+            return self.found(None, SLOW_WHY)
+        inodes = {s["inode"] for s in sockets}
+        still = [s for s in self.sockets() if s["inode"] in inodes]
+        if not still:
+            return self.found(None, ENDED_WHY)
+        result = self.found(None, UNSEEN_WHY)
+        result["process"]["uid"] = still[0]["uid"]
+        return result
+
     def lookup(self, protocol, address, port):
         """{"process", "sandbox"} for the socket of PROTOCOL bound to ADDRESS:PORT: the client end of a
         connection the proxy accepted, or of a DNS query."""
@@ -2715,12 +2874,17 @@ class Attribution:
             # sees the address its datagram came from, the socket table the one it is bound to.
             sockets = [s for s in found if s["local"][1] == key[2] and ipaddress.ip_address(s["local"][0]).is_unspecified]
         if not sockets:
-            result = self.found(None, "no such socket (closed already)")
-        elif self.artex_uid is not None and all(s.get("uid") == self.artex_uid for s in sockets):
-            result = self.artex_found()
-        else:
-            pid = next((p for p in map(self.owner, (s["inode"] for s in sockets)) if p), None)
-            result = self.found(pid, "the process ended or closed the socket before it was found")
+            return self.found(None, "no such socket (closed already)")
+        owners = {s.get("uid") for s in sockets}
+        labelled = self.own_found(next(iter(owners))) if len(owners) == 1 else None
+        if labelled is not None:
+            return labelled  # (by the socket's owner alone: nothing to look for, nothing to keep)
+        pid = next((p for p in map(self.owner, (s["inode"] for s in sockets)) if p), None)
+        if not pid:
+            return self.not_found(sockets)  # (never kept: the next lookup looks again)
+        result = self.found(pid, ENDED_WHY)
+        if "unknown" in result["process"]:  # (it ended while it was read)
+            return result
         with self.lock:
             self.cache[key] = (self.clock(), result)
             if len(self.cache) > 4096:
@@ -2736,13 +2900,18 @@ class Attribution:
             target = (str(ipaddress.ip_address(str(address))), int(port))
         except ValueError:
             return {"process": {"unknown": "not an address"}}
+        unfound = []
         for candidate in self.sockets():
             if candidate["protocol"] == protocol and candidate["remote"] == target and candidate["inode"]:
-                if self.artex_uid is not None and candidate.get("uid") == self.artex_uid:
-                    return {**self.artex_found(), "state": candidate["state"]}
+                labelled = self.own_found(candidate.get("uid"))
+                if labelled is not None:
+                    return {**labelled, "state": candidate["state"]}
                 pid = self.owner(candidate["inode"])
                 if pid:
                     return {**self.found(pid, "the process ended"), "state": candidate["state"]}
+                unfound.append(candidate)
+        if unfound:
+            return {**self.not_found(unfound), "state": unfound[0]["state"]}
         return self.found(None, "no socket to that destination any more")
 
     def openers(self, path, limit=4):
@@ -2802,75 +2971,3 @@ class Attribution:
             return pid, uid, gid
         data = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
         return struct.unpack("3i", data)
-
-
-# --- taint: untrusted content in the run ------------------------------------------------------------
-#
-# CaMeL's rule at sandbox-ai's layer: nothing here sees how data flows inside the model's context, so once
-# untrusted content has entered a run (a response of a host, or the result of an MCP tool, that a ruleset
-# marks untrusted), every later action may depend on it. Rules with "when": {"tainted": true} hold from then
-# on (writes to hosts other than the agent's own provider, pushes, chosen MCP tools: ask). The taint lasts for
-# the whole run, and only the human takes it back (sandbox-ai net untaint); a new run starts untainted.
-
-class Taint:
-    """The run's taint, held by the supervisor. MIRROR: a copy the proxy reads (in PROXY_RUN, which the agent
-    cannot see); LOG: the file taint events are appended to (the run's connection log)."""
-
-    def __init__(self, mirror=None, log=None, clock=time.time):
-        self.mirror, self.log, self.clock = mirror, log, clock
-        # The mirror is written on a change only: the proxy reads a missing one as untainted, and a file made at
-        # start-up would be handed to the proxy's user with the rest of its directory.
-        self.lock, self.state = threading.Lock(), {"tainted": False}
-
-    def shown(self):
-        with self.lock:
-            return dict(self.state)
-
-    def mark(self, source):
-        """Untrusted content entered the run: SOURCE {"layer", "rule", "ruleset", "what"}. The first source and
-        its time are kept, later ones counted. Returns the new state."""
-        source = {key: printable_text(str(value), 300) for key, value in (source or {}).items()
-                  if key in ("layer", "rule", "ruleset", "what") and value is not None}
-        with self.lock:
-            first = not self.state.get("tainted")
-            if first:
-                self.state = {"tainted": True, "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock())),
-                              "source": source, "sources": 1}
-            else:
-                self.state["sources"] = self.state.get("sources", 1) + 1
-            state = dict(self.state)
-        if first:
-            self.write()
-            self.append({"event": "taint", "taint": state})
-        return state
-
-    def reset(self, by="the human (sandbox-ai net untaint)"):
-        """Take the taint back; only the human does. Returns the state before."""
-        with self.lock:
-            before, self.state = self.state, {"tainted": False}
-        if before.get("tainted"):
-            self.write()
-            self.append({"event": "untaint", "by": by, "was": before})
-        return before
-
-    def write(self):
-        if self.mirror is not None:
-            with contextlib.suppress(OSError):
-                write_new(Path(self.mirror), json.dumps(self.shown()), 0o644)
-
-    def append(self, record):
-        if self.log is not None:
-            # Under the connection log's lock, as the proxy writes it: its rotation (rotate_held_log) empties it under
-            # that lock - a record appended without it between the last copy and the emptying was lost.
-            with contextlib.suppress(OSError):
-                append_record(self.log, (json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                                                     **record}) + "\n").encode(), 0o600)
-
-    @staticmethod
-    def because(state):
-        """Why a rule for tainted runs held: "untrusted content from WHAT (rule ID of RULESET) entered this run
-        at TIME"."""
-        source = state.get("source") or {}
-        rule = f" (rule {source['rule']} of {source.get('ruleset', '?')})" if source.get("rule") else ""
-        return f"untrusted content from {source.get('what', 'a source marked untrusted')}{rule} entered this run " \
-               f"at {state.get('since', '?')}"

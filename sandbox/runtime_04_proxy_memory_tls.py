@@ -188,8 +188,8 @@ def firejail_command(before, nested=False, shutdown=False):
         command.append("--deterministic-exit-code")
     if shutdown and "--deterministic-shutdown" in help_text:
         command.append("--deterministic-shutdown")
-    for private in (LOG_DIR, VNC_DIR, PROXY_DIR, PROXY_RUN, CONTROL_DIR, MCP_UPSTREAM_DIR, VM_CONTROL_DIR,
-                    PACKAGES_DIR):
+    for private in (LOG_DIR, VNC_DIR, PROXY_DIR, PROXY_RUN, PUSH_CHECK_DIR, CONTROL_DIR, MCP_UPSTREAM_DIR,
+                    VM_CONTROL_DIR, PACKAGES_DIR):
         if private.is_dir():
             command.append(f"--blacklist={private}")
     if DNS_LISTS_DIR.is_dir():  # the DNS blocklists, for the proxy and the DNS stub alone
@@ -325,13 +325,18 @@ def record_end(begun, exit_path=AGENT_EXIT, ended_path=TMUX_ENDED, out=None):
 
 
 COMPANION_SESSION = "agent-{agent}"  # agent_sandbox.COMPANION_TAB_SESSION, agents_live.TMUX_SESSION
+# Bytes of the arguments of the guard's tmux command at most as they are (tmux takes 16 KiB in one command, its
+# MAX_IMSGSIZE, less its headers; kept well below): longer, the agents' windows read their commands from the
+# session's config (tmux_command).
+TMUX_COMMAND_LIMIT = 12 << 10
 COMPANION_NAME = LazyRegex(r"[a-z][a-z0-9]{0,31}")
 
 
-def companion_lines(companions, confine=False):
+def companion_lines(companions, confine=False, from_config=False):
     """[(agent, shell line)] of COMPANIONS ([[agent, command]] of the session's config, written by the launcher):
-    each command (CONFINE: behind confined_agent), then - once it exits - what it said and a shell in its terminal. A
-    damaged entry is left out."""
+    each command (CONFINE: behind confined_agent; FROM_CONFIG too: read from the session's config there,
+    confined_from_config), then - once it exits - what it said and a shell in its terminal. A damaged entry is left
+    out."""
     found = []
     for item in companions or []:
         if not (isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], str)
@@ -339,7 +344,9 @@ def companion_lines(companions, confine=False):
                 and all(isinstance(word, str) for word in item[1])):
             continue
         name = item[0]
-        found.append((name, f"{shlex.join(confined_agent(item[1]) if confine else item[1])}; printf '\\nagent-sandbox: {name} exited (status %s); type {name} "
+        program = confined_from_config(f"companion:{name}") if confine and from_config else \
+            confined_agent(item[1]) if confine else item[1]
+        found.append((name, f"{shlex.join(program)}; printf '\\nagent-sandbox: {name} exited (status %s); type {name} "
                             f"to start it again, exit closes this terminal\\n' \"$?\"; exec bash"))
     return found
 
@@ -432,20 +439,30 @@ def tmux_command(command, detached=False, sealed=None, companions=(), confine=Fa
     shell relay), detached, or a window of its own in the agent's session when tmux runs in this terminal. They end
     with the sandbox (the guard waits for the agent's session alone); one that exits leaves a shell in its terminal,
     where it is started again by its name."""
-    # (trap: Ctrl-C reaches the window's bash too, which stops after a child that died of SIGINT - the exit file and
-    # the note were left out; a trapped signal is the agent's own again, and the note's wait is ended by Enter alone)
-    agent = ("trap : INT; agent_begun=$(date +%s); " + shlex.join(confined_agent(command) if confine else command)
-             + "; agent_status=$?; agent_ended=$(date +%s); trap - INT")
-    if detached:  # the agent's exit status and when, for the guard's account of the end
-        agent += f'; {shlex.join([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", AGENT_EXIT_ARG])} "$agent_status" "$agent_ended" {AGENT_EXIT}'
-    # (in bash: the note's wait reads with a timeout, which sh's read has not)
-    agent = shlex.join(["bash", "-c", agent + "; " + agent_end_note(shown_program(command))])
-    tmux = ["tmux", "-u", *TMUX_OPTIONS, "new-session", *(["-d"] if detached else []), "-s", "sandbox", "-n", "agent",
-            "-c", "/work", agent, ";", "new-window", "-d", "-n", "shell", "-c", "/work",
-            exclusive_shell() if exclusive else "bash"]
-    for name, line in companion_lines(companions, confine):
-        tmux += [";", "new-session", "-d", "-s", COMPANION_SESSION.format(agent=name), "-n", name, "-c", "/work",
-                 line] if detached else [";", "new-window", "-d", "-t", "sandbox:", "-n", name, "-c", "/work", line]
+    def windows(from_config):
+        # (trap: Ctrl-C reaches the window's bash too, which stops after a child that died of SIGINT - the exit file
+        # and the note were left out; a trapped signal is the agent's own again, and the note's wait is ended by Enter
+        # alone)
+        program = confined_from_config("agent") if from_config else confined_agent(command) if confine else command
+        agent = ("trap : INT; agent_begun=$(date +%s); " + shlex.join(program)
+                 + "; agent_status=$?; agent_ended=$(date +%s); trap - INT")
+        if detached:  # the agent's exit status and when, for the guard's account of the end
+            agent += f'; {shlex.join([*SUPERVISOR_PYTHON, "/sandbox/runtime.py", AGENT_EXIT_ARG])} "$agent_status" "$agent_ended" {AGENT_EXIT}'
+        # (in bash: the note's wait reads with a timeout, which sh's read has not)
+        agent = shlex.join(["bash", "-c", agent + "; " + agent_end_note(shown_program(command))])
+        tmux = ["tmux", "-u", *TMUX_OPTIONS, "new-session", *(["-d"] if detached else []), "-s", "sandbox", "-n",
+                "agent", "-c", "/work", agent, ";", "new-window", "-d", "-n", "shell", "-c", "/work",
+                exclusive_shell() if exclusive else "bash"]
+        for name, line in companion_lines(companions, confine, from_config):
+            tmux += [";", "new-session", "-d", "-s", COMPANION_SESSION.format(agent=name), "-n", name, "-c", "/work",
+                     line] if detached else [";", "new-window", "-d", "-t", "sandbox:", "-n", name, "-c", "/work", line]
+        return tmux
+    tmux = windows(False)
+    # One tmux command carries 16 KiB at most ("command too long": the guard ended before its relay ran - codex with
+    # ~50 MCP servers, four -c options each). Longer, each agent's window reads its command line from the session's
+    # config (read-only for the sandbox), where the launcher wrote it: confined_from_config.
+    if confine and sum(len(word.encode()) + 1 for word in tmux[1:]) > TMUX_COMMAND_LIMIT:
+        tmux = windows(True)
     if not detached:
         return tmux
     attach_at, shell_at = (f"fd:{sealed[0]}", f"fd:{sealed[1]}") if sealed else (ATTACH_SOCKET, SHELL_SOCKET)
@@ -573,6 +590,9 @@ def start_cairn_relay(config, env, popen=subprocess.Popen):
 
 PROXY_DIR = Path("/sandbox/proxy")        # from the launcher: proxy.json, push.json, privacy.py
 PROXY_RUN = Path("/run/sandbox-proxy")    # CA key and server certificates: the proxy user's alone
+# The push checker's TMPDIR: where it indexes a pushed pack (privacy.PushedPack). Hidden from the agent (firejail_command),
+# who runs as the checker's user: it could otherwise change the store while the check reads it.
+PUSH_CHECK_DIR = Path("/run/sandbox-push-check")
 CA_DIR = Path("/run/sandbox-ca")          # the CA certificate and the CA bundle the agent trusts
 PROXY_PORT = 15001
 PROXY_UID = 1

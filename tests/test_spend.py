@@ -325,6 +325,7 @@ class Relay:
 
     def close(self):
         self.stop.set()
+        self.server.close([self.listener])  # (its accept loops end before the listener is closed)
         self.listener.close()
         os.close(self.fd)
         os.close(self.spend_fd)

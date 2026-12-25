@@ -42,7 +42,10 @@ def test_the_shipped_catalog_is_valid_and_every_category_has_lists():
     by_category = {}
     for entry in catalog["lists"]:
         by_category.setdefault(entry["category"], []).append(entry["id"])
-        assert entry["url"].startswith("https://"), entry["id"]
+        if entry.get("builtin"):  # (sandbox-ai's own list: a file of the package, never downloaded)
+            assert (ROOT / "sandbox" / entry["builtin"]).is_file() and "url" not in entry, entry["id"]
+        else:
+            assert entry["url"].startswith("https://"), entry["id"]
         assert entry["verified"], f"{entry['id']}: a URL nobody checked is not shipped"
         assert entry.get("note") and entry.get("note_de"), entry["id"]
         if entry.get("kind") == "ip":

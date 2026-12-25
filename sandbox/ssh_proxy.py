@@ -692,8 +692,14 @@ def create_command(a, pod, service, session, l=None, limits=None):
         argv += ["--cpus", str(service["cpus"])]
     if "pids" in limits:
         argv += ["--pids-limit", str(service["pids"])]
+    machine = l.on_machine(a)
     for source, target, mode in mounts(a, session, service):
+        if machine and target == CTL_DIR:
+            continue
         argv += l.mount_option(source, target, mode)
+    if machine:  # (macOS: no socket can be made in a folder of the Mac shared into podman machine's VM - EINVAL; the
+        # host reaches the control socket through podman exec of the server's ctl instead: link_for)
+        argv += ["--tmpfs", f"{CTL_DIR}:rw,nosuid,nodev,noexec,mode=0700,size=1m"]
     return argv + ["--entrypoint", PYTHON, image, "-I", SERVER_PATH, "serve", "--config", CONFIG_PATH], \
         {KEY_ENV: state["keys"][service["key"]], HOSTKEY_ENV: state["host_key"]}
 

@@ -7,6 +7,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import home_guard  # noqa: E402
 import sigint_restore  # noqa: E402,F401  (SIGINT given back to a run started with it ignored)
+import socket_guard  # noqa: E402
+
+socket_guard.install()  # shutdown() of a server fails after a while instead of waiting for ever; a listener the tests
+# close is shut down first when a thread waits in accept() on it (tests/socket_guard.py)
 
 _REAL_LOGINS = {}
 
@@ -193,6 +197,23 @@ def no_fake_host_process_outlives_the_test():
     if problems:
         pytest.fail("the test left processes of its fake host running (ended now; stop what the test started, e.g. "
                     "`sandbox-ai mcp stop NAME`):\n" + "\n".join(problems), pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def no_thread_accepts_on_a_closed_socket():
+    """No thread the test started is left in accept() on a socket the test closed: Linux restarts such an accept()
+    after a signal on the same descriptor NUMBER - by then a later test's server's, whose connections it takes
+    (2026-12-21: the hang of test_login_keepalive; tests/socket_guard.py). A test stops a ProxyServer with
+    server.close([listener]) before it closes the listener, an accept loop of its own with
+    listener.shutdown(socket.SHUT_RDWR) and a join of its thread."""
+    import threading
+    before = set(threading.enumerate())
+    yield
+    left = socket_guard.left_on_closed_sockets(before)
+    if left:
+        pytest.fail("the test left threads waiting in accept() on a socket it closed (stop the server first: "
+                    "server.close([listener]) / listener.shutdown(socket.SHUT_RDWR) + join, then close):\n"
+                    + "\n".join(f"{thread.name}:\n{where}" for thread, where in left.items()), pytrace=False)
 
 
 def pytest_sessionfinish(session, exitstatus):

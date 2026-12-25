@@ -28,6 +28,7 @@ import time
 import zlib
 
 import pytest
+import socket_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -192,7 +193,7 @@ class Backend:
             threading.Thread(target=self.serve, args=(raw,), daemon=True).start()
 
     def close(self):
-        self.listener.close()
+        socket_guard.close_listener(self.listener)
 
     def serve(self, raw):
         try:
@@ -335,6 +336,7 @@ class Proxy:
         return [r for r in (json.loads(line) for line in self.path.read_text().splitlines()) if "event" not in r]
 
     def close(self):
+        self.server.close([self.listener])  # (its accept loops end before the listener is closed)
         self.listener.close()
         os.close(self.fd)
         os.close(self.spend_fd)

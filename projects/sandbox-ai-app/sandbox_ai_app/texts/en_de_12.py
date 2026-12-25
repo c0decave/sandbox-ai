@@ -576,9 +576,6 @@ TEXTS = {
     '({name} again, at an address that did not prove to be it: the name is released)': {
         'en': '({name} again, at an address that did not prove to be it: the name is released)',
         'de': '({name} schon wieder, unter einer Adresse, die sich nicht als dieser Name erwies: Der Name ist freigegeben)'},
-    '({name} again, at another address: release the name to end these questions)': {
-        'en': '({name} again, at another address: release the name to end these questions)',
-        'de': '({name} schon wieder, unter einer anderen Adresse: Geben Sie den Namen frei, dann enden diese Rückfragen)'},
     '(the {nth} question for this name)': {
         'en': '(the {nth} question for this name)',
         'de': '(die {nth} Rückfrage zu diesem Namen)'},
@@ -961,6 +958,15 @@ TEXTS = {
     'Its display was not started: {why}': {
         'en': 'Its display was not started: {why}',
         'de': 'Seine Anzeige wurde nicht gestartet: {why}'},
+    "Its browser runs as the pod's root (without capabilities), not as its own user: {why}": {
+        'en': "Its browser runs as the pod's root (without capabilities), not as its own user: {why}",
+        'de': 'Sein Browser läuft als root des Pods (ohne Capabilities), nicht als eigener Benutzer: {why}'},
+    'Its browser does not run: {why}. Stop it and start it again (right click).': {
+        'en': 'Its browser does not run: {why}. Stop it and start it again (right click).',
+        'de': 'Sein Browser läuft nicht: {why}. Stoppen und neu starten (Rechtsklick).'},
+    'Its browser ended ({why}); it starts again.': {
+        'en': 'Its browser ended ({why}); it starts again.',
+        'de': 'Sein Browser wurde beendet ({why}); er startet neu.'},
     'No new identity: {why}': {
         'en': 'No new identity: {why}',
         'de': 'Keine neue Identität: {why}'},

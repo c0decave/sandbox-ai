@@ -32,6 +32,8 @@ import re
 # pnpm-lock.yaml has it (all published before the release: at least 22 days old), integrity checked by pnpm. ZCode has no
 # npm package of its own.
 VERSION = "4.0.0"
+# What `zcode --version` prints: the CLI package's own version (apps/zcode-cli/package.json), not the release's.
+CLI_VERSION = "0.18.0"
 PUBLISHED = "2026-11-23"
 COMMIT = "a4b4445141eb7d3b3e99eada9292775383bfc44e"
 TREE = "c8a7d55a4a12b894795ffffda85db30172236d0b"

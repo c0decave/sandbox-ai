@@ -290,8 +290,11 @@ def lent_lookup(query, resolver, timeout=5.0, tcp=False):
     return answer
 
 
-def accepting_ended(server):
-    """Whether the listening socket SERVER is closed (its accept() fails for good), not only failing for a moment."""
+def accepting_ended(server, exc=None):
+    """Whether the listening socket SERVER is closed or shut down (its accept() fails for good: EXC, its error, is
+    EINVAL after a shutdown), not only failing for a moment (no descriptor left)."""
+    if getattr(exc, "errno", None) == errno.EINVAL:
+        return True
     try:
         return server.fileno() < 0
     except (OSError, ValueError):
@@ -353,7 +356,8 @@ class Lender:
             server.close()
             raise
         self.server = server
-        threading.Thread(target=self.serve, daemon=True).start()
+        self.serving = threading.Thread(target=self.serve, daemon=True)
+        self.serving.start()
         return self
 
     def serve(self):
@@ -363,8 +367,8 @@ class Lender:
         while True:
             try:
                 conn, _ = self.server.accept()
-            except OSError:
-                if accepting_ended(self.server):
+            except OSError as exc:
+                if accepting_ended(self.server, exc):
                     return
                 time.sleep(ACCEPT_PAUSE)
                 continue
@@ -426,11 +430,30 @@ class Lender:
             (slots or self.slots).release()
 
     def close(self):
+        """Shut the socket down, wait for its accept loop to end, then close it: a thread left in accept() on a closed
+        socket takes the connections of the next socket with that descriptor number (runtime: ProxyServer.close)."""
         if self.server is not None:
-            with contextlib.suppress(OSError):
-                self.server.close()
+            stop_accepting([self.server], [getattr(self, "serving", None)])
             with contextlib.suppress(OSError):
                 self.path.unlink()
+
+
+ACCEPT_STOP_WAIT = 5.0
+
+
+def stop_accepting(sockets, threads, wait=ACCEPT_STOP_WAIT):
+    """SOCKETS shut down (an accept() or recv() blocked on one returns), THREADS (their loops) waited for, at most
+    WAIT seconds in all, then the sockets closed."""
+    for sock in sockets:
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+    deadline = time.monotonic() + wait
+    for thread in threads:
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(max(0.0, deadline - time.monotonic()))
+    for sock in sockets:
+        with contextlib.suppress(OSError):
+            sock.close()
 
 
 def ask_lender(request, path=None, timeout=10, token=None):
@@ -545,8 +568,8 @@ class Borrower:
         while True:
             try:
                 conn, _ = server.accept()
-            except OSError:
-                if accepting_ended(server):
+            except OSError as exc:
+                if accepting_ended(server, exc):
                     return
                 time.sleep(ACCEPT_PAUSE)
                 continue
@@ -570,14 +593,16 @@ class Borrower:
         except BaseException:
             self.close()
             raise
+        self.threads = []
         for target, sock in ((self.accept_tcp, tcp), (self.serve_udp, udp), (self.accept_dns, dns_tcp)):
-            threading.Thread(target=target, args=(sock,), daemon=True).start()
+            thread = threading.Thread(target=target, args=(sock,), daemon=True)
+            thread.start()
+            self.threads.append(thread)
         return self
 
     def close(self):
-        for sock in self.sockets:
-            with contextlib.suppress(OSError):
-                sock.close()
+        """As the lender's close: the accept loops end before their sockets are closed."""
+        stop_accepting(self.sockets, getattr(self, "threads", ()))
 
     def accept_tcp(self, server):
         self.accepted(server, self.relay)

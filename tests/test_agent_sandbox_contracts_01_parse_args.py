@@ -1561,6 +1561,7 @@ def test_wait_child(scenario, monkeypatch):
     monkeypatch.setattr(s.signal, "signal", register)
     child = Mock()
     child.poll.return_value = 0 if scenario == "edge" else None
+    monkeypatch.setitem(s.wait_child.__globals__, "child_stopped", lambda pid: True)  # frozen: SIGSTOP (bwrap pause)
     def wait():
         for sig, handler in handlers.items():
             handler(sig, None)
@@ -1579,6 +1580,18 @@ def test_wait_child(scenario, monkeypatch):
         # Each forwarded signal is followed by SIGCONT: a frozen child (a canary's pause) would hold it for good.
         assert [call.args[0] for call in child.send_signal.call_args_list] == [
             signal.SIGTERM, signal.SIGCONT, signal.SIGINT, signal.SIGCONT, signal.SIGHUP, signal.SIGCONT]
+    # A child that is not stopped gets the signal alone (class review R2C-1: macOS's `podman run` client, given
+    # SIGCONT, no longer ends on SIGTERM).
+    monkeypatch.setitem(s.wait_child.__globals__, "child_stopped", lambda pid: False)
+    child.send_signal.reset_mock()
+    handlers.clear()
+    if scenario == "sad":
+        with pytest.raises(OSError, match="wait failed"):
+            s.wait_child(child)
+    else:
+        s.wait_child(child)
+    assert [call.args[0] for call in child.send_signal.call_args_list] == (
+        [] if scenario == "edge" else [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
 
 
 def test_inner_bootstrap(scenario, monkeypatch, tmp_path):

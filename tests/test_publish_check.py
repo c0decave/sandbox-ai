@@ -330,9 +330,11 @@ def test_any_other_write_to_a_public_host_is_checked_too_and_with_publish_never_
     big = json.dumps({"text": "x" * (rt.PUBLISH_LIMIT + 10)}).encode()
     assert world.send("api.github.com", "/markdown", big).startswith(b"HTTP/1.1 200")
     assert world.last()["privacy"]["unchecked"].startswith("its body is larger than 1 MiB")
-    # the same to a publishing endpoint: refused, said why
-    assert "cannot be checked (its body is larger than 1 MiB)" in refused(
-        world.send("api.github.com", "/repos/a/b/issues", big))
+    # the same to a publishing endpoint: the human's question, never passed unsaid (R4-3; refused without anybody to ask:
+    # test_an_upload_too_large_to_check_is_asked_and_passes_only_on_the_humans_yes)
+    assert world.send("api.github.com", "/repos/a/b/issues", big).startswith(b"HTTP/1.1 200")
+    (kind, details), = asker.questions
+    assert details["privacy"]["unchecked"] == "its body is larger than 1 MiB"
 
 
 def test_reads_and_the_privacy_check_off_are_not_held(world):
@@ -405,9 +407,9 @@ def test_a_large_binary_release_asset_passes_as_binary_a_large_text_is_refused(w
     """Live 0.2.55: an AppImage (> 32 MiB) uploaded to uploads.github.com was refused as "cannot be checked (its body
     is larger than 32 MiB)", while a smaller binary passes recorded as not text. A body whose start is binary is not
     text at any size: it passes as the smaller one does; a large text (or one the proxy would have to unpack) is still
-    refused."""
+    refused (R4-3: asked; the human's no here)."""
     monkeypatch.setattr(rt, "PACKAGE_UPLOAD_LIMIT", 64 << 10)
-    world.start(asker=Asker())
+    world.start(asker=Asker(decision="deny"))
     asset = b"\x7fELF\x02\x01\x01\x00" + bytes(range(256)) * 1024  # 256 KiB, NULs in its start
     path = "/repos/a/b/releases/1/assets?name=tool.AppImage"
     answer = world.send("uploads.github.com", path, asset, headers=("Content-Type: application/octet-stream",))
@@ -427,9 +429,10 @@ def test_a_large_binary_release_asset_passes_with_the_type_curl_or_its_extension
     @tool.AppImage` labels the body application/x-www-form-urlencoded unless told otherwise, and an Office file's type
     (application/vnd.openxmlformats-...) holds "xml": both large binary release assets were refused as text that
     cannot be checked. A release asset endpoint stores the bytes as they are: a binary body passes whatever form label
-    it carries; a binary body labelled as a form elsewhere, and a real XML or JSON type, are still read or refused."""
+    it carries; a binary body labelled as a form elsewhere, and a real XML or JSON type, are still read or refused
+    (R4-3: asked; the human's no here)."""
     monkeypatch.setattr(rt, "PACKAGE_UPLOAD_LIMIT", 64 << 10)
-    world.start(asker=Asker())
+    world.start(asker=Asker(decision="deny"))
     asset = b"\x7fELF\x02\x01\x01\x00" + bytes(range(256)) * 1024
     path = "/repos/a/b/releases/1/assets?name=tool.AppImage"
     for kind in ("application/x-www-form-urlencoded",
@@ -529,10 +532,10 @@ def test_a_large_crate_is_no_binary_its_metadata_is_what_is_checked(world, monke
 def test_a_body_is_binary_only_when_what_is_read_of_it_is(world, monkeypatch):
     """review 2026-12-03 r1: a junk start (the first bytes not UTF-8, no NUL) followed by a large text passed as
     "binary" at any size, while the same body below the limit is read as a whole: the text is read then. Binary means
-    that what was read of the body is, not only its start."""
+    that what was read of the body is, not only its start (R4-3: asked; the human's no here)."""
     monkeypatch.setattr(rt, "PACKAGE_UPLOAD_LIMIT", 64 << 10)
     monkeypatch.setattr(rt, "PUBLISH_BINARY_START", 1024)
-    world.start(asker=Asker())
+    world.start(asker=Asker(decision="deny"))
     body = b"\xff" * 1024 + (CODENAME + "\n").encode() * ((300 << 10) // len(CODENAME))
     message = refused(world.send("uploads.github.com", "/repos/a/b/releases/1/assets?name=x", body,
                                  headers=("Content-Type: application/octet-stream",)))
@@ -575,3 +578,72 @@ def test_linger_on_a_closed_client_is_harmless():
     assert rt.ProxyServer.linger(ours, idle=0.2) == 0
     ours.close()
     assert rt.ProxyServer.linger(ours, idle=0.2) == 0  # (OSError: nothing to read, nothing raised)
+
+
+# --- what cannot be checked is the human's question (review round 1, R4-3: "pentest: no nanny") ----------------------
+
+def pypi_upload(size):
+    """A PyPI upload (multipart, as twine sends it) of SIZE bytes or more: its text parts alone are that large."""
+    boundary = "xyz"
+    return (f"--{boundary}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\ntoolkit\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\n"
+            + "a long description\n" * (size // 19 + 1) + f"\r\n--{boundary}--\r\n").encode(), \
+        (f"Content-Type: multipart/form-data; boundary={boundary}",)
+
+
+def test_an_upload_too_large_to_check_is_asked_and_passes_only_on_the_humans_yes(world, monkeypatch):
+    monkeypatch.setattr(rt, "PACKAGE_UPLOAD_LIMIT", 64 << 10)
+    form, headers = pypi_upload(100 << 10)
+    # nobody to ask (--ask off): refused, said why, as before
+    world.start()
+    assert "cannot be checked (its body is larger than 0 MiB)" in refused(world.send("upload.pypi.org", "/legacy/",
+                                                                                      form, headers=headers))
+    # the human says no: refused
+    asker = Asker(decision="deny")
+    world.start(asker=asker)
+    message = refused(world.send("upload.pypi.org", "/legacy/", form, headers=headers))
+    assert message.startswith("sandbox-ai: not approved (answered): privacy: this package to upload.pypi.org cannot "
+                              "be checked (its body is larger than 0 MiB)"), message
+    (kind, details), = asker.questions
+    assert kind == "http" and details["category"] == "pushes" and details["rule"] == "unchecked"
+    assert details["privacy"]["unchecked"] == "its body is larger than 0 MiB" and "remember" not in details["privacy"]
+    assert world.seen == []
+    # the human says yes: it goes out, recorded as not checked
+    asker = Asker(decision="allow")
+    world.start(asker=asker)
+    assert world.send("upload.pypi.org", "/legacy/", form, headers=headers).startswith(b"HTTP/1.1 200")
+    privacy = world.last()["privacy"]
+    assert privacy["approved"] is True and privacy["unchecked"] == "its body is larger than 0 MiB", privacy
+    assert len(world.seen) == 1 and len(asker.questions) == 1
+
+
+def test_a_body_in_an_encoding_the_proxy_does_not_undo_is_asked(world):
+    asker = Asker(decision="allow")
+    world.start(asker=asker)
+    answer = world.send("api.github.com", "/repos/a/b/issues", b"\x00\x01", headers=(
+        "Content-Type: application/json", "Content-Encoding: br"))
+    assert answer.startswith(b"HTTP/1.1 200"), answer[:300]
+    (kind, details), = asker.questions
+    assert details["privacy"]["unchecked"] == "its body is br-encoded, which the proxy does not undo"
+
+
+def test_what_cannot_be_read_the_way_the_server_reads_it_stays_refused_unasked(world):
+    """Two Content-Types, a gzip body that does not unpack: the proxy cannot say what the server reads - no question
+    could tell the human what goes out."""
+    asker = Asker(decision="allow")
+    world.start(asker=asker)
+    assert "cannot be checked" in refused(world.send("api.github.com", "/repos/a/b/issues", b"{}", headers=(
+        "Content-Type: application/json", "Content-Encoding: gzip")))
+    assert asker.questions == []
+
+
+def test_an_upload_too_large_to_check_is_decided_by_the_runs_pushes_setting(world, monkeypatch):
+    monkeypatch.setattr(rt, "PACKAGE_UPLOAD_LIMIT", 64 << 10)
+    form, headers = pypi_upload(100 << 10)
+    asker = Asker(decision="allow")
+    world.start(asker=asker)
+    rt.write_decisions(world.proxy.server.run_dir, {"pushes": "deny"})
+    assert "refused without a question" in refused(world.send("upload.pypi.org", "/legacy/", form, headers=headers))
+    rt.write_decisions(world.proxy.server.run_dir, {"pushes@upload.pypi.org": "allow"})
+    assert world.send("upload.pypi.org", "/legacy/", form, headers=headers).startswith(b"HTTP/1.1 200")
+    assert asker.questions == [] and world.last()["privacy"]["decided"] == "pushes@upload.pypi.org=allow"

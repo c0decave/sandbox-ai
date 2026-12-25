@@ -314,7 +314,7 @@ def test_the_human_sees_every_port_a_group_covers_and_always_remembers_each():
                 "ports": list(range(22, 40))}
     text = approvals.what(question)
     assert "18 ports of this address wait (22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33 and 6 more): the answer " \
-           "covers them all" in text
+           "covers these, not the scan's next ones (every port of the address: allow --address)" in text
     assert approvals.group_destinations(question)[:2] == ["1.1.1.1:22", "1.1.1.1:23"]
     assert len(approvals.group_destinations(question)) == 18
     assert approvals.group_destinations({"address": "2001:db8::1", "port": 22}) == ["[2001:db8::1]:22"]

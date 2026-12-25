@@ -209,6 +209,12 @@ def target(name, start, option):
         raise Refused(text, code) from None
     shown = printable(entry["name"])
     restart = restart_words(entry["name"], option)
+    if m.launcher().machine_record(record):
+        # (the relay is switched by handing the new instance's socket folder over: a descriptor does not cross podman
+        # machine's VM - net.ask_machine - so a running start on a Mac takes the change at its restart)
+        raise Refused(f"on macOS a running start cannot be switched to another instance of an MCP server (podman "
+                      f"machine's VM takes no socket handed over): restart {shown} with the change (its conversation "
+                      f"continues): sandbox-ai {shlex.join(restart)}", "restart", restart)
     if not record.get("mcp_switch"):
         raise Refused(f"{shown} was started by a sandbox-ai that cannot change an MCP server while it runs: restart "
                       f"it with the change (its conversation continues): sandbox-ai {shlex.join(restart)}", "restart",

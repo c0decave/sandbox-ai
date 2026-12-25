@@ -340,6 +340,21 @@ def test_a_run_without_the_port_says_why_its_restart_helps():
     assert refused.code == "restart" and "older sandbox-ai" in str(refused) and "high or paranoid" in str(refused)
 
 
+def test_on_macos_a_tor_run_says_tor_browser_does_not_run_there_instead_of_a_restart_that_cannot_help(monkeypatch):
+    """Live matrix 2026-12-21 (macOS): `browser start NAME torbrowser` in a Tor run said "started by an older
+    sandbox-ai, or in the mode high or paranoid ...: sandbox-ai resume NAME --restart --browser torbrowser" - but on
+    podman machine no Tor start opens Tor Browser's SocksPort (vpn.tor_browser_wanted), so that restart refused again."""
+    bl = load("browser_live_for_revtb_mac_tests", "sandbox/browser_live.py")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    refused = bl.tor_browser_refusal({"name": "web"}, {"vpn_type": "tor", "tor_browser_socks": None,
+                                                       "backend": "podman"}, ["--browser", "torbrowser"])
+    assert refused.code == "refused" and "macOS" in str(refused) and "--restart" not in str(refused), str(refused)
+    monkeypatch.setattr(sys, "platform", "linux")
+    refused = bl.tor_browser_refusal({"name": "web"}, {"vpn_type": "tor", "tor_browser_socks": None,
+                                                       "backend": "podman"}, ["--browser", "torbrowser"])
+    assert refused.code == "restart"
+
+
 # -- revtb 3 (fixed): a Tor Browser started while the run goes on is in the connection log, as a start's is -----------
 
 def test_the_supervisor_records_a_tor_browser_added_while_it_runs():

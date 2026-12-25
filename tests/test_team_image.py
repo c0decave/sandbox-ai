@@ -92,6 +92,22 @@ def test_opencode2_is_opencode2_only_and_opencode_stays_opencode_1():
                                    "ENV HOME=/root\nWORKDIR /work")
 
 
+def test_zcode_in_a_team_runs_without_node_26s_ffi_module():
+    """Live (0.2.87 matrix, a Mac): ZCode as a companion of Pi (the team image) ended at once: 'Failed to initialize
+    OpenTUI render library: Node FFI backend does not support usize until (yet)'. Its own image has Node.js 24 (its
+    mise.toml's), the team image Node.js 26, whose node:ffi OpenTUI takes and cannot use; without it OpenTUI takes its
+    koffi backend, as on Node.js 24. In the team image zcode runs with --no-experimental-ffi (an option Node.js 24 does
+    not know: its own image keeps the plain command)."""
+    node = re.search(r"^ARG NODE_IMAGE=docker\.io/library/node:(\d+\.|lts-)", own("team"), re.M)
+    # (0.2.86's team image takes node:lts - Node.js 26 since 2026-10 - 0.2.87 pins 26)
+    assert node and (node.group(1) == "lts-" or int(node.group(1)[:-1]) >= 26)
+    assert re.search(r"^ARG NODE_IMAGE=docker\.io/library/node:24\.", own("zcode"), re.M)
+    assert "'#!/usr/bin/env node'" in own("zcode") and "--no-experimental-ffi" not in own("zcode")
+    layer = T.layer("zcode")
+    assert "'#!/usr/bin/env -S node --no-experimental-ffi'" in layer and "'#!/usr/bin/env node'" not in layer
+    assert "zcode --version" in layer  # (the layer's own check runs it: a Node.js without the option fails the build)
+
+
 def test_a_changed_containerfile_stops_the_build_instead_of_a_silent_copy(tmp_path):
     for name in ("Containerfile.team", "Containerfile.opencode2"):
         (tmp_path / name).write_text((SANDBOX / name).read_text())

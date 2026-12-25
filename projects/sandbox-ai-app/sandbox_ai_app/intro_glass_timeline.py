@@ -2,10 +2,11 @@
 
 1. cube    a glass cube draws itself, edge by edge, and turns slowly: the sandbox;
 2. grow    inside it a network of light grows from a seed - nodes and links, signals running along them: the AI;
-3. walls   tendrils reach the walls: each touch ripples over the glass, and the wall holds;
-4. port    one tendril finds the port in the right wall - the proxy. Two signals pass it to their hosts (on the
-           allow-list), a third, to a tracker, flashes red at the port and bounces back;
-5. title   the cube shrinks into the mark, "sandbox-ai", the tagline and the agents' names (as the classic one);
+3. walls   tendrils reach the walls: each touch is an impact - the wall flashes, ripples, holds, the tendril recoils;
+4. port    one tendril finds the port in the right wall - the proxy, a slot. Two signals pass it to their hosts (on
+           the allow-list), a third, to a tracker, flashes red at the port and bounces back, a fourth passes;
+5. title   the cube shrinks, turning face-on: a square, whose sides become the mark's brackets; "sandbox-ai", the
+           tagline and the agents' names (as the classic one);
 6. out     everything fades and the app is there.
 
 The cube is a 3D model (its corners at -1..1 on each axis, the network inside it) turned and projected on the
@@ -24,10 +25,19 @@ PHASES = (("cube", 0.0, 1.3), ("grow", 1.3, 3.15), ("walls", 3.15, 3.95), ("port
           ("title", C.TITLE_START, C.OUT[0]), ("out", *C.OUT))
 DURATION = PHASES[-1][2]
 STATIC_DURATION = C.STATIC_DURATION
-CAPTIONS = ((0, 1.45, 3.2), (1, 3.2, 4.45), (2, 4.45, 6.3))
+CAPTIONS = ((0, 0.95, 2.75), (1, 2.75, 4.6), (2, 4.6, 6.2))  # (each just before what it names; gone by the hand-over)
+CAPTION_CUES = (1.6, 3.35, 4.95)  # the network growing, the first wall touched, the first host reached (4.72) and one
+# stopped (4.8)
 
-CENTRE = (690.0, 392.0)  # the cube's centre on the stage
-SIZE = 168.0  # half its edge, in stage units
+CENTRE = (560.0, 392.0)  # the cube's centre on the stage once it has made room for the hosts (alone: the middle)
+MAKE_ROOM = (2.55, 3.15)  # it moves there (and shrinks to SIZE): settled before the first wall is touched
+ALONE, SIZE = 200.0, 168.0  # half its edge, in stage units: alone, then beside the hosts
+INTO_MARK = (5.95, 6.45)  # it shrinks into the mark's square, turning face-on
+MARK_SQUARE = 53.0  # half its edge as that square (the mark's brackets on the title card)
+ARMS = (6.45, 6.7)  # the square's sides become the brackets (as the cube lands: no still white square - review 7)
+BRIDGE = (6.1, 6.45)  # the cube's front face becomes that square: its line's colour and width ...
+SHAPE_FROM = 0.9  # ... its corners only once the cube is this far into the mark (the line stays on the cube's own
+# front edges while it flies: review 7, it ran ahead of the cube, a double outline)
 PITCH = 0.42  # seen from a little above
 DISTANCE = 2400.0  # the camera's distance (a gentle perspective)
 
@@ -38,49 +48,75 @@ FACES = (("+x", (1, 0, 0), (0, 0, -1), (0, 1, 0)), ("-x", (-1, 0, 0), (0, 0, 1),
 CORNERS = tuple((x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1))
 EDGES = tuple((a, b) for a in range(8) for b in range(a + 1, 8)
               if sum(p != q for p, q in zip(CORNERS[a], CORNERS[b])) == 1)
-EDGE_DRAW = (0.1, 1.15)  # the edges draw themselves one after the other, in this window
+EDGE_DRAW = (0.0, 1.05)  # the edges draw themselves one after the other, in this window
 
 PORT = ("+x", -0.18, 0.02)  # the proxy: a round port in the right wall (face, u, v)
-PORT_RADIUS = 0.2
+PORT_RADIUS = 0.34
+PORT_SHOWN = (2.6, 3.0)  # the port (and its name) there before the caption names it, glowing softly
 # Tendrils that touch a wall (face, u, v, when it touches): the wall ripples and holds.
-TOUCHES = (("+y", -0.4, 0.32, 3.3), ("+z", -0.5, -0.38, 3.62), ("-x", 0.2, -0.45, 3.86))
+TOUCHES = (("+y", -0.4, 0.32, 3.35), ("+z", -0.5, -0.38, 3.6), ("-x", 0.2, -0.45, 3.85))  # (the cube still)
 PORT_REACH = 3.95  # the tendril to the port arrives
 # The signals: (host, what the proxy does, when it leaves the seed); they run along the network to the port.
-SIGNALS = (("api.anthropic.com", "allow", 4.0), ("pypi.org", "allow", 4.35), ("tracker.example.net", "block", 4.75))
+SIGNALS = (("api.anthropic.com", "allow", 3.75), ("pypi.org", "allow", 4.0), ("tracker.example.net", "block", 4.25),
+           ("github.com", "allow", 4.5))  # (the last host ticked well before the hosts go: HOSTS_OUT)
+HOSTS_OUT = (5.85, 6.1)  # the hosts and their beams fade, before the cube shrinks (no beams stretching after it)
 TO_PORT, TO_HOST = 0.55, 0.42  # seconds: from the seed to the port, from the port to the host
-CHIP = (1130.0, 320.0, 58.0)  # x, width, height of a host
-CHIP_Y = (262.0, 372.0, 482.0)
+CHIP = (1000.0, 320.0, 44.0)  # x, width, height of a host
+GHOSTS = (3.2, 3.6)  # the hosts come in faintly (GHOST) once the cube has made room, whole with their beams
+GHOST = 0.4  # (review 7: the right half was empty for 0.8 s)
+CHIP_Y = (266.0, 350.0, 434.0, 518.0)  # (centred on the cube)
 
 GROW = (1.3, 3.3)  # the network grows in this window
-NODE_COUNT = 46
+NODE_COUNT = 44
 LINK = 0.32  # seconds a link takes to grow to its node
 
 
+GRID = 0.25  # the network is laid out on a grid (cube units): the agent's work, not a cloud of dots
+
+
 def _network():
-    """The network's nodes (3D, inside the cube), each one's parent (the node it grew from) and when it is
-    there, and a few cross links; the same every time (a fixed seed)."""
+    """The network's nodes (3D, on GRID inside the cube), each one's parent (the node it grew from) and when it is
+    there; its links run along the grid's axes, square corners (the same every time: a fixed seed)."""
     rng = random.Random(23)
-    nodes, parents = [(0.0, 0.05, 0.0)], [None]
-    while len(nodes) < NODE_COUNT:
-        point = tuple(rng.uniform(-0.74, 0.74) for _ in range(3))
-        distances = [math.dist(point, node) for node in nodes]
-        nearest = min(range(len(nodes)), key=distances.__getitem__)
-        if 0.2 <= distances[nearest] <= 0.42:
-            nodes.append(point)
-            parents.append(nearest)
+    nodes, parents, children = [(0.0, 0.0, 0.0)], [None], [0]
+    tries = 0
+    while len(nodes) < NODE_COUNT and tries < 50000:
+        tries += 1
+        parent = min(len(nodes) - 1, int(rng.random() ** 1.6 * len(nodes)))  # (mostly from the early ones: hubs)
+        if children[parent] >= 4:
+            continue
+        point = list(nodes[parent])
+        for axis in rng.sample(range(3), rng.choice((1, 1, 2))):
+            point[axis] = round(point[axis] + rng.choice((-2, -1, 1, 2)) * GRID, 2)
+        point = tuple(point)
+        if max(abs(c) for c in point) > 3 * GRID + 1e-9 or \
+                any(math.dist(point, node) < GRID * 0.99 for node in nodes):
+            continue
+        nodes.append(point)
+        parents.append(parent)
+        children.append(0)
+        children[parent] += 1
     start, end = GROW
-    births = [start + (end - start - LINK) * (k / (NODE_COUNT - 1)) ** 0.85 for k in range(NODE_COUNT)]
+    births = [start + (end - start - LINK) * (k / (NODE_COUNT - 1)) ** 0.6 for k in range(NODE_COUNT)]
     births[0] = start
-    links = []
-    for k in range(NODE_COUNT):
-        for j in range(k):
-            if parents[k] != j and parents[j] != k and math.dist(nodes[k], nodes[j]) < 0.33 and len(links) < 16 \
-                    and rng.random() < 0.55:
-                links.append((j, k))
-    return nodes, parents, births, links
+    return tuple(nodes), tuple(parents), births, tuple(children)
 
 
-NODES, PARENTS, BIRTHS, LINKS = _network()
+def _link_path(k):
+    """The link to node K from its parent: along the axes (x, then y, then z), with square corners."""
+    a, b = NODES[PARENTS[k]], NODES[k]
+    points, here = [a], list(a)
+    for axis in range(3):
+        if abs(here[axis] - b[axis]) > 1e-9:
+            here[axis] = b[axis]
+            points.append(tuple(here))
+    return tuple(points)
+
+
+NODES, PARENTS, BIRTHS, CHILDREN = _network()
+LINK_PATHS = (None,) + tuple(_link_path(k) for k in range(1, NODE_COUNT))
+LINKS = ()  # (no cross links: a tree, grown with a purpose)
+HUBS = frozenset(k for k in range(NODE_COUNT) if k == 0 or CHILDREN[k] >= 3)
 
 
 def on_face(face, u, v, inset=0.0):
@@ -106,10 +142,10 @@ TENDRILS = _tendrils()
 def _path_to_port():
     """The signals' way: from the seed through the network to the port's tendril, and through the port."""
     k, chain = TENDRILS[-1][1], []
-    while k is not None:
-        chain.append(NODES[k])
+    while k:
+        chain = list(LINK_PATHS[k][1:]) + chain
         k = PARENTS[k]
-    return tuple(reversed(chain)) + (TENDRILS[-1][0], on_face(PORT[0], PORT[1], PORT[2], -0.04))
+    return (NODES[0], *chain, TENDRILS[-1][0], on_face(PORT[0], PORT[1], PORT[2], -0.04))
 
 
 PATH = _path_to_port()
@@ -131,20 +167,30 @@ def along(points, f):
 # -- the parts --
 
 def yaw(t):
-    """The cube's turn about its upright axis (radians): slowly all the way, faster as it becomes the mark."""
-    return -0.86 + 0.34 * ease_in_out_cubic(window(t, 0.0, 6.2)) + 0.9 * ease_in_out_cubic(window(t, 5.95, 6.75))
+    """The cube's turn about its upright axis (radians): slowly all the way; face-on (0) as it becomes the mark."""
+    turning = -0.62 + 0.17 * ease_in_out_cubic(window(t, 0.0, 6.2))  # (the port's wall a third of the cube's width)
+    return turning * (1 - ease_in_out_cubic(window(t, *INTO_MARK)))
 
 
 def cube_state(t):
-    into_mark = ease_in_out_cubic(window(t, 5.95, 6.7))
-    cx = lerp(CENTRE[0], C.MARK_TITLE[0], into_mark)
+    into_mark = ease_in_out_cubic(window(t, *INTO_MARK))
+    cx = lerp(lerp(WIDTH / 2, CENTRE[0], ease_in_out_cubic(window(t, *MAKE_ROOM))), C.MARK_TITLE[0], into_mark)
     cy = lerp(CENTRE[1], C.MARK_TITLE[1], into_mark)
     draw = [ease_in_out_cubic(window(t, EDGE_DRAW[0] + k * 0.055, EDGE_DRAW[0] + k * 0.055 + 0.42))
             for k in range(len(EDGES))]
-    return {"yaw": yaw(t), "pitch": PITCH, "cx": cx, "cy": cy,
-            "size": SIZE * lerp(spring(window(t, 0.0, 1.1), 6.0, 1.2) * 0.08 + 0.92, 0.34, into_mark),
+    size = lerp(ALONE, SIZE, ease_in_out_cubic(window(t, *MAKE_ROOM)))
+    size *= spring(window(t, 0.0, 1.1), 6.0, 1.2) * 0.08 + 0.92
+    return {"yaw": yaw(t), "pitch": PITCH * (1 - into_mark), "cx": cx, "cy": cy,
+            "size": lerp(size, MARK_SQUARE, into_mark),
             "edges": draw, "glass": ease_out_cubic(window(t, 0.7, 1.5)), "gleam": window(t, 1.0, 2.2),
-            "into_mark": into_mark}
+            "into_mark": into_mark, "bridge": ease_in_out_cubic(window(t, *BRIDGE)),
+            "shape": clamp((into_mark - SHAPE_FROM) / (1 - SHAPE_FROM)),
+            "fade": 1 - ease_in_out_cubic(window(t, *BRIDGE))}
+
+
+def mark_state(t):
+    """The mark on the title card: the cube's square, its sides opening into the brackets, the letters, the cursor."""
+    return C.bridged_mark(t, ARMS[0])
 
 
 def project(point, cube):
@@ -167,7 +213,7 @@ def facing(face, cube):
 
 def node_states(t):
     """Each node's growth 0..1 (a spring: it pops in once its link has reached it)."""
-    return [spring(window(t, born, born + 0.45), 7.0, 1.8) if t >= born else 0.0 for born in BIRTHS]
+    return [spring(window(t, born, born + 0.45)) if t >= born else 0.0 for born in BIRTHS]
 
 
 def link_states(t):
@@ -179,7 +225,7 @@ def link_states(t):
 
 
 def pulses(t):
-    """Signals of thought running along the tree links: (node k, fraction from its parent, strength)."""
+    """Signals of work running along the tree links: (node k, fraction from its parent, strength)."""
     found = []
     if t < GROW[0] + 0.4:
         return found
@@ -199,11 +245,13 @@ def tendril_states(t):
     for end, node, when, face, u, v in TENDRILS:
         grow = ease_in_out_cubic(window(t, when - 0.5, when))
         since = t - when
-        ripple = clamp(since / 1.25) if 0 <= since < 1.25 else None
+        ripple = clamp(since / 0.8) if 0 <= since < 0.8 else None
         port = face == PORT[0] and (u, v) == PORT[1:]
-        back = 0.0 if port else 0.12 * math.sin(math.pi * window(t, when, when + 0.5))
+        back = 0.0 if port else 0.25 * math.sin(math.pi * window(t, when, when + 0.25)) + \
+            0.06 * math.sin(math.pi * window(t, when + 0.25, when + 0.6))  # the recoil of the impact
+        flash = 0.0 if port or since < 0 else 1 - ease_out_cubic(window(t, when, when + 0.25))
         states.append({"grow": grow, "ripple": ripple, "back": back, "face": face, "u": u, "v": v,
-                       "node": node, "end": end, "port": port})
+                       "node": node, "end": end, "port": port, "flash": flash})
     return states
 
 
@@ -226,7 +274,7 @@ def signal_state(index, t):
                 alpha = 1 - ease_out_cubic(window(t, at_port + TO_HOST, at_port + TO_HOST + 0.25))
     decided = at_port if verdict == "block" else at_port + TO_HOST
     return {"host": host, "verdict": verdict, "u": u, "back": back, "state": state, "alpha": alpha,
-            "at_port": at_port, "badge": ease_out_cubic(window(t, decided, decided + 0.3)) if t >= decided else 0.0}
+            "at_port": at_port, "badge": ease_out_cubic(window(t, decided, decided + 0.22)) if t >= decided else 0.0}
 
 
 def port_state(t):
@@ -238,25 +286,42 @@ def port_state(t):
             value = 1 - ease_out_cubic(since / 0.6)
             if value > flash:
                 flash, kind = value, "bad" if verdict == "block" else "ok"
-    return {"in": ease_out_cubic(window(t, PORT_REACH - 0.35, PORT_REACH + 0.2)), "flash": flash, "kind": kind,
-            "reach": spring(window(t, PORT_REACH, PORT_REACH + 0.6), 6.0, 1.5) if t >= PORT_REACH else 0.0}
+    shown = ease_out_cubic(window(t, *PORT_SHOWN))
+    waiting = 0.5 + 0.5 * math.sin((t - PORT_SHOWN[0]) * 4.0) if t < PORT_REACH else 0.0
+    return {"in": shown, "pulse": waiting * (1 - window(t, PORT_REACH - 0.3, PORT_REACH)), "flash": flash,
+            "kind": kind,
+            "reach": spring(window(t, PORT_REACH, PORT_REACH + 0.6)) if t >= PORT_REACH else 0.0}
 
 
 def scene(t, reduced=False):
     """Everything at second T (REDUCED: the still title card)."""
     t = max(0.0, t)
     if reduced:
-        return dict(C.shared_static(t), story=None)
+        return C.shared_static(t, resolved())
     tree, cross = link_states(t)
     s = C.shared(t, PHASES, CAPTIONS, DURATION)
+    s["mark"] = mark_state(t)
+    s["title"] = C.title_state(t, C.complete_at(ARMS[0]))  # (once the mark is complete)
     s["story"] = {
         "cube": cube_state(t), "nodes": node_states(t), "tree": tree, "cross": cross, "pulses": pulses(t),
         "tendrils": tendril_states(t), "port": port_state(t),
         "signals": [signal_state(k, t) for k in range(len(SIGNALS))],
-        "chips": [ease_out_cubic(window(t, 3.75 + k * 0.1, 4.2 + k * 0.1)) for k in range(len(SIGNALS))],
-        "seed": spring(window(t, 1.15, 1.75), 6.0, 1.6) if t >= 1.15 else 0.0,
+        "chips": [ease_out_cubic(window(t, 3.75 + k * 0.08, 4.2 + k * 0.08)) for k in range(len(SIGNALS))],
+        "ghosts": [ease_out_cubic(window(t, GHOSTS[0] + k * 0.08, GHOSTS[1] + k * 0.08)) for k in range(len(SIGNALS))],
+        "hosts": 1 - ease_in_out_cubic(window(t, *HOSTS_OUT)),
+        "seed": spring(window(t, 1.15, 1.75)) if t >= 1.15 else 0.0,
         "breath": 0.5 + 0.5 * math.sin(t * 3.4),
+        "blink": 1.0 if t >= INTO_MARK[0] else C.blink(t),  # (solid from the hand-over: review 8)
     }
+    return s
+
+
+def resolved():
+    """The story told (for the still): the network grown, the cube beside its hosts, every signal decided."""
+    s = scene(5.6)
+    s["story"]["signals"] = [signal_state(k, 6.6) for k in range(len(SIGNALS))]
+    s["story"]["port"] = dict(s["story"]["port"], flash=0.0)
+    s["story"]["blink"] = 1.0  # (the agent's cursor on in the still)
     return s
 
 

@@ -9,7 +9,7 @@ class ProxyServerExchange:
         connection passed by that name (address_by_name), which only a certificate that verifies proves."""
         target = name or address
         strict = self.strict_upstream(target.lower(), port)
-        if failure == "certificate" and isinstance(by_name, dict):
+        if failure == "certificate" and isinstance(by_name, dict) and by_name.get("checked") != "domain":
             plain = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
             return (f"{address} is not allowed itself: the connection passed because it was to prove to be "
                     f"{printable_text(by_name.get('name') or target, 253)}, and the server's certificate is not trusted "
@@ -57,7 +57,8 @@ class ProxyServerExchange:
                 entry = {**record, "event": "tls-upstream-failed", "error": str(exc), **failed,
                          **({"why": certificate_failure(exc)} if certificate else {}),
                          "hint": self.upstream_hint(exc, failed["failure"], address, port, name, record.get("by_name"))}
-                if certificate and isinstance(record.get("by_name"), dict):
+                if certificate and isinstance(record.get("by_name"), dict) and \
+                        record["by_name"].get("checked") != "domain":
                     # (it passed by a name its certificate does not prove: never mirrored - the program is told why, in
                     # a handshake of the session CA, never left with a bare end it takes for the target's)
                     self.refuse_said(client, b"\x16", name or address, {**entry, "reason": entry["hint"]})
@@ -169,6 +170,10 @@ class ProxyServerExchange:
         follows (intercept: the mirror, the record, the hint; quic_admit: a QUIC flow dropped, HTTPS over TCP instead).
         HANDSHAKE: when it began (the debug record's time)."""
         import ssl
+        # The server is asked for, and must prove, the name without the dot of its absolute form ("cdn.example.com."):
+        # the name the rules and the questions judged (they match it without the dot), the form a server name takes
+        # (RFC 6066) and a certificate names - with the dot it failed as "Hostname mismatch" (review R4 of 0.2.85, P2).
+        name = name.rstrip(".") or None if name else name
         key = (address, port, (name or address).lower())
         handshake = time.monotonic() if handshake is None else handshake
         if isinstance(upstream, ssl.SSLSocket):  # one kept idle from an earlier connection (handle)
@@ -942,8 +947,8 @@ class ProxyServerExchange:
                     # take the push for that one - never remembered always; another port alone is no other site)
                     named = host_authority(header(headers, "host") or "")
                     claimed = claim is not None and (named is None or named[0] != origin_host(origin))
-                    verdict, commands, capabilities = self.check_push(checked, headers, parts, pending, captured,
-                                                                      record, claimed=claimed)
+                    verdict, commands, capabilities, parts = self.check_push(checked, headers, parts, pending,
+                                                                             captured, record, claimed=claimed)
                     entry["push"] = verdict
                     canary_push(self, verdict, entry, record)
                     if not verdict["ok"]:
@@ -1728,9 +1733,10 @@ class ProxyServerExchange:
         return inflater.decompress(data, max(1, COMMANDS_LIMIT + 1 - len(payload)))
 
     def check_push(self, url, headers, parts, pending, captured, record=None, claimed=False):
-        """(verdict, commands, capabilities) of a receive-pack request; reads the command lines into PENDING.
-        RECORD: the connection's record, whose process a question names. CLAIMED: the agent's Host header names another
-        site (its question offers no "always")."""
+        """(verdict, commands, capabilities, rest) of a receive-pack request; reads the command lines into PENDING, and
+        - where the privacy check reads it - the whole rest of the body, whose pack is what the check judges: REST gives
+        the pieces after PENDING to send on (or to read to its end). RECORD: the connection's record, whose process a
+        question names. CLAIMED: the agent's Host header names another site (its question offers no "always")."""
         repository = url.rsplit("/git-receive-pack", 1)[0]
         parts = iter(parts)  # the commands, then (git push -o) the options: read on from where the first stopped
         gzip = (header(headers, "content-encoding") or "").lower() in ("gzip", "x-gzip")
@@ -1746,12 +1752,12 @@ class ProxyServerExchange:
                     break
             if not complete:
                 if not payload:
-                    return {"ok": True, "message": "empty request"}, None, set()
+                    return {"ok": True, "message": "empty request"}, None, set(), parts
                 raise ValueError("the push's command list did not end")
             if not lines:
-                return {"ok": True, "message": "probe request"}, None, set()
+                return {"ok": True, "message": "probe request"}, None, set(), parts
             commands, capabilities = push_commands(lines)
-            options = None
+            options, sections = None, [lines]
             if "push-options" in capabilities:
                 # git push -o: what follows the commands is published too (GitLab makes merge request titles
                 # and descriptions of them), so it is checked as the commits are.
@@ -1767,49 +1773,74 @@ class ProxyServerExchange:
                     raise ValueError("the push's options did not end")
                 options = [line.rstrip(b"\n").decode("utf-8", "replace") for line in sections[1]]
         except (ValueError, zlib.error) as exc:
-            return {"ok": False, "message": f"the push cannot be checked: {exc}"}, None, set()
+            return {"ok": False, "message": f"the push cannot be checked: {exc}"}, None, set(), parts
         if self.checker is None:
-            return {"ok": True, "message": "privacy check off"}, commands, capabilities
+            return {"ok": True, "message": "privacy check off"}, commands, capabilities, parts
         host = (urllib.parse.urlsplit(repository).hostname or "").lower()
         paused = privacy_throttle(self).paused()
         if paused and self.push_paused(host):
             # The run's writes are paused (PrivacyThrottle): refused unread, as a write is, in git's error text.
             return ({"ok": False, "paused": utc_stamp(paused), "refs": [ref for _, _, ref in commands],
-                     "message": privacy_throttle(self).refusal("push", host, paused)}, commands, capabilities)
+                     "message": privacy_throttle(self).refusal("push", host, paused)}, commands, capabilities, parts)
+        # The pack that leaves (what follows the commands and options): read in full, handed to the checker, sent on
+        # only after its verdict.
+        body = PushBody(gzip, sum(sum(len(line) + 4 for line in section) + 4 for section in sections), pending)
+        try:
+            for raw, data in parts:
+                body.add(raw, data)
+            size = body.size()
+        except (ValueError, zlib.error, OSError) as exc:
+            body.close()
+            return {"ok": False, "message": f"the push cannot be checked: {exc}"}, commands, capabilities, iter(())
         with self.lock:
             advertised = sorted(self.adverts.get(repository, ()))
         request = {"url": repository, "commands": [list(c) for c in commands], "advertised": advertised,
                    **({"push_options": options} if options else {})}
-        try:
-            with self.check_lock:
-                verdict = self.ask_checker(request)
-            if not isinstance(verdict, dict) or "ok" not in verdict:
-                raise ValueError("no answer from the privacy check")
-        except (OSError, ValueError) as exc:
-            verdict = {"ok": False, "message": f"the privacy check is not available: {exc}"}
+        if size > PUSH_PACK_LIMIT:
+            why = f"its pack is larger than {PUSH_PACK_LIMIT >> 30} GiB"
+            verdict = {"ok": False, "unchecked": why, "message": f"this push cannot be checked: {why}"}
+        else:
+            try:
+                with self.check_lock:
+                    verdict = self.ask_checker(request, body, size)
+                if not isinstance(verdict, dict) or "ok" not in verdict:
+                    raise ValueError("no answer from the privacy check")
+            except (OSError, ValueError, zlib.error) as exc:
+                verdict = {"ok": False, "message": f"the privacy check is not available: {exc}"}
         verdict = canary_push_decided(self, verdict, host)  # (canaries=report or block during the run: as it says now)
-        key, setting = self.decision_scope("pushes", host, claimed) if verdict.get("ok") and verdict.get("warnings") \
-            else ("pushes", "ask")
+        # Not read in full (too many commits, a file over the limits, the pack's size): the human's question, as a
+        # warning is - never a pass of its own, never remembered always (review round 1, R4-3).
+        unchecked = bool(not verdict.get("ok") and verdict.get("unchecked") and not verdict.get("blocking")
+                         and not verdict.get("canary"))
+        what = "cannot be checked completely" if unchecked else "has privacy warnings"
+        asks = unchecked or bool(verdict.get("ok") and verdict.get("warnings"))
+        key, setting = self.decision_scope("pushes", host, claimed) if asks else ("pushes", "ask")
         if setting != "ask":
-            # The run decides every push with warnings (--decide pushes, or pushes@HOST for its host): no question.
-            # Blocking findings, the logins, the target rules - every other check - are not this decision's.
+            # The run decides every push with warnings or parts not read (--decide pushes, or pushes@HOST for its host):
+            # no question. Blocking findings, the logins, the target rules - every other check - are not this decision's.
             answer = decide_answer([(key, setting)])
             verdict["approval"] = answer
             if setting == "deny":
                 verdict = {**verdict, "ok": False,
-                           "message": f"the push has privacy warnings and was refused without a question "
+                           "message": f"the push {what} and was refused without a question "
                                       f"({decide_text(key, 'deny')}):\n" + str(verdict.get("message", ""))}
-        elif verdict.get("ok") and verdict.get("warnings") and self.asker is not None:
+            elif unchecked:
+                verdict = {**verdict, "ok": True}
+        elif asks and self.asker is not None:
             answer = self.asker("push", {"url": printable_text(repository, 2000),
                                          "refs": [printable_text(ref, 300) for _, _, ref in commands][:50],
                                          "message": printable_text(verdict.get("message", "")),
                                          "category": "pushes",
-                                         **push_details(repository, verdict, rememberable=not claimed),
+                                         **({"unchecked": printable_text(str(verdict["unchecked"]), 600)} if unchecked
+                                            else
+                                            push_details(repository, verdict, rememberable=not claimed)),
                                          **(self.asked_by(record) if record is not None else {})})
             verdict["approval"] = approval_record(answer)
             if answer.get("decision") != "allow":
-                verdict = {**verdict, "ok": False, "message": "the push has privacy warnings and was not approved:\n"
+                verdict = {**verdict, "ok": False, "message": f"the push {what} and was not approved:\n"
                            + str(verdict.get("message", ""))}
+            elif unchecked:
+                verdict = {**verdict, "ok": True}
         if not verdict.get("ok") and verdict.get("blocking"):
             # Refused for a blocking finding of the rules: counted with the refused writes (PrivacyThrottle).
             until, during = privacy_throttle(self).counted(host, "push")
@@ -1820,7 +1851,7 @@ class ProxyServerExchange:
                 verdict = {**verdict, "message": str(verdict.get("message", "")) + "\n"
                            + PrivacyThrottle.pause_said(until), "paused_from": utc_stamp(until)}
         verdict["refs"] = [ref for _, _, ref in commands]
-        return verdict, commands, capabilities
+        return verdict, commands, capabilities, body.replay()
 
     def push_paused(self, host):
         """A push to HOST is held by a pause of the run's writes: where the privacy check covers it (as a write to
@@ -1833,7 +1864,7 @@ class ProxyServerExchange:
         except ValueError:
             return True
 
-    def ask_checker(self, request):
+    def ask_checker(self, request, body=None, size=0):
         """The checker's verdict on REQUEST (under check_lock); a refusal when it did not come within
         PUSH_CHECK_SECONDS, or while the checker is still busy with an earlier request that took too long. The
         checker runs as another user and cannot be stopped or restarted from here (the proxy has no privileges
@@ -1848,7 +1879,23 @@ class ProxyServerExchange:
         if ended:
             return {"ok": False, "message": ended}
         try:
-            self.checker.stdin.write((json.dumps(request) + "\n").encode())
+            # BODY's pack follows the request (its SIZE bytes): what the checker reads instead of a workspace's store.
+            self.checker.stdin.write((json.dumps({**request, "pack": size if body is not None else 0}) + "\n").encode())
+            sent = 0
+            for piece in body.pack() if body is not None and size else ():
+                piece = piece[:size - sent]
+                self.checker.stdin.write(piece)
+                sent += len(piece)
+                if sent >= size:
+                    break
+            if sent != size and body is not None:
+                # (never: size() read it all once) The checker reads SIZE bytes all the same: filled, its answer dropped.
+                while sent < size:
+                    self.checker.stdin.write(bytes(min(size - sent, PUSH_PIECE)))
+                    sent += min(size - sent, PUSH_PIECE)
+                self.checker.stdin.flush()
+                self.checker_owed += 1
+                return {"ok": False, "message": "the push's pack changed while it was sent to the privacy check"}
             self.checker.stdin.flush()
         except (OSError, ValueError) as exc:  # (it ended just now: said as such once it is reaped)
             return {"ok": False, "message": checker_ended(self.checker, wait=2)

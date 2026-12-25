@@ -1435,9 +1435,13 @@ def is_folder(path, wait=FOLDER_WAIT):
 
 
 def lead_exited(process):
-    """True if the lead of PROCESS has exited; it is not reaped here (WNOWAIT), so its number stays taken."""
+    """True if the lead of PROCESS has exited; it is not reaped here (WNOWAIT), so its number stays taken. A Python
+    without os.waitid (python-build-standalone, Apple's: macOS) polls it - reaped then, and end_groups signals no
+    group whose lead is reaped."""
     if process.returncode is not None:
         return True
+    if not hasattr(os, "waitid"):
+        return process.poll() is not None
     try:
         return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
     except ChildProcessError:
@@ -1556,7 +1560,7 @@ SETTINGS = {"theme": "system", "ui_font": "", "mono_font": "",
             "web_without_sandbox": False, "show_flags": False,
             # the terminal tabs: where sign-in links open (app, system), copy what is selected, ask before a paste of
             # several lines, a program's OSC 52 clipboard write (ask, allow, off; a read is never answered)
-            "login_links": "app", "copy_on_select": False, "paste_warn": True, "terminal_osc52": "ask",
+            "login_links": "app", "copy_on_select": True, "paste_warn": True, "terminal_osc52": "ask",
             # a device sign-in (Codex's one-time code, Hermes' Nous Portal, Qwen OAuth): its page opens by itself in
             # the system browser (system) or in the app's login browser (app); the code is shown either way
             "device_signin": "system",

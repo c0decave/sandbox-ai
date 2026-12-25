@@ -174,6 +174,15 @@ class ApiChanges:
         confirmed(body, "net-resume-writes", name)
         return self.done(params["host"], ["net", "resume-writes", name], 60)
 
+    def net_peek(self, params, body):
+        """sandbox-ai net peek NAME --part PART on|off: whose HTTPS and HTTP the run's proxy reads the name of before it
+        asks (the agent's, ARTEX's). Nothing to confirm: either way nothing passes that is not asked about."""
+        name = start_name(params["name"])
+        if body.get("part") not in ("agent", "artex") or not isinstance(body.get("on"), bool):
+            raise Refused(400, "part is agent or artex, on is true or false")
+        return self.done(params["host"], ["net", "peek", name, "--part", body["part"], "on" if body["on"] else "off"],
+                         60)
+
     def net_untaint(self, params, body):
         """sandbox-ai net untaint NAME: the run's taint taken back (asked first)."""
         name = start_name(params["name"])
@@ -1146,16 +1155,28 @@ class ApiChanges:
         # Its DOMAIN and every name below it (approvals allow --domain DOMAIN): asked first on the page (net-allow);
         # below a shared service its risk too (shared-wildcard), then sent with --yes.
         domain = body.get("domain")
+        # Every port of its address (approvals allow --address: net allow --allow-net ADDRESS): asked first (net-allow)
+        address = body.get("address", False)
         if decision not in ("allow", "deny"):
             raise Refused(400, "decision is allow or deny")
         if not isinstance(name, bool) or name and decision != "allow":
             raise Refused(400, "name is true or false, and only for an allow")
+        # The NAME at every address for the run (approvals allow --every-address): where the question offers it.
+        every_address = body.get("every_address", False)
+        if not isinstance(every_address, bool) or every_address and (not name or scope not in (None, "run", "always")):
+            raise Refused(400, "every_address is true or false, and goes with name for the run")
         if all_of_kind and (name or body.get("domain") is not None or body.get("no_open")):
             raise Refused(400, "all_of_kind answers a whole kind: no name, domain or no_open with it")
         if domain is not None and (not isinstance(domain, str) or not NET_HOST.fullmatch(domain) or "." not in domain
                                    or len(domain) > 253 or decision != "allow" or name or no_open):
             raise Refused(400, "domain is a domain name such as example.com, only for an allow, without name")
+        if not isinstance(address, bool) or address and (decision != "allow" or name or domain is not None or all_of_kind
+                                                          or no_open or scope not in (None, "run", "always")):
+            raise Refused(400, "address is true or false, only for an allow for the run or always, alone")
         extra = []
+        if address:
+            confirmed(body, "net-allow", "every port of the question's address for its sandbox")
+            extra = ["--address"]
         if domain is not None:
             domain = domain.lower()
             confirmed(body, "net-allow", f"{domain} and every name below it for the question's sandbox")
@@ -1174,6 +1195,7 @@ class ApiChanges:
         # perhaps, with a name to resolve) must outlast that clearly, or the "always" is lost.
         result = self.done(params["host"], ["approvals", decision, ident, *(["--scope", scope] if scope else []),
                                             *(["--no-open"] if no_open else []), *(["--name"] if name else []),
+                                            *(["--every-address"] if every_address else []),
                                             *(["--all-of-kind"] if all_of_kind else []),
                                             *(["--host"] if host_only else []), *(["--keep"] if keep else []),
                                             *extra],

@@ -35,6 +35,7 @@ safeguards = load("sandbox_safeguards_loops", "sandbox/safeguards.py")
 sys.path.insert(0, str(ROOT / "tests/devtools"))
 import model_mock  # noqa: E402
 from test_proxy import complete_records  # noqa: E402
+import socket_guard  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -556,6 +557,7 @@ class Relay:
         return []
 
     def close(self):
+        self.server.close([self.listener])  # (its accept loops end before the listener is closed)
         self.listener.close()
         os.close(self.fd)
 
@@ -722,7 +724,7 @@ class OddModelServer:
                 conn.sendall(b"data: [DONE]\n\n")
 
     def close(self):
-        self.listener.close()
+        socket_guard.close_listener(self.listener)
 
 
 @pytestmark_e2e

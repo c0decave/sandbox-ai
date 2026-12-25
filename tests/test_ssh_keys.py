@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 
 import pytest
 
@@ -88,6 +89,34 @@ def test_a_secret_that_is_no_private_key_stops_the_add(tmp_path):
     with pytest.raises(ValueError, match="no such secret"):
         run("add", "web", "--secret", "WEB_KEY", "--for", "www.example.org", secret_ok=False)
     assert keys.load() == []
+
+
+def test_the_way_to_keep_a_key_named_by_add_works_with_macos_base64_too(tmp_path, monkeypatch, capsys):
+    """Live matrix B 2026-12-21 (macOS): `ssh-keys add` without the secret named `base64 -w0 KEYFILE | sandbox-ai
+    secrets set NAME`; macOS's base64 has no -w ("base64: invalid argument"). The way named runs with GNU's and BSD's
+    base64 alike (only stdin and stdout), and what it keeps is the key."""
+    class Store:
+        @staticmethod
+        def get(name):
+            return None
+    monkeypatch.setattr(keys, "_store", Store, raising=False)
+    assert keys.main(["add", "web", "--secret", "WEB_KEY", "--for", "www.example.org"]) == 1
+    said = capsys.readouterr().err
+    command = said.split("the base64 of the key's file): ", 1)[1].strip()
+    assert "-w" not in command.split("|")[0], said
+    bsd = tmp_path / "bin"
+    bsd.mkdir()
+    (bsd / "base64").write_text('#!/bin/sh\n[ $# -eq 0 ] || { echo "base64: invalid argument $1" >&2; exit 64; }\n'
+                                'exec python3 -c "import base64,sys; '
+                                "sys.stdout.write(base64.encodebytes(sys.stdin.buffer.read()).decode())\"\n")
+    (bsd / "base64").chmod(0o755)
+    key = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\n" + "QUJD" * 40 + "\n-----END OPENSSH PRIVATE KEY-----\n"
+    (tmp_path / "KEYFILE").write_text(key)
+    pipeline = command.split("| sandbox-ai secrets set")[0]
+    kept = subprocess.run(["sh", "-c", pipeline], cwd=tmp_path, capture_output=True, text=True,
+                          env={"PATH": f"{bsd}:/usr/bin:/bin"})
+    assert kept.returncode == 0 and "\n" not in kept.stdout.strip(), kept.stderr
+    assert keys.server_module().key_text(kept.stdout) == key
 
 
 def test_the_secret_check_reads_the_key_and_never_says_it(monkeypatch):

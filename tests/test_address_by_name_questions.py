@@ -303,7 +303,7 @@ def test_a_domain_released_while_the_question_waits_lets_the_connection_go_on_by
     assert tb.https(run.port, pki["ca"], tb.get()).startswith(b"HTTP/1.1 200")
     record = run.record("http")
     assert record["by_name"] == {"name": NAME, "proof": "certificate", "answered": "once"}
-    assert record["approval"]["reason"] == f"{rt.RELEASED_REASON}: {NAME} (*.example.com)"
+    assert record["approval"]["reason"] == f"{rt.COVERED_REASON}: {NAME} (*.example.com)"
     found = [json.loads(p.read_text()) for p in host["approvals"].glob("*.done")]
     assert found and found[0]["released"] is True and not list(host["approvals"].glob("*.answer"))
 

@@ -15,7 +15,7 @@
   sandbox-ai ssh-keys kill RUN SESSION|--all                    end a live session
   sandbox-ai ssh-keys replay RUN SESSION [--speed N] [--text]   play a recorded session (an asciicast v2 file)
 
-A key is a private key you keep with `base64 -w0 KEYFILE | sandbox-ai secrets set SECRET` (a secret is one line: the base64 of the key's file; no passphrase); it is never written to a
+A key is a private key you keep with `base64 < KEYFILE | tr -d '\\n' | sandbox-ai secrets set SECRET` (a secret is one line: the base64 of the key's file; no passphrase); it is never written to a
 workspace, a HOME or a log, and the agent never reads it. The default mode, proxy: the key is held by an SSH proxy, a container
 beside the agent on the agent's network (the sandbox's firewall and allow-list hold for it), and the agent uses plain ssh, scp,
 sftp and git for the key's targets - by their own names, through /etc/ssh/ssh_config.d/sandbox-ai.conf - with no tool, no key
@@ -612,7 +612,7 @@ def secret_problem(secret):
         return f"the secret {secret} cannot be read: {exc} (sandbox-ai secrets unlock)"
     if value is None:
         return (f"there is no secret {secret}: keep the private key first (a secret is one line: the base64 of the key's file): "
-                f"base64 -w0 KEYFILE | sandbox-ai secrets set {secret}")
+                f"base64 < KEYFILE | tr -d '\\n' | sandbox-ai secrets set {secret}")
     try:
         server_module().key_text(value)
     except ValueError as exc:

@@ -2,6 +2,8 @@
 
 TEXTS = {
     # == app-07 ==
+    'A stolen decoy key never leaves.': 'Varastettu syöttiavain ei koskaan pääse ulos.',
+    'Your AI agent works inside the glass.': 'Tekoälyagenttisi työskentelee lasin sisällä.',
     "Show sandbox-ai's own representation of the request and its answer (the record as parsed: headers as a list, the body decoded and indented, sandbox-ai's own fields) instead of the bytes as they went over the wire": 'Näytä sandbox-ain oma esitys pyynnöstä ja sen vastauksesta (merkintä jäsennettynä: otsakkeet luettelona, sisältö purettuna ja sisennettynä, sandbox-ain omat kentät) tavujen sijaan sellaisina kuin ne kulkivat verkossa',
     'Built on this computer from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes (the software is downloaded from its publisher); its output is in a terminal tab.': 'Rakennettu tällä koneella lähteestä {repository}, commit {commit}, {path} (lähdearkiston SHA-256 {sha256}); ALLEKIRJOITTAMATON: kukaan ei ole allekirjoittanut täällä rakennettua levykuvaa. Rakennus kestää minuutteja (ohjelmisto ladataan sen julkaisijalta); sen tuloste on päätevälilehdellä.',
     '{entry} has no signed image in its catalog yet. Build it on this computer from its reviewed source and add it UNSIGNED?': 'Luettelossa ei ole vielä allekirjoitettua levykuvaa kohteelle {entry}. Rakennetaanko se tällä koneella sen tarkastetusta lähteestä ja lisätäänkö ALLEKIRJOITTAMATTOMANA?',
@@ -215,8 +217,6 @@ TEXTS = {
     'VPN configuration': 'VPN-määritys',
     'When the check fails': 'Kun tarkistus epäonnistuu',
     'Your AI agent works inside a sandbox.': 'Tekoälyagenttisi työskentelee hiekkalaatikossa.',
-    'Its walls hold. The only way out is through the proxy.': 'Sen seinät pitävät. Ainoa tie ulos kulkee välityspalvelimen kautta.',
-    'Firewall · proxy': 'Palomuuri · välitys',
     'Effort: none': 'Päättelytasot: ei yhtään',
     'Effort: {levels}': 'Päättelytasot: {levels}',
     'camera / video': 'kamera / video',
@@ -430,6 +430,8 @@ TEXTS = {
     'Monitoring': 'Valvonta',
     'Board: Board view': 'Board: Board-näkymä',
     # == app-08 ==
+    'Allowed hosts pass. The rest is blocked or asks you.': 'Sallitut isännät pääsevät läpi. Muu estetään tai kysytään sinulta.',
+    'Claude Code, Codex, OpenCode and more': 'Claude Code, Codex, OpenCode ja muut',
     '{name} is being built already.': '{name} on jo rakennettavana.',
     '{name} was not built (exit status {status}): see the terminal tab.': '{name} ei rakennettu (paluuarvo {status}): katso päätevälilehti.',
     '{name} was not built: not confirmed.': '{name} ei rakennettu: ei vahvistettu.',
@@ -658,7 +660,6 @@ TEXTS = {
     'always': 'aina',
     'Set up {name}': 'Ota käyttöön: {name}',
     'Close the tour': 'Sulje esittely',
-    'Your AI agent thinks and works inside a sandbox.': 'Tekoälyagenttisi ajattelee ja työskentelee hiekkalaatikossa.',
     'hook {name} ({agent})': 'koukku {name} ({agent})',
     "passed as --effort; the agent's levels": 'välitetään valitsimella --effort; agentin tasot',
     'Log: {path}': 'Loki: {path}',
@@ -1588,7 +1589,6 @@ TEXTS = {
     'URL=VARIABLE, one per line: a token from your environment for that Git server.': 'URL=VARIABLE, yksi riville: token ympäristöstäsi tälle Git-palvelimelle.',
     'Virtual display': 'Virtuaalinäyttö',
     'Play the intro animation at start (Esc skips it)': 'Toista esittelyanimaatio käynnistyksessä (Esc ohittaa sen)',
-    'Firejail namespaces': 'Firejail-nimiavaruudet',
     'The kit has no hooks.': 'Työkalupakissa ei ole koukkuja.',
     "Approve the kit's hooks in a terminal, which shows every hook and the full text of every file (sandbox-ai kits trust-hooks)": 'Hyväksy työkalupakin koukut päätteessä, joka näyttää jokaisen koukun ja jokaisen tiedoston koko tekstin (sandbox-ai kits trust-hooks)',
     'hooks: {count} (not approved)': 'koukut: {count} (ei hyväksytty)',
@@ -1819,6 +1819,7 @@ TEXTS = {
     'no chat': 'ei chattia',
     'Greyed (they take no chat, no agent can use them): {count}': 'Harmaana (ei chattia, mikään agentti ei voi käyttää niitä): {count}',
     # == app-11 ==
+    'Rogue script': 'Haitallinen skripti',
     'not a regular expression': 'ei säännöllinen lauseke',
     'to': 'asti',
     'host': 'isäntä',
@@ -2104,7 +2105,6 @@ TEXTS = {
     'At most this many CPUs, e.g. 4.': 'Enintään näin monta CPU:ta, esim. 4.',
     'every push': 'jokainen push',
     'Vault': 'Holvi',
-    'Allowed requests pass; the proxy adds your key outside the sandbox.': 'Sallitut pyynnöt pääsevät läpi; välityspalvelin lisää avaimesi vasta ulkopuolella.',
     '/dev/ttyUSB0, /dev/kvm, usb:VENDOR:PRODUCT … one per line': '/dev/ttyUSB0, /dev/kvm, usb:VENDOR:PRODUCT … yksi riviä kohden',
     'To fill in: {names}. Start asks for them; the parts are outlined in red.': 'Täytettävä: {names}. Käynnistä kysyy niitä; osat on reunustettu punaisella.',
     'image variant': 'levykuvan muunnelma',

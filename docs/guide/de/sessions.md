@@ -590,7 +590,19 @@ Sie selbst gemacht haben oder die der Agent auf Ihren Wunsch gemacht hat (eine
 Einstellung, ein Plugin), sind zu erwarten; alles andere ist ein Grund,
 nachzusehen, bevor es weitergeht. Schlüssel und Tokens (`~/.ssh/id_*`,
 `.git-credentials`, `.netrc`, ...) werden nur per Hash verglichen und nie
-gezeigt.
+gezeigt. Was der erste Start eines Agenten selbst schreibt, wird nicht
+genannt: ein leerer Ordner, OpenCodes `~/.config/opencode/.gitignore`, Hermes'
+Standard-`SOUL.md` und die Telemetrie-Antwort von sandbox-ai in seiner
+`config.yaml`, Qwen Codes erste `settings.json` und
+`extensions/extension-enablement.json`, die Vorlagen in nanobots Workspace
+(`SOUL.md`, `USER.md`, `AGENTS.md`, `HEARTBEAT.md`, `cron/jobs.json`), Pis
+erste `settings.json`, Mistral Vibes erste `trusted_folders.toml`,
+das Notiz-Mod von sandbox-ai in Letta Code; Letta Codes Bericht über das Laden
+seiner Mods (`mods/diagnostics/latest.json`) wird nie genannt, seine
+`settings.json` ohne den zuletzt genutzten Agenten, die gewählten Modelle und
+die IDs der Agenten verglichen; nanobots
+`config.json` wird mit dem verglichen, was die Einstellungen von sandbox-ai
+beim Start daraus machen; eine spätere Änderung daran schon.
 
 **Pausieren und stoppen.** `sandbox-ai pause NAME` friert den ganzen Podman-Pod ein
 (cgroup-Freezer) oder schickt mit Bubblewrap SIGSTOP an jeden Prozess des

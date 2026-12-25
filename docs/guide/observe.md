@@ -587,7 +587,11 @@ looks for these **before** they are published, in three places:
   are advice: the agent can skip them (`--no-verify`, its own `core.hooksPath`),
   and they know the built-in rules and what the agent is given anyway, not
   your home paths, e-mail or machine name. The proxy checks every push
-  with all the rules, hooks or not.
+  with all the rules, hooks or not: it reads the pack the push sends, every
+  object of it, each checked against its id (the workspace's Git store, which
+  the agent can write, is no source of what leaves). A binary file is searched
+  for the run's canary tokens (as they are, hex, base64, UTF-16) and named in
+  the log as not read in full.
 - **By hand**: `sandbox-ai privacy-check [PATH ...]`, also for repositories
   you push from the host.
 
@@ -687,6 +691,14 @@ and the web interface's Remembered say "pushes to REPOSITORY with the warning
 RULE"), `sandbox-ai approvals forget PROJECT push:RULE@REPOSITORY` or Forget
 takes one back; a sandbox that runs keeps what it holds until it ends.
 
+**A push the check cannot read in full** (more than 1000 new commits, a text
+file over 32 MiB or the 256 MiB a push reads, a pack over 2 GiB) is asked too:
+the question says what was not read; *Allow* sends it unchecked, once or for
+the run, never always. `--decide pushes=allow` (or `pushes@HOST=allow`) sends
+such pushes without a question, `deny` refuses them; without anybody to ask
+(`--ask off`) they are refused. Blocking findings and canary tokens beside them
+still refuse the push.
+
 ### What the agent publishes through an API
 
 A push is not the only way to publish: `gh issue create`, a comment, a release
@@ -707,9 +719,13 @@ same rules as a push to that host - built-in, derived and your own, with your
 
 JSON (`\uXXXX` escapes undone), GraphQL variables and literals, forms,
 multipart parts, gzip and deflate bodies, chunked bodies and base64 file
-contents are read. A text body that cannot be read (over 1 MiB, 32 MiB for a
-package or a release asset, an encoding such as `br`) is refused on a
-publishing endpoint with the reason, and recorded on any other write. A binary
+contents are read. A text body that cannot be read in full (over 1 MiB, 32 MiB
+for a package or a release asset, an encoding such as `br` or `zstd`) is asked
+on a publishing endpoint - the question says what was not read; `--decide
+pushes[@HOST]` decides it, and without anybody to ask it is refused - and
+recorded on any other write. A body that cannot be read the way the server
+reads it (a type or an encoding named twice, gzip that does not unpack) is
+refused with the reason. A binary
 body (an AppImage, a disk image, an archive, an image) passes at any size - a
 release asset also with the form type `curl --data-binary` gives it - and the
 connection log says "not text".

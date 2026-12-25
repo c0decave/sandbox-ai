@@ -146,6 +146,7 @@ def test_a_name_taken_from_a_clienthello_by_the_kill_switch_is_logged_as_a_claim
         assert denied and denied[0]["host"] == "api.anthropic.com" and denied[0]["host_claimed"] is True, records
         assert "host_kind" not in denied[0] and "[" not in denied[0]["reason"]
     finally:
+        server.close([listener])  # (its accept loops end before the listener is closed)
         listener.close()
         os.close(fd)
         upstream.shutdown()

@@ -848,3 +848,22 @@ def test_review64_a_folder_given_back_to_the_default_stays_back_at_the_next_chan
     instance, definition = start_plan(live, "brain", "--mcp-limits", "brain:pids=256")
     assert second["instance"] == instance, "pids=256 alone, not with the start's own /data folder again"
     assert definition["mounts"][0]["host"] != str(mine)
+
+
+def test_on_macos_a_change_while_it_runs_is_the_exact_restart_and_starts_nothing(live, monkeypatch):
+    """macOS (podman machine): a socket folder cannot be handed to a sandbox in the VM (a descriptor does not cross
+    it), so the relay of a running start cannot be switched to another instance - live check on a Mac, 2026-12-20:
+    `mcp change` died with AttributeError (os.O_PATH, Linux only) after starting an instance nobody reached. The
+    change is the exact restart, said before anything starts."""
+    run, _ = live.make()
+    record = json.loads((run / "run.json").read_text())
+    (run / "run.json").write_text(json.dumps({**record, "backend": "podman", "podman_url": None}))
+    started = list(live.started)
+    real = m.launcher().machine_record
+    monkeypatch.setattr(m.launcher(), "machine_record", lambda found: real(found) or (
+        found.get("backend") == "podman" and not found.get("podman_url")))  # (as on a Mac)
+    with pytest.raises(c.Refused) as caught:
+        c.change("demo", "web", limits="memory=1g", out=live.out)
+    assert caught.value.code == "restart" and "macOS" in str(caught.value)
+    assert caught.value.restart == ["resume", "web", "--restart", "--mcp-limits", "demo:memory=1g"]
+    assert live.started == started and json.loads((run / "run.json").read_text()).get("components_added") is None

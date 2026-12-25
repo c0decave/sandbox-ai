@@ -1215,7 +1215,9 @@ def reserved_uids(l):
     the HTTP/3 gateway's, which reaches nothing): no service may run as one of them."""
     return {int(l.RUNTIME.PROXY_UID): "the connection proxy's", int(l.RUNTIME.AUDIO_UID): "the sound server's",
             int(l.RUNTIME.QUIC_UID): "the HTTP/3 gateway's",
-            int(l.load_vpn_module().runtime().TOR_UID): "tor's"}
+            int(l.load_vpn_module().runtime().TOR_UID): "tor's",
+            # (not the firewall's: the supervisor names its sockets "the session's browser" - runtime.Attribution)
+            int(l.RUNTIME.BROWSER_UID): "the session browser's"}
 
 
 def reserved_gids(l):
@@ -1387,8 +1389,9 @@ def check(a, l=None, found=None):
                              "is a name its /etc/passwd does not resolve; set it as a number: user=UID[:GID]")
         uid = int(user.partition(":")[0])
         if uid in uids:
-            raise ValueError(f"--service {service['name']}: user {uid} is {uids[uid]}, which the sandbox's firewall "
-                             "lets past its checks; choose another one (user=UID[:GID])")
+            raise ValueError(f"--service {service['name']}: user {uid} is {uids[uid]}, which " + (
+                "the approvals' questions name as the session's browser" if uid == int(l.RUNTIME.BROWSER_UID) else
+                "the sandbox's firewall lets past its checks") + "; choose another one (user=UID[:GID])")
         gid = user.partition(":")[2]
         if gid.isdigit() and int(gid) in reserved_gids(l):
             raise ValueError(f"--service {service['name']}: group {int(gid)} is {reserved_gids(l)[int(gid)]}, which "

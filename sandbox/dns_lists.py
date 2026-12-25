@@ -32,6 +32,11 @@ connection to an address instead. Per start: --dns-lists ID,ID (these instead of
 Your ticks are in ~/.config/sandbox-ai/dns-lists.json. A copy older than 14 days is said by status and doctor.
 HaGeZi's main variants (Light ... Ultimate) and OISD's Small and Big exclude each other: one of each at a time.
 
+One list is sandbox-ai's own and ships with it: sandbox-ai-telemetry (sandbox/dns_telemetry.txt), the intake names of
+telemetry, crash reports and analytics - never an API, a login, a registry or an update host an agent needs. It is
+ticked unless you untick it (`disable sandbox-ai-telemetry`), is never downloaded (a start, check, status and sync
+copy it from the package into the folder above) and never gets stale. Your exception passes as for any list.
+
 Standard library only.
 """
 import argparse
@@ -74,6 +79,7 @@ SKIP_NAMES = {"localhost", "localhost.localdomain", "local", "broadcasthost", "i
               "ip6-localnet", "ip6-mcastprefix", "ip6-allnodes", "ip6-allrouters", "ip6-allhosts", "0.0.0.0"}
 ADBLOCK_OPTIONS = {"", "important", "all", "badfilter-not"}
 EXCEPTION_LIMIT = 4096
+BUILTIN_FILE = re.compile(r"dns_[a-z0-9_]{1,40}\.txt")  # a list shipped with sandbox-ai (the catalog's "builtin")
 
 
 def module(name):
@@ -135,13 +141,18 @@ def checked_catalog(document, where="the catalog"):
         if not isinstance(entry, dict) or not ID.fullmatch(str(entry.get("id", ""))) or entry["id"] in seen:
             raise ValueError(f"{where}: a list without a usable id, or twice: {printable(entry)}")
         seen.add(entry["id"])
-        for key in ("name", "category", "source", "url", "format", "license"):
+        builtin = entry.get("builtin")
+        for key in ("name", "category", "source", "format", "license") + (() if builtin else ("url",)):
             if not isinstance(entry.get(key), str) or not entry[key]:
                 raise ValueError(f"{where}: list {entry['id']}: {key} missing")
         if entry["category"] not in CATEGORIES or entry.get("kind", "domains") not in KINDS or \
                 entry["format"] not in FORMATS:
             raise ValueError(f"{where}: list {entry['id']}: a category, kind or format that is none")
-        check_url(entry["url"])
+        if builtin is not None:  # (a file of the package beside this module: a plain name, nothing else)
+            if not isinstance(builtin, str) or not BUILTIN_FILE.fullmatch(builtin) or entry.get("kind", "domains") != "domains":
+                raise ValueError(f"{where}: list {entry['id']}: a built-in file that is none")
+        else:
+            check_url(entry["url"])
     return document
 
 
@@ -156,6 +167,42 @@ def exclusive_groups(catalog=None):
         if entry.get("exclusive"):
             groups.setdefault(entry["exclusive"], []).append(entry["id"])
     return groups
+
+
+def builtin_ids(catalog=None):
+    """The lists that ship with sandbox-ai (the catalog's "builtin": a file beside this module): ticked unless you
+    unticked them, never downloaded."""
+    return [entry["id"] for entry in (catalog or load_catalog())["lists"] if entry.get("builtin")]
+
+
+def builtin_bytes(entry):
+    """The list file of the built-in ENTRY, made from the package's own file (as sync makes a downloaded one)."""
+    return list_bytes(parse_lines((HERE / entry["builtin"]).read_text(encoding="utf-8").splitlines()))
+
+
+def builtin_install(ids=None, directory=None, catalog=None):
+    """Put the built-in lists among IDS (default: all of them) into DIRECTORY, where they are not there or differ
+    from the package's: a start, check, status and sync find them like a synced list, with nothing downloaded.
+    Returns the ids written."""
+    catalog = catalog or load_catalog()
+    directory = Path(directory) if directory is not None else data_dir()
+    written = []
+    for entry in catalog["lists"]:
+        if not entry.get("builtin") or (ids is not None and entry["id"] not in ids):
+            continue
+        data = builtin_bytes(entry)
+        digest = hashlib.sha256(data).hexdigest()
+        info = read_state(directory).get(entry["id"]) if directory.is_dir() else None
+        path = list_path(entry["id"], directory)
+        with contextlib.suppress(OSError):
+            if isinstance(info, dict) and info.get("sha256") == digest and path.stat().st_size == len(data) and \
+                    hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+                continue
+        directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        install(directory, entry["id"], data, {"sha256": digest, "fetched": stamp(), "entries": data.count(b"\n"),
+                                               "bytes": len(data), "builtin": True})
+        written.append(entry["id"])
+    return written
 
 
 def recommended(catalog=None):
@@ -319,13 +366,17 @@ def entry_status(entry, info, enabled, directory=None, now=None, verify=False):
            "bytes": 0, "sha256": None, "problem": None}
     path = list_path(entry["id"], directory)
     if not isinstance(info, dict) or not path.is_file():
-        if enabled:
+        if enabled and entry.get("builtin"):  # (copied from the package, never downloaded: a sync cannot help)
+            row["problem"] = (f"not copied from the package into {directory} (the folder cannot be written?): "
+                              "nothing is refused by it yet")
+        elif enabled:
             row["problem"] = "not synced: nothing is refused by it yet (sandbox-ai dns-lists sync)"
         return row
     made = stamp_seconds(info.get("fetched"))
     age = None if made is None else max(0, int(((time.time() if now is None else now) - made) // 86400))
     size = path.stat().st_size
-    row.update(synced=True, fetched=info.get("fetched"), age_days=age, stale=age is not None and age > STALE_DAYS,
+    row.update(synced=True, fetched=info.get("fetched"), age_days=age,
+               stale=age is not None and age > STALE_DAYS and not entry.get("builtin"),  # (the package's own file)
                entries=info.get("entries") if isinstance(info.get("entries"), int) else 0, bytes=size,
                sha256=info.get("sha256") if isinstance(info.get("sha256"), str) else None)
     if info.get("bytes") != size:
@@ -359,7 +410,7 @@ def read_config(path=None):
             data = None
         if not isinstance(data, dict) or any(
                 key in data and not isinstance(data[key], expected)
-                for key, expected in (("enabled", list), ("muted", list), ("allow", dict))):
+                for key, expected in (("enabled", list), ("muted", list), ("allow", dict), ("unticked", list))):
             raise ValueError(f"{printable(path)}: your DNS blocklist choices are not valid JSON of the form "
                              "sandbox-ai writes, so none would be ticked: repair or remove the file "
                              "(sandbox-ai dns-lists status)")
@@ -369,6 +420,9 @@ def read_config(path=None):
             if isinstance(data.get("enabled"), list) else [],
             "muted": [i for i in data.get("muted", []) if isinstance(i, str) and ID.fullmatch(i)]
             if isinstance(data.get("muted"), list) else [],
+            # (the built-in lists you unticked: they are ticked by default)
+            "unticked": [i for i in data.get("unticked", []) if isinstance(i, str) and ID.fullmatch(i)]
+            if isinstance(data.get("unticked"), list) else [],
             "everywhere": [d for d in allow.get("everywhere", []) if isinstance(d, str) and clean_name(d) == d]
             if isinstance(allow.get("everywhere"), list) else [],
             "projects": {str(k): [d for d in v if isinstance(d, str) and clean_name(d) == d]
@@ -385,6 +439,7 @@ def config_store(path=None):
         data = read_config(path)
         yield data
         document = {"version": 1, "enabled": list(dict.fromkeys(data["enabled"])), "muted": list(dict.fromkeys(data["muted"])),
+                    **({"unticked": list(dict.fromkeys(data["unticked"]))} if data.get("unticked") else {}),
                     "allow": {"everywhere": list(dict.fromkeys(data["everywhere"])),
                               "projects": {k: list(dict.fromkeys(v)) for k, v in data["projects"].items() if v}}}
         temporary = path.with_name(f".dns-lists.{os.getpid()}.json")
@@ -394,10 +449,14 @@ def config_store(path=None):
 
 
 def enabled_ids(catalog=None, config=None):
-    """The ticked lists the catalog knows, in its order."""
+    """The ticked lists the catalog knows, in its order: the ones you ticked and the built-in ones you did not
+    untick."""
     known = lists_by_id(catalog)
-    ticked = set((config or read_config())["enabled"])
-    return [ident for ident in known if ident in ticked]
+    config = config or read_config()
+    ticked = set(config["enabled"])
+    unticked = set(config.get("unticked") or ())
+    return [ident for ident, entry in known.items()
+            if ident in ticked or entry.get("builtin") and ident not in unticked]
 
 
 def enable(ids, catalog=None, path=None):
@@ -415,7 +474,10 @@ def enable(ids, catalog=None, path=None):
                 if other != ident and other in data["enabled"]:
                     data["enabled"].remove(other)
                     replaced.append((other, ident, group))
-            if ident not in data["enabled"]:
+            if known[ident].get("builtin"):
+                data.setdefault("unticked", [])
+                data["unticked"] = [other for other in data["unticked"] if other != ident]
+            elif ident not in data["enabled"]:
                 data["enabled"].append(ident)
             ticked.append(ident)
     return ticked, replaced
@@ -429,7 +491,12 @@ def disable(ids, catalog=None, path=None):
     gone = []
     with config_store(path) as data:
         for ident in ids:
-            if ident in data["enabled"]:
+            if known[ident].get("builtin"):
+                data.setdefault("unticked", [])
+                if ident not in data["unticked"]:
+                    data["unticked"].append(ident)
+                    gone.append(ident)
+            elif ident in data["enabled"]:
                 data["enabled"].remove(ident)
                 gone.append(ident)
     return gone
@@ -510,7 +577,10 @@ def lookup(domain, ids=None, directory=None, catalog=None, config=None):
     if name is None:
         raise ValueError(f"{printable(domain)}: not a domain name")
     found = []
-    for ident in ids if ids is not None else enabled_ids(catalog, config):
+    wanted = ids if ids is not None else enabled_ids(catalog, config)
+    with contextlib.suppress(OSError):
+        builtin_install(wanted, directory, catalog)
+    for ident in wanted:
         entry = known.get(ident)
         if entry is None or entry.get("kind", "domains") != "domains" or not list_path(ident, directory).is_file():
             continue
@@ -603,6 +673,10 @@ def sync(ids=None, directory=None, out=print, download=fetch, catalog=None, conf
     done, failed = [], []
     for ident in wanted:
         try:
+            if known[ident].get("builtin"):  # (the package's own file: copied, never downloaded)
+                builtin_install([ident], directory, catalog)
+                done.append(entry_status(known[ident], read_state(directory).get(ident), True, directory))
+                continue
             done.append(sync_one(known[ident], directory, out, download))
         except (ValueError, OSError) as exc:
             failed.append((ident, printable(exc, 500)))
@@ -613,7 +687,10 @@ def sync_due(directory=None, now=None, catalog=None, config=None):
     """`sandbox-ai update` syncs along: a ticked list not fetched within SYNC_EVERY is due."""
     state = read_state(directory)
     clock = time.time() if now is None else now
+    builtin = set(builtin_ids(catalog))
     for ident in enabled_ids(catalog, config):
+        if ident in builtin:  # (nothing to download)
+            continue
         fetched = stamp_seconds((state.get(ident) or {}).get("fetched"))
         if fetched is None or clock - fetched >= SYNC_EVERY:
             return True
@@ -624,7 +701,7 @@ def sync_with_update(out=print, directory=None, download=fetch):
     """What `sandbox-ai update` does for the lists you ticked: sync them, at most once a day, and say so. A failure is
     one line and never fails the update. None when nothing is ticked or nothing is due."""
     try:
-        if not enabled_ids() or not sync_due(directory):
+        if not sync_due(directory):
             return None
         out("sandbox-ai: syncing the DNS blocklists you ticked (sandbox-ai dns-lists status)")
         done, failed = sync(None, directory, out=lambda line: None, download=download)
@@ -651,8 +728,10 @@ def status(directory=None, now=None, catalog=None, config=None, verify=False):
     except ValueError as exc:  # (said as the one problem: nothing is ticked as far as a start can tell)
         return {"directory": str(directory), "enabled": [], "lists": [], "muted": [], "stale": False, "entries": 0,
                 "problems": [str(exc)], "error": str(exc)}
-    state = read_state(directory)
     enabled = enabled_ids(catalog, config)
+    with contextlib.suppress(OSError):
+        builtin_install(enabled, directory, catalog)
+    state = read_state(directory)
     rows = [entry_status(entry, state.get(entry["id"]), entry["id"] in enabled, directory, now, verify)
             for entry in catalog["lists"] if entry["id"] in enabled]
     return {"directory": str(directory), "enabled": enabled, "lists": rows, "muted": config["muted"],
@@ -719,6 +798,8 @@ def proxy_settings(ids, exceptions=(), directory=None, catalog=None, asker=None,
     known = lists_by_id(catalog)
     directory = Path(directory) if directory is not None else data_dir()
     lists, missing = [], []
+    with contextlib.suppress(OSError):  # (one that cannot be written is said as missing below)
+        builtin_install(list(ids), directory, catalog)
     for ident in ids:
         entry = known.get(ident)
         if entry is None:
@@ -755,7 +836,7 @@ def start_notes(ids, missing, unknown, stale=(), covered=(), recommend=False, em
     for host, lists in covered:
         notes.append(f"note: {host}, a host this start allows, is on the DNS blocklist {', '.join(lists)}: it is "
                      f"refused; to let it pass: sandbox-ai dns-lists allow {host}")
-    if recommend and not ids:
+    if recommend and not set(ids) - set(builtin_ids()):  # (the built-in list alone: none you ticked)
         notes.append("note: no DNS blocklist is ticked; in this security mode the recommended ones are a good start: "
                      "sandbox-ai dns-lists enable --recommended, then sandbox-ai dns-lists sync")
     return notes

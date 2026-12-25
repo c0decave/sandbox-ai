@@ -618,6 +618,7 @@ class CutProxy:
             time.sleep(0.05)
 
     def close(self):
+        self.server.close([self.listener])  # (its accept loops end before the listener is closed)
         self.listener.close()
         self.echo.close()  # the log stays open: the proxy's threads may still write their last records
 

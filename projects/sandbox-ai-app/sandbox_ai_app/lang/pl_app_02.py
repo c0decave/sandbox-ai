@@ -2,6 +2,8 @@
 
 TEXTS = {
     # == app-07 ==
+    'A stolen decoy key never leaves.': 'Skradziony klucz-przynęta nigdy nie wychodzi.',
+    'Your AI agent works inside the glass.': 'Twój agent AI pracuje wewnątrz szkła.',
     "Show sandbox-ai's own representation of the request and its answer (the record as parsed: headers as a list, the body decoded and indented, sandbox-ai's own fields) instead of the bytes as they went over the wire": 'Pokaż własną reprezentację sandbox-ai żądania i odpowiedzi (wpis po przetworzeniu: nagłówki jako lista, treść rozpakowana i wcięta, własne pola sandbox-ai) zamiast bajtów, tak jak przeszły przez sieć',
     'Built on this computer from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes (the software is downloaded from its publisher); its output is in a terminal tab.': 'Zbudowano na tym komputerze z {repository}, commit {commit}, {path} (SHA-256 archiwum źródłowego {sha256}); NIEPODPISANY: nikt nie podpisał obrazu zbudowanego tutaj. Budowanie trwa minuty (oprogramowanie jest pobierane od jego wydawcy); jego wyjście jest w karcie terminala.',
     '{entry} has no signed image in its catalog yet. Build it on this computer from its reviewed source and add it UNSIGNED?': 'Katalog nie ma jeszcze podpisanego obrazu dla {entry}. Zbudować go na tym komputerze z jego sprawdzonego źródła i dodać NIEPODPISANY?',
@@ -215,8 +217,6 @@ TEXTS = {
     'VPN configuration': 'Konfiguracja VPN',
     'When the check fails': 'Gdy kontrola się nie powiedzie',
     'Your AI agent works inside a sandbox.': 'Twój agent AI pracuje w piaskownicy.',
-    'Its walls hold. The only way out is through the proxy.': 'Ściany są szczelne. Jedyne wyjście prowadzi przez proxy.',
-    'Firewall · proxy': 'Zapora · proxy',
     'Effort: none': 'Poziom rozumowania: brak',
     'Effort: {levels}': 'Poziom rozumowania: {levels}',
     'camera / video': 'kamera / wideo',
@@ -430,6 +430,8 @@ TEXTS = {
     'Monitoring': 'Monitorowanie',
     'Board: Board view': 'Board: widok Board',
     # == app-08 ==
+    'Allowed hosts pass. The rest is blocked or asks you.': 'Dozwolone hosty przechodzą. Reszta jest blokowana lub czeka na twoją zgodę.',
+    'Claude Code, Codex, OpenCode and more': 'Claude Code, Codex, OpenCode i inne',
     '{name} is being built already.': '{name} jest już budowany.',
     '{name} was not built (exit status {status}): see the terminal tab.': '{name} nie został zbudowany (kod wyjścia {status}): zobacz kartę terminala.',
     '{name} was not built: not confirmed.': '{name} nie został zbudowany: nie potwierdzono.',
@@ -658,7 +660,6 @@ TEXTS = {
     'always': 'zawsze',
     'Set up {name}': 'Skonfiguruj {name}',
     'Close the tour': 'Zamknij przewodnik',
-    'Your AI agent thinks and works inside a sandbox.': 'Twój agent AI myśli i pracuje w piaskownicy.',
     'hook {name} ({agent})': 'hook {name} ({agent})',
     "passed as --effort; the agent's levels": 'przekazywane jako --effort; poziomy agenta',
     'Log: {path}': 'Log: {path}',
@@ -1588,7 +1589,6 @@ TEXTS = {
     'URL=VARIABLE, one per line: a token from your environment for that Git server.': 'URL=VARIABLE, jeden w wierszu: token z twojego środowiska dla tego serwera Git.',
     'Virtual display': 'Wirtualny ekran',
     'Play the intro animation at start (Esc skips it)': 'Odtwarzaj animację powitalną przy uruchomieniu (Esc ją pomija)',
-    'Firejail namespaces': 'Namespaces Firejail',
     'The kit has no hooks.': 'Zestaw nie ma hooków.',
     "Approve the kit's hooks in a terminal, which shows every hook and the full text of every file (sandbox-ai kits trust-hooks)": 'Zatwierdź hooki zestawu w terminalu, który pokazuje każdy hook i pełny tekst każdego pliku (sandbox-ai kits trust-hooks)',
     'hooks: {count} (not approved)': 'hooki: {count} (niezatwierdzone)',
@@ -1819,6 +1819,7 @@ TEXTS = {
     'no chat': 'brak czatu',
     'Greyed (they take no chat, no agent can use them): {count}': 'Wyszarzone (bez czatu, żaden agent nie może ich użyć): {count}',
     # == app-11 ==
+    'Rogue script': 'Złośliwy skrypt',
     'not a regular expression': 'to nie wyrażenie regularne',
     'to': 'do',
     'host': 'host',
@@ -2104,7 +2105,6 @@ TEXTS = {
     'At most this many CPUs, e.g. 4.': 'Najwyżej tyle CPU, np. 4.',
     'every push': 'każde wypchnięcie',
     'Vault': 'Sejf',
-    'Allowed requests pass; the proxy adds your key outside the sandbox.': 'Dozwolone żądania przechodzą; proxy dodaje klucz poza piaskownicą.',
     '/dev/ttyUSB0, /dev/kvm, usb:VENDOR:PRODUCT … one per line': '/dev/ttyUSB0, /dev/kvm, usb:VENDOR:PRODUCT … po jednym w wierszu',
     'To fill in: {names}. Start asks for them; the parts are outlined in red.': 'Do wypełnienia: {names}. Uruchom o nie zapyta; elementy mają czerwoną ramkę.',
     'image variant': 'wariant obrazu',

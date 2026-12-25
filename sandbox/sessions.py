@@ -19,6 +19,7 @@ A session that does not keep its HOME is removed once it has ended; its history 
 """
 import argparse
 import contextlib
+import errno
 import fcntl
 import importlib.util
 import json

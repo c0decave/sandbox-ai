@@ -59,6 +59,12 @@ def validate(a):
         if len(host) > 253 or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", host) or any(
                 not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", part) for part in host.split(".")):
             raise ValueError(f"Invalid hostname: {host!r}")
+        if re.fullmatch(r"[0-9.]+", host) and len(host.split(".")) == 4 and \
+                all(part.isdigit() and int(part) < 256 for part in host.split(".")):
+            # An address as a host: HTTPS alone, as for a name - never silent (user 2026-12-21: a scan of it was asked
+            # about every other port, and nothing had said so).
+            print(f"agent-sandbox: note: --allow-host {host} opens HTTPS (port 443) only; every port: --allow-net "
+                  f"{host} (one port: --allow-tcp {host}:PORT)", file=sys.stderr)
     if by_proof:
         print(f"agent-sandbox: note: {wildcard_dns_note(a, by_proof)}", file=sys.stderr)
     if a.network and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", a.network):
@@ -1100,6 +1106,11 @@ def podman_failure(a, exc):
     message = printable("\n".join(lines[-6:]))
     found = next((hint for pattern, hint in PODMAN_HINTS if re.search(pattern, message.lower())), None)
     hint = found.format(agent=a.agent) if found else "check the host with: sandbox-ai doctor"
+    missing = re.search(r"(\S+): image not known", message)
+    if missing:
+        # The build of the image Podman named (a team image of --with: sandbox-ai build team --with ...), never the
+        # lead agent's build for another image.
+        hint = f"the image is not built on this host: {image_fix(a, a.agent, missing.group(1))}"
     # 126 and 127: a program Podman needs did not start (pasta for the network, or the image's python3): missing,
     # or failing at once (pasta without /dev/net/tun gives 127 too).
     who = {125: "Podman failed", 126: "Podman could not start a program it needs (pasta, or the image's python3)",
@@ -1112,10 +1123,11 @@ def podman_failure(a, exc):
 POD_LOOKUP_TIMEOUT = 45  # seconds the lookup container may take in all (name_lookup's own budget: 12 s)
 
 
-def resolve_pod_hosts(a, hosts):
+def resolve_pod_hosts(a, hosts, image=None):
     """{name: [addresses]} of HOSTS in the selected engine's network (it can differ from the launcher's namespace: a
     remote Podman, podman machine): one container of the image runs name_lookup.py, each name answered by itself
-    (never a traceback); Unresolved when one does not resolve. No credentials or workspace enter it."""
+    (never a traceback); Unresolved when one does not resolve. No credentials or workspace enter it. IMAGE: another
+    image than the start's (lookup_image)."""
     if not hosts:
         return {}
     names = list(dict.fromkeys(hosts))
@@ -1125,7 +1137,7 @@ def resolve_pod_hosts(a, hosts):
                          a.network or POD_NETWORK,
                          # glibc's resolver: 1 s per nameserver, twice - a dead resolver known in seconds
                          f"--env=RES_OPTIONS={load_name_lookup_module().RES_OPTIONS}",
-                         f"--entrypoint={RUNTIME.SUPERVISOR_PYTHON[0]}", a.image, *RUNTIME.SUPERVISOR_PYTHON[1:], "-c",
+                         f"--entrypoint={RUNTIME.SUPERVISOR_PYTHON[0]}", image or a.image, *RUNTIME.SUPERVISOR_PYTHON[1:], "-c",
                          script, json.dumps(names))
     try:
         result = subprocess.run(cmd, check=True, text=True, capture_output=True, timeout=POD_LOOKUP_TIMEOUT)
@@ -1282,13 +1294,33 @@ def check_required_lookup(a, resolve=None):
     names = required_hosts(a)
     if not names or a.offline or getattr(a, "vpn", None):
         return
-    resolve = resolve or ((lambda wanted: resolve_pod_hosts(a, wanted)) if a.backend == "podman" else resolve_hosts)
+    if resolve is None and a.backend == "podman":
+        image = lookup_image(a)
+        if image is None:
+            return  # no image of the run is built yet: the start builds it, then looks the names up itself
+        resolve = lambda wanted: resolve_pod_hosts(a, wanted, image=image)  # noqa: E731
+    resolve = resolve or resolve_hosts
     try:
         resolve(names)
     except Unresolved as exc:
         unresolved_names(a, exc, say=lambda line: None)
     except (OSError, subprocess.SubprocessError):
         return
+
+
+def lookup_image(a):
+    """The image a dry run looks the names up in: the start's own (a.image) when Podman has it, else the lead agent's
+    own image (a team image of --with is built by the start itself, first: `agents add S AGENT --restart` was refused
+    with "image not known" before), else None - nothing of the run is built, the start looks them up after its build.
+    The network is the same whichever image asks."""
+    own = f"localhost/{a.agent}-sandbox:latest"
+    for image in dict.fromkeys(name for name in (a.image, own) if name):
+        asked = image_exists_run(a, image, "an image to look the names up in")
+        if "error" in asked:
+            return a.image  # Podman cannot say: asked with the start's image, Podman says what is wrong
+        if asked["result"].returncode == 0:
+            return image
+    return None
 
 
 def unresolved_names(a, exc, say=None, look_up=None):
@@ -1411,7 +1443,11 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
     only for a connection whose original destination the run allows (the chain "proxied": the start's own allowances,
     the chain "gate" with what is allowed during the run, "refused" with what the human denied); any other first
     packet is dropped (ASK: the client sends it again, a question is asked - runtime.SynWatch) or, without questions,
-    answered with a reset: a destination that is not allowed never completes a handshake with the proxy."""
+    answered with a reset: a destination that is not allowed never completes a handshake with the proxy - but with
+    GATE "peek" ({part: bool}, the chain "peek": runtime.peek_lines) one on HTTPS or HTTP (runtime.PEEK_PORTS) of a
+    part it says on, whose first bytes name its server: the proxy reads that name before it asks (a released name or
+    one below an allowed domain passes by it; any other is asked about with its name, once), after the chain
+    "refused" (what the human denied is reset at its SYN). GATE "artex_uid": ARTEX's user (its part)."""
     for rule in vpn_rules:
         if not re.fullmatch(r"[a-z0-9 .:/,=-]{1,200}", rule):
             raise ValueError(f"not a firewall rule of a VPN: {rule!r}")
@@ -1441,10 +1477,16 @@ def firewall_rules(networks, addresses, log=False, dns=(), allow_all=False, tcp=
         ports = sorted({int(port) for port in proxy.get("loopback", [])})
         # (dial first: what an address range or an address and port let through waits in the chain "probe" for the
         # proxy's own dial of it - runtime.PROBE_CHAIN, SynProbe - and gets the destination's own answer)
+        peek = gate.get("peek") if isinstance(gate.get("peek"), dict) else None
         lines += [" chain gate {", " }", " chain refused {", " }", *(RUNTIME.PROBE_CHAIN if probe else ()),
+                  # (the name before the question: whose HTTPS and HTTP the proxy may read first - runtime.peek_lines,
+                  # changed by `sandbox-ai net peek`)
+                  *([" chain peek {", *[f"  {line}" for line in RUNTIME.peek_lines(peek, gate.get("artex_uid"))], " }"]
+                    if peek is not None else []),
                   " chain proxied {",
                   *[f"  {line}" for line in RUNTIME.gate_lines([("start", True)], allow_all, ports, probe=probe)],
-                  "  jump gate", "  jump refused",
+                  "  jump gate", "  jump refused",  # (what the human denied: reset before anything is read)
+                  *(["  jump peek"] if peek is not None else []),
                   # Nobody decided (asked about: the SYN comes again) or nobody is asked (a reset: a closed port).
                   *(["  drop"] if gate.get("ask") else
                     # Nobody is asked and the proxy never sees the connection: the destination the agent MEANT (ct
@@ -1555,7 +1597,14 @@ def syn_gate(a, log_name):
         return None
     # Dial first (runtime.PROBE_CHAIN) - not behind Tor: the proxy's dial goes on to tor's TransPort as all its
     # connections do, which completes every handshake itself (each port "open", each first SYN held for nothing).
-    return {"ask": asking(a), "dial_first": not tor_run(a)}
+    # Peek (runtime.PEEK_PORTS): HTTPS and HTTP reach the proxy, which reads their name before it asks - unless
+    # address_by_name is ask (then a name proves nothing, and every address is asked about as before).
+    # Not for ARTEX (its own user): peeking answers every HTTPS and HTTP port "open", which its scans read as such - it
+    # is asked "address only" as before, unless `sandbox-ai net peek --part artex on` (runtime.PEEK_DEFAULT).
+    artex = load_artex_module().proxy_config(a) if getattr(a, "artex_container", None) else None
+    peek = {part: on for part, on in RUNTIME.PEEK_DEFAULT.items() if part == "agent" or artex}
+    return {"ask": asking(a), "dial_first": not tor_run(a),
+            **({"peek": peek, **({"artex_uid": artex["uid"]} if artex else {})} if address_by_name(a) != "ask" else {})}
 
 
 def firewall_passes(proxy=None, vpn_mark=None, machine_host=None):

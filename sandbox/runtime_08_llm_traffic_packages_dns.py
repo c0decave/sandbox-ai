@@ -2965,6 +2965,7 @@ PROXY_POOL_IDLE = 30.0  # seconds an idle upstream connection is kept for the ne
 PROXY_POOL_KEYS = 8  # servers (address, port, name) with an idle connection kept, at most
 PROXY_POOL_PER_KEY = 2  # idle connections of one server
 PROXY_SESSIONS = 128  # servers whose TLS session is kept for resumption
+ACCEPT_STOP_WAIT = 5.0  # seconds ProxyServer.close waits for the accept loops of the listeners it shuts down
 
 
 def pool_alive(sock):

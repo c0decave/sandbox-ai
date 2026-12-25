@@ -21,6 +21,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import time
 
 import pytest
@@ -187,6 +188,26 @@ def finish(process):
             process.wait(timeout=60)
 
 
+# The live view (--browser-control human or both) is Linux-only: on macOS its display socket is in podman machine's VM,
+# and the start refuses it, saying so (browser.py). The agent's browser (--browser-control agent) runs there too.
+LIVE_VIEW = pytest.mark.skipif(sys.platform == "darwin", reason="the live view is Linux-only (podman machine's VM)")
+
+
+def browser_processes(container):
+    """The browser's processes in its container: (pid, uid, CapEff, comm) of every chrome/chromium/firefox one."""
+    script = ('for p in /proc/[0-9]*; do [ -r "$p/status" ] || continue; '
+              'echo "${p#/proc/} $(awk \'/^Uid:/{print $2} /^CapEff:/{print $2}\' "$p/status" | tr \'\\n\' \' \')'
+              '$(cat "$p/comm" 2>/dev/null)"; done')
+    listed = subprocess.run([PODMAN, "exec", container, "sh", "-c", script], capture_output=True, text=True).stdout
+    found = []
+    for line in listed.splitlines():
+        parts = line.split(maxsplit=3)
+        if len(parts) == 4 and any(word in parts[3].lower() for word in ("chrom", "firefox")):
+            found.append((int(parts[0]), int(parts[1]), parts[2], parts[3]))
+    return found
+
+
+@LIVE_VIEW
 def test_a_browser_for_the_human_only(tmp_path, browser_image):
     name = f"browser-live-human-{os.getpid()}"
     process, _ = start(tmp_path, name, "human")
@@ -197,6 +218,17 @@ def test_a_browser_for_the_human_only(tmp_path, browser_image):
         inspect = json.loads(subprocess.run([PODMAN, "inspect", container], capture_output=True, text=True).stdout)[0]
         status = subprocess.run([PODMAN, "exec", container, "cat", "/proc/1/status"], capture_output=True,
                                 text=True).stdout
+        # Chromium with a fresh profile runs as its own user (BROWSER_UID 953) without capabilities, and stays up
+        # (2026-12-20: the user's session browser quit again and again)
+        deadline, running = time.monotonic() + 60, []
+        while not running and time.monotonic() < deadline:
+            running = browser_processes(container)
+            time.sleep(1)
+        assert running, "no browser process in its container"
+        assert all(uid == 953 and caps == "0000000000000000" for _, uid, caps, _ in running), running
+        time.sleep(20)
+        still = {pid for pid, *_ in browser_processes(container)}
+        assert min(pid for pid, *_ in running) in still, ("the browser quit", running, still)
         path = run_dir_socket(name)
         assert path is not None, "no VNC socket listed for the run"
         assert oct(path.parent.stat().st_mode & 0o777) == "0o700"
@@ -216,6 +248,8 @@ def test_a_browser_for_the_human_only(tmp_path, browser_image):
     assert found.get("held") == "1" and found.get("xconnect") == "ConnectionRefusedError", \
         "the name of the display's X socket is not held by its runtime\n" + report
     assert inspect["HostConfig"]["ReadonlyRootfs"] is True and not inspect["HostConfig"].get("PortBindings"), report
+    # (PID 1, pid1.py, drops what the container gives the browser's runtime - to run it as its own user - once that
+    # runs: pid1.drop_capabilities, review round 2 R2 #2)
     caps = {line.split(":")[0]: line.split()[1] for line in status.splitlines() if line.startswith("Cap")}
     assert caps.get("CapEff") == "0000000000000000" and "NoNewPrivs:\t1" in status, report
 
@@ -228,11 +262,22 @@ def test_a_browser_the_agent_drives_goes_through_the_proxy(tmp_path, browser_ima
     name = f"browser-live-agent-{os.getpid()}"
     destination, options, url = allowed_server
     process, logs = start(tmp_path, name, "agent", agent=AGENT.replace("ALLOWED_URL", url), options=options)
-    stdout, stderr = finish(process)
+    running = []
+    try:
+        container = wait_for_container("sandbox-ai.service=browser")
+        deadline = time.monotonic() + 60
+        while container and not running and time.monotonic() < deadline and process.poll() is None:
+            running = browser_processes(container)
+            time.sleep(1)
+    finally:
+        stdout, stderr = finish(process)
     report = f"exit {process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
     found = results(stdout)
     assert process.returncode == 0, report
     assert "Chrom" in found.get("cdp", ""), report
+    # Chromium with a fresh profile runs as its own user (BROWSER_UID 953), without capabilities
+    assert running and all(uid == 953 and caps == "0000000000000000" for _, uid, caps, _ in running), \
+        (running, report)
     logged = "\n".join(p.read_text(errors="replace") for p in logs.rglob("connections-*.jsonl"))
     assert destination in logged, "the browser's page did not pass the connection proxy\n" + logged[-3000:]
     assert "198.51.100.7" not in logged, "a page outside the allow-list completed a handshake with the proxy\n" + logged
@@ -302,6 +347,7 @@ sleep 30
 """
 
 
+@LIVE_VIEW
 def test_live_a_browser_added_to_a_running_start(tmp_path, browser_image, allowed_server):
     """browser-runtime-live: a kept start begun WITHOUT --browser gets it while it runs (sandbox-ai browser start NAME
     --control both): the container joins the run's pod (its label, a read-only root), its VNC socket answers RFB where
@@ -477,6 +523,10 @@ def test_live_an_mcp_servers_limits_changed_while_its_start_runs(tmp_path):
             if not not_up_yet(changed) or process.poll() is not None:
                 break
             time.sleep(2)
+        if sys.platform == "darwin":  # (podman machine's VM takes no socket handed over: the exact restart instead)
+            refused = json.loads(changed.stdout)
+            assert refused["code"] == "restart" and "macOS" in refused["error"] and refused["restart"], refused
+            return
         if changed is None or changed.returncode != 0:
             stdout, stderr = ended = finish(process)
             pytest.fail(f"mcp change ({took and round(took)} s): "
@@ -487,8 +537,8 @@ def test_live_an_mcp_servers_limits_changed_while_its_start_runs(tmp_path):
         listed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "list", "--json"], capture_output=True, text=True,
                                 timeout=120)
         assert result["instance"] in listed.stdout, listed.stdout[-3000:]
-        (work / "changed").write_text("")  # (the agent's loop: two calls more through the new instance, then it ends)
     finally:
+        (work / "changed").write_text("")  # (the agent's loop: two calls more - through the new instance - and it ends)
         stdout, stderr = ended or finish(process)
         subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "stop", "demo"], capture_output=True, timeout=300)
         subprocess.run([str(ROOT / "sandbox-ai"), "delete", name, "--yes"], capture_output=True, timeout=300)
@@ -584,6 +634,7 @@ def desktop_sizes(path, act, wait=30):
     return module.rfb_size_changes(path, act, wait)
 
 
+@LIVE_VIEW
 def test_live_the_browsers_display_follows_the_size_asked_for(tmp_path, browser_image):
     """browser-resize-live (the user, 2026-11-28: "vergrößern oder z.b. sogar maximieren"): a running start's browser
     (sandbox-ai browser start NAME chromium) at 1280x800; `sandbox-ai browser size NAME 1920x1080` resizes its X screen
@@ -683,6 +734,7 @@ sleep 30
 """
 
 
+@LIVE_VIEW
 def test_live_the_agent_cannot_take_the_browsers_display(tmp_path, browser_image):
     """browser-x-socket-live (review 2026-11-28, revtb 1): abstract socket names are the network namespace's, which
     the agent shares with the browser, and X clients try the display's abstract name before its file socket. The

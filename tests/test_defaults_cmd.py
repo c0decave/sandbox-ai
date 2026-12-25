@@ -143,3 +143,58 @@ def test_the_update_keys_are_shown_but_set_by_update_mode(config):
     document, path = d.read()
     with _pytest.raises(ValueError, match="update_mode is one of off, notify, download, auto"):
         d.check({**document, "update_mode": "sometimes"}, path)
+
+
+# `sandbox-ai defaults` without a file showed "-" for every key (the user, 2026-12-21: "wieso zeigt die liste überall
+# - ?"): what was not set said nothing of what holds. Each key now shows sandbox-ai's own value, marked as the default.
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "sandbox" / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_every_key_has_sandbox_ais_own_value():
+    assert set(d.keys()) <= set(d.BUILTIN), sorted(set(d.keys()) - set(d.BUILTIN))
+    assert set(d.BUILTIN) <= set(d.keys()), "no default for a key that is none"
+
+
+def test_without_a_file_each_key_says_what_holds(config):
+    status, lines = run()
+    assert status == 0 and lines[0].endswith("(none yet)")
+    rows = {line.split()[0]: line for line in lines[1:]}
+    assert set(rows) == set(d.keys())
+    for key, line in rows.items():
+        assert not line.rstrip().endswith(" -"), line
+        assert "(default)" in line, line
+    assert '"all"' in rows["desktop_notifications"] and '"medium"' in rows["mode"]
+    assert "chosen at each start" in rows["subnet"]
+
+
+def test_a_set_key_shows_its_value_unmarked(config):
+    run("set", "desktop_notifications", "alarms")
+    rows = {line.split()[0]: line for line in run()[1][1:]}
+    assert '"alarms"' in rows["desktop_notifications"] and "(default)" not in rows["desktop_notifications"]
+    assert "(default)" in rows["mode"]
+
+
+def test_the_json_carries_the_defaults(config):
+    shown = json.loads(run("show", "--json")[1][0])
+    assert shown["builtin"]["desktop_notifications"] == "all" and shown["values"] == {}
+
+
+def test_the_defaults_are_the_codes_own():
+    """The table says what the code does: each value that has a constant in the code is that constant."""
+    assert d.BUILTIN["mode"] == load("modes_for_defaults", "modes.py").DEFAULT
+    assert d.BUILTIN["canaries"] == list(load("canary_for_defaults", "canary.py").DEFAULT_CATEGORIES)
+    storage = load("storage_for_defaults", "storage.py")
+    assert {k: d.BUILTIN[k] for k in storage.DEFAULTS} == storage.DEFAULTS
+    checkpoints = load("checkpoints_for_defaults", "checkpoints.py")
+    assert {k: d.BUILTIN[k] for k in checkpoints.SETTINGS} == checkpoints.SETTINGS
+    updates = load("updates_for_defaults", "updates.py")
+    assert d.BUILTIN["update_window"] == updates.DEFAULT_WINDOW and d.BUILTIN["update_source"] == updates.DEFAULT_SOURCE
+    starts = load("starts_for_defaults", "starts.py")
+    assert d.BUILTIN["keep_days"] == starts.DEFAULT_KEEP_DAYS
+    approvals = load("approvals_for_defaults", "approvals.py")
+    assert d.BUILTIN["desktop_notifications"] == approvals.desktop_level("/nonexistent/defaults.json")

@@ -489,8 +489,8 @@ TOR_MARK = "#7d4698"  # Tor's own purple: behind Tor, a second line inside the f
 
 
 def display_state(folder):
-    """The browser's runtime's word on its display (DISPLAY_STATE in FOLDER: {"size", "max", "min", "resizable", "why"}),
-    or None (a runtime of an older sandbox-ai, not started yet, a file that is not yours)."""
+    """The browser's runtime's word on its display (DISPLAY_STATE in FOLDER: {"size", "max", "min", "resizable", "why",
+    "refused", "root", "ended", "gone"}), or None (a runtime of an older sandbox-ai, not started yet, a file that is not yours)."""
     path = Path(folder) / DISPLAY_STATE
     try:
         # One descriptor that cannot wait (O_NONBLOCK), itself checked (fstat): the browser's container writes this
@@ -519,7 +519,24 @@ def display_state(folder):
             # 2026-12-02 r4-6; the status label shows it as plain text as well)
             "why": printable_text(str(data["why"])[:600]) if isinstance(data.get("why"), str) else None,
             # (not started, or ended, for WHY: the name of its X socket was another process's - the agent's can be)
-            "refused": data.get("refused") is True}
+            "refused": data.get("refused") is True,
+            # (why the browser runs as the pod's root, without capabilities, although its own user was asked for)
+            "root": printable_text(str(data["root"])[:600]) if isinstance(data.get("root"), str) else None,
+            # (how the browser ended last and how often - started again each time -, and why it is not started again:
+            # browser_runtime.main; the user's report 2026-12-21: a window that closed without a word)
+            "ended": ended_of(data.get("ended")),
+            "gone": printable_text(str(data["gone"])[:600]) if isinstance(data.get("gone"), str) else None}
+
+
+def ended_of(value):
+    """DISPLAY_STATE's "ended" ({"why", "count"}), checked; else None."""
+    if not isinstance(value, dict) or not isinstance(value.get("why"), str) or \
+            not isinstance(value.get("count"), int) or isinstance(value.get("count"), bool) or value["count"] < 1:
+        return None
+    return {"why": printable_text(value["why"][:200]), "count": min(value["count"], 1 << 20)}
+
+
+ENDED_CHECK_MS = 2000  # how often the view looks whether its browser ended (DISPLAY_STATE "ended", "gone")
 
 
 SIZE_TEXT = re.compile(r"\s*([0-9]{3,4})\s*[x×X*]\s*([0-9]{3,4})\s*")
@@ -831,6 +848,11 @@ class BrowserPanel(QWidget):
         self.handshake.setSingleShot(True)
         self.handshake.setInterval(HANDSHAKE_MS)
         self.handshake.timeout.connect(self.no_answer)
+        self.ended_seen = None  # the browser's ends said already (DISPLAY_STATE "ended": its count)
+        self.ended_timer = QTimer(self)
+        self.ended_timer.setInterval(ENDED_CHECK_MS)
+        self.ended_timer.timeout.connect(self.check_ended)
+        self.ended_timer.start()
         QGuiApplication.clipboard().dataChanged.connect(self.clipboard_changed)
         self.say(tr("Connecting to the browser's display…"), LINK_WAIT)
         self.connect_now()
@@ -1266,6 +1288,8 @@ class BrowserPanel(QWidget):
                                              f"{applog.redact(state.get('why') or '?')[:600]}")
             self.on_failed(tr("Its display was not started: {why}", why=printable_text(state.get("why") or "?")))
             return
+        if self.said_gone(state):
+            return
         held = self.forward.check() if self.forward is not None else None
         if held is not None and (held[0] != "wait" or self.retries >= RETRIES):  # (its ssh ended: said, not retried)
             self.on_failed(held[1])
@@ -1308,6 +1332,12 @@ class BrowserPanel(QWidget):
             self.notice_timer.start()
         else:
             self.say(tr("Connected: {width}×{height}", width=width, height=height), LINK_OK)
+        root = (display_state(self.folder()) or {}).get("root")
+        if root:  # (its runtime could not run it as its own user: said here, not in the container's log alone)
+            applog.log("WARNING", "browser", f"the browser of {self.name or '?'} runs as the pod's root (without "
+                                             f"capabilities), not as its own user: {applog.redact(root)}")
+            self.say(tr("Its browser runs as the pod's root (without capabilities), not as its own user: {why}",
+                        why=root), LINK_INFO)
         self.size_asked = None
         self.apply_size()  # (the size chosen for this session: fit, or a fixed one)
         if self.isVisible():
@@ -1348,6 +1378,8 @@ class BrowserPanel(QWidget):
         RETRIES times RETRY_MS apart at most; a server that breaks the protocol is not asked again."""
         if self.down:
             return
+        if self.said_gone(display_state(self.folder()) if self.forward is None else None):
+            return
         if not self.running or self.client.protocol_error or self.retries >= RETRIES:
             self.on_failed(why)
             return
@@ -1357,6 +1389,36 @@ class BrowserPanel(QWidget):
         self.reconnecting = False  # (the first try of a Reconnect is over: the button can be pressed again)
         self.say(tr("{why} - connecting again…", why=why), LINK_WAIT)
         self.timer.start(RETRY_MS)
+
+    def said_gone(self, state):
+        """STATE (display_state) says its browser is not started again (it ended too often, its runtime failed): said
+        - error first, short - and not connected again. True when it was."""
+        gone = (state or {}).get("gone")
+        if not gone:
+            return False
+        applog.log("WARNING", "browser", f"the browser of {self.name or '?'} does not run: {applog.redact(gone)}")
+        self.timer.stop()
+        self.on_failed(tr("Its browser does not run: {why}. Stop it and start it again (right click).",
+                          why=printable_text(gone)))
+        return True
+
+    def check_ended(self):
+        """Every ENDED_CHECK_MS: its browser ended since the last look (its window went, its runtime starts it again):
+        said, with how - never a window that closes without a word (the user's report 2026-12-21)."""
+        if self.down or self.forward is not None:
+            return
+        state = display_state(self.folder()) or {}
+        if state.get("gone"):  # (said once its connection is lost: lost, connect_now)
+            return
+        ended = state.get("ended")
+        count = ended["count"] if ended else 0
+        if self.ended_seen is None or count <= self.ended_seen:
+            self.ended_seen = count if self.ended_seen is None or count < self.ended_seen else self.ended_seen
+            return
+        self.ended_seen = count
+        applog.log("WARNING", "browser", f"the browser of {self.name or '?'} ended ({applog.redact(ended['why'])}; "
+                                         f"{count} times); its runtime starts it again")
+        self.say(tr("Its browser ended ({why}); it starts again.", why=ended["why"]), LINK_INFO)
 
     def share_toggled(self, on):
         if on:
@@ -1381,6 +1443,7 @@ class BrowserPanel(QWidget):
         self.down = True
         self.timer.stop()
         self.handshake.stop()
+        self.ended_timer.stop()
         self.notice_timer.stop()
         self.fit_timer.stop()
         self.size_timer.stop()

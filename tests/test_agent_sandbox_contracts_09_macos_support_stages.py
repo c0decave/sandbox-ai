@@ -256,7 +256,7 @@ def test_nested(scenario):
 def test_nested_reserved_ids(scenario):
     ids = s.nested_reserved_ids()
     if scenario == "happy":
-        assert ids == [1, 2, 950, 951, 952]  # (952: the HTTP/3 gateway's own user, 0.2.84)
+        assert ids == [1, 2, 950, 951, 952, 953]  # (952: the HTTP/3 gateway's own user, 0.2.84; 953: the browser's)
     elif scenario == "sad":
         assert 0 not in ids  # the agent's own ID is never reserved: it stays the owner of what it writes
     else:
@@ -325,7 +325,7 @@ def test_nested_files(scenario, nested_devices_present):
 def test_nested_plan(scenario, nested_devices_present):
     if scenario == "happy":
         plan = s.nested_plan(s.parse_args(["claude", "--nested-containers"]))
-        assert plan["reserved_ids"] == [1, 2, 950, 951, 952] and plan["capabilities_added"] == ["SETFCAP"]
+        assert plan["reserved_ids"] == [1, 2, 950, 951, 952, 953] and plan["capabilities_added"] == ["SETFCAP"]
     elif scenario == "sad":
         assert s.nested_plan(s.parse_args(["claude"])) is None
     else:

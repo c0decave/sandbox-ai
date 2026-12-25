@@ -463,8 +463,10 @@ class QuestionCache:
                     found.append(("open", {**question, "state": "timeout", "timed_out": state.get("time")}, None,
                                   paths))
                 elif state.get("state") == "open" and isinstance(state.get("time"), str):
-                    found.append(("open", {**question, "state": "open", "asked_first": question.get("time"),
-                                           "time": state["time"]}, None, paths))
+                    # (its "time" stays when it was asked first - the list is in that order; the countdown runs
+                    # from "waiting_since", as approvals.questions has it)
+                    found.append(("open", {**question, "state": "open", "waiting_since": state["time"]}, None,
+                                  paths))
                 else:
                     found.append(("open", question, None, paths))
             else:
@@ -544,6 +546,13 @@ def answer_order(question):
             str(question.get("time") or ""), ident)
 
 
+def asked_order(question):
+    """What the open questions are listed by, the oldest first: when they were asked first, then their ids as numbers
+    (the clock, the process, a counter - "10" after "9"; sandbox-ai's approvals.asked_order)."""
+    return (str(question.get("time") or ""),
+            tuple(int(part) for part in str(question.get("id")).split("-") if part.isdigit()))
+
+
 def answerable(question):
     """QUESTION still waits for its answer (open, or timed out and still open) - answered as a question."""
     return question_state(question) in ("open", "timeout") and not isinstance(question.get("result"), dict) and \
@@ -560,6 +569,14 @@ def name_offer(question):
     if not isinstance(offer, dict) or not isinstance(offer.get("name"), str) or offer.get("proof") not in NAME_PROOFS:
         return None
     return offer["name"], offer["proof"]
+
+
+def every_address_offer(question):
+    """Whether the connection QUESTION offers its NAME at every address too (sandbox-ai's name_offer "every_address":
+    the name keeps asking at new addresses, a CDN's): approvals allow ID --every-address, for the run."""
+    offer = question.get("name_offer") if isinstance(question, dict) else None
+    return name_offer(question) is not None and offer.get("proof") == "certificate" and \
+        offer.get("every_address") is True
 
 
 # What a question's host is (sandbox-ai's runtime.KIND_NAMES: a test keeps them alike): the English name of each category,
@@ -597,15 +614,34 @@ def claimed_name(question):
 
 
 def again_of(question):
-    """(name, count, released) of a connection question about a name its run asked about before (sandbox-ai's
-    "again": the name was asked about, allowed or released already - COUNT: this question's number for it; RELEASED:
-    the name is released, but this address did not prove to be it), or None."""
+    """{"name", "count", "addresses", "here", "address_only", "released", "legacy"} of a connection question about a
+    name its run asked about before (sandbox-ai's "again": the name was asked about, allowed or released already -
+    COUNT: this question's number for it; ADDRESSES: the destinations asked for it; HERE: this question's number at its
+    own destination, 2 and more: the same address again; ADDRESS_ONLY: a name does not open its port; RELEASED: the name
+    is released, but this address did not prove to be it; LEGACY: an older sandbox-ai's, which counted the questions
+    only), or None."""
     again = question.get("again") if isinstance(question, dict) and question.get("kind") == "connect" else None
     if not isinstance(again, dict) or not isinstance(again.get("name"), str) or not HOST_NAME.fullmatch(again["name"]):
         return None
-    count = again.get("count")
-    count = count if isinstance(count, int) and not isinstance(count, bool) and 0 < count < 10 ** 6 else 1
-    return again["name"], count, bool(again.get("released"))
+
+    def number(key):
+        value = again.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 10 ** 6 else None
+    port = question.get("port")
+    address_only = again.get("address_only") is True or (isinstance(port, int) and port != 443) or \
+        question.get("protocol") in ("udp", "quic")
+    return {"name": again["name"], "count": number("count") or 1, "addresses": number("addresses") or 1,
+            "here": number("here") or 1, "address_only": address_only, "released": bool(again.get("released")),
+            "legacy": number("here") is None}
+
+
+def name_first(question):
+    """The main answer to the connection QUESTION is its NAME (Allow the name for this run): it offers the name, and its
+    run asked about that name before at a port a name opens - its 2nd question for the name or a later one (sandbox-ai's
+    approvals.name_first; the notification and the page say the same)."""
+    again = again_of(question)
+    return bool(again and name_offer(question) and not again["address_only"] and not again["released"] and
+                max(again["count"], again["addresses"], again["here"]) >= 2)
 
 
 def dns_hint_of(question):
@@ -623,6 +659,21 @@ def dns_hint_of(question):
 # The kinds of question one answer can cover for the whole run (sandbox-ai's approvals.DECIDE_CATEGORIES: a test keeps
 # them alike).
 KIND_CATEGORIES = ("young-packages", "new-packages", "pushes")
+
+
+OLDER_LOOKUP = re.compile(r"look up (?:the name )?(\S+)(?: \[[^\]]{1,100}\])? \(")
+OLDER_NAME = re.compile(r"use the name (\S+)(?: \[[^\]]{1,100}\])? at (\[?[0-9A-Fa-f:.]{2,45}\]?:[0-9]{1,5}) \(")
+
+
+def older_fields(kind, text):
+    """{"name"} of a lookup, {"name", "destination"} of a name used at an opened address, read from the head of an
+    older host's English sentence TEXT (approvals list --json of 0.2.85: "look up NAME (...)", "use the name NAME at
+    ADDRESS:PORT (...)"), checked as a host name and an address; {} for anything else."""
+    found = (OLDER_LOOKUP if kind == "dns" else OLDER_NAME if kind == "name" else None)
+    found = found.match(text) if found is not None and isinstance(text, str) else None
+    if not found or not HOST_NAME.fullmatch(found[1]):
+        return {}
+    return {"name": found[1], **({"destination": found[2]} if kind == "name" else {})}
 
 
 class RemoteQuestion(dict):
@@ -680,7 +731,8 @@ class RemoteQuestion(dict):
         if self.get("kind") == "connect" and isinstance(offer, dict) and isinstance(offer.get("name"), str) and \
                 re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{1,63}",
                              offer["name"]) and offer.get("proof") in NAME_PROOFS:
-            self["name_offer"] = {"name": offer["name"], "proof": offer["proof"]}
+            self["name_offer"] = {"name": offer["name"], "proof": offer["proof"],
+                                  **({"every_address": True} if offer.get("every_address") is True else {})}
         # The name it claims and the domains a release from it may name (approvals list --json "claimed",
         # "domains"), and whether its run asked about that name before ("again"): kept only checked.
         if self.get("kind") == "connect" and isinstance(item.get("destination"), str) and \
@@ -698,9 +750,29 @@ class RemoteQuestion(dict):
         again = item.get("again")
         if self.get("kind") == "connect" and isinstance(again, dict) and isinstance(again.get("name"), str) and \
                 HOST_NAME.fullmatch(again["name"]):
-            self["again"] = {"name": again["name"], **{k: again[k] for k in ("count",) if isinstance(
+            self["again"] = {"name": again["name"], **{k: again[k] for k in ("count", "addresses", "here") if isinstance(
                 again.get(k), int) and not isinstance(again.get(k), bool)}, **(
-                {"released": "yes"} if again.get("released") else {})}
+                {"released": "yes"} if again.get("released") else {}), **(
+                {"address_only": True} if again.get("address_only") is True else {})}
+        # What this app says the question with, in its own language (approvals list --json: a connection's protocol
+        # and the name released for HTTPS only, a lookup's name, a name used at an address you opened), checked.
+        if self.get("kind") == "connect":
+            if isinstance(item.get("protocol"), str) and re.fullmatch(r"[a-z0-9-]{1,10}", item["protocol"]):
+                self["protocol"] = item["protocol"]
+            if isinstance(item.get("https_only"), str) and HOST_NAME.fullmatch(item["https_only"]):
+                self["https_only"] = item["https_only"]
+        if self.get("kind") in ("dns", "name") and isinstance(item.get("name"), str) and item["name"]:
+            self["name"] = printable(item["name"])[:253]
+        if self.get("kind") == "name" and isinstance(item.get("destination"), str) and \
+                re.fullmatch(r"\[?[0-9A-Fa-f:.]{2,45}\]?:[0-9]{1,5}", item["destination"]):
+            self["destination"] = item["destination"]
+        if self.get("kind") in ("dns", "name") and "name" not in self:
+            # A host of 0.2.85 sends a lookup's and a name's fields not yet: their head is read from its English
+            # sentence, which names them first - only a plain host name and address, else it is said as it came.
+            self.update(older_fields(self.get("kind"), self.get("question")))
+        # How long ago it was asked, by its host's clock (approvals list --json "age"; counted on from READ_AT).
+        if isinstance(item.get("age"), int) and not isinstance(item.get("age"), bool) and 0 <= item["age"] < 10 ** 9:
+            self["age"] = item["age"]
         if self.get("kind") == "connect" and dns_hint_of({"kind": "connect", "dns_hint": item.get("dns_hint")}):
             self["dns_hint"] = item["dns_hint"]  # (checked again where it is shown: dns_hint_of)
         # Its state (sandbox-ai 0.1.98 on: list --state all), what the run decided and what may be done about it.
@@ -726,6 +798,10 @@ class RemoteQuestion(dict):
         if isinstance(result, dict):
             self["result"] = {k: printable(str(result[k]))[:300] for k in ("decision", "scope", "reason", "changed")
                               if isinstance(result.get(k), str)}
+            if result.get("released") is True:  # (closed by a release meanwhile: no human answered it)
+                self["result"]["released"] = True
+            if isinstance(result.get("name"), str) and HOST_NAME.fullmatch(result["name"]):
+                self["result"]["name"] = result["name"]  # (the name allowed, not only the address: Allow the name)
         # A tool call's arguments in full (approvals.question_details there): lines kept, escaped here too, bounded.
         if isinstance(item.get("details"), str) and item["details"]:
             self["details"] = bounded_details(item["details"])
@@ -749,7 +825,13 @@ class RemoteQuestion(dict):
         now = time.time() if now is None else now
         elapsed = max(0, now - self.read_at)
         left, timeout = self.get("seconds_left"), self.get("timeout")
-        age = None if left is None or timeout is None else max(0, int(timeout - left + elapsed))
+        if isinstance(self.get("age"), int):  # (its host says how old it is: the other host's clock never matters)
+            age = int(self["age"] + elapsed)
+        elif left is not None and timeout is not None:
+            age = max(0, int(timeout - left + elapsed))
+        else:  # (an answered one of an older sandbox-ai there: no time left to count from, its time then)
+            asked = parse_time(self.get("time"))
+            age = None if asked is None else max(0, int(now - asked))
         if self.get("kind") == "browser" or left is None:
             return age, None
         return age, max(0, int(left - elapsed))
@@ -833,7 +915,10 @@ def question_timing(question, now=None, default=60):
     timeout = question.get("timeout", default)
     if not isinstance(timeout, (int, float)) or timeout <= 0:
         timeout = default
-    return age, (None if age is None else max(0, int(timeout - age)))
+    # (asked again by a later try: its countdown runs from then, its age from when it was asked first)
+    since = parse_time(question.get("waiting_since")) if question.get("waiting_since") else asked
+    waited = None if since is None else max(0, int(now - since))
+    return age, (None if waited is None else max(0, int(timeout - waited)))
 
 
 def question_url(question):

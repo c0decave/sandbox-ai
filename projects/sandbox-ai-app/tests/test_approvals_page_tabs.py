@@ -220,6 +220,30 @@ def test_what_it_may_reach_of_a_start_on_a_host_is_read_and_changed_there(env, q
     assert wait(lambda: ("ct1", ("net", "show", "web")) in ran, 20)
 
 
+def test_the_name_before_the_question_is_switched_per_part(env, qapp, page, wait, monkeypatch):
+    """net show's "peek" (whose HTTPS and HTTP the proxy reads the name of before it asks; ARTEX's off at a start: its
+    port scans see what is really open): Name before the question… offers each part's switch and runs sandbox-ai net
+    peek RUN --part PART on|off; a run without it (--address-by-name ask, an older one) has the button off."""
+    from sandbox_ai_app import approvals_sections
+    fake_run(env)
+    called = fake_net(page, monkeypatch, {**SHOWN, "peek": {"agent": True, "artex": False}})
+    offered = []
+    monkeypatch.setattr(approvals_sections, "choose", lambda parent, title, text, choices, **kw: offered.append(
+        choices) or "artex")
+    page.poll()
+    page.show_reach("local", "opencode-1")
+    allowed = page.allowed
+    assert wait(lambda: allowed.reading is None and count(allowed) == 2, 20)
+    assert allowed.peek.isEnabled() and "Agent on, ARTEX off" in allowed.peek.toolTip()
+    allowed.peek.click()
+    assert [key for key, _ in offered[0]] == ["agent", "artex"]
+    assert wait(lambda: ("net", "peek", "opencode-1", "--part", "artex", "on") in called, 20)
+    fake_net(page, monkeypatch, SHOWN)
+    allowed.refresh()
+    assert wait(lambda: allowed.reading is None and count(allowed) == 2, 20)
+    assert not allowed.peek.isEnabled()
+
+
 def test_resume_writes_lifts_a_pause_of_the_runs_writes_asked_first(env, qapp, page, wait, monkeypatch):
     """net show's privacy_pause (repeated refusals by the privacy check paused the run's writes): said in the summary,
     Resume writes… runs sandbox-ai net resume-writes RUN after its question; without a pause it is off and says why."""

@@ -1,9 +1,10 @@
 # Part 9 of 9 of sandbox/agent_sandbox.py: not a module. agent_sandbox.py runs it in its own namespace (run_part),
 # after the part before it and before the part after it, so that the names are the ones of agent_sandbox.py.
-def record_home_manifest(a, home):
+def record_home_manifest(a, home, session=None):
     """Right before the sandbox starts: record what the start files of a kept HOME are now (home_review.py), in
-    the start's directory, where the agent cannot reach it; the next rebirth names what changed since. True if
-    recorded; a failure is reported, never fatal."""
+    the start's directory, where the agent cannot reach it; the next rebirth names what changed since. What the
+    start itself writes into the HOME (nanobot's config, its settings from SESSION, the run's session directory,
+    laid over in the sandbox) is recorded as it will be. True if recorded; a failure is reported, never fatal."""
     directory = kept_start_dir(a)
     if directory is None:
         return False
@@ -11,7 +12,12 @@ def record_home_manifest(a, home):
         spec = importlib.util.spec_from_file_location("sandbox_home_review", HERE / "home_review.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        module.record(home, directory, run=a.run_id)
+        written = {}
+        nanobot = load_nanobot_module() if session is not None else None
+        settings = Path(session) / nanobot.SESSION_DIR / Path(nanobot.SETTINGS).name if nanobot else None
+        if settings is not None and settings.is_file():  # (nanobot the agent or one --with)
+            written = nanobot.home_files(home, settings.read_text())
+        module.record(home, directory, run=a.run_id, written=written)
         return True
     except Exception as exc:  # noqa: BLE001 - the start goes on; the next rebirth has no manifest to compare
         print(f"agent-sandbox: the start files of the HOME were not recorded: {printable(exc)}", file=sys.stderr)
@@ -1833,7 +1839,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                "ask": asking(a), "ask_quiet": list(ASK_QUIET), "ask_timeout": ask_timeout(a),
                # The firewall has the SYN gate (firewall_rules GATE): the supervisor keeps its chains and asks about the
                # destinations it holds (runtime.SynWatch).
-               **({"gate": True, "dial_first": bool(syn_gate(a, log_name).get("dial_first"))}
+               # (peek: whose HTTPS and HTTP the proxy reads the name of first - runtime.peek_setup, net peek)
+               **({"gate": True, "dial_first": bool(syn_gate(a, log_name).get("dial_first")),
+                   **({"peek": syn_gate(a, log_name)["peek"]} if syn_gate(a, log_name).get("peek") else {})}
                   if syn_gate(a, log_name) else {}),
                # pasta's network: its resets get their ACK (runtime.pasta_rst_start; a closed port is closed then)
                **({"pasta_rst": True} if pasta_rst(a) else {}),
@@ -2024,7 +2032,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
             login_watch.start()
         else:
             login_watch = None
-        record_home_manifest(a, home)
+        record_home_manifest(a, home, session)
         tools = tool_dirs_state(a)
         activity, status = start_activity(a, home, log_name, cfg), None
         # Every safeguard that refuses or ends something: a record and a desktop warning (safeguards.py).

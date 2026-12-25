@@ -37,9 +37,10 @@ def test_allow_the_name_answers_with_its_scope(env, qapp, page, wait, monkeypatc
     button = page.allow_name_button
     assert button.text() == "Allow the name" and button.isEnabled()
     assert "cdn.example.com at every address that proves to be it (its certificate" in button.toolTip()
-    assert [a.text() for a in button.menu().actions()] == ["Allow the name once", "Allow the name for this run",
-                                                           "Allow the name always"]
-    assert all(a.isEnabled() for a in button.menu().actions())
+    # (Allow the name at every address is shown only where it is offered: tests/test_approvals_every_address.py)
+    assert [a.text() for a in button.menu().actions() if a.isVisible()] == [
+        "Allow the name once", "Allow the name for this run", "Allow the name always"]
+    assert all(a.isEnabled() for a in button.menu().actions() if a.isVisible())
     page.name_actions["run"].trigger()
     assert wait(lambda: calls and not page.answers)
     assert calls == [("1763600000-1-1", "allow", "run", True)]

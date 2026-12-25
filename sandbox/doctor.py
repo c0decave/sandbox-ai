@@ -1335,13 +1335,18 @@ def check_machine(runner=None, home=None, tmpdir=None):
     if machine.get("Rootful"):
         return "fail", "podman machine", f"{name} is rootful", \
             f"sandbox-ai needs rootless Podman: podman machine stop {name}; podman machine set --rootful=false {name}"
-    shared = [m.get("Source", "") for m in machine.get("Mounts") or [] if isinstance(m, dict)]
+    # (Podman 6: its inspect lists no "Mounts"; the machine's own file does - launcher.machine_mounts)
+    shared = [m.get("Source", "") for m in launcher().machine_mounts(machine) if isinstance(m, dict)]
     home = str(home or Path.home())
     tmpdir = str(tmpdir or os.environ.get("TMPDIR") or "/tmp")
     missing = [path for path in (home, tmpdir) if not any(path == s or path.startswith(s.rstrip("/") + "/") for s in shared if s)]
     resources = machine.get("Resources") or {}
     cpus, memory = resources.get("CPUs"), resources.get("Memory")  # memory in MiB
     detail = f"{name}, rootless, {cpus or '?'} CPUs, {round(memory / 1024) if isinstance(memory, int) else '?'} GiB"
+    if not any(shared) and not isinstance(machine.get("Mounts"), list):
+        return "warn", "podman machine", f"{detail}; its shares unknown (neither podman machine inspect nor its " \
+            "file lists them)", "podman machine inspect; a workspace outside its shares is mounted empty (by " \
+            "default /Users, /private and /var/folders are shared)"
     if missing:
         return "fail", "podman machine", f"{detail}; not shared: {', '.join(missing)}", \
             "add a volume: podman machine stop; podman machine set -v /Users:/Users (or init with -v)"

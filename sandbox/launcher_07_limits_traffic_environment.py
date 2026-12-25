@@ -2150,10 +2150,11 @@ def nested_reserved_ids():
     """IDs that nothing in the agent's own user namespace maps to: the connection proxy's (the redirect to the proxy
     skips its connections), PulseAudio's, the proxy's HTTP/3 gateway's (no process of the agent's may signal it), tor's
     (the Tor kill switch lets tor's connections out) and Tor Browser's group (the agent's firewall lets that group reach
-    Tor Browser's SocksPort, past the proxy: vpn.tor_browser_rules)."""
+    Tor Browser's SocksPort, past the proxy: vpn.tor_browser_rules) and the session browser's (the supervisor names its
+    sockets the browser's: runtime.Attribution)."""
     tor = load_vpn_module().runtime()
     return sorted({int(RUNTIME.PROXY_UID), int(RUNTIME.AUDIO_UID), int(RUNTIME.QUIC_UID), int(tor.TOR_UID),
-                   int(tor.TOR_BROWSER_GID)})
+                   int(tor.TOR_BROWSER_GID), int(RUNTIME.BROWSER_UID)})
 
 
 def nested_devices(a):

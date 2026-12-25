@@ -48,11 +48,11 @@ def test_the_phases_follow_each_other_and_end_on_the_shared_title_card(which):
 
 
 @pytest.mark.parametrize("which", NEW)
-def test_reduced_motion_is_the_same_still_title_card(which):
+def test_reduced_motion_is_the_story_still_then_the_same_title_card(which):
     tl = NEW[which]
-    for t in (0.0, 0.5, 1.2, C.STATIC_DURATION):
+    for t in (0.0, 0.5, 1.2, 2.2, 2.9, C.STATIC_DURATION):
         s, classic = tl.scene(t, reduced=True), C.scene(t, reduced=True)
-        assert s["reduced"] and s["story"] is None and s["caption"] is None
+        assert s["reduced"] and s["story"] is not None and s["caption"]["index"] == len(tl.CAPTIONS)
         for key in ("mark", "title", "recede", "fade", "phase", "progress"):
             assert s[key] == classic[key], (key, t)
     assert tl.scene(0.0, True)["fade"] == 0 and tl.scene(1.0, True)["fade"] == 1
@@ -95,17 +95,17 @@ def test_glass_a_network_grows_inside_the_cube_and_one_port_lets_out():
     assert G.scene(1.2)["story"]["nodes"] == [0.0] * G.NODE_COUNT, "nothing before the cube"
     assert all(f == 1 for f in G.scene(3.5)["story"]["nodes"]), "grown"
     assert all(abs(abs(max(end, key=abs)) - 0.98) < 1e-9 for end, *_ in G.TENDRILS), "each tendril ends at a wall"
-    cube = G.cube_state(2.0)
+    cube = G.cube_state(4.0)
     x, y, _ = G.project((0, 0, 0), cube)
     assert (round(x, 6), round(y, 6)) == G.CENTRE and G.facing("+x", cube) > 0 and G.facing("+z", cube) > 0
     # a touch ripples the wall, the wall holds: the tendril draws back
     face, u, v, when = G.TOUCHES[0]
     touched = G.scene(when + 0.25)["story"]["tendrils"][0]
     assert touched["ripple"] is not None and touched["back"] > 0 and not touched["port"]
-    end = G.scene(6.2)["story"]
+    end = G.scene(6.4)["story"]
     states = {sig["host"]: (sig["state"], sig["badge"]) for sig in end["signals"]}
     assert states == {"api.anthropic.com": ("arrived", 1), "pypi.org": ("arrived", 1),
-                      "tracker.example.net": ("blocked", 1)}
+                      "tracker.example.net": ("blocked", 1), "github.com": ("arrived", 1)}
     blocked = next(k for k, (_, verdict, _) in enumerate(G.SIGNALS) if verdict == "block")
     at_port = G.SIGNALS[blocked][2] + G.TO_PORT
     for t in (at_port + 0.1, at_port + 0.4, at_port + 0.9):
@@ -135,8 +135,9 @@ def test_city_trails_reach_the_allowed_towers_and_the_canary_stops_the_decoy_key
     taken = Y.scene(take + 0.25)["story"]
     assert taken["canary"]["key"] == 0 and taken["script"]["carry"] and taken["canary"]["alarm"] == 1
     caught = Y.scene(wire + 0.15)["story"]
-    assert caught["script"]["caught"] and caught["wire"]["flash"] > 0.5 and caught["refused"] > 0
-    assert caught["script"]["y"] >= Y.TRIPWIRE_Y - 1e-9, "stopped at the wire, under the beacon"
+    assert caught["script"]["caught"] and caught["wire"]["flash"] > 0.5 and caught["leak"] > 0
+    assert Y.scene(wire + 0.3)["story"]["refused"] > 0, "refused as the leak is snapped back"
+    assert caught["script"]["y"] > Y.BEACON[1], "stopped at the proxy, under the beacon"
     assert end["dome"]["paused"] == 1 and end["refused"] == 1 and end["script"]["alpha"] == 0
 
 
@@ -147,18 +148,19 @@ def test_vault_rings_lock_inside_out_each_stops_something_and_the_key_is_added_o
         before, after = V.scene(lock - 0.02)["story"], V.scene(lock + 0.25)["story"]
         assert not before["rings"][k]["locked"] and after["rings"][k]["locked"]
         assert int(after["terminal"]["lines"]) == k + 2, "the terminal ticks off each check as its ring locks"
-    assert V.scene(4.4)["story"]["terminal"]["lines"] == 7
+    assert V.scene(V.CLUNK + 0.25)["story"]["terminal"]["lines"] == 7
     for k, (_what, ring, angle, _leave) in enumerate(V.PROBES):
         probe = V.probe_state(k, 5.0)
         assert probe["stopped"] and probe["r"] < V.RINGS[ring] - V.BAND / 2, "stopped at the inner edge of its ring"
-        rest = V.angle_of(ring, 4.5)
+        rest = V.angle_of(ring, 4.2)
         assert abs(math.remainder(rest - angle, 2 * math.pi)) > V.NOTCH, "it meets the ring, not its notch"
         assert V.scene(probe["arrive"] + 0.1)["story"]["rings"][ring]["hit"] > 0
         assert V.probe_state(k, 6.0)["alpha"] == 0
     leave, at_ring, at_host = V.REQUEST
     for k in range(len(V.RINGS)):
-        assert abs(math.remainder(V.angle_of(k, leave) - V.EXIT, 2 * math.pi)) < 1e-9, "the notches line up"
-    assert any(abs(math.remainder(V.angle_of(k, 4.8) - V.EXIT, 2 * math.pi)) > V.NOTCH for k in range(5))
+        assert abs(math.remainder(V.angle_of(k, V.CLUNK + V.SETTLE) - V.EXIT, 2 * math.pi)) < 1e-9, "lined up"
+        assert abs(math.remainder(V.angle_of(k, leave) - V.EXIT, 2 * math.pi)) < V.NOTCH / 8
+    assert any(abs(math.remainder(V.angle_of(k, 4.25) - V.EXIT, 2 * math.pi)) > V.NOTCH for k in range(5))
     assert V.scene(at_ring - 0.05)["story"]["request"]["key"] == 0, "no key inside the sandbox"
     assert V.scene(at_ring + 0.3)["story"]["request"]["key"] > 0.9
     assert V.scene(6.45)["story"]["request"]["badge"] == 1
@@ -194,8 +196,8 @@ def test_a_chosen_intro_plays_every_time():
 def test_every_new_text_is_translated():
     pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
     from sandbox_ai_app import intro_city, intro_glass, intro_vault
-    keys = [IC.ROTATE_TITLE, *IC.TITLES.values(), "Intro animation", "Run paused", "Decoy key", "Firejail namespaces",
-            "Firewall · proxy", "Seccomp filter", "capabilities dropped, NoNewPrivs", "mount and PID namespaces",
+    keys = [IC.ROTATE_TITLE, *IC.TITLES.values(), "Intro animation", "Run stopped", "Decoy key",
+            "Seccomp filter", "capabilities dropped, NoNewPrivs", "Firejail: mount and PID namespaces",
             "rootless Podman or Bubblewrap", "default-deny network, proxy", "agent started",
             "key added by the proxy"]
     english = {}

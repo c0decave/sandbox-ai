@@ -305,6 +305,8 @@ def by(record, pid=False):
     process = record.get("process")
     if not isinstance(process, dict):
         return ""
+    if process.get("own") in ("proxy", "browser"):  # (told apart by its socket's owner: runtime.Attribution.own_found)
+        return " by sandbox-ai's connection proxy" if process["own"] == "proxy" else " by the session's browser"
     if "unknown" in process:  # with why (most often: the socket was closed before it was looked up)
         why = str(process.get("unknown") or "")[:80]
         return " by a process not identified" + (f" ({why})" if why else "")
@@ -621,7 +623,8 @@ def report(summary, out=print):
         if entry["reason"]:
             out(f"      why:     {p(entry['reason'])[:300]}")
         if "unknown" in process:
-            out(f"      process: not identified ({p(process['unknown'])})")
+            out(f"      process: " + (p(process["unknown"]) if process.get("own") in ("proxy", "browser") else
+                                      f"not identified ({p(process['unknown'])})"))
         elif process:
             out(f"      process: {p(process.get('comm', '?'))} (pid {p(process.get('ns_pid') or process.get('pid'))}, "
                 f"uid {p(process.get('uid', '?'))}) {p(process.get('exe') or '')}")

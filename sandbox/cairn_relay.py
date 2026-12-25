@@ -46,6 +46,7 @@ Frames both ways: one byte of kind, four of length (network order), the payload.
 Standard library only.
 """
 import collections
+import errno
 import json
 import os
 from pathlib import Path
@@ -715,8 +716,12 @@ def worker(agent, argv, path=None, out=None, err=None, cwd=None, harness=None):
         client.sendall(frame(b"q", request))
     except OSError as exc:
         note = ended_note(path)
+        gone = exc.errno in (errno.ECONNREFUSED, errno.ENOENT)  # (its socket there, nobody listening; or gone)
         err.write((f"sandbox-ai cairn: {note}\n" if note else
-                   f"sandbox-ai cairn: the relay to the session's {agent} is not reachable ({exc})\n").encode())
+                   f"sandbox-ai cairn: the relay to the session's {agent} is not running (the session ended, or its "
+                   "relay is starting again); see: sandbox-ai list\n" if gone else
+                   f"sandbox-ai cairn: the relay to the session's {agent} is not reachable "
+                   f"({exc.strerror or exc})\n").encode())
         err.flush()
         return 127
 

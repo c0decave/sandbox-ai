@@ -23,7 +23,7 @@ def test_the_phases_follow_each_other_and_it_ends():
     seen = [T.phase_at(t) for t in moments()]
     assert [name for k, name in enumerate(seen) if k == 0 or seen[k - 1] != name] == order + ["done"]
     assert T.scene(T.DURATION)["fade"] == 0.0 and T.scene(T.DURATION - 0.6)["fade"] == 1.0
-    assert 1.5 <= T.STATIC_DURATION <= 3.0 and T.duration(True) == T.STATIC_DURATION and T.duration() == T.DURATION
+    assert 5.0 <= T.STATIC_DURATION <= 6.0 and T.duration(True) == T.STATIC_DURATION and T.duration() == T.DURATION
 
 
 def test_progressions_only_go_forward():
@@ -50,12 +50,13 @@ def test_the_easings():
 
 
 def test_the_story():
-    drawn = T.scene(1.75)
+    drawn = T.scene(1.12)  # (a short opening: the mark, then the sandbox opens out of it)
     assert all(drawn["mark"][k] == 1 for k in ("square", "shield", "tick", "fill")), "the mark is complete"
-    assert drawn["panel"]["open"] < 0.1 and drawn["caption"] is None
-    working = T.scene(3.3)
+    assert drawn["panel"]["open"] < 0.1 and drawn["caption"] is None, "named once it is open (review 6)"
+    assert T.scene(1.6)["caption"]["index"] == 0
+    working = T.scene(2.7)
     assert working["panel"]["open"] == 1 and working["agent"]["in"] > 0.9 and working["code"]["lines"] > 2
-    assert working["caption"]["index"] == 0 and working["mark"]["header"] == 1 and working["pan"] == T.PAN
+    assert T.scene(2.5)["caption"]["index"] == 0 and working["mark"]["header"] == 1 and working["pan"] == T.PAN
     assert T.scene(4.3)["pan"] == 0, "the sandbox makes room for the gate and the destinations"
     end = T.scene(6.4)
     states = {r["host"]: (r["verdict"], r["state"], r["badge"]) for r in end["requests"]}
@@ -71,18 +72,19 @@ def test_the_story():
     assert waiting["requests"][ask]["state"] == "waiting" and waiting["approval"]["in"] > 0.5
     assert waiting["approval"]["done"] == 0 and any(kind == "warn" for kind, _ in waiting["gate"]["flash"])
     assert T.scene(at_gate + sum(T.ASK) + 0.15)["approval"]["done"] == 1
-    assert [T.scene(t)["caption"]["index"] for t in (3.0, 4.5, 6.0)] == [0, 1, 2]
+    assert [T.scene(t)["caption"]["index"] for t in (2.5, 3.6, 5.0)] == [0, 1, 2]
     title = T.scene(8.1)
     assert title["recede"] == 1 and all(v == 1 for v in title["title"].values())
     assert (title["mark"]["x"], title["mark"]["y"], title["mark"]["size"]) == T.MARK_TITLE
 
 
-def test_reduced_motion_is_the_static_title_card():
-    s = [T.scene(t, reduced=True) for t in (0.0, 0.5, 1.2, T.STATIC_DURATION)]
-    assert all(x["reduced"] and x["recede"] == 1 and x["title"] == {"word": 1, "tag": 1, "agents": 1} for x in s)
+def test_reduced_motion_is_the_story_still_then_the_title_card():
+    s = [T.scene(t, reduced=True) for t in (0.0, 0.5, 1.2, 4.5, T.STATIC_DURATION)]
+    assert all(x["reduced"] and x["title"] == {"word": 1, "tag": 1, "agents": 1} for x in s)
     assert all(x["mark"]["x"] == T.MARK_TITLE[0] and x["mark"]["fill"] == 1 for x in s), "nothing moves"
     assert s[0]["fade"] == 0 and s[1]["fade"] == 1 and s[-1]["fade"] == 0 and s[-1]["phase"] == "done"
-    assert not s[1]["requests"] and s[1]["caption"] is None
+    assert s[1]["recede"] == 0 and s[3]["recede"] == 1, "the story, then the title card"
+    assert all(r["badge"] == 1 for r in s[1]["requests"]) and s[1]["caption"]["index"] == len(T.CAPTIONS)
 
 
 def test_the_setting_and_the_environment():
@@ -123,8 +125,8 @@ def test_the_palette_follows_the_theme(qapp):
     from sandbox_ai_app import intro, theme
     light, dark = intro.Palette("light"), intro.Palette("dark")
     assert not light.dark and dark.dark
-    assert light.bg.name() == theme.THEMES_DATA["light"]["colors"]["window"]
-    assert dark.accent.name() == theme.THEMES_DATA["dark"]["colors"]["accent"]
+    assert light.bg.name() == intro.SCHEME["light"]["bg"] and dark.accent.name() == intro.SCHEME["dark"]["accent"]
+    assert intro.Palette("hacker").bg.name() == theme.THEMES_DATA["hacker"]["colors"]["window"], "a look of its own"
     for pal in (light, dark):
         assert theme.contrast(pal.fg, pal.bg) > 7 and theme.contrast(pal.muted, pal.bg) > 3.5
     assert intro.Palette("hacker").dark, "any theme of the app gives a palette"
@@ -165,8 +167,8 @@ def test_every_text_fits_the_window_and_none_overlaps(qapp, size, language):
 def test_every_visible_text_is_translated():
     pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
     from sandbox_ai_app import intro
-    keys = ["Your AI agent works inside a sandbox.", "Every connection goes through the proxy and its allow-list.",
-            "Anything else is blocked, or waits for your approval.",
+    keys = ["Your AI agent works inside a sandbox.", "Every connection passes the proxy.",
+            "Anything else is blocked or asks you.",
             "Let AI agents work freely. Your machine stays protected.", "Allow-list", "Allow {host}?", "Skip",
             "Watch the intro again", "Sandbox", "Agent", "Proxy", "Allow", "Deny", "Press Esc to skip"]
     for key in keys:

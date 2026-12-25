@@ -248,3 +248,47 @@ def test_browser_size_through_the_entry_point(session):
     finally:
         stop.set()
         worker.join(5)
+
+
+def test_status_says_a_browser_that_runs_as_the_pods_root_instead_of_its_own_user(session):
+    """Its runtime could not run the browser as its own user (review round 2, R2 #2): it runs as the pod's root without
+    capabilities, and the display's state says why - `browser status` shows it (it was said in the container's log
+    alone, and the dry run still names user 953)."""
+    host = session.host
+    host.add_image(BROWSER_IMAGE, labels={"sandbox-ai.role": "browser"})
+    assert host.run("browser", "start", "web", "--json").returncode == 0
+    vnc = session.run.with_name("session-web.browser-vnc")
+    (vnc / "display.json").write_text(json.dumps({"size": [1280, 800], "resizable": True, "why": None,
+                                                  "root": "it could not run as its own user (refused)"}))
+    shown = host.run("browser", "status", "web")
+    assert shown.returncode == 0, shown.stderr
+    assert ("its browser runs as the pod's root (without capabilities), not as its own user: it could not run as its "
+            "own user (refused)") in shown.stdout
+    answer = json.loads(host.run("browser", "status", "web", "--json").stdout)
+    assert answer["display"]["root"] == "it could not run as its own user (refused)"
+    (vnc / "display.json").write_text(json.dumps({"size": [1280, 800], "resizable": True, "why": None}))
+    assert "pod's root" not in host.run("browser", "status", "web").stdout
+
+
+def test_status_says_why_the_browser_ended_and_was_not_started_again(session):
+    """The user's report (2026-12-21): the browser's window was there briefly and closed, no error anywhere - its
+    runtime had given up after it ended again and again, said in the container's log alone, and `browser status` still
+    named a running Chromium. Its display's state says each end and the giving up; status shows both, short."""
+    host = session.host
+    host.add_image(BROWSER_IMAGE, labels={"sandbox-ai.role": "browser"})
+    assert host.run("browser", "start", "web", "--json").returncode == 0
+    vnc = session.run.with_name("session-web.browser-vnc")
+    (vnc / "display.json").write_text(json.dumps({"size": [1280, 800], "resizable": True, "why": None,
+                                                  "ended": {"why": "signal SIGSEGV", "count": 2}}))
+    shown = host.run("browser", "status", "web")
+    assert shown.returncode == 0, shown.stderr
+    assert "  its browser ended 2 times (last: signal SIGSEGV); started again" in shown.stdout
+    gone = "it ended (signal SIGSEGV) 21 times within 10 minutes; not started again"
+    (vnc / "display.json").write_text(json.dumps({"size": [1280, 800], "resizable": True, "why": None,
+                                                  "ended": {"why": "signal SIGSEGV", "count": 21}, "gone": gone}))
+    shown = host.run("browser", "status", "web")
+    assert shown.stdout.splitlines()[1] == (f"  error: its browser does not run: {gone} - sandbox-ai browser stop web, "
+                                            "then sandbox-ai browser start web"), shown.stdout
+    assert not any("started again" in line for line in shown.stdout.splitlines()[2:])
+    answer = json.loads(host.run("browser", "status", "web", "--json").stdout)
+    assert answer["display"]["gone"] == gone and answer["display"]["ended"] == {"why": "signal SIGSEGV", "count": 21}

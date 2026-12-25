@@ -457,6 +457,7 @@ def inner_bootstrap():
                              within=policy.get("allow_within"))
     network.gated = bool(cfg.get("gate")) and bool(cfg.get("proxy"))  # the firewall has the SYN gate (GATE_CHAINS)
     network.dial_first = cfg.get("dial_first", True) is not False  # (its chain "probe": not behind Tor)
+    peek_setup(network, cfg, proxy_config)  # (its chain "peek": whose names the proxy reads first - net peek)
     # A strict security mode (the launcher's modes.py): it caps answers and refuses what `sandbox-ai net` would open.
     # (always a dict, changed in place when `sandbox-ai mode` changes the mode during the run: RunMode)
     mode = dict(cfg["mode"]) if isinstance(cfg.get("mode"), dict) else {}
@@ -1867,9 +1868,12 @@ class SynWatch:
         waiting = self.waiting()
         denied = self.denied()
         by_address = {}
+        # (an address open by name - NameRelease: its connections pass by the name they prove - waits in the chain
+        # "probe" while the proxy dials it, a moment in SYN_SENT: no question, the proxy judges its name - 2026-12-24)
+        by_name = set(getattr(self.network, "by_name", None) or ())
         for (address, port), found in waiting.items():
-            if self.broker is not None and not self.network.allows(address, port) and \
-                    (address, port) not in denied and (address, port) not in self.refused:
+            if self.broker is not None and not self.network.allows(address, port) and (address, port) not in by_name \
+                    and (address, port) not in denied and (address, port) not in self.refused:
                 by_address.setdefault(address, {})[port] = found
         self.asked = {address: entry for address, entry in self.asked.items()
                       if address in by_address and self.still_open(address, entry, now, denied)}
@@ -2444,6 +2448,10 @@ DNS_BACKOFF = 30.0   # seconds a nameserver that did not answer is skipped while
 # supervisor does, so no uid tells them apart; a mark does: only a process with CAP_NET_ADMIN sets one, and the agent
 # has none. A question the agent sends them itself is dropped - it would pass the stub's log and its canary search.
 DNS_STUB_MARK = 0x5a1e
+# A lookup of the connection proxy's own (runtime.Attribution: its user's socket) that no pin, wildcard or forwarding
+# answers: refused without a question, recorded in dns.jsonl with this reason (dns_logger).
+PROXY_LOOKUP_REASON = ("the connection proxy's own lookup (a certificate revocation check, for one): refused without a "
+                       "question and never allowed for the agent; its revocation status is unknown")
 
 
 def dns_upstream(family):
@@ -2649,6 +2657,13 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
             # lookup found nothing ("a process not identified" for most refused names).
             found = who.lookup("udp", peer[0], peer[1]) if who is not None and name not in pinned else {}
             sock.sendto(reply, peer)
+            if name not in pinned and (found.get("process") or {}).get("own") == "proxy":
+                # The connection proxy's own lookup (its user's socket: a certificate revocation check's OCSP, CRL or
+                # CA issuer name): never asked about - "Allow always" pinned the name into the AGENT's /etc/hosts -
+                # and never a refusal of the agent's (the Blocked list would offer it). Refused at once: the status
+                # is unknown, which revocation=soft (the default) lets pass as before; recorded as the proxy's.
+                log_event("dns.jsonl", {"host": name, "forwarded": None, "error": PROXY_LOOKUP_REASON, **found})
+                continue
             if name not in pinned:
                 reserved = reserved_name(name)  # never exists: refused with why, never asked about
                 log_event("egress-denied.jsonl", {"host": name, **({"reason": RESERVED_REASON, "reserved": True}

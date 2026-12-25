@@ -155,4 +155,5 @@ def test_e2e_the_tor_container_writes_tors_control_socket_into_its_torrc_never_a
     assert "ControlPort 0" in torrc and any(line.startswith("ControlSocket /") and line.endswith("control.sock")
                                             for line in torrc), result.stderr
     assert not any(line.startswith(("ControlPort 9", "HashedControlPassword", "CookieAuthentication")) for line in torrc)
-    assert (host.directory / "tor-container" / "control").stat().st_mode & 0o1777 == 0o1777
+    # (tor's own folder, 0700 - tor 0.4.9 refuses a control folder of another owner, root's 1777 too: 3465a868e)
+    assert (host.directory / "tor-container" / "control").stat().st_mode & 0o7777 == 0o700

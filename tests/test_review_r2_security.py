@@ -10,6 +10,7 @@ import time
 import pytest
 
 from test_proxy import Proxy, pki, rt  # noqa: F401 - the fixture is used by name
+import socket_guard  # noqa: E402
 
 
 class UpgradingServer:
@@ -47,7 +48,7 @@ class UpgradingServer:
                     self.seen += chunk
 
     def close(self):
-        self.listener.close()
+        socket_guard.close_listener(self.listener)
 
 
 def read_head(client):
@@ -170,7 +171,7 @@ class RecordingServer:
                 self.seen += chunk
 
     def close(self):
-        self.listener.close()
+        socket_guard.close_listener(self.listener)
 
 
 DENIED_POST = b"/gists HTTP/1.1\r\nHost: api.example\r\nContent-Length: 0\r\n\r\n"
@@ -282,6 +283,7 @@ def test_the_kill_switch_at_api_holds_for_the_host_header_too(tmp_path, pki, hos
         if not allowed:
             assert answer.startswith(b"HTTP/1.1 403")
     finally:
+        server.close([listener])  # (its accept loops end before the listener is closed)
         listener.close()
         os.close(fd)
         upstream.shutdown()

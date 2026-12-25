@@ -4,6 +4,7 @@ The relay (runtime.relay_shell) runs inside the sandbox's confinement, beside th
 process against a socket of a temporary folder, with real processes, ptys and pipes. The host's side
 (runtime.shell_client, sessions.shell, starts.shell) only pipes frames: only process boundaries are faked (a /proc
 tree, podman exec on macOS)."""
+import errno
 import importlib.util
 import json
 import os
@@ -154,6 +155,7 @@ def make_start(key, tmp_path, pid=None, paused=False, sockets=("attach.sock", "s
     if pid:
         data.update(pid=pid, started="2026-11-02T09:30:00Z")
         fake_process(tmp_path, pid, ["python3", "agent_sandbox.py", "--tmux-socket-dir", directory / "tmux"])
+        (directory / sessions.START_DONE).touch()  # (its start is over: its terminal was ready)
     if paused:
         (directory / "paused").touch()
     sessions.save(key, data)
@@ -233,6 +235,28 @@ def test_a_shell_on_macos_runs_the_client_in_the_container(tmp_path, monkeypatch
                                   SimpleNamespace(returncode=0)) == 0
     assert "--tty" not in seen[-1] and seen[-1][-2:] == [rt.SHELL_SOCKET, "pipe"]
     assert recorded.calls == []  # no client on the Mac itself
+
+
+def test_a_shell_on_macos_whose_relay_is_gone_says_so_not_an_errno(monkeypatch):
+    """Review R2C-2 (on a Mac): `sandbox-ai shell` said "Sandbox shell relay not reachable: …/shell.sock: [Errno 111]
+    Connection refused". The client in the container exits with SHELL_UNREACHABLE and says nothing; the host looks
+    whether the relay still accepts: no - RelayUnreachable (the shell says what became of the session); yes - it was
+    the command's own exit status."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    data = {"pod": "agent-x", "backend": "podman"}
+
+    def runner(probe_status):
+        return lambda command, **k: SimpleNamespace(
+            returncode=probe_status if "--internal-attach-probe" in command else rt.SHELL_UNREACHABLE)
+    with pytest.raises(RuntimeError) as refused:
+        sessions.shell_machine(data, ["true"], False, runner=runner(1))
+    assert refused.value.relay_errno == errno.ECONNREFUSED and "Errno" not in str(refused.value)
+    assert sessions.shell_machine(data, ["exit", "254"], False, runner=runner(0)) == rt.SHELL_UNREACHABLE
+    # its container gone (podman exec: status 125, live on a Mac while the sandbox ended): the same once no relay answers
+    gone = lambda command, **k: SimpleNamespace(returncode=125)  # noqa: E731 - (the probe's exec fails as well)
+    with pytest.raises(RuntimeError) as missing:
+        sessions.shell_machine(data, ["true"], False, runner=gone)
+    assert missing.value.relay_errno == errno.ECONNREFUSED
 
 
 def test_a_start_of_an_older_sandbox_ai_on_macos_is_told_so(tmp_path, monkeypatch, recorded):

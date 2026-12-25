@@ -609,3 +609,68 @@ def test_e2e_why_a_restart_that_failed_says_the_start_failed_with_its_cause(qwen
     assert "workspace exists" not in one.stdout and "privacy:" not in one.stdout
     data = json.loads(host.run("why", "q1", "--json", env=env).stdout)
     assert data["ended_by"] == "start-failed" and data["start_error"].startswith("Podman did not create the pod")
+
+
+# --- `agents add S opencode --restart` (2026-12-21): the restart's check looked the names up in a container of the
+# team image, which only the start itself builds: "image not known -> sandbox-ai build claude", nothing restarted ----
+
+def exists_only(*present):
+    def answer(a, image, what):
+        return {"result": subprocess.CompletedProcess(["podman"], 0 if image in present else 1, "", "")}
+    return answer
+
+
+@pytest.mark.parametrize("agents, team_image", [(["claude", "--with", "opencode"], "localhost/team-sandbox:latest"),
+                                                (["claude", "--with", "omp"], "localhost/team-omp-sandbox:latest")])
+def test_a_restarts_lookup_uses_an_image_that_is_there(monkeypatch, agents, team_image):
+    a = s.parse_args(agents)
+    assert a.image == team_image
+    used = []
+    monkeypatch.setattr(s, "required_hosts", lambda a: ["api.anthropic.com"])
+    monkeypatch.setattr(s, "resolve_pod_hosts", lambda a, names, image=None: used.append(image or a.image) or {
+        n: ["192.0.2.1"] for n in names})
+    # The team image is not built yet (the start builds it first): the lead's own image looks the names up.
+    monkeypatch.setattr(s, "image_exists_run", exists_only("localhost/claude-sandbox:latest"))
+    s.check_required_lookup(a)
+    assert used == ["localhost/claude-sandbox:latest"]
+    # The team image is there: it is the one.
+    monkeypatch.setattr(s, "image_exists_run", exists_only(team_image, "localhost/claude-sandbox:latest"))
+    s.check_required_lookup(a)
+    assert used[-1] == team_image
+    # No image of the run at all: the lookup is left to the start (which builds the image, then looks up).
+    monkeypatch.setattr(s, "image_exists_run", exists_only())
+    s.check_required_lookup(a)
+    assert len(used) == 2
+
+
+@pytest.mark.parametrize("agents, command", [(["claude", "--with", "opencode"], "sandbox-ai build team"),
+                                             (["claude", "--with", "omp"], "sandbox-ai build team --with omp")])
+def test_image_not_known_names_the_build_of_that_image(agents, command):
+    a = s.parse_args(agents)
+    text = s.podman_failure(a, subprocess.CalledProcessError(
+        125, ["podman"], output="", stderr=f"Error: {a.image}: image not known\n"))
+    assert text.endswith(f"-> the image is not built on this host: {command}"), text
+    assert "build claude" not in text
+
+
+def test_e2e_a_restart_with_another_agent_builds_its_team_image_before_the_stop(qwen):
+    """The user's `agents add rosy-bear-tomato omp --restart` (2026-12-21): refused with "image not known -> sandbox-ai
+    build claude" because the check looked the names up in the team image nobody had built. Now the check takes an
+    image that is there, the team image is built while the session runs, then it is restarted with omp."""
+    host, env = qwen
+    before = len(host.calls())
+    result = host.run("resume", "q1", "--restart", "--with", "omp", env=env, timeout=600)
+    err = result.stderr
+    assert "image not known" not in err and "sandbox-ai build qwen" not in err, err
+    calls = host.calls()[before:]
+    builds = [i for i, c in enumerate(calls) if "build" in c[:2]]
+    stops = [i for i, c in enumerate(calls) if c[:2] in (["pod", "stop"], ["pod", "rm"])]
+    assert builds, (err, calls)
+    assert stops and builds[0] < stops[0], "the team image is built before the session is stopped"
+    assert "runs on meanwhile" in err
+    # and the new start takes the image built for it (the fake's sandbox has no terminal for a companion, so whether
+    # the session then counts as ready is not this test's: tests/test_agents_live*.py)
+    created = [c for c in calls if c[:2] == ["pod", "create"]]
+    assert created and "localhost/team-omp-qwen-sandbox:latest" in created[-1], created
+    assert len(builds) == len([c for c in calls if "build" in c[:2]]) and all(i < stops[0] for i in builds), \
+        "built once, before the stop - the supervisor builds nothing again"

@@ -64,7 +64,8 @@ open the connection); always also keeps the name for the project. A wildcard is 
 name below it as `net allow RUN --allow-domain DOMAIN` does (always: --keep, the project file), and --name on a name
 the agent only claims releases it for the run or always as `net allow --allow-host NAME --public-only` does; the
 waiting connection goes on where the release covers it (a name only where the connection proves it). A question
-about a name asked about before in the run says so and counts ("NAME again, at another address: ...").
+about a name asked about before in the run says so and counts per address ("NAME again, at another address: ...",
+"NAME again at this address: ...").
 
 One question, one prompt: while the desktop app or the web interface (`sandbox-ai web`, with a page open) watches
 the questions, it says so with a heartbeat in ~/.local/state/sandbox-ai/approvals-watchers/PID.json, and the

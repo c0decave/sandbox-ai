@@ -837,7 +837,7 @@ def serve(server, stdin=sys.stdin, stdout=sys.stdout):
 
 def key_text(value):
     """The private key's text of a secret's VALUE. A secret is one line (sandbox-ai secrets: no line break), so a key is
-    kept as the base64 of its file (`base64 -w0 KEYFILE | sandbox-ai secrets set NAME`) - or as its text with the line
+    kept as the base64 of its file (`base64 < KEYFILE | tr -d '\\n' | sandbox-ai secrets set NAME`) - or as its text with the line
     breaks written `\\n`; a value of several lines is taken as it is. ValueError for what is no private key, or one with a
     passphrase (nobody could type it)."""
     value = str(value or "").strip()
@@ -854,7 +854,7 @@ def key_text(value):
         text = decoded if "PRIVATE KEY" in decoded else None
     if not text or "PRIVATE KEY" not in text:
         raise ValueError("the key is not given, or is not a private key (OpenSSH or PEM, the base64 of its file in the secret: "
-                         "base64 -w0 KEYFILE | sandbox-ai secrets set NAME)")
+                         "base64 < KEYFILE | tr -d '\\n' | sandbox-ai secrets set NAME)")
     if re.search(r"BEGIN ENCRYPTED PRIVATE KEY|Proc-Type: 4,ENCRYPTED", text):
         raise ValueError("a key with a passphrase cannot be used here (no one to ask): make one without")
     return text.replace("\r\n", "\n").rstrip("\n") + "\n"

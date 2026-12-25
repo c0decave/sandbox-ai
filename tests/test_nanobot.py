@@ -306,6 +306,32 @@ def test_a_link_in_place_of_the_file_is_replaced_not_followed(tmp_path):
     assert json.loads(outside.read_text()) == {"keep": True}
 
 
+def test_home_files_tell_the_bytes_the_pin_writes(tmp_path):
+    """The HOME's manifest records sandbox-ai's own write as it will be (home_files: the pin's own render): for a new
+    file and over one of the user's the very bytes the pin writes in the sandbox; nothing where it cannot be told."""
+    settings = nanobot.managed_config(ns("nanobot"))
+    home = tmp_path / "home"
+    for current in (None, {"agents": {"defaults": {"model": "mine"}}, "tools": {"mcpServers": {"own": {}}}}):
+        told = nanobot.home_files(home, json.dumps(settings))
+        result, target = pin(tmp_path, settings, current)
+        assert result.returncode == 0, result.stderr
+        if current is None:
+            assert told == {".nanobot/config.json": target.read_bytes()}
+        else:
+            assert nanobot.home_files(home, json.dumps(settings)) == {".nanobot/config.json": target.read_bytes()}
+            assert nanobot.home_files(home, json.dumps(settings))[".nanobot/config.json"] == target.read_bytes(), \
+                "laid over again: the same bytes"
+    target.write_text("{not json")
+    assert nanobot.home_files(home, json.dumps(settings)) == {}, "the pin refuses it: the file stays as it is"
+    target.unlink()
+    target.symlink_to(tmp_path / "outside.json")
+    assert nanobot.home_files(home, json.dumps(settings)) == {}, "a link is never read here"
+    target.unlink()
+    (home / ".nanobot").rmdir()
+    (home / ".nanobot").symlink_to(tmp_path)
+    assert nanobot.home_files(home, json.dumps(settings)) == {}
+
+
 # --- --llm -----------------------------------------------------------------------------------------------------------
 
 def test_llm_keeps_nanobot_s_values_in_step():

@@ -433,18 +433,26 @@ class NameFollow:
         return sorted(names, key=rank)[:FOLLOW_CLAIM_NAMES]
 
     def claim(self, details, wait=FOLLOW_CLAIM_WAIT, hints=()):
-        """The name a connection question (DETAILS: "address", "port", "ports") is for when ADDRESS is one of a
+        """The name a connection question (DETAILS: "address", "port", "ports", "host") is for when ADDRESS is one of a
         followed name's (on that port) - what it followed to, or this host's resolver's answer now (asked for the
-        candidates at once, WAIT seconds at most) - else None. Its address is open on the name's ports then."""
+        candidates at once, WAIT seconds at most) - else None. Its address is open on the name's ports then. A
+        connection that names its server ("host") is that name's or none: another name is no claim."""
         if not self.active():
             return None
         try:
             address, port = str(ipaddress.ip_address(str(details.get("address")))), int(details.get("port"))
         except (ValueError, TypeError):
             return None
-        hint = details.get("dns_hint") if isinstance(details.get("dns_hint"), dict) else {}
-        hints = [*hints, *(hint.get("names") or []), *([details["host"]] if isinstance(details.get("host"), str) else [])]
-        names = self.candidates(address, port, [h for h in hints if isinstance(h, str)])
+        if details.get("host"):
+            # The connection names its server (TLS, a Host header): only that name may claim it. An address of
+            # another followed name serves the agent's name too (one address, many sites): any name passed there
+            # without a question (approvals reviews 2026-12-20, F3).
+            host = question_name(details["host"]) if isinstance(details["host"], str) else None
+            names = [host] if host and host in self.names(port) else []
+        else:
+            hint = details.get("dns_hint") if isinstance(details.get("dns_hint"), dict) else {}
+            names = self.candidates(address, port, [h for h in [*hints, *(hint.get("names") or [])]
+                                                    if isinstance(h, str)])
         if not names:
             return None
         with self.lock:

@@ -852,9 +852,19 @@ def checked_limits(limits, where="limits"):
     return found
 
 
+def engine_cpus():
+    """The CPUs of the engine's machine: this host's on Linux, podman machine's VM on macOS (launcher.engine_cpus) -
+    a limit above them is refused (the launcher's --cpus, Podman's). Linux asks no launcher for it (`mcp list` is
+    polled: it loads none)."""
+    if sys.platform != "darwin":
+        return os.cpu_count() or 1
+    return launcher().engine_cpus(argparse.Namespace())
+
+
 def host_cpus_default():
-    """Half this host's CPUs, at least one: the CPU limit of a server that names none (as an agent's --cpus)."""
-    return str(max(1, (os.cpu_count() or 1) // 2))
+    """Half the engine's CPUs (engine_cpus), at least one: the CPU limit of a server that names none (as an agent's
+    --cpus)."""
+    return str(max(1, engine_cpus() // 2))
 
 
 def default_limits(definition):

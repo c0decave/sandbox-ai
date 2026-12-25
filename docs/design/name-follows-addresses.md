@@ -42,7 +42,7 @@ the preset.
 |---|---|---|
 | `pinned` | the start resolves the name (all A and AAAA records) and pins it in `/etc/hosts`; `net allow` likewise | before the agent runs |
 | `stub` | the sandbox's DNS stub forwards a lookup of the name (`net allow --dns`) | the addresses are in the nft sets before the answer goes back (`NameFollow.learn` in `dns_logger.forwarded`) |
-| `resolver` | the agent connects to an address no allowed name explains (its own resolver, DoH, a cached answer): the SYN gate's question first asks this computer's resolver for the names that could own it (hinted by the stub first, then names near the address, then explicit names; 32 at most, 8 lookups at once, 2 s) | the connection's SYN is held meanwhile; on a match it opens and the client's retransmitted SYN passes |
+| `resolver` | the agent connects to an address no allowed name explains (its own resolver, DoH, a cached answer): the SYN gate's question first asks this computer's resolver for the names that could own it (hinted by the stub first, then names near the address, then explicit names; 32 at most, 8 lookups at once, 2 s). A connection that names its server (TLS SNI, Host) is checked against that name alone: another name at an address a followed name points to is asked about (review 2026-12-20, F3: any name passed there) | the connection's SYN is held meanwhile; on a match it opens and the client's retransmitted SYN passes |
 
 A pinned name the stub answers is also looked up on this computer at most once a minute (`FOLLOW_REFRESH`), so a
 CDN's rotation is followed without the agent's own resolver.

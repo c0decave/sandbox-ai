@@ -426,6 +426,23 @@ def accepts(firewall, address, port=None, proto="tcp"):
     return ruleset.verdict(packet) == "accept"
 
 
+def reached(firewall, address, port, proto="tcp"):
+    """Where the start's firewall sends a packet to ADDRESS:PORT: "proxy" (redirected to the connection proxy and let
+    through to it), "direct" (let through to ADDRESS itself), None (held or refused)."""
+    if proto == "tcp" and " chain probe {" in firewall:
+        firewall += s.RUNTIME.probe_script([(address, port, "open")])
+    packet = nft_sim.Packet(address, proto, port)
+    if nft_sim.Ruleset(firewall).verdict(packet) != "accept":
+        return None
+    return "proxy" if packet.dnat and packet.dst in ("127.0.0.1", "::1") else "direct"
+
+
+def without_peek(firewall):
+    """FIREWALL without the chain "peek" (the name before the question): what its own allowances let through."""
+    assert "\n  jump peek\n" in firewall
+    return firewall.replace("\n  jump peek\n", "\n")
+
+
 @pytest.fixture
 def fake_dev(m):
     """/dev of regular files presented as devices: sda* as block devices, the rest as character devices."""

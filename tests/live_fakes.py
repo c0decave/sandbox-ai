@@ -290,6 +290,12 @@ if args[:2] in (["pod", "inspect"], ["pod", "exists"]) and (os.environ.get("FAKE
     sys.exit(125 if args[1] == "inspect" else 1)
 if args[:1] == ["pull"]:
     registry = os.environ.get("FAKE_PODMAN_REGISTRY")  # a JSON list of the references a pull finds
+    only = os.environ.get("FAKE_PODMAN_AMD64_ONLY")  # =ARCH: a host of ARCH (arm64: a Mac), the registry amd64 only
+    if only and registry and args[-1] in json.loads(Path(registry).read_text()) and "--platform=linux/amd64" not in args:
+        print(f"Error: unable to copy from source docker://{args[-1]}: choosing an image from manifest list docker://"
+              f"{args[-1]}: no image found in image index for architecture \"{only}\", variant \"v8\", OS \"linux\"",
+              file=sys.stderr)
+        sys.exit(125)
     if registry and args[-1] in json.loads(Path(registry).read_text()):
         found = images()
         found[norm(args[-1])] = {"labels": {}, "pulled": True}

@@ -405,15 +405,17 @@ def check_workspace():
     return folder.resolve()
 
 
-def handshake(sock, timeout=CHECK_SECONDS, popen=subprocess.Popen, calls=()):
+def handshake(sock, timeout=CHECK_SECONDS, popen=None, calls=(), bridge=None):
     """([tool names], None) of the server whose socket is SOCK - one connection through runtime.py's bridge, as an
     agent's relay makes it: initialize, notifications/initialized, tools/list - or (None, why): the server's own error
     (the relay's "ended before it answered (...)" with its reason), no answer within TIMEOUT seconds, or none at all.
     CALLS ({"tool", "arguments", "expect", ...}: a catalog's smoke calls) are made after tools/list; a call whose
-    answer lacks its "expect" text is a (None, why)."""
+    answer lacks its "expect" text is a (None, why). BRIDGE: the bridge's command instead of the local one (macOS:
+    machine_bridge)."""
     import queue
-    process = popen([sys.executable, "-I", str(HERE / "mcp_bridge.py"), "--internal-mcp-bridge", str(sock)],
-                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process = (popen or subprocess.Popen)(
+        bridge or [sys.executable, "-I", str(HERE / "mcp_bridge.py"), "--internal-mcp-bridge", str(sock)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     lines, errors, refused = queue.Queue(), [], []
 
     def read():
@@ -540,6 +542,14 @@ def fix_text(fixes):
     return " | ".join(text for text in found if text)
 
 
+def machine_bridge(instance, a):
+    """macOS: the bridge to server INSTANCE's socket, which lies in a Podman volume in podman machine's VM (a Unix
+    socket does not cross its shared folders): runtime.py's own bridge, run by `podman exec` in the server's container
+    (as machine_ready's probe is)."""
+    return launcher().machine_exec({"pod": pod_name(instance), "podman_url": a.podman_url},
+                                   ["--internal-mcp-bridge", f"{launcher().MCP_SERVE_DIR}/server.sock"])
+
+
 def check_server(name, servers, backend="podman", vpn=None, timeout=CHECK_SECONDS, shake=None, out=None,
                  calls=()):
     """The check of server NAME (check_servers): {"server", "kind", "result": "ok" | "failed" | "skipped", "tools",
@@ -590,7 +600,8 @@ def check_server_run(name, servers, backend, vpn, timeout, shake, out, calls, ru
     try:
         # (smoke CALLS only on a server this check started: one that ran already is asked read-only, tools/list)
         tools, why = shake(launcher().mcp_socket_dir(instance) / "server.sock", timeout,
-                           **({"calls": calls} if calls and outcome == "started" else {}))
+                           **({"calls": calls} if calls and outcome == "started" else {}),
+                           **({"bridge": machine_bridge(instance, a)} if launcher().on_machine(a) else {}))
     finally:
         if outcome == "started":  # (one that ran already serves its starts on)
             with contextlib.redirect_stderr(io.StringIO()):

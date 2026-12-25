@@ -1658,7 +1658,8 @@ def claude_config_lock(home, wait=CLAUDE_LOCK_WAIT, stale=CLAUDE_LOCK_STALE, clo
     .claude.json.lock made with mkdir, its mtime refreshed while held, stale once older than STALE seconds, then
     taken over). ValueError when it is not given back within WAIT seconds (the agent may hold it: the file is left
     as it is). Made and removed through HOME's descriptor, never through a link the agent put there."""
-    base = os.open(home, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    # (macOS has no O_PATH: a plain read-only descriptor of the folder, O_NOFOLLOW as well)
+    base = os.open(home, getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     name = ".claude.json.lock"
     deadline = clock() + wait
     try:
@@ -1899,6 +1900,13 @@ def attach_live(name, start, helper=None, out=print, extra=(), ssh_key=None):
     if name not in servers:
         raise unknown_server(a, name, servers)
     shown = printable(entry["name"])
+    if launcher().machine_record(record):
+        # (attaching hands the server's socket folder to the run: a descriptor does not cross podman machine's VM; a
+        # helper's server name is no server of mcp.json: its restart is resume's --helper)
+        how = f"sandbox-ai resume {shown} --restart --helper {helper}" if helper else \
+            f"sandbox-ai mcp attach {name} {shown} --restart"
+        raise ValueError(f"on macOS a running start cannot take an MCP server (podman machine's VM takes no socket "
+                         f"handed over): restart it with the server ({how})")
     net = net_module()
     listed = net.ask(record["directory"], {"op": "mcp-list"})
     if not listed.get("live"):

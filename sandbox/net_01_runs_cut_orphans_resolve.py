@@ -532,6 +532,7 @@ STOPPED_HINTS = {
                     "HOST (with --keep it goes into its project file for every later start too)",
     "secrets revoke": "an API key given during its run ended with it",
     "secrets list": "what it was given during its run ended with it; start it again with: sandbox-ai resume {name}",
+    "net peek": "its setting ended with its run (at a start: the agent on, ARTEX off)",
     "net cut": "a stopped start reaches nothing; its network is as its options say when it starts again",
     "limits": "start it first (sandbox-ai resume {name}), then: sandbox-ai limits {name} --memory|--cpus|--pids ...",
     "devices add": "start it first (sandbox-ai resume {name}), then: sandbox-ai devices add {name} DEVICE",
@@ -1317,16 +1318,22 @@ def request_for(args, op, resolver=resolve, own=()):
             raise ValueError(f"--allow does not accept an IPv6 scope ID: {value!r}")
         ipaddress.ip_network(value, strict=False)
     tcp, tcp_names = tcp_given(args.allow_tcp)
-    names = resolver(hosts) if op == "allow" else {}
+    # An address given as a host (--allow-host 192.0.2.7): its HTTPS, as at the start - never looked up, pinned or
+    # followed as a name (the supervisor refused it: "follow_names: not a host name"); main says 443 alone is open.
+    literal = [h for h in hosts if re.fullmatch(r"[0-9.]+", h) and len(h.split(".")) == 4
+               and all(part.isdigit() and int(part) < 256 for part in h.split("."))]
+    hosts = [h for h in hosts if h not in literal]
+    names = resolver(hosts) if op == "allow" and hosts else {}
     https = sorted({address for addresses in names.values() for address in addresses}
-                   | set(l.host_networks(hosts)))
+                   | set(l.host_networks(hosts)) | set(literal))
     request = {"op": op, "nets": list(args.allow), "https": https, "tcp": [[a, p] for a, p in tcp]}
     udp = l.udp_targets(argparse.Namespace(allow_udp=list(getattr(args, "allow_udp", None) or [])))
     if udp:  # (through the run's UDP relay, recorded: runtime_17)
         request["udp"] = [[a, p] for a, p in udp]
     # The names the human gave follow their addresses (runtime NameFollow): --allow-host NAME on HTTPS (private ones
     # too), --allow-tcp NAME:PORT on its port - resolved here, pinned, each address it may point to opened now.
-    given = [h for h in args.allow_host if not h.startswith("*.") and h not in getattr(args, "domain_hosts", ())]
+    given = [h for h in args.allow_host if not h.startswith("*.") and h not in getattr(args, "domain_hosts", ())
+             and h not in literal]
     if given:
         request["follow_names"] = list(dict.fromkeys(h.lower().rstrip(".") for h in given))
     if tcp_names:

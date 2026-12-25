@@ -638,6 +638,7 @@ def bypass(tmp_path_factory):
     listener.listen()
     server.serve([listener])
     yield {"port": listener.getsockname()[1], "seen": seen, "log": log}
+    server.close([listener])  # (its accept loops end before the listener is closed)
     listener.close()
     os.close(fd)
     upstream.shutdown()

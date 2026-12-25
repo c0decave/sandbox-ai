@@ -1242,3 +1242,14 @@ def test_a_command_that_begins_after_the_app_closed_its_commands_ends_at_once():
     status, _out, err = s.call("approvals", "watch", timeout=60)
     assert clock.monotonic() - began < 10 and status == backend.CANCELLED and "cancelled" in err
     assert s.stop_commands() == 0
+
+
+def test_a_command_runs_where_python_has_no_os_waitid(monkeypatch):
+    """Live on macOS (2026-12-21): Python builds without os.waitid (python-build-standalone, which uv installs, and
+    Apple's /usr/bin/python3) - every command of the app failed with "module 'os' has no attribute 'waitid'". The
+    lead's end is then told by polling it."""
+    import sys
+    monkeypatch.delattr(backend.os, "waitid", raising=False)
+    s = backend.SandboxAI()
+    monkeypatch.setattr(s, "command", lambda *args: [sys.executable, "-c", "print('done')"])
+    assert s.call("version", timeout=30) == (0, "done\n", "")

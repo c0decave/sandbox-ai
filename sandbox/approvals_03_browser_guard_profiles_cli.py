@@ -1730,6 +1730,15 @@ def main(argv, out=print):
                                       "proves to be it passes too (run, always: pinned like --allow-host NAME; "
                                       "always: also later starts). A name only the agent claims (not offered): run "
                                       "or always, and this connection passes only where it proves the name")
+            command.add_argument("--every-address", action="store_true",
+                                 help="with --scope run or always: a connection question's NAME at every address "
+                                      "until the sandbox stops, where the question offers it (its name keeps asking "
+                                      "at new addresses, a CDN's): the agent picks the address, each connection must "
+                                      "show the name's certificate")
+            command.add_argument("--address", action="store_true",
+                                 help="a connection question's address with EVERY port (a port scan asks no more "
+                                      "about its next ports), as net allow RUN --allow-net ADDRESS (run; always: "
+                                      "--keep, into the project file); refused where --allow-net is")
             command.add_argument("--domain", nargs="?", const=True, default=None, metavar="DOMAIN", type=str.lower,
                                  help="a connection question's DOMAIN and every name below it, as net allow RUN "
                                       "--allow-domain DOMAIN (run; always: --keep, into the project file); default: "
@@ -1933,7 +1942,8 @@ def main(argv, out=print):
         if args.command in ("allow", "deny") and (args.host or args.keep) and not args.all_of_kind:
             raise ValueError("--host and --keep go with --all-of-kind (the decision for the kind)")
         if args.command in ("allow", "deny") and getattr(args, "all_of_kind", False):
-            if args.scope not in (None, "run") or (args.command == "allow" and (args.name or args.domain is not None)):
+            if args.scope not in (None, "run") or (args.command == "allow" and (args.name or args.domain is not None
+                                                                                or getattr(args, "address", False))):
                 raise ValueError("--all-of-kind holds for the run: --scope run (and no --name or --domain)")
             answer_kind(args.id, args.command, out=out, host=args.host, keep=args.keep,
                         **({"no_open": True} if getattr(args, "no_open", False) else {}))
@@ -1981,6 +1991,15 @@ def main(argv, out=print):
             raise ValueError("--yes goes with --domain")
         if domain is not None and args.command == "allow" and getattr(args, "name", False):
             raise ValueError("--name or --domain, not both")
+        if getattr(args, "address", False) and (domain is not None or getattr(args, "name", False)):
+            raise ValueError("--address, --name or --domain: not both")
+        if getattr(args, "address", False) and args.command == "allow" and not still_open and ID.fullmatch(args.id):
+            # Answered already (allowed for its ports, refused, timed out in an older sandbox): nothing waits for it -
+            # its address is opened all the same, for the scan's next ports.
+            found = answered_question(args.id)
+            if found is not None:
+                release_address(found[0], found[1], found[2], args.scope or "run", out=out, waiting=False)
+                return 0
 
         def confirm(risk):  # a domain below a shared service: --yes, or yes on a terminal
             if args.yes:
@@ -2000,16 +2019,20 @@ def main(argv, out=print):
                 release_from_question(found[0], found[1], found[2], args.scope or "run", domain=domain, out=out,
                                       confirm=confirm, waiting=False)
                 return 0
-        if getattr(args, "name", False) and not still_open:
+        if (getattr(args, "name", False) or getattr(args, "every_address", False)) and not still_open:
             raise ValueError(f"--name answers an open question; {shown(args.id)} is answered already or gone (release "
                              "the name with sandbox-ai net allow RUN --allow-host NAME)")
         if args.command in ("allow", "deny") and ID.fullmatch(args.id) and not still_open:
             found = answered_question(args.id)
             if found is not None:
                 return decide_again(found, args.command, args.scope or "run", out)
+        if args.command == "allow" and args.scope is None and getattr(args, "address", False):
+            args.scope = "run"  # (every port of an address: for the run at least)
         if args.command == "allow" and args.scope is None and (domain is not None or args.name and not any(
                 q.get("id") == args.id and name_offer(q) for _, _, q in questions(late=True))):
             args.scope = "run"  # (a domain, a name only claimed: released for the run at least)
+        if args.command == "allow" and args.scope is None and getattr(args, "every_address", False):
+            args.scope = "run"  # (the name at every address holds for the run)
         if args.command == "allow" and args.scope is None:
             args.scope = "once"
         if args.command == "remembered":
@@ -2106,6 +2129,8 @@ def main(argv, out=print):
         answer(args.id, args.command, args.scope, out=out, **({"no_open": True} if getattr(args, "no_open", False)
                                                               else {}),
                **({"name": True} if getattr(args, "name", False) else {}),
+               **({"every_address": True} if getattr(args, "every_address", False) else {}),
+               **({"address": True} if getattr(args, "address", False) else {}),
                **({"domain": domain, "confirm": confirm} if domain is not None else {}))
         return 0
     except (ValueError, OSError) as exc:

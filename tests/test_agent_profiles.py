@@ -64,8 +64,13 @@ def test_generated_firewall_and_hosts_only_include_selected_agent(agent, tmp_pat
         pinned = (session / "hosts").read_text()
         for host, address in addresses.items():
             assert (f" {host}\n" in pinned) == (host in HOSTS[agent])
-            # (the allow-list is in a set since 0.2.83: the packet's verdict says what is let through)
-            assert (nft_sim.Ruleset(rules).verdict(nft_sim.Packet(address, "tcp", 443)) == "accept") == (host in HOSTS[agent])
+            # (the allow-list is in a set since 0.2.83: the packet's verdict says what is let through) - what the start
+            # allows, without the chain "peek": an HTTPS connection to any address reaches the proxy, which reads its name
+            # before anything is decided (tests/test_peek_before_asking.py), never the address itself
+            allowed = rules.replace("\n  jump peek\n", "\n")
+            assert (nft_sim.Ruleset(allowed).verdict(nft_sim.Packet(address, "tcp", 443)) == "accept") == (host in HOSTS[agent])
+            packet = nft_sim.Packet(address, "tcp", 443)
+            assert nft_sim.Ruleset(rules).verdict(packet) == "accept" and packet.dst == "127.0.0.1"
         assert rules.count("policy drop") == 3
         return 0
     monkeypatch.setattr(s, "run_pod", run)

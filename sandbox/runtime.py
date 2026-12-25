@@ -494,6 +494,7 @@ PARTS = (
     "runtime_17_udp_relay.py",
     "runtime_18_quic.py",
     "runtime_19_name_follow.py",
+    "runtime_20_publish_check.py",
 )
 
 
@@ -552,11 +553,17 @@ if __name__ == "__main__":
             result = attach_relay(sys.argv[2], ["tmux", "attach", "-t", "sandbox"])
         # macOS: the host's sandbox-ai reaches the sockets in podman machine's VM through `podman exec`.
         elif len(sys.argv) == 3 and sys.argv[1] == "--internal-attach-client":
-            result = attach_client(sys.argv[2])
+            try:
+                result = attach_client(sys.argv[2])
+            except RelayUnreachable:  # (said by the host's attach: what became of the session, not an errno)
+                result = ATTACH_UNREACHABLE
         elif len(sys.argv) == 3 and sys.argv[1] == "--internal-shell-relay":
             result = shell_relay(sys.argv[2])
         elif len(sys.argv) >= 4 and sys.argv[1] == "--internal-shell-client" and sys.argv[3] in ("tty", "pipe"):
-            result = shell_client(sys.argv[2], sys.argv[4:], tty=sys.argv[3] == "tty")
+            try:
+                result = shell_client(sys.argv[2], sys.argv[4:], tty=sys.argv[3] == "tty")
+            except RelayUnreachable:  # (said by the host's shell: what became of the session, not an errno)
+                result = SHELL_UNREACHABLE
         elif len(sys.argv) == 3 and sys.argv[1] == "--internal-attach-probe":
             result = attach_probe(sys.argv[2])
         elif len(sys.argv) == 2 and sys.argv[1] == "--internal-control-client":

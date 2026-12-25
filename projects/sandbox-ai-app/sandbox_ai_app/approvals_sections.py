@@ -940,6 +940,9 @@ class AllowedSection(QWidget):
         self.resume_writes = QPushButton(tr("Resume writes…"))
         self.resume_writes.setAccessibleName(tr("Resume writes"))
         self.resume_writes.clicked.connect(lambda _=False: self.resume_writes_run())
+        # Whose HTTPS and HTTP the proxy reads the name of before it asks (net show's "peek"; sandbox-ai net peek).
+        self.peek = QPushButton(tr("Name before the question…"))
+        self.peek.clicked.connect(lambda _=False: self.peek_run())
         self.keep = QPushButton(tr("Keep for later starts…"))
         self.keep.setToolTip(tr("Keep it for later starts: the names and addresses you allowed (or approved always), "
                                 "wildcards, networks, DNS, host ports, devices and workspaces added go into the "
@@ -967,8 +970,8 @@ class AllowedSection(QWidget):
         # A button made here that a bar leaves out (AllowancesPanel has its own set: no Allow everything…, no Resume
         # writes…) is the section's, hidden: parentless it would live on, and the click it holds would keep the section
         # and its window after they closed.
-        for button in (self.revoke, self.everything, self.untaint, self.resume_writes, self.keep, self.keep_all,
-                       self.copy, self.expand, self.collapse, self.refresh_button):
+        for button in (self.revoke, self.everything, self.untaint, self.resume_writes, self.peek, self.keep,
+                       self.keep_all, self.copy, self.expand, self.collapse, self.refresh_button):
             if button.parent() is None:
                 button.setParent(self)
                 button.hide()
@@ -1002,16 +1005,18 @@ class AllowedSection(QWidget):
         layout.addWidget(self.message)
         self.taint = None  # the run's taint as net show says it ({"tainted", "since", "source"}), None: not said
         self.pause = None  # the pause of its writes as net show says it ({"until", "pauses"}), None: not paused
+        self.peek_parts = None  # whose names the proxy reads first, as net show says it ({part: bool}), None: not said
         self.update_buttons()
 
     def bar_buttons(self):
         """The buttons above the list, in order (a window of its own: AllowancesPanel has its own set)."""
-        return [self.revoke, self.everything, self.untaint, self.resume_writes, self.keep, self.keep_all, self.copy,
-                self.expand, self.collapse, self.refresh_button]
+        return [self.revoke, self.everything, self.untaint, self.resume_writes, self.peek, self.keep, self.keep_all,
+                self.copy, self.expand, self.collapse, self.refresh_button]
 
     def menu_buttons(self):
         """The commands of the buttons in the list's right-click menu (None: a separator line)."""
-        return [self.revoke, self.everything, None, self.untaint, self.resume_writes, self.keep, self.keep_all, None,
+        return [self.revoke, self.everything, None, self.untaint, self.resume_writes, self.peek, self.keep, self.keep_all,
+                None,
                 self.copy, self.expand, self.collapse, self.refresh_button]
 
     def ask_first(self, parent, action, title, text, accept, proceed, **kwargs):
@@ -1064,6 +1069,7 @@ class AllowedSection(QWidget):
             self.rows += started_rows(shown)
             self.taint = shown.get("taint") if isinstance(shown.get("taint"), dict) else None
             self.pause = shown.get("privacy_pause") if isinstance(shown.get("privacy_pause"), dict) else None
+            self.peek_parts = shown.get("peek") if isinstance(shown.get("peek"), dict) and shown["peek"] else None
             self.summary.setText(tr("{count} destinations allowed during this run", count=added) + (
                 ", " + tr("{count} at its start", count=len(self.rows) - added - by_name)
                 if len(self.rows) > added + by_name else "") + (
@@ -1248,6 +1254,33 @@ class AllowedSection(QWidget):
         if why is None:
             self.resume_writes.setToolTip(tr("Let it write again now (sandbox-ai net resume-writes): its writes were "
                                              "paused after repeated refusals by the privacy check"))
+
+        why = one or (None if self.peek_parts else tr("It reads no name first: every connection it was not allowed is "
+                                                      "asked about by its address."))
+        set_enabled(self.peek, why is None, why)
+        if why is None:
+            self.peek.setToolTip(safe_tooltip(tr(
+                "The proxy reads the name an HTTPS or HTTP connection sends before it asks; off: it is asked about by "
+                "its address, and a port scan sees what is really open (sandbox-ai net peek). Now: {parts}",
+                parts=peek_text(self.peek_parts))))
+
+    def peek_run(self):
+        """`sandbox-ai net peek RUN --part PART on|off` (on its host): one part's setting switched, as chosen."""
+        target = self.target()
+        if target is None or not self.peek_parts:
+            return
+        run = target[1]
+        choices = [(part, tr("{part}: turn off", part=peek_part(part)) if on else tr("{part}: turn on", part=peek_part(part)))
+                   for part, on in self.peek_parts.items() if part in ("agent", "artex")]
+        part = choose(self, tr("Name before the question: {run}", run=printable(run)), self.on_host(tr(
+            "Now: {parts}. On, the proxy reads the name an HTTPS or HTTP connection sends before it asks; off, it is "
+            "asked about by its address, and a port scan sees what is really open.", parts=peek_text(self.peek_parts))),
+            choices)
+        if part is None:
+            return
+        self.message.setText(tr("Working…"))
+        self.run_command("net", "peek", run, "--part", part, "off" if self.peek_parts.get(part) else "on",
+                         done=lambda result, error: self.done(result, error))
 
     def target(self):
         """(host, name) of the run the rows were read of, or None."""
@@ -1435,6 +1468,17 @@ class AllowedSection(QWidget):
         self.message.setText(tr("Revoked.") if status == 0 else tr("Not revoked: {error}",
                                                                    error=printable_text((err or out).strip())))
         self.refresh()
+
+
+def peek_part(part):
+    """The name of a part net peek switches: ARTEX, or the agent."""
+    return "ARTEX" if part == "artex" else tr("Agent")
+
+
+def peek_text(parts):
+    """PARTS ({part: bool}, net show's "peek") as one line: "Agent on, ARTEX off"."""
+    return ", ".join(f"{peek_part(part)} {tr('on') if on else tr('off')}" for part, on in parts.items()
+                     if part in ("agent", "artex"))
 
 
 def taint_line(taint):

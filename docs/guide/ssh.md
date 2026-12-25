@@ -27,7 +27,7 @@ An SSH key kept with `sandbox-ai ssh-keys` stays in a container's memory, never 
 ## Quick start
 
 ```bash
-base64 -w0 ~/.ssh/deploy_ed25519 | sandbox-ai secrets set DEPLOY_KEY    # the private key, kept as a secret (no passphrase)
+base64 < ~/.ssh/deploy_ed25519 | tr -d '\n' | sandbox-ai secrets set DEPLOY_KEY    # the private key, kept as a secret (no passphrase)
 sandbox-ai ssh-keys add deploy --secret DEPLOY_KEY --for deploy@www.example.org \
     --known-host "www.example.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample"
 sandbox-ai build ssh                                                    # the image, once (asyncssh, liboqs)
@@ -85,7 +85,7 @@ sandbox-ai ssh-keys replay brisk-otter-lantern s0001 --speed 2    # or --text: a
 
 - One container per key (`POD-service-sp-NAME`) of the SSH image beside the agent: read-only root, no capabilities, no new privileges, on the sandbox's network (its firewall, allow-list, kill switch and VPN hold for it).
 - The key arrives in the container's environment at its start, is read into memory and removed from the environment; it is never a file of this computer or of the sandbox.
-- The recordings and a control socket are folders of this computer mounted into that container only; on macOS the socket does not cross the VM, so the commands go through `podman exec`.
+- The recordings and a control socket are folders of this computer mounted into that container only; on macOS the control socket lies in the container's own tmpfs (no socket can be made in a folder shared into the VM), so the commands go through `podman exec`.
 - The proxy is [asyncssh](https://github.com/ronf/asyncssh) (EPL-2.0 OR GPL-2.0+), pinned by hash with `cryptography`; liboqs is built from its pinned release ([THIRD-PARTY.md](../../THIRD-PARTY.md)). Design: [docs/design/ssh-proxy.md](../design/ssh-proxy.md).
 
 ## Limits

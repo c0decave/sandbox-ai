@@ -2,6 +2,8 @@
 
 TEXTS = {
     # == app-13 ==
+    'Allowed requests pass. A stolen key never leaves.': 'Dozwolone żądania przechodzą. Skradziony klucz nigdy nie wychodzi.',
+    'Allowed hosts pass. Others bounce off.': 'Dozwolone hosty przechodzą. Inne się odbijają.',
     'Only requests up to this time: 10:15, 2026-12-19, 2026-12-19T10:15': 'Tylko żądania do tego czasu: 10:15, 2026-12-19, 2026-12-19T10:15',
     'Only requests of at least this many bytes in and out (10k, 2M)': 'Tylko żądania z co najmniej tyloma bajtami w obie strony (10k, 2M)',
     'Only requests of this method': 'Tylko żądania tą metodą',
@@ -459,6 +461,7 @@ TEXTS = {
     'Max output': 'Maks. wyjście',
     'Could not read the providers: {error}': 'Nie można odczytać dostawców: {error}',
     # == app-14 ==
+    'Each layer locks and is verified.': 'Każda warstwa się zamyka i jest sprawdzana.',
     'This record holds no HTTP request.': 'Ten wpis nie zawiera żądania HTTP.',
     'Search the whole message of each request and its answer as it went over the wire: the request line, the headers, the bodies as logged': 'Przeszukaj całą wiadomość każdego żądania i jego odpowiedzi, tak jak przeszła przez sieć: wiersz żądania, nagłówki, treści jak zapisane',
     'build {name}': 'zbuduj {name}',
@@ -678,7 +681,6 @@ TEXTS = {
     'The coding agent that runs in the sandbox.': 'Agent kodujący działający w piaskownicy.',
     'Stop the start, or only warn.': 'Przerwij uruchomienie albo tylko ostrzeż.',
     '{count} question(s); each can be changed later in the inspector.': {'one': '{count} pytanie; można je później zmienić w inspektorze.', 'few': '{count} pytania; każde można później zmienić w inspektorze.', 'many': '{count} pytań; każde można później zmienić w inspektorze.', 'other': '{count} pytania; każde można później zmienić w inspektorze.'},
-    'Every connection goes through the proxy and its allow-list.': 'Każde połączenie idzie przez proxy i jego listę dozwolonych.',
     'plugin {name}': 'wtyczka {name}',
     'The kit has no skills, plugins or hooks.': 'Zestaw nie ma skilli, wtyczek ani hooków.',
     'The effort {level} was reset: {model} does not take it.': 'Poziom rozumowania {level} zresetowano: {model} go nie przyjmuje.',
@@ -2048,7 +2050,6 @@ TEXTS = {
     'to public hosts': 'do hostów publicznych',
     'warn': 'ostrzegaj',
     'Guided tour': 'Przewodnik po aplikacji',
-    'Its requests reach only the hosts you allow; a new one asks you first.': 'Jego żądania docierają tylko do hostów, na które zezwolisz; nowy najpierw pyta.',
     'Add a hook script, a hooks.json or a plugin module (OpenCode, OpenCode 2, Pi) to the kit; it runs once approved (sandbox-ai kits add-hook)': 'Dodaj do zestawu skrypt hooka, hooks.json lub moduł wtyczki (OpenCode, OpenCode 2, Pi); działa po zatwierdzeniu (sandbox-ai kits add-hook)',
     'Review and approve hooks…': 'Przejrzyj i zatwierdź hooki…',
     'cannot run': 'nie może działać',
@@ -2272,6 +2273,7 @@ TEXTS = {
     'Polish': 'polski',
     'Session': 'Sesja',
     # == app-18 ==
+    'Every connection passes the proxy.': 'Każde połączenie przechodzi przez proxy.',
     '{at} of {count}': '{at} z {count}',
     'Clear filters': 'Wyczyść filtry',
     'No image of {name} is published (its license forbids it): Add builds it on {host} from its source after you accept the {terms} ({url}). That takes minutes and several GB of disk; its output is in a terminal tab.': 'Obraz {name} nie jest publikowany (zabrania tego jego licencja): Dodaj buduje go na {host} z jego źródła po zaakceptowaniu {terms} ({url}). To trwa minuty i zajmuje kilka GB dysku; jego wyjście jest w karcie terminala.',
@@ -2368,7 +2370,6 @@ TEXTS = {
     'Not released': 'Nie zezwolono',
     'Release anyway': 'Zezwól mimo to',
     'No domain to release: {name} lies at or below a public suffix, where anyone can have a name.': 'Brak domeny do zezwolenia: {name} leży na publicznym sufiksie lub pod nim, gdzie każdy może mieć nazwę.',
-    '({name} again, at another address: release the name to end these questions)': '({name} ponownie, pod innym adresem: zezwól na nazwę, aby zakończyć te pytania)',
     "Only an agent's start says why it ended.": 'Tylko uruchomienie agenta mówi, dlaczego się zakończyło.',
     'End a service added while the selected session runs (sandbox-ai service remove)': 'Zakończ usługę dodaną w trakcie wybranej sesji (sandbox-ai service remove)',
     'Only you see and use it; the agent reaches nothing of it.': 'Tylko ty ją widzisz i obsługujesz; agent nie sięga do niej wcale.',

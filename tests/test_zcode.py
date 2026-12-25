@@ -954,3 +954,16 @@ def test_zcode_as_a_helper_runs_one_task_in_headless_mode():
     assert agent_mcp.command("zcode", "go on", resume=True, skip=True) == ["zcode", "--continue", "--mode", "yolo",
                                                                            "--prompt=go on"]
     assert "zcode" in agent_mcp.AGENTS and agent_mcp.SKIP["zcode"] == ["--mode", "yolo"]
+
+
+def test_the_build_checks_the_version_zcode_itself_prints():
+    """`zcode --version` prints the CLI's version (apps/zcode-cli/package.json: 0.18.0 in release 4.0.0), not the release's:
+    the build's last check looked for 4.0.0 and failed every build (user 2026-12-21, found on a real build)."""
+    text = CONTAINERFILE.read_text()
+    assert zcode.CLI_VERSION == "0.18.0" and zcode.VERSION == "4.0.0"
+    assert f"ARG ZCODE_CLI_VERSION={zcode.CLI_VERSION}" in text
+    # the source's own CLI version is checked where the source is, so a bump of the pin that changes it fails early
+    assert 'require("/opt/zcode/app/apps/zcode-cli/package.json").version\')" = "${ZCODE_CLI_VERSION}"' in text
+    check = text[text.index("RUN HOME=/tmp/zcode-check zcode --version"):]
+    check = check[:check.index("\nENV ")]
+    assert 'zcode --version | grep -qxF "${ZCODE_CLI_VERSION}"' in check and '"${ZCODE_VERSION}"' not in check

@@ -677,6 +677,7 @@ def test_check_services_refuses_the_setups(config, options, tor, match):
     ("cache:image=redis,user=950:950", [], "tor's"),
     ("cache:image=redis,user=2", [], "sound server's"),
     ("cache:image=redis,user=1000:951", [], "Tor Browser's"),  # (its group reaches Tor Browser's SocksPort)
+    ("cache:image=redis,user=953", [], "session browser's"),  # (its sockets are named the browser's: review D2)
     ("cache:image=redis,port=15001", [], "connection proxy"),
     ("cache:image=redis,port=53", [], "DNS"),
     ("cache:image=redis,port=9040", [], "Tor"),

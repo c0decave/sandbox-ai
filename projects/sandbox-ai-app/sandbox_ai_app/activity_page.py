@@ -124,6 +124,15 @@ PUSH_WHY = N_("found by the push check, which sees the push, not the program tha
 UNKNOWN_WHY = (CLOSED_WHY, RENAMED_WHY, BUSY_WHY, UNRECORDED_WHY, PUSH_WHY,
                N_("no process lookup here"), N_("not recorded"),
                N_("the process ended or closed the socket before it was found"),
+               # (runtime.Attribution: the proxy's and the browser's sockets, a process not seen here, a slow scan)
+               N_("sandbox-ai's connection proxy: its own lookup or connection (a certificate revocation check, for "
+                  "one)"),
+               N_("the session's browser (--browser): its own container and user, whose processes are not seen from "
+                  "here"),
+               N_("its socket is open, but its process is not seen from here: another container of the session (a "
+                  "service, the session's browser with a kept profile) or a process that keeps itself from being "
+                  "read (as ssh does)"),
+               N_("not found in the time a lookup may take"),
                N_("no such socket (closed already)"), N_("no socket to that destination any more"),
                N_("the process ended"), N_("not an address"), N_("no answer in time"), N_("no attribution here"),
                N_("no peer given"), N_("no peer credentials"),

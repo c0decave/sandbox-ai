@@ -685,6 +685,18 @@ TEXTS = {
     'the process ended or closed the socket before it was found': {
         'en': 'the process ended or closed the socket before it was found',
         'de': 'der Prozess war beendet oder hatte den Socket geschlossen, bevor er gefunden wurde'},
+    "sandbox-ai's connection proxy: its own lookup or connection (a certificate revocation check, for one)": {
+        'en': "sandbox-ai's connection proxy: its own lookup or connection (a certificate revocation check, for one)",
+        'de': 'der Verbindungs-Proxy von sandbox-ai: seine eigene Abfrage oder Verbindung (etwa eine Prüfung, ob ein Zertifikat widerrufen ist)'},
+    "the session's browser (--browser): its own container and user, whose processes are not seen from here": {
+        'en': "the session's browser (--browser): its own container and user, whose processes are not seen from here",
+        'de': 'der Browser der Sitzung (--browser): sein eigener Container und Benutzer, dessen Prozesse von hier aus nicht zu sehen sind'},
+    "its socket is open, but its process is not seen from here: another container of the session (a service, the session's browser with a kept profile) or a process that keeps itself from being read (as ssh does)": {
+        'en': "its socket is open, but its process is not seen from here: another container of the session (a service, the session's browser with a kept profile) or a process that keeps itself from being read (as ssh does)",
+        'de': 'sein Socket ist offen, aber sein Prozess ist von hier aus nicht zu sehen: ein anderer Container der Sitzung (ein Dienst, der Browser der Sitzung mit behaltenem Profil) oder ein Prozess, der sich nicht lesen lässt (wie ssh)'},
+    'not found in the time a lookup may take': {
+        'en': 'not found in the time a lookup may take',
+        'de': 'nicht in der Zeit gefunden, die eine Abfrage dauern darf'},
     'no such socket (closed already)': {
         'en': 'no such socket (closed already)',
         'de': 'kein solcher Socket (schon geschlossen)'},
@@ -2081,9 +2093,6 @@ TEXTS = {
     'Allow all open questions: {what}': {
         'en': 'Allow all open questions: {what}',
         'de': 'Alle offenen Rückfragen erlauben: {what}'},
-    "Allow the {count} open questions of {what} - {scope}?\n\nEach is answered as its own Allow would answer it: a connection or a name is opened, a request, a tool call or a push goes through (at most for the run). A canary's alarm, a page to open and a known malicious package stay open for you.\n\n{list}": {
-        'en': "Allow the {count} open questions of {what} - {scope}?\n\nEach is answered as its own Allow would answer it: a connection or a name is opened, a request, a tool call or a push goes through (at most for the run). A canary's alarm, a page to open and a known malicious package stay open for you.\n\n{list}",
-        'de': 'Die {count} offenen Rückfragen von {what} erlauben - {scope}?\n\nJede wird so beantwortet, wie ihr eigenes Erlauben sie beantworten würde: Eine Verbindung oder ein Name wird geöffnet, eine Anfrage, ein Tool-Aufruf oder ein Push geht durch (höchstens für den Lauf). Der Alarm eines Canary, eine zu öffnende Seite und ein bekannt bösartiges Paket bleiben für Sie offen.\n\n{list}'},
     'Sending the answers…': {
         'en': 'Sending the answers…',
         'de': 'Die Antworten werden gesendet…'},

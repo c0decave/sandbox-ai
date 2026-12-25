@@ -361,3 +361,15 @@ def test_every_default_folder_of_a_preset_is_one_the_start_makes_itself(tmp_path
         for key, spec in preset.get("values", {}).items():
             if spec.get("kind") == "folder" and not spec.get("optional"):
                 assert spec.get("create") is True and spec.get("default") == f"~/sandbox-ai/{name}/{key}", (name, key)
+
+
+@pytest.mark.parametrize("agent,preset", [("opencode2", "python"), ("hermes", "python"), ("dsh", "python"),
+                                          ("qwen", "python"), ("goose", "python"), ("goose", "node"), ("dsh", "rust")])
+def test_the_language_presets_start_with_every_agent(tmp_path, agent, preset):
+    """Live matrix 2026-12-21 (macOS): `sandbox-ai hermes --preset python` (opencode2, dsh, qwen, goose) was refused -
+    "preset python is for claude, codex, opencode" - though its options (the python toolchain, PyPI, GitHub) gave
+    each of them python3, uv and pip. The language presets are for every agent (qt-cpp: its image variant)."""
+    made = F.Host(tmp_path / "h")
+    done = made.run(agent, "--preset", preset, "--no-tmux", "--fix-plan")
+    assert "is for" not in done.stderr and done.returncode == 0, done.stderr[-1500:]
+    assert f"toolchain:{preset}" in {item["id"] for item in plan_of(done.stdout)["fixes"]}, done.stdout[-1500:]

@@ -637,7 +637,8 @@ def test_the_question_names_the_package_its_age_and_the_advisory(tmp_path):
     hostile = {**young, "package": {**young["package"], "name": "x\x1b[31m\nallow", "version": "1‮0"}}
     assert "\x1b" not in approvals.describe(hostile) and "\n" not in approvals.describe(hostile)
     assert "‮" not in approvals.describe(hostile)
-    # the answers: a malicious version once at most, with why; a young one for the run
+    # the answers: a malicious version once at most, with why; a young one always - its exact version in every
+    # project (review D 2026-12-20, D6)
     by_scope = {(c["decision"], c["scope"]): c for c in approvals.choices(malicious, {}, "always")}
     assert by_scope[("allow", "once")]["enabled"]
     assert not by_scope[("allow", "run")]["enabled"] and not by_scope[("allow", "always")]["enabled"]
@@ -645,8 +646,9 @@ def test_the_question_names_the_package_its_age_and_the_advisory(tmp_path):
     assert "one download" in by_scope[("allow", "run")]["why"]
     assert approvals.widest_answer(malicious, {}, "always") == "once"
     by_scope = {(c["decision"], c["scope"]): c for c in approvals.choices(young, {}, "always")}
-    assert by_scope[("allow", "run")]["enabled"] and not by_scope[("allow", "always")]["enabled"]
-    assert "sandbox-ai packages allow pypi:requests@2.32.0" in by_scope[("allow", "always")]["why"]
+    assert by_scope[("allow", "run")]["enabled"] and by_scope[("allow", "always")]["enabled"]
+    assert "remembers pypi:requests@2.32.0" in by_scope[("allow", "always")]["why"]
+    assert "--everywhere" in by_scope[("allow", "always")]["why"]
 
 
 def test_ask_allow_never_answers_a_malicious_package_by_itself(tmp_path):

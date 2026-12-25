@@ -142,6 +142,18 @@ def test_tor_browser_on_macos_is_refused_as_the_live_view_is(monkeypatch):
         b.check(start("--browser", "torbrowser"), s)
 
 
+@pytest.mark.parametrize("control", ["agent", "both"])
+def test_tor_browser_on_macos_is_refused_for_the_agent_too(monkeypatch, control):
+    """Live (0.2.87 matrix, a Mac): `pi --vpn TOR --browser torbrowser --browser-control agent` started Tor Browser,
+    but no Tor start on a Mac opens its SocksPort (vpn.tor_browser_wanted: SocksPort 0) - a browser that reaches
+    nothing, said nowhere; `sandbox-ai browser start NAME torbrowser` refused the same. The start refuses it as that
+    does, with the way: Chromium or Firefox the agent drives."""
+    monkeypatch.setattr(s, "on_machine", lambda a: True)
+    with pytest.raises(ValueError, match="does not run on macOS yet") as found:
+        b.check(start("--browser", "torbrowser", "--browser-control", control), s)
+    assert "SocksPort" in str(found.value) and "--browser chromium --browser-control agent" in str(found.value)
+
+
 def test_its_container_is_of_its_own_image_and_group_for_you_only():
     a = checked("--browser", "torbrowser")
     found = a.browser_container
@@ -338,7 +350,9 @@ def test_a_new_identity_starts_it_again_with_an_empty_profile(tmp_path, monkeypa
     profile = home / "profile"
     assert sorted(p.name for p in profile.iterdir()) == ["user.js"]  # emptied, then its user.js written again
     argv, kwargs = started[1]
-    assert argv[0] == "/opt/tor-browser/Browser/firefox" and kwargs["env"]["TOR_PROVIDER"] == "none"
+    # (as the pod's root it runs without capabilities: brt.DROP_ALL first, review 2026-12-20 R2 #2)
+    assert argv[:len(brt.DROP_ALL)] == brt.DROP_ALL
+    assert argv[len(brt.DROP_ALL)] == "/opt/tor-browser/Browser/firefox" and kwargs["env"]["TOR_PROVIDER"] == "none"
     assert kwargs["cwd"] == "/opt/tor-browser/Browser"
 
 

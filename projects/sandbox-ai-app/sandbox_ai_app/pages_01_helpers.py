@@ -47,20 +47,106 @@ def entry_state(question):
 
 
 def state_text(question):
-    """What the State column says of QUESTION when it does not count down: answered how, timed out, refused why."""
+    """What the State column says of QUESTION when it does not count down: answered how (an automatic answer and a
+    release's close never as the human's; the name where the name was allowed), timed out, refused why."""
     state = entry_state(question)
     if isinstance(question, BlockedRow):
         from .approvals_sections import kind_label
         return tr("refused: {why}", why=kind_label(question["blocked"].get("kind")))
     result = question.get("result") if isinstance(question.get("result"), dict) else {}
-    scope = {"once": tr("once"), "run": tr("for this run"), "always": tr("always")}.get(result.get("scope"), "")
     over = ", " + tr("sandbox ended") if ended(question) else ""
     if state == "timeout":
         return (tr("timed out - still answerable") if backend.answerable(question) else tr("timed out")) + over
+    if state == "allowed" and released_meanwhile(result):
+        # Closed by a release while it waited (net allow, a name or a domain released elsewhere): nobody answered it
+        # - never said as a human's "for this run".
+        return tr("allowed by a release meanwhile (not answered)") + over
+    automatic = automatic_text(result) if state in ("allowed", "refused") else None
+    if automatic:
+        return automatic + over  # (--ask allow, a release at the start: the host answered, not the human)
     if state in ("allowed", "refused"):
+        scope = scope_text(result)
         text = (tr("allowed") if state == "allowed" else tr("refused")) + (f" ({scope})" if scope else "")
         return text + (", " + tr("asked again") if question.get("asked_again") or result.get("forgotten") else "") + over
     return ""
+
+
+# The reasons the host gives an answer it gave by itself (sandbox-ai's approvals.AUTO_REASON, AUTO_REFUSED,
+# RELEASED_REASON, RELEASED_REFUSED): matched, said in the app's language - never as the human's answer.
+AUTOMATIC = ((re.compile(r"allowed automatically \(--ask allow\)"), N_("allowed automatically (--ask allow)")),
+             (re.compile(r"refused automatically: --ask allow could not allow it( \(.*\))?"),
+              N_("refused automatically (--ask allow)")),
+             (re.compile(r"allowed automatically \(released at the start: (?P<what>.{1,260})\)"),
+              N_("allowed automatically (released at the start: {what})")),
+             (re.compile(r"refused automatically: released at the start \((?P<what>.{1,260})\), not resolved or not "
+                         r"allowed"), N_("refused automatically (released at the start: {what})")))
+
+
+def automatic_text(result):
+    """How the State column says RESULT (a question's) when the host gave it by itself (--ask allow, a release at the
+    start), else None."""
+    reason = str(result.get("reason") or "") if isinstance(result, dict) else ""
+    for pattern, words in AUTOMATIC:
+        match = pattern.fullmatch(reason)
+        if match:
+            return tr(words, **({"what": printable(match["what"])} if "what" in match.groupdict() else {}))
+    return None
+
+
+SCOPE_WORDS = {"once": N_("once"), "run": N_("for this run"), "always": N_("always")}
+NAME_SCOPE_WORDS = {"once": N_("the name {name}, once"), "run": N_("the name {name}, for this run"),
+                    "always": N_("the name {name}, always")}
+
+
+def scope_text(result):
+    """RESULT's scope in the app's language - with the name where the name was allowed (its "name": Allow the name),
+    not only its address; "" for none."""
+    scope = result.get("scope") if isinstance(result, dict) else None
+    name = result.get("name") if isinstance(result, dict) else None
+    if scope in NAME_SCOPE_WORDS and isinstance(name, str) and backend.HOST_NAME.fullmatch(name):
+        return tr(NAME_SCOPE_WORDS[scope], name=printable(name))
+    return tr(SCOPE_WORDS[scope]) if scope in SCOPE_WORDS else ""
+
+
+# The reasons sandbox-ai records an answer with (its runtime and approvals modules), said in the app's language in
+# the History; one it does not know stays as it is (bridges.reason_text does the same).
+REASONS = ((r"answered", N_("answered")),
+           (r"answered, being applied", N_("answered, being applied")),
+           (r"released meanwhile: its address", N_("released meanwhile: its address")),
+           (r"released meanwhile: (?P<name>[^ ]{1,253}) \((?P<what>.{1,260})\)",
+            N_("released meanwhile: {name} ({what})")),
+           (r"released meanwhile: (?P<name>[^ ]{1,253})", N_("released meanwhile: {name}")),
+           (r"no answer within (?P<seconds>[0-9]{1,6}) s", N_("no answer within {seconds} s")),
+           (r"no answer", N_("no answer")),
+           (r"too many questions", N_("too many questions")),
+           (r"blocked always for this project", N_("blocked always for this project")),
+           (r"unreadable answer", N_("unreadable answer")),
+           (r"the answer could not be handled", N_("the answer could not be handled")),
+           (r"allowed with its connection question", N_("allowed with its connection question")),
+           (r"an address of a name you allowed \(the name follows its addresses\)",
+            N_("an address of a name you allowed (the name follows its addresses)")))
+_REASONS = tuple((re.compile(pattern), words) for pattern, words in REASONS)
+
+
+def reason_text(reason):
+    """An answer's REASON (sandbox-ai's English) in the app's language where it is one sandbox-ai writes; an automatic
+    answer's as the State column says it; else as it is (escaped)."""
+    text = str(reason or "")
+    automatic = automatic_text({"reason": text})
+    if automatic:
+        return automatic
+    for pattern, words in _REASONS:
+        match = pattern.fullmatch(text)
+        if match:
+            return tr(words, **{key: printable(value) for key, value in match.groupdict().items()})
+    return printable(text)
+
+
+def released_meanwhile(result):
+    """RESULT (a question's) is the close of a release while it waited (the supervisor's covered and released_late:
+    "released": true in its .done, a reason "released meanwhile"), not a human's answer."""
+    return isinstance(result, dict) and result.get("decision") == "allow" and (
+        result.get("released") is True or str(result.get("reason") or "").startswith("released meanwhile"))
 
 
 def kind_name(kind):
@@ -191,6 +277,12 @@ def describe_rich(question):
     """describe() as rich_notice.Rich, for a notification: the address it asks for in the accent colour, the tool, the
     arguments and the device monospaced, the rest recognised."""
     from . import rich_notice as R
+    if isinstance(question, backend.RemoteQuestion) and said_here(question):
+        # Another host's question, or an ended run's: said from its fields in this app's language, as a live one
+        # here is - not in its host's English (the German page showed both).
+        question = {key: value for key, value in question.items() if key != "question"}
+        if question.get("kind") == "connect" and question.get("claimed"):
+            question["host"] = question["claimed"]
     if isinstance(question, (backend.RemoteQuestion, BlockedRow)):
         text = printable(question.get("question") or question.get("kind") or "?")
         said = backend.host_kind_label(question)  # (another host's: its English tag, said in this language)
@@ -208,15 +300,12 @@ def describe_rich(question):
         if question.get("host"):
             parts += [("text", " "), *R.fmt(tr("(named {host} by the agent, not verified)"),
                                              host=R.address(question["host"])).lines[0]]
-        again = backend.again_of(question)
-        if again:  # the same name at another address: why it comes again, and what ends it
-            name, count, released = again
-            parts += [("text", " "), *R.fmt(tr("({name} again, at an address that did not prove to be it: the name "
-                                               "is released)") if released else
-                                            tr("({name} again, at another address: release the name to end these "
-                                               "questions)"), name=R.address(name)).lines[0]]
-            if count >= 2:
-                parts.append(("text", " " + tr("(the {nth} question for this name)", nth=ordinal(count))))
+        offer = backend.name_offer(question)
+        if offer:  # its NAME can be allowed (it would be proven): every address that proves to be it - said early,
+            # before a table's cell is cut (CELL_LIMIT)
+            parts += [("text", " "), *R.fmt(tr("(Allow the name: every address that proves to be {host})"),
+                                             host=R.address(offer[0])).lines[0]]
+        parts += again_parts(question)
         hint = backend.dns_hint_of(question)
         if hint:  # the names the run's own DNS answered for this address: what the agent may mean, no proof
             names = ", ".join(hint["names"])
@@ -228,10 +317,6 @@ def describe_rich(question):
         if isinstance(released, str) and released:  # another port of a released name: why it asks
             parts += [("text", " "), *R.fmt(tr("({name} is released for HTTPS (port 443) only: this port asks)"),
                                              name=R.address(released)).lines[0]]
-        offer = backend.name_offer(question)
-        if offer:  # its NAME can be allowed (it would be proven): every address that proves to be it
-            parts += [("text", " "), *R.fmt(tr("(Allow the name: every address that proves to be {host})"),
-                                             host=R.address(offer[0])).lines[0]]
         return R.Rich([parts])
     if kind == "name":  # an address you opened serves many sites: the agent's choice of one is asked about
         return R.fmt(tr("use the name {name} at {destination} (the address is open because you opened it; the name is "
@@ -302,6 +387,60 @@ def describe_rich(question):
         return R.fmt(tr("canary {name}: {summary}"), name=R.code(shown(question.get("canary", "?"), 40)),
                      summary=shown(question.get("summary", ""), 500))
     return R.Rich([[("text", printable(kind))]])
+
+
+def said_here(question):
+    """Another host's (or an ended run's) QUESTION carries what this app says it with (approvals list --json: a
+    connection's destination, a lookup's name, a name and the address it is used at)."""
+    kind = question.get("kind")
+    if kind == "connect":
+        return isinstance(question.get("destination"), str)
+    if kind == "dns":
+        return isinstance(question.get("name"), str)
+    if kind == "name":
+        return isinstance(question.get("name"), str) and isinstance(question.get("destination"), str)
+    return False
+
+
+def again_parts(question):
+    """The parts of describe_rich that say why a connection QUESTION about a name comes again (backend.again_of) and
+    what ends it: the same address again or another one, each counted; a name opens HTTPS (port 443) only, so on
+    another port the address has to be allowed; a released name whose address did not prove to be it says so."""
+    from . import rich_notice as R
+    again = backend.again_of(question)
+    if not again:
+        return []
+    name = R.address(again["name"])
+    every = backend.every_address_offer(question) and not again["address_only"]
+    if again["released"]:
+        parts = [("text", " "), *R.fmt(tr("({name} again, at an address that did not prove to be it: the name is "
+                                          "released; use Allow the name at every address to end these questions)")
+                                       if every else tr("({name} again, at an address that did not prove to be it: "
+                                                        "the name is released)"), name=name).lines[0]]
+        count = tr("(the {nth} question for this name)", nth=ordinal(again["count"])) if again["count"] >= 2 else ""
+        return parts + ([("text", " " + count)] if count else [])
+    if every:  # (the one answer that ends them: the name at every address)
+        parts = [("text", " "), *R.fmt(tr("({name} again, at another address: use Allow the name at every address to "
+                                          "end these questions)"), name=name).lines[0]]
+        count = tr("(the {nth} address for this name)", nth=ordinal(again["addresses"])) \
+            if again["addresses"] >= 2 and not again["legacy"] else ""
+        return parts + ([("text", " " + count)] if count else [])
+    here = again["here"] >= 2 and not again["legacy"]
+    texts = {(True, False): N_("({name} again at this address: use Allow the name to end these questions)"),
+             (False, False): N_("({name} again, at another address: use Allow the name to end these questions)"),
+             (True, True): N_("({name} again at this address: a name opens HTTPS (port 443) only, so this address has "
+                              "to be allowed itself)"),
+             (False, True): N_("({name} again, at another address: a name opens HTTPS (port 443) only, so this "
+                               "address has to be allowed itself)")}
+    parts = [("text", " "), *R.fmt(tr(texts[here, again["address_only"]]), name=name).lines[0]]
+    if again["legacy"]:  # (an older sandbox-ai's: its questions for the name counted, whatever the address)
+        count = tr("(the {nth} question for this name)", nth=ordinal(again["count"])) if again["count"] >= 2 else ""
+    elif here:
+        count = tr("(the {nth} question for it at this address)", nth=ordinal(again["here"]))
+    else:
+        count = tr("(the {nth} address for this name)", nth=ordinal(again["addresses"])) \
+            if again["addresses"] >= 2 else ""
+    return parts + ([("text", " " + count)] if count else [])
 
 
 def why_asked(question):
@@ -500,14 +639,90 @@ def HTTPS_ONLY_NOTE():  # noqa: N802 - a text, translated when said
     return tr("A name opens HTTPS (port 443) of its addresses; another port asks again.")
 
 
+def ADDRESS_ONLY_NOTE(name, port=443):  # noqa: N802 - a text, translated when said
+    """What Allow once and Allow for this run of a connection that names a host open: its address, not the name -
+    and on another port than HTTPS (443), where a name opens nothing, Allow the name is not promised."""
+    if port != 443:
+        return tr("This address only: a name opens HTTPS (port 443) only, so {name} at this port is asked about at "
+                  "each address.", name=printable(name))
+    return tr("This address only: {name} at another address is asked about again (Allow the name opens HTTPS (port "
+              "443) of every address that proves to be it).", name=printable(name))
+
+
+# What another host's question says "Allow always" remembers (sandbox-ai's approvals.always, in its words: "always" of
+# approvals list --json) - the name, and how it is proven; anything else is the address.
+ALWAYS_SAID = ((re.compile(r"Allow always: (?P<name>\S{1,253}) if its certificate proves it on this connection, "
+                           r"else .{1,60} \(address only\)"), "on connection"),
+               (re.compile(r"Allow always: (?P<name>\S{1,253}) \(verified by its certificate\)"), "certificate"),
+               (re.compile(r"Allow always: (?P<name>\S{1,253}) \(verified: sandbox-ai pinned it to this address\)"),
+                "pinned"))
+
+
+def always_name(question):
+    """(NAME, how) when "Allow always" of the connection QUESTION remembers its name (the supervisor's verdict,
+    ApprovalBroker.remembers: "on connection" - its certificate on the approved connection decides -, "certificate",
+    "pinned"), else None: the address is remembered. Another host's from what it says ("always")."""
+    if not isinstance(question, dict) or question.get("kind") != "connect":
+        return None
+    if isinstance(question, backend.RemoteQuestion):
+        said = question.get("always") if isinstance(question.get("always"), str) else ""
+        for pattern, how in ALWAYS_SAID:
+            match = pattern.fullmatch(said)
+            if match and backend.HOST_NAME.fullmatch(match["name"]):
+                return match["name"], how
+        return None
+    remembers = question.get("remembers") if isinstance(question.get("remembers"), dict) else {}
+    name, how = remembers.get("host"), remembers.get("verified")
+    if isinstance(name, str) and backend.HOST_NAME.fullmatch(name) and how in ("on connection", "certificate",
+                                                                                 "pinned"):
+        return name, how
+    return None
+
+
+def ALWAYS_NOTE(question, claimed):  # noqa: N802 - a text, translated when said
+    """What Allow always of the connection QUESTION that names CLAIMED keeps (approvals.answer): the name, remembered
+    for the project and released for this run where its certificate proves it (release_remembered), else the
+    address."""
+    found = always_name(question)
+    port = question.get("port") if isinstance(question.get("port"), int) else 443
+    if found is None and port != 443:
+        return ADDRESS_ONLY_NOTE(claimed, port)  # (a name opens nothing on this port)
+    if found is None:
+        return tr("Allow always remembers this address only: {name} at another address is asked about again.",
+                  name=printable(claimed))
+    name, how = printable(found[0]), found[1]
+    if how == "certificate":
+        return tr("Allow always remembers {name} for the project and releases it for this run: every address that "
+                  "proves to be it (HTTPS, port 443).", name=name)
+    if how == "pinned":
+        return tr("Allow always remembers {name} for the project (sandbox-ai pinned it to this address).", name=name)
+    return tr("Allow always remembers {name} for the project and releases it for this run (every address that proves "
+              "to be it, HTTPS port 443) if its certificate proves it on this connection; else this address only.",
+              name=name)
+
+
 def scope_tips(owner, entry):
-    """OWNER's Allow buttons' tooltips for the question ENTRY: a lookup's say what a name opens (HTTPS only)."""
-    dns = entry is not None and hasattr(entry[1], "get") and entry[1].get("kind") == "dns"
+    """OWNER's Allow buttons' tooltips for the question ENTRY: a lookup's say what a name opens (HTTPS only); a
+    connection's that names a host what each opens: Allow once and for this run this address only, Allow always the
+    name where its certificate proves it (ALWAYS_NOTE), else the address."""
+    question = entry[1] if entry is not None and hasattr(entry[1], "get") and \
+        not isinstance(entry[1], BlockedRow) else None
+    dns = question is not None and question.get("kind") == "dns"
+    claimed = backend.claimed_name(question) if question is not None else None
+    port = question.get("port") if question is not None else None
     for button in (owner.allow_button, owner.allow_run_button, owner.allow_always_button):
         base = button.property("base_tip")
         if not base:
             continue
-        tip = safe_tooltip(f"{base} {HTTPS_ONLY_NOTE()}" if dns else base)
+        if dns:
+            note = HTTPS_ONLY_NOTE()
+        elif claimed and button is owner.allow_always_button:
+            note = ALWAYS_NOTE(question, claimed)
+        elif claimed:
+            note = ADDRESS_ONLY_NOTE(claimed, port if isinstance(port, int) else 443)
+        else:
+            note = ""
+        tip = safe_tooltip(f"{base} {note}" if note else base)
         button._tooltip = tip  # (set_enabled shows it while the button is on, its why while off)
         if button.isEnabled():
             button.setToolTip(tip)
@@ -516,7 +731,15 @@ def scope_tips(owner, entry):
 # Allow the NAME of a connection question, not only its address (approvals allow ID --name): every address that
 # proves to be it passes without a question - once (this connection), for the run (pinned like --allow-host), always.
 NAME_SCOPES = (("once", N_("Allow the name once")), ("run", N_("Allow the name for this run")),
-               ("always", N_("Allow the name always")))
+               ("always", N_("Allow the name always")), ("every", N_("Allow the name at every address")))
+# The name at every address for the run (approvals allow ID --every-address): offered where the name keeps asking at
+# new addresses (a CDN's), which nothing contacts to prove it - the one answer that ends those questions.
+EVERY = "every"
+
+
+def EVERY_TIP(name):  # noqa: N802 - a text, translated when said
+    return tr("{name} at any address until this sandbox stops: the agent picks the address (not checked before the "
+              "connection); each connection must show the name's certificate", name=printable(name))
 NAME_PROOF_WORDS = {"certificate": N_("its certificate, checked on this connection"),
                     "resolver": N_("this host's resolver, asked when you answer")}
 
@@ -576,6 +799,10 @@ def name_refused(page, entry, scope):
         return page.release_refused(entry, scope)
     if backend.name_offer(question) is None and scope == "once":
         return tr("Only the agent names it for this connection: released for this run or always, never once.")
+    if scope == EVERY:
+        if not backend.every_address_offer(question):
+            return tr("Offered where the name keeps asking at new addresses.")
+        scope = "run"
     return page.answer_rules(entry)["allow"] or page.scope_refused(entry, scope)
 
 
@@ -601,7 +828,10 @@ def update_name_button(page, owner, entry):
         action.setEnabled(reasons[scope] is None)
         action.setToolTip(safe_tooltip(reasons[scope] or (tr(
             "Every address that proves to be the name passes until this sandbox stops; a resumed session asks once "
-            "whether to release it again") if scope == "run" else "")))
+            "whether to release it again") if scope == "run" else EVERY_TIP(offer[0]) if scope == EVERY and offer
+            else "")))
+        if scope == EVERY:  # (shown only where it is offered: a menu entry greyed out on every other question is noise)
+            action.setVisible(reasons[scope] is None or bool(question) and backend.every_address_offer(question))
     first = next(iter(reasons.values()))
     possible = any(why is None for why in reasons.values())
     tip = tr("{name} at every address that proves to be it ({proof})", name=printable(offer[0]),
@@ -809,6 +1039,14 @@ def release_group(owner, page, entry):
                      (lambda chosen=scope, d=domain, risky=shared: page.release_domain(question, d, chosen, risky,
                                                                                        parent=owner)), tip)
                     for scope, label in RELEASE_SCOPES[1:] for why in [page.release_refused(question, scope)]]))
+    address = question[1].get("address") if question is not None and question[1].get("kind") == "connect" else None
+    if isinstance(address, str) and address and question[1].get("this_host") is not True:
+        # Every port of the address (a port scan: the question covers the ports that wait now, not its next ones)
+        entries.append(widgets.MenuGroup(tr("Every port of {address}", address=printable(address)), [
+            (tr(label), why is None, why,
+             (lambda chosen=scope: page.release_address(question, address, chosen, parent=owner)),
+             tr("As --allow-net {address}: no port of it is asked about any more.", address=printable(address)))
+            for scope, label in RELEASE_SCOPES[1:] for why in [page.release_refused(question, scope)]]))
     why = page.add_release_refused(entry)
     entries.append((tr("Add a release…"), why is None, why, lambda: page.add_release(entry, parent=owner), tr(
         "The Allow… dialog for this question's run, filled in with what it asks for: another port, a network, a port "
@@ -847,23 +1085,30 @@ MAIN_RUN_KINDS = ("connect", "dns")
 
 def main_scope(page, entry):
     """The scope of the main (primary, emphasised in its place) Allow button for the question ENTRY: "run" for a
-    connection or a lookup that may be allowed for the run, else "once"."""
+    connection or a lookup that may be allowed for the run, else "once" - and "name" (Allow the name for this run) for
+    a connection that offers its name from its run's second question for that name on (backend.name_first: one answer
+    for every address that proves to be it; this address alone stays a button beside it)."""
     if entry is None or isinstance(entry[1], BlockedRow) or not hasattr(entry[1], "get") or \
             entry[1].get("kind") not in MAIN_RUN_KINDS:
         return "once"
+    if backend.answerable(entry[1]) and backend.name_first(entry[1]) and name_refused(page, entry, "run") is None:
+        return "name"
     if page.answer_rules(entry)["allow"] or page.scope_refused(entry, "run"):
         return "once"
     return "run"
 
 
-def arrange_answers(owner, page, entry, before=None):
-    """OWNER's Allow buttons for ENTRY: the main one (main_scope) primary - its emphasis changes with the kind, never
-    its place: the order stays once, run, always (user 2026-11-28: the buttons changed places under the mouse when a
-    question of another kind came); the tooltips of a lookup say what a name opens (scope_tips). BEFORE: the widget
-    the Tab key comes from (the list). Never a default button: Enter answers nothing by itself (QuestionsWindow)."""
+def arrange_answers(owner, page, entry, before=None, main=None):
+    """OWNER's Allow buttons for ENTRY: the main one (MAIN, default main_scope) primary - its emphasis changes with the
+    kind, never its place: the order stays once, run, always (user 2026-11-28: the buttons changed places under the
+    mouse when a question of another kind came); the tooltips of a lookup say what a name opens (scope_tips). BEFORE:
+    the widget the Tab key comes from (the list). Never a default button: Enter answers nothing by itself
+    (QuestionsWindow) - in the list it does what OWNER.main_scope, the button emphasised here, says."""
     scope_tips(owner, entry)
     buttons = {"once": owner.allow_button, "run": owner.allow_run_button, "always": owner.allow_always_button}
-    main = main_scope(page, entry)
+    if getattr(owner, "allow_name_button", None) is not None:
+        buttons["name"] = owner.allow_name_button
+    main = main_scope(page, entry) if main is None else main
     owner.main_scope = main
     for scope, button in buttons.items():
         role = "primary" if scope == main else None
@@ -874,7 +1119,7 @@ def arrange_answers(owner, page, entry, before=None):
     if getattr(owner, "answers_chained", False):
         return
     owner.answers_chained = True
-    chain = [before, *buttons.values(), getattr(owner, "allow_name_button", None) or owner.deny_button]
+    chain = [before, *buttons.values(), owner.deny_button]
     chain = [widget for widget in chain if widget is not None]
     for first, second in zip(chain, chain[1:]):
         QWidget.setTabOrder(first, second)
@@ -1248,6 +1493,9 @@ class QuestionsWindow(QDialog):
         # Enter in the list does what the main (emphasised) button says (Allow for this run on a connection or a
         # lookup, else Allow once or Open here and allow): Enter once allowed for the whole run here while the
         # button beside it said "once" - with the confirmation's default Allow, Enter twice allowed for the run.
+        if action == "allow-run" and getattr(self, "main_scope", "once") == "name":
+            self.act_name("run")  # (the main answer: Allow the name for this run - its button opens a menu)
+            return
         main = self.allow_run_button if getattr(self, "main_scope", "once") == "run" else self.allow_button
         button = {"allow": self.allow_button, "allow-run": main, "always": self.allow_run_button,
                   "always-later": self.allow_always_button, "deny": self.deny_button, "deny-key": self.deny_button,

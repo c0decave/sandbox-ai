@@ -107,7 +107,7 @@ answers "no MCP server") and the launcher's hooks of `ssh_key_agent.py` (options
 
 Differences, each on purpose:
 
-- **A secret is one line** (`sandbox-ai secrets set`), so the key is kept as the base64 of its file (`base64 -w0 KEYFILE |
+- **A secret is one line** (`sandbox-ai secrets set`), so the key is kept as the base64 of its file (`base64 < KEYFILE | tr -d '\n' |
   sandbox-ai secrets set NAME`) or as its text with `\n`; a key with a passphrase is refused.
 - **Host keys:** besides `--known-host`, the first use asks through a sixth tool, `ssh_pin_host(target, fingerprint)`, whose
   rule always asks (the fingerprint is in the question); `ssh_targets` shows what a target offers. The server checks that

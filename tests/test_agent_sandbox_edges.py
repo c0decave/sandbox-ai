@@ -294,3 +294,39 @@ def test_a_signal_ends_the_wait_for_a_frozen_child():
         if child.poll() is None:
             child.kill()
             child.wait()
+
+
+def test_a_forwarded_signal_does_not_thaw_a_child_that_is_not_stopped(tmp_path):
+    """Class review R2C-1: SIGCONT went after every forwarded signal. On macOS the child is the remote `podman run`
+    client: once it gets SIGCONT it no longer passes SIGTERM on and never ends, so every `sandbox-ai stop` waited 30 s,
+    killed the supervisor and skipped its whole end (login write-backs, memory, summaries). Only a child that is really
+    stopped (the bwrap tree a canary's pause stopped, above) is thawed; a running one gets the signal alone."""
+    import threading
+    import time
+    heard = tmp_path / "heard"
+    script = ("import pathlib, signal, sys, time\n"
+              f"path = pathlib.Path({str(heard)!r})\n"
+              "ended = []\n"
+              "def note(sig, _frame):\n"
+              "    with path.open('a') as out: out.write(signal.Signals(sig).name + '\\n')\n"
+              "    if sig == signal.SIGTERM: ended.append(time.monotonic())\n"
+              "signal.signal(signal.SIGCONT, note)\n"
+              "signal.signal(signal.SIGTERM, note)\n"
+              "path.write_text('')\n"
+              "while not ended or time.monotonic() - ended[0] < 0.5: time.sleep(0.05)\n")
+    child = subprocess.Popen([sys.executable, "-c", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    safety = threading.Timer(10, lambda: child.poll() is None and child.kill())  # never a hanging test
+    try:
+        deadline = time.monotonic() + 5
+        while not heard.exists() and time.monotonic() < deadline:  # its handlers are set
+            time.sleep(0.02)
+        safety.start()
+        threading.Timer(0.1, os.kill, (os.getpid(), signal.SIGTERM)).start()  # sandbox-ai stop
+        assert s.wait_child(child) == 0
+        assert heard.read_text().split() == ["SIGTERM"]
+    finally:
+        safety.cancel()
+        if child.poll() is None:
+            child.kill()
+            child.wait()

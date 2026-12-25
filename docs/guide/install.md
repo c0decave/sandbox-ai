@@ -759,7 +759,8 @@ runs: `podman logs POD-service-NAME`), and `sandbox-ai list` shows it. It
 runs with `--cap-drop=ALL`, `no-new-privileges`, a read-only root, the
 image's own volumes as tmpfs, its own limits and always a numeric user that
 is none of the IDs the firewall lets past its checks (the proxy's, the sound
-server's, tor's); its ports cannot be the proxy's, DNS, Tor's or a forwarded
+server's, tor's) nor the session browser's (953, whose sockets the questions
+name as the browser's); its ports cannot be the proxy's, DNS, Tor's or a forwarded
 host port. Most images run as their own user without root's capabilities
 (`user=` the image's user; the Postgres image needs `PGDATA` below the data
 folder). Refused with Bubblewrap (no pod), with `--podman-url` (your images

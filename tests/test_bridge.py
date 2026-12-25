@@ -1192,6 +1192,20 @@ def test_a_hostile_relay_cannot_stall_flood_or_redirect_the_snapshot(world, rela
         other.close()
 
 
+def test_a_peer_whose_terminal_relay_is_gone_is_said_in_words(tmp_path):
+    """Review R2C-2: a peer's shell relay nobody listens on (its session ended, or is ending) or not there was said as
+    "the peer's terminal relay is not reachable (Connection refused)": now that the peer's session is not running."""
+    dead = socket.socket(socket.AF_UNIX)
+    dead.bind(str(tmp_path / "shell.sock"))
+    dead.close()  # (its socket file stays: refused)
+    for path in (tmp_path / "shell.sock", tmp_path / "missing.sock"):
+        with pytest.raises(b.Refused) as refused:
+            b.terminal_snapshot(path, b.capture_argv())
+        said = str(refused.value)
+        assert "the peer's session is not running" in said and "refused" not in said.lower(), said
+        assert "No such file" not in said, said
+
+
 def test_observer_actions_hint_and_pause_when_switched_on(world, monkeypatch):
     alpha, beta = world.make("alpha"), world.make("beta")
     world.add("alpha", "beta", "watch", observer_actions="hint,pause")

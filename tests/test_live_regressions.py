@@ -385,6 +385,57 @@ def test_attach_while_starting(starting):
     assert attach.returncode == 0, err
 
 
+def test_attach_to_a_relay_nobody_listens_on(starting):
+    """User (the app added codex to a running team, Linux): 'sandbox-ai attach: Session terminal relay not reachable:
+    …/tmux/relay/attach.sock: [Errno 111] Connection refused'. The relay's socket was there and nobody listened: the
+    member's sandbox had ended right after its start (its tmux refused the agent's command line: 'command too long')
+    while its supervisor still cleaned up, listed as running. Attaching waits for that end and then says it - the
+    session's last words and what to do - never a relay's errno."""
+    host, socket_path, env, _relay_up = starting
+    dead = Relay(socket_path)
+    dead.close()  # (its socket file stays: refused from now on)
+    with open(host.home / ".local/state/sandbox-ai/sessions/q1/supervisor.log", "a") as log:
+        log.write("command too long\n")  # (the guard's tmux, as it said it)
+    attach = host.popen("attach", "q1", env=env)
+    out, err = Said(attach.stdout), Said(attach.stderr)
+    time.sleep(1.5)
+    assert attach.poll() is None, (out.text(), err.text())  # waiting for its end, not the relay's errno
+    (host.directory / "release-pod").touch()  # its supervisor ends (its start fails at its pod)
+    attach.wait(timeout=90)
+    said = err.text(ended=True)
+    assert "Errno" not in said and "relay not reachable" not in said, said
+    assert attach.returncode != 0, said
+    assert "q1: its terminal is gone; waiting for the end of its sandbox" in said, said  # (said once, while waiting)
+    error = said[said.index("sandbox-ai attach: "):]
+    assert error.startswith("sandbox-ai attach: q1 has ended"), said  # the error first
+    assert "command too long" in said and "sandbox-ai resume q1" in said, said
+
+
+@pytest.mark.parametrize("relay", ["refused", "not-yet"])
+def test_shell_of_a_session_whose_relay_is_gone_or_not_there_yet(starting, relay):
+    """Review (R2C-2, on a Mac): `sandbox-ai shell` said "Sandbox shell relay not reachable: …/shell.sock: [Errno 111]
+    Connection refused" - the attach bug's sibling. A shell relay nobody listens on (the sandbox ended, its
+    supervisor still cleans up) and one not there yet (the session still starts) are waited for, and the end said:
+    the session's state and its last words, never an errno."""
+    host, socket_path, env, _relay_up = starting
+    shell_path = socket_path.with_name("shell.sock")
+    if relay == "refused":
+        dead = Relay(shell_path)
+        dead.close()  # (its socket file stays: refused from now on)
+    with open(host.home / ".local/state/sandbox-ai/sessions/q1/supervisor.log", "a") as log:
+        log.write("command too long\n")
+    shell = host.popen("shell", "q1", "-n", "--", "echo", "hi", env=env)
+    out, err = Said(shell.stdout), Said(shell.stderr)
+    time.sleep(1.5)
+    assert shell.poll() is None, (out.text(), err.text())  # waiting, not the relay's errno
+    (host.directory / "release-pod").touch()  # its supervisor ends (its start fails at its pod)
+    shell.wait(timeout=90)
+    said = err.text(ended=True)
+    assert "Errno" not in said and "relay not reachable" not in said, said
+    assert shell.returncode != 0 and "command too long" in said, said
+    assert ("q1 has ended" if relay == "refused" else "q1 ended while it started") in said, said
+
+
 def test_second_start_attaches(starting):
     """User: the app started a running session a second time: 'is running; attach with…', exit status 1. Started
     again on a terminal (the app's tab is one), it attaches to the session instead; a script without a terminal still
@@ -495,6 +546,29 @@ def test_attach_while_starting_slowly(tmp_path, monkeypatch):
         sessions.wait_for_terminal("q1", {}, tmp_path / "stuck" / "tmux" / "attach.sock", "q1", clock=stuck.clock,
                                    sleep=stuck.sleep)
     assert 180 <= stuck.now <= 180 + sessions.TERMINAL_PATIENCE + 120
+
+
+def test_refused_relay_of_a_session_that_hangs_or_comes_back(tmp_path, monkeypatch):
+    """The relay refused an attach (its socket there, nobody listening) and the session's supervisor goes on: attaching
+    waits RELAY_GONE_WAIT seconds at most, then says that it has no terminal, its last words and what to do (stop,
+    resume); a relay that answers again meanwhile is attached to."""
+    sessions = load_sessions()
+    (tmp_path / "tmux").mkdir()
+    (tmp_path / "supervisor.log").write_text("agent-sandbox: starting the sandbox…\ncommand too long\n")
+    monkeypatch.setattr(sessions, "session_dir", lambda name: tmp_path)
+    monkeypatch.setattr(sessions, "alive", lambda name, data: True)
+    monkeypatch.setattr(sessions, "relay_listening", lambda path: False)
+    now = [0.0]
+    with pytest.raises(ValueError) as said:
+        sessions.relay_gone("q1", {}, "q1", wait=60, clock=lambda: now[0],
+                            sleep=lambda seconds: now.__setitem__(0, now[0] + seconds))
+    text = str(said.value)
+    assert text.startswith("q1 has no terminal") and "command too long" in text, text
+    assert "sandbox-ai stop q1" in text and "sandbox-ai resume q1" in text and "Errno" not in text
+    assert 60 <= now[0] < 61
+    looks = iter([False, False, True])
+    monkeypatch.setattr(sessions, "relay_listening", lambda path: next(looks))
+    assert sessions.relay_gone("q1", {}, "q1", wait=60, clock=lambda: 0.0, sleep=lambda seconds: None) is None
 
 
 def test_start_while_starting_slowly(tmp_path, monkeypatch):

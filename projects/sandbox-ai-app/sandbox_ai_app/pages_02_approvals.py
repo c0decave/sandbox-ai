@@ -41,8 +41,15 @@ class ApprovalsPage(BulkMixin, QWidget):
         from .host_choice import follow_note
         self.follow_note = follow_note()  # whose questions, when the window's pages follow the Sessions page's host
         # ... and which sandbox's (all, or one of the host's: the buttons below the answers act on it). A row that wraps.
+        # The lists' rows on two lines (a long sandbox name, a URL, a question with its options: wrapped, not cut), or
+        # folded to one line by this check box (user 2026-12-20: "per default zweizeilig und default ausgeklappt, kann
+        # aber alles eingeklappt dargestellt werden mit Häkchen"); kept for the next start (keep_details).
+        self.one_line = QCheckBox(tr("One line per row"))
+        self.one_line.setAccessibleName(tr("One line per row"))
+        self.one_line.setToolTip(tr("Every question and answer on one line, long texts cut (their whole text on hover "
+                                    "and in Details); unchecked, on two lines"))
         open_layout.addWidget(flow(together(questions_of, self.host_filter), self.make_sandbox_filter(),
-                                   self.follow_note))
+                                   self.one_line, self.follow_note))
         # One table for every state, its tabs above it with their counts: Open | Allowed | Refused | Timed out | All.
         self.state_tabs = widgets.ArrowTabBar()  # (the app's one kind of tab row)
         self.state_tabs.setObjectName("stateTabs")  # (theme.CHROME_BUTTONS: narrower tabs: five in a small window)
@@ -223,6 +230,8 @@ class ApprovalsPage(BulkMixin, QWidget):
                              stretch=2, compact=(0, 3, 4), many=True, multi=True)  # several: to copy them
         self.history.setAccessibleName(tr("History of the answers"))
         history_layout.addWidget(self.history)
+        self.one_line.toggled.connect(lambda _=False: self.show_lines())
+        self.show_lines()
         self.history_text = QPlainTextEdit()  # a host's history: its own table, escaped
         self.history_text.setReadOnly(True)
         self.history_text.setFont(MONO)
@@ -931,6 +940,11 @@ class ApprovalsPage(BulkMixin, QWidget):
     def show_open(self, pending, now=None):
         """PENDING: [(host, run, record, question)] of every state, LOCAL ones first; the table lists those of the
         host and the tab chosen."""
+        # In the order they were asked first, the oldest on top, each host's apart (this machine's first): a question
+        # a retry opened again keeps its place, and the ids are compared as numbers ("10" after "9"). (The answered
+        # tabs are sorted by their answers below.)
+        hosts = {host: index for index, host in enumerate(dict.fromkeys(entry[0] for entry in pending))}
+        pending = sorted(pending, key=lambda entry: (hosts[entry[0]], backend.asked_order(entry[3])))
         keys = [(host, run, q.get("id")) for host, run, _, q in pending]
         waiting = [entry for entry in pending if entry_state(entry[3]) == "open"]
         self.project_pending = sum(1 for host, _, record, _ in waiting if host == LOCAL and self.of_project(record))
@@ -1057,16 +1071,20 @@ class ApprovalsPage(BulkMixin, QWidget):
         if key == self.history_key:
             return
         self.history_key = key
-        rows, colors, keys = [], [], []
+        rows, colors, keys, order = [], [], [], []
         for run, record, q in sorted(answered, key=lambda e: str(e[2].get("time", "")), reverse=True):
             result = q.get("result") if isinstance(q.get("result"), dict) else {}
             decision = result.get("decision")
-            rows.append([printable(str(q.get("time", "")).replace("T", " ").rstrip("Z")), asker(run, record), describe(q),
+            # Local time, as everywhere in the app; the scope (with the name where the name was allowed) and the
+            # reason in the app's language (sandbox-ai records them in English).
+            rows.append([widgets.local_time(q.get("time", ""), seconds=True), asker(run, record), describe(q),
                          {"allow": tr("allowed"), "deny": tr("denied")}.get(decision, tr("open")),
-                         printable(result.get("scope", "")), printable(result.get("reason", ""))])
+                         scope_text(result) or printable(str(result.get("scope") or "")),
+                         reason_text(result.get("reason", ""))])
             colors.append("ok" if decision == "allow" else "bad" if decision == "deny" else None)
             keys.append((run, q.get("id")))
-        fill(self.history, rows, colors, keys=keys)
+            order.append([str(q.get("time", "")), None, None, None, None, None])  # (Time sorts by the moment)
+        fill(self.history, rows, colors, keys=keys, sort=order)
 
     def current(self):
         """(run, question, host) of the highlighted row, found by its key; None when nothing is selected."""
@@ -1162,8 +1180,10 @@ class ApprovalsPage(BulkMixin, QWidget):
             return False
         try:
             module = self.sai.module("approvals")
-            if question.get("kind") == "http":  # (a question of the URL guard: "always" is --decide in the project file)
-                return bool(hasattr(module, "guard_question") and module.guard_question(question))
+            if question.get("kind") == "http":  # (a question of the URL guard: "always" is --decide in the project file;
+                # the package guard's of an exact version: that version on the allow-list of every project)
+                return bool(hasattr(module, "guard_question") and module.guard_question(question)) or \
+                    bool(hasattr(module, "package_remembers") and module.package_remembers(question))
             return bool(hasattr(module, "push_question") and module.push_question(question))
         except Exception as exc:  # noqa: BLE001 - the run's own cap, said in the log
             applog.swallowed("pages", "ApprovalsPage.push_remembers", exc)
@@ -1237,7 +1257,7 @@ class ApprovalsPage(BulkMixin, QWidget):
             set_enabled(button, possible, None if possible else (why[0] if why else tr("Select a question first.")))
         update_name_button(self, self, entry if len(chosen) == 1 else None)
         update_kind_button(self, self, entry if len(chosen) == 1 else None)
-        arrange_answers(self, self, entry, self.open)
+        arrange_answers(self, self, entry, self.open, main=self.selection_main(chosen))
         answers_for(self, tuple(self.key_of(one) for one in chosen))
         self.update_bulk()
         if self.questions_window is not None:
@@ -1268,7 +1288,9 @@ class ApprovalsPage(BulkMixin, QWidget):
         the Allow the name button did); a name only claimed, or one of an answered question, is released as net
         allow releases it (approvals allow ID --name: the connection goes on where it proves the name)."""
         question = entry[1]
-        if backend.answerable(question) and backend.name_offer(question) is not None:
+        if scope == EVERY:  # (the name at every address, for the run: offered where it keeps asking)
+            self.answer("allow", "run", entry=entry, parent=parent, name=True, every_address=True)
+        elif backend.answerable(question) and backend.name_offer(question) is not None:
             self.answer("allow", scope, entry=entry, parent=parent, name=True)
         else:
             self.release(entry, scope, name=True)
@@ -1317,7 +1339,21 @@ class ApprovalsPage(BulkMixin, QWidget):
             return
         self.release(entry, scope, domain=domain, yes=bool(shared))
 
-    def release(self, entry, scope, name=False, domain=None, yes=False):
+    def release_address(self, entry, address, scope, parent=None):
+        """Every port of ENTRY's ADDRESS with SCOPE, asked first with what it opens: approvals allow ID --address (net
+        allow --allow-net ADDRESS) - a port scan's next ports are asked about no more."""
+        run = printable(entry[0])
+        title = tr("Every port of {address} for {run}", address=printable(address), run=run)
+        text = tr("Allow every port of {address} for {run}? Its next ports are not asked about any more (as "
+                  "--allow-net {address}).", address=printable(address), run=run)
+        if scope == "always":
+            text += "\n\n" + tr("Also for its later starts: written into the project's trusted .sandbox-ai.json "
+                                 "(--allow-net {address}).", address=printable(address))
+        if not ask_first(parent or self, "net-allow", title, text, tr("Allow")):
+            return
+        self.release(entry, scope, address=True)
+
+    def release(self, entry, scope, name=False, domain=None, yes=False, address=False):
         """Send the release of ENTRY's NAME or DOMAIN (approvals allow ID --name | --domain DOMAIN [--yes] --scope
         SCOPE; on another host through it) in the background; the note says what it released and whether the
         waiting connection went on."""
@@ -1336,10 +1372,12 @@ class ApprovalsPage(BulkMixin, QWidget):
         done = lambda result, error: self.released(result, error, key, host)  # noqa: E731
         if host == LOCAL:
             self.answers[key] = background(lambda: self.sai.answer(ident, "allow", scope, name=name, domain=domain,
-                                                                   yes=yes), timeout=ANSWER_WAIT, work=True, done=done)
+                                                                   yes=yes, **({"address": True} if address else {})),
+                                           timeout=ANSWER_WAIT, work=True, done=done)
         else:
             argv = ["approvals", "allow", ident, "--scope", scope] + (["--name"] if name else []) + \
-                (["--domain", domain] if domain else []) + (["--yes"] if domain and yes else [])
+                (["--domain", domain] if domain else []) + (["--yes"] if domain and yes else []) + \
+                (["--address"] if address else [])
             self.answers[key] = background(lambda: self.sai.host_answer(host, argv, timeout=REMOTE_ANSWER_WAIT - 30),
                                            timeout=REMOTE_ANSWER_WAIT, done=done)
         self.update_buttons()
@@ -1451,15 +1489,29 @@ class ApprovalsPage(BulkMixin, QWidget):
         except RuntimeError:  # the page is being deleted
             return
 
+    def selection_main(self, chosen):
+        """The main (emphasised) answer for the rows CHOSEN, which Enter in the list gives: main_scope of the first -
+        Allow for this run on a connection or a lookup that may get it, Allow the name for this run from the second
+        question for a name -, else Allow once. Allow the name answers one question: with several rows selected its
+        button is off, and the main answer is their address for this run (else once), as highlighted."""
+        entry = chosen[0] if chosen else None
+        main = main_scope(self, entry) if entry is not None else "once"
+        if main == "name" and len(chosen) > 1:
+            main = "run" if self.fits(entry, "allow-for-run") is None else "once"
+        return main
+
     def shortcut(self, action):
         if action == "allow-run":
-            # Enter in the list: what the main (emphasised) button says - Allow for this run on a connection or a
-            # lookup that may get it (main_scope), else Allow once (a request, a tool call, a canary's alarm, a page to
-            # open, a policy or mode that approves only once).
-            entry = self.current()
-            if entry is not None and main_scope(self, entry) == "run" and self.fits(entry, "allow-for-run") is None:
+            # Enter in the list: what the main (emphasised) button says (selection_main) - Allow the name for this
+            # run, Allow for this run, else Allow once (a request, a tool call, a canary's alarm, a page to open, a
+            # policy or mode that approves only once).
+            chosen = self.chosen()
+            main = self.selection_main(chosen) if chosen else None
+            if main == "name":
+                self.act_name("run")
+            elif main == "run":
                 self.act("allow-for-run")
-            elif entry is not None and self.allow_button.isEnabled():
+            elif main == "once" and self.allow_button.isEnabled():
                 self.act("allow")
             return
         button = {"allow": self.allow_button, "always": self.allow_run_button, "always-later": self.allow_always_button,
@@ -1496,8 +1548,16 @@ class ApprovalsPage(BulkMixin, QWidget):
             self.details_store.section("checks")["approvals-details"] = bool(on)
             self.details_store.schedule()
 
+    def show_lines(self):
+        """The lists' rows on one line or two, as the check box says."""
+        lines = 1 if self.one_line.isChecked() else 2
+        for view in (self.open, self.history):
+            widgets.row_lines(view, lines)
+
     def keep_details(self, store):
-        """Whether Details is open, kept in STORE (the window's State) as the human leaves it."""
+        """Whether Details is open and whether the rows take one line, kept in STORE (the window's State) as the
+        human leaves them."""
+        store.check("approvals-one-line", self.one_line)
         self.details_store = store
         self.details_wanted = store.section("checks").get("approvals-details") is True
         self.details_key = None
@@ -1799,7 +1859,7 @@ class ApprovalsPage(BulkMixin, QWidget):
         self.message.setText(tr("Undoing…"))
 
     def answer(self, decision, scope=None, entry=None, parent=None, open_here=False, asked=False, name=False,
-               all_of_kind=False, keep_host=False):
+               all_of_kind=False, keep_host=False, every_address=False):
         """Send the answer in the background (`sandbox-ai approvals` may take up to a minute; on another host through
         `sandbox-ai hosts run HOST --`), one per question: a slow host's answer holds up no other question. It goes
         at once, as clicked - no question first, also not for "always" (Undo beside the note takes it back): Allow
@@ -1874,13 +1934,16 @@ class ApprovalsPage(BulkMixin, QWidget):
                                                   entry=entry, batch=batch, was_open=True, all_of_kind=all_of_kind,
                                                   keep_host=where)
         name = bool(name) and decision == "allow" and backend.name_offer(question) is not None
+        # (the name at every address for the run: --every-address, where the question offers it)
+        every = name and bool(every_address) and backend.every_address_offer(question) and scope == "run"
         if host == LOCAL and all_of_kind:
             self.answers[key] = background(
                 lambda: self.sai.answer(ident, decision, "run", all_of_kind=True, **({"keep_host": True}
                                                                                      if keep_host else {})),
                 timeout=ANSWER_WAIT, work=True, done=done)
         elif host == LOCAL and name:
-            self.answers[key] = background(lambda: self.sai.answer(ident, decision, scope, name=True),
+            self.answers[key] = background(lambda: self.sai.answer(ident, decision, scope, name=True,
+                                                                   **({"every_address": True} if every else {})),
                                            timeout=ANSWER_WAIT, work=True, done=done)
         elif host == LOCAL:
             # sandbox-ai answers within 60 s; a call that hangs past that (e.g. on a stuck pipe) frees the buttons.
@@ -1891,7 +1954,8 @@ class ApprovalsPage(BulkMixin, QWidget):
             return
         else:
             argv = ["approvals", decision, ident, "--scope", scope] + (["--no-open"] if url is not None else []) + \
-                (["--name"] if name else []) + (["--all-of-kind"] if all_of_kind else []) + \
+                (["--name"] if name else []) + (["--every-address"] if every else []) + \
+                (["--all-of-kind"] if all_of_kind else []) + \
                 (["--host", "--keep"] if keep_host else [])
             if url is not None and decision == "allow" and isinstance(question.get("callback"), dict):
                 # A login's callback to the sandbox's loopback: this machine's catcher relays it (oauth_relay.py).

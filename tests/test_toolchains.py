@@ -1332,3 +1332,48 @@ def test_the_command_line_shows_and_takes_versions_end_to_end(tmp_path, data_hom
     nothing = run_cli("remove", "jdk@9", env=env)
     assert nothing.returncode == 1 and "jdk@9 is not in the store (it has jdk 21.0.13+9, 17.0.21+9)" in nothing.stderr
     assert "NAME@VERSION: another version (jdk@17" in run_cli("--help").stdout
+
+
+def test_on_a_file_system_that_ignores_case_python_s_terminfo_no_longer_refuses_the_toolchain(tmp_path, signing_key,
+                                                                                               data_home, monkeypatch):
+    """Live on the Mac (2026-12-21): `sandbox-ai toolchain add python` (the preset python) was refused on macOS - its
+    archive holds share/terminfo/E and e, 2621A and 2621a (the same link), Eterm and eterm. Folders of such names are
+    one folder there, the same entry twice is one entry, and a terminal description that differs only in case keeps
+    the first (said); everything else that differs is still refused, never unpacked with one of them lost."""
+    key, trusted = signing_key
+    monkeypatch.setattr(t, "case_sensitive", lambda directory: False)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:xz") as tar:
+        def add(name, data=None, link=None, folder=False):
+            info = tarfile.TarInfo(name)
+            if folder:
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(info)
+            elif link is not None:
+                info.type, info.linkname = tarfile.SYMTYPE, link
+                tar.addfile(info)
+            else:
+                info.size, info.mode = len(data), 0o755 if "bin/" in name else 0o644
+                tar.addfile(info, io.BytesIO(data))
+        for name, data in GO.items():
+            add(name, data, folder=data is None)
+        for name in ("share", "share/terminfo", "share/terminfo/E", "share/terminfo/e", "share/terminfo/2",
+                     "share/terminfo/h"):
+            add(name, folder=True)
+        add("share/terminfo/h/hp2621", b"hp")
+        add("share/terminfo/2/2621A", link="../h/hp2621")
+        add("share/terminfo/2/2621a", link="../h/hp2621")
+        add("share/terminfo/E/Eterm", b"Eterm")
+        add("share/terminfo/e/eterm", b"eterm")
+    data = buffer.getvalue()
+    item = entry(tmp_path)
+    Path(item["url"]).write_bytes(data)
+    item.update(sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+    said = []
+    t.add("go", catalog(tmp_path, [item], key), out=said.append, keys=trusted)
+    assert any("share/terminfo/e/eterm" in line and "left out" in line for line in said), said
+    assert t.store_listing(runs={})[0]["commands"] == ["go", "gofmt"]
+    rootfs = t.module("mcp_rootfs")
+    other = archive({"bin": None, "bin/Tool": b"a", "bin/tool": b"b"})
+    with pytest.raises(ValueError, match="bin/Tool and bin/tool.*takes for one name"):
+        rootfs.unpack(io.BytesIO(other), tmp_path / "tree", case_sensitive=False)

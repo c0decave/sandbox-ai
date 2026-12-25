@@ -385,25 +385,78 @@ def attach(name):
     activity_event(name, "attach")
     said = bytearray()  # the end of what came (tmux's last words: "no sessions" when its session is gone)
     try:
-        if launcher().machine_record(data):
-            attach_machine(data)
-        else:
-            socket_path = relay_socket(session_dir(name), data)
-            wait_for_terminal(name, data, socket_path, shown)
-            launcher().attach_client(str(socket_path), said=said)
+        for again in (False, True):
+            try:
+                if launcher().machine_record(data):
+                    wait_for_machine_terminal(name, data, shown)
+                    attach_machine(data)
+                else:
+                    socket_path = relay_socket(session_dir(name), data)
+                    wait_for_terminal(name, data, socket_path, shown)
+                    launcher().attach_client(str(socket_path), said=said)
+                break
+            except RuntimeError as exc:
+                # Its relay's socket is there and nobody listens (or it went): the sandbox has ended - right after
+                # its start too - while its supervisor still cleans up, listed as running. Said, never the errno.
+                if getattr(exc, "relay_errno", None) not in (errno.ECONNREFUSED, errno.ENOENT) or again:
+                    raise
+                relay_gone(name, data, shown)  # (returns once its relay answers again: attached once more)
     finally:
         activity_event(name, "detach")
     return after_attach(name, bytes(said))
 
 
+RELAY_GONE_WAIT = ENDING_WAIT  # seconds an attach waits for the end of a session whose relay refused it
+
+
+def relay_gone(name, data, shown, wait=None, clock=time.monotonic, sleep=time.sleep, kind="attach"):
+    """The terminal relay of the running session NAME (DATA) refused the attach: its sandbox has ended - also right
+    after its start (its guard failed once the relay's socket was published) - and its supervisor still cleans up
+    (an MCP server each to let go: minutes with many). Waits for that end (RELAY_GONE_WAIT seconds at most, said
+    once) and raises ValueError with what became of it - error first: that it ended and why, its last words (the
+    end of its log), what to do. Returns when the relay answers again (the caller attaches once more). KIND: the
+    relay that refused (attach, shell: `sandbox-ai shell`)."""
+    wait = RELAY_GONE_WAIT if wait is None else wait
+    listening = (lambda: machine_relay_listening(data)) if launcher().machine_record(data) else \
+        (lambda: relay_listening(relay_socket(session_dir(name), data, kind)))
+    deadline = clock() + wait
+    told = False
+    seen = log_tail(session_dir(name))  # (kept: a first start that failed is removed with its log as it ends)
+    while alive(name, data) and tmux_ended(name) is None:
+        if listening():
+            return
+        seen = log_tail(session_dir(name)) or seen
+        if clock() >= deadline:
+            tail = log_tail(session_dir(name))
+            raise ValueError(f"{shown} has no terminal: its sandbox has ended or hangs, its supervisor still runs"
+                             + (f". Its last words:\n{tail}\n" if tail else ". ")
+                             + f"End it: sandbox-ai stop {shown}; then: sandbox-ai resume {shown}")
+        if not told:
+            print(f"agent-sandbox: {shown}: its terminal is gone; waiting for the end of its sandbox…",
+                  file=sys.stderr, flush=True)
+            told = True
+        sleep(READY_PROBE_POLL)
+    ended = tmux_ended(name)
+    if ended is not None and alive(name, data):
+        raise ValueError(no_agent(name, data, ended))
+    result = exit_status(name, data)
+    tail = log_tail(session_dir(name)) or seen
+    why = ended_why(ended) if ended else (f"exit status {result}" if result is not None else "")
+    raise ValueError(f"{shown} has ended" + (f" ({why})" if why else "")
+                     + (f". Its last words:\n{tail}\n" if tail else ". ")
+                     + f"Start it again: sandbox-ai resume {shown}")
+
+
 def wait_for_terminal(name, data, socket_path, shown, timeout=READY_TIMEOUT, clock=time.monotonic,
-                      sleep=time.sleep):
+                      sleep=time.sleep, ready=None):
     """Until SOCKET_PATH, the terminal relay of the running session NAME, is there: a session still starting (its
     image built, its MCP servers or VPN coming up) is running before its terminal is - attaching then said "relay
     not reachable: No such file or directory" although the session list said running. Waits while its supervisor
     runs, saying so once - as long as its start goes on (start_watch: a start through Tor takes minutes), TIMEOUT
-    seconds at least; a supervisor that ended meanwhile is said with the end of its log."""
-    if socket_path.exists():
+    seconds at least; a supervisor that ended meanwhile is said with the end of its log. READY: whether the relay
+    answers (a Mac: its socket is in podman machine's VM, probed there; None: SOCKET_PATH is there)."""
+    ready = ready or socket_path.exists
+    if ready():
         return
     print(f"agent-sandbox: {shown} is still starting; waiting for its terminal (as long as its start goes on)…",
           file=sys.stderr, flush=True)
@@ -413,19 +466,28 @@ def wait_for_terminal(name, data, socket_path, shown, timeout=READY_TIMEOUT, clo
     except Exception:  # noqa: BLE001 - (a session whose options no longer parse: its start says why)
         cap = None
     watch = start_watch(session_dir(name), clock, cap)
-    while not socket_path.exists():
+    seen = ""  # (kept: a first start that failed is removed with its log as it ends)
+    while not ready():
         watch.look()
+        seen = log_tail(session_dir(name)) or seen
         if not alive(name, data):
-            log = ""
-            with contextlib.suppress(OSError):
-                log = "\n".join((session_dir(name) / "supervisor.log").read_text(errors="replace")
-                                 .strip().splitlines()[-8:])
+            log = log_tail(session_dir(name)) or seen
             raise RuntimeError(f"Session {shown} ended while it started" + (f":\n{log}" if log else ""))
         over = watch.over(clock() > deadline)
         if over:
             raise RuntimeError(f"Session {shown} has no terminal after {int(watch.waited())} s: {watch.why(over)}; "
                                f"see {session_dir(name) / 'supervisor.log'}")
         sleep(READY_PROBE_POLL)
+
+
+def wait_for_machine_terminal(name, data, shown):
+    """macOS: wait_for_terminal for the relay in podman machine's VM - a session still starting (its image, MCP
+    servers or Tor coming up) is listed running before its container is there: attaching then printed podman's "no
+    container with name or ID" and that its terminal was gone. Once its start is over (START_DONE) nothing is probed:
+    a relay that refuses then is relay_gone's."""
+    if (session_dir(name) / START_DONE).exists():
+        return
+    wait_for_terminal(name, data, None, shown, ready=lambda: machine_relay_listening(data))
 
 
 TERMINAL_PATIENCE = START_IDLE  # seconds a start without its terminal may say nothing before it counts as having none
@@ -512,6 +574,9 @@ def log_tail(directory, lines=8, limit=2000):
     return "\n".join(kept)[-limit:]
 
 
+PODMAN_EXEC_FAILED = 125  # podman exec's own failure (no such container: the sandbox has ended)
+
+
 def attach_machine(data, runner=None):
     """macOS: attach this terminal to the session's relay in podman machine's VM: the same dumb byte pipe as on
     Linux (runtime.attach_client), run in the container by podman exec, which carries the keys, the screen and the
@@ -523,6 +588,12 @@ def attach_machine(data, runner=None):
     except OSError as exc:
         raise RuntimeError(f"Session terminal relay not reachable: podman exec did not run ({exc.strerror or exc})") \
             from None
+    runtime = launcher().RUNTIME
+    # Nobody listens on its relay, or its container is gone (podman exec: 125, "no container with name or ID": the
+    # sandbox ended while its supervisor still cleans up): attach says what became of it.
+    if done.returncode == runtime.ATTACH_UNREACHABLE or (
+            done.returncode == PODMAN_EXEC_FAILED and not machine_relay_listening(data, runner=runner)):
+        raise runtime.RelayUnreachable("Session terminal relay not reachable in podman machine", errno.ECONNREFUSED)
     if done.returncode != 0:
         raise RuntimeError(f"Session terminal relay not reachable through podman machine (podman exec: status "
                            f"{done.returncode})")
@@ -562,14 +633,24 @@ def shell(name, command=(), tty=None):
     activity_event(name, "shell", command=command)
     result = None
     try:
-        if machine:
-            result = shell_machine(data, command, tty)
-        else:
-            paused = session_dir(name) / "paused"
-            result = l.shell_client(
-                str(relay_socket(session_dir(name), data, "shell")), command, tty=tty,
-                watch=lambda: f"agent-sandbox: {shown} is paused: this shell waits until it is resumed (sandbox-ai "
-                              f"resume {shown}, in another terminal)" if paused.exists() else None)
+        for again in (False, True):
+            try:
+                if machine:
+                    wait_for_machine_terminal(name, data, shown)  # (a session still starting)
+                    result = shell_machine(data, command, tty)
+                else:
+                    paused = session_dir(name) / "paused"
+                    socket_path = relay_socket(session_dir(name), data, "shell")
+                    wait_for_terminal(name, data, socket_path, shown)  # (a session still starting: its relay comes)
+                    result = l.shell_client(
+                        str(socket_path), command, tty=tty,
+                        watch=lambda: f"agent-sandbox: {shown} is paused: this shell waits until it is resumed "
+                                      f"(sandbox-ai resume {shown}, in another terminal)" if paused.exists() else None)
+                break
+            except RuntimeError as exc:  # its relay refused (the sandbox ended): said as attach says it, no errno
+                if getattr(exc, "relay_errno", None) not in (errno.ECONNREFUSED, errno.ENOENT) or again:
+                    raise
+                relay_gone(name, data, shown, kind="shell")
     finally:
         activity_event(name, "shell-end", status=result)
     if result == l.RUNTIME.SHELL_NO_STATUS and not machine:
@@ -591,6 +672,10 @@ def shell_machine(data, command, tty, runner=None):
     except OSError as exc:
         raise RuntimeError(f"Sandbox shell relay not reachable: podman exec did not run ({exc.strerror or exc})") \
             from None
+    runtime = l.RUNTIME
+    if done.returncode in (runtime.SHELL_UNREACHABLE, PODMAN_EXEC_FAILED) and \
+            not machine_relay_listening(data, runner=runner):
+        raise runtime.RelayUnreachable("Sandbox shell relay not reachable in podman machine", errno.ECONNREFUSED)
     return done.returncode
 
 
@@ -912,6 +997,8 @@ def check_start(name, data, lookup=False, last_config=False, take_kept=None):
                                 timeout=READY_TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
         raise ValueError("the checks of the start took too long; nothing was changed") from None
+    if result.returncode == 0:
+        return dry_run_plan(result.stdout)
     if result.returncode != 0:
         said = [line for line in launcher().without_traceback(result.stderr.splitlines()) if line.strip()]
         # The refusal is the launcher's last message (its first line "agent-sandbox: ...", its lines below indented):
@@ -920,6 +1007,56 @@ def check_start(name, data, lookup=False, last_config=False, take_kept=None):
         said = said[first:][-12:]
         raise ValueError("a start with these options would be refused, so nothing was changed:\n  "
                          + "\n  ".join(launcher().printable(line) for line in said or ["(no reason given)"]))
+
+
+def dry_run_plan(stdout):
+    """The plan the launcher's dry run printed (its JSON object, indented over many lines: from the last line that
+    begins one to the end), or {}."""
+    lines = (stdout or "").strip().splitlines()
+    for start in reversed([index for index, line in enumerate(lines) if line.startswith("{")]):
+        with contextlib.suppress(ValueError, RecursionError):
+            plan = json.loads("\n".join(lines[start:]))
+            if isinstance(plan, dict):
+                return plan
+    return {}
+
+
+def build_before_restart(name, data, plan, say=None):
+    """The image the new start of the session NAME needs (PLAN: its dry run), built now while the session still runs
+    when it is one of sandbox-ai's own (a team image of `agents add S AGENT --restart`: sandbox-ai build team --with
+    ...) and not there - before, the session was stopped and its supervisor then built it for minutes, or the restart
+    was refused. A ValueError when the build fails: the session runs on as it was. Nothing for a remote Podman or
+    with SANDBOX_AI_NO_AUTO_BUILD=1 (the start says what is missing)."""
+    say = say or (lambda line: print(line, file=sys.stderr, flush=True))
+    image, agent = plan.get("image"), plan.get("agent") or data.get("agent")
+    a = parsed(data)
+    if not image or a.backend != "podman" or a.podman_url or os.environ.get(launcher().AUTO_BUILD_OFF) == "1":
+        return False
+    a.agent, a.image, a.image_variant, a.dry_run = agent, image, None, False
+    fix = launcher().image_fix(a, agent, image)
+    if not fix.startswith("sandbox-ai build "):
+        return False
+    try:
+        there = subprocess.run(launcher().podman_command(a, "image", "exists", image), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False  # Podman cannot say: the start says what is wrong
+    if there.returncode != 1:
+        return False
+    shown = launcher().printable(display(name, data))
+    say(f"sandbox-ai: {shown} needs the image {image}, which is not built yet: building it now ({fix}; a few "
+        f"minutes) - {shown} runs on meanwhile")
+    LOG.info("session", f"{display(name, data)}: {image} built before the restart ({fix})")
+    try:
+        shown_on = sys.stderr.fileno()  # its progress where the restart's own words go
+    except (AttributeError, OSError, ValueError):
+        shown_on = subprocess.DEVNULL
+    built = subprocess.run([sys.executable, "-I", str(HERE / "main.py"), *fix.split()[1:]],  # (sandbox-ai's CLI)
+                           stdin=subprocess.DEVNULL, stdout=shown_on, check=False)
+    if built.returncode != 0:
+        raise ValueError(f"the build of {image} failed (exit status {built.returncode}; what it said is above): "
+                         f"fix that, then try again ({fix})")
+    return True
 
 
 RESTART_RESERVE = 256 << 20  # bytes a restart needs on each file system it writes (its pod, its logs, its records)
@@ -1005,15 +1142,17 @@ def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
         # The three checks are independent (the launcher's dry run is a process of its own and takes seconds, the
         # room check asks Podman): begun together, their answers taken in the order they were made in - the first
         # refusal (servers, start, room) is the one said.
-        later = concurrently(lambda: check_start(name, changed, lookup=True, **starting),  # (and the names it cannot
-                             lambda: space_problem_for_restart(name, data))            # work without, looked up now)
-        try:
+        plan = {}
+        later = concurrently(lambda: plan.update(check_start(name, changed, lookup=True, **starting) or {}),
+                             lambda: space_problem_for_restart(name, data))  # (and the names it cannot work without,
+        try:                                                                 # looked up now)
             check_servers(name, changed, **once)
         finally:
             finished = later()  # (joined also when the servers are refused: nothing is left running)
         for problem in finished:
             if problem is not None:
                 raise problem
+        build_before_restart(name, changed, plan)
     except ValueError as exc:
         LOG.info("session", f"{display(name, data)}: not restarted, its new start would fail", exc)
         raise ValueError(f"{shown} was not restarted (it runs on as it was): {exc}") from None

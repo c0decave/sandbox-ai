@@ -316,3 +316,68 @@ def test_named_pipes_left_in_the_session_folder_do_not_hold_the_guard_or_the_age
         assert "the agent exited with status 3" in said
     finally:
         end_processes(socket_path)
+
+
+# == A team member with ~60 MCP servers: "Session terminal relay not reachable: …: [Errno 111]" (2026-12-21) ==========
+#
+# User: the app added codex to the running team rosy-bear-tomato (its lead with about 60 --mcp servers); attaching to
+# the member said "Session terminal relay not reachable: …/tmux/relay/attach.sock: [Errno 111] Connection refused".
+# Codex takes each MCP server as four -c options on its command line (launcher.mcp_agent_args): with ~50 of them the
+# agent's line in the guard's `tmux new-session` passed what one tmux command may carry (16 KiB: tmux said "command
+# too long"), the guard ended before its relay ran, and the sandbox with it (live on a Mac with 56 servers: "Session
+# failed to start (status 1): command too long").
+
+def codex_with_mcp_servers(count, out):
+    """An agent's command as long as codex's with COUNT MCP servers: a script that writes how many arguments it got
+    into OUT, then the -c options."""
+    command = ["sh", "-c", f'echo "ran $#" > {shlex.quote(str(out))}', "codex"]
+    for index in range(count):
+        name = f"hub-server-{index:02d}"
+        command += ["-c", f'mcp_servers.{name}.command="python3"',
+                    "-c", f"mcp_servers.{name}.args=" + json.dumps(["-I", "/sandbox/mcp_bridge.py",
+                                                                   "--internal-mcp-bridge",
+                                                                   f"/run/sandbox-mcp/{name}/server.sock"]),
+                    "-c", f"mcp_servers.{name}.tool_timeout_sec=660", "-c", f"mcp_servers.{name}.startup_timeout_sec=60"]
+    return command + ["You are codex in the team rosy-bear-tomato of sandbox-ai; " * 20]
+
+
+@needs_tmux
+@pytest.mark.parametrize("companion", [False, True])
+def test_an_agent_with_sixty_mcp_servers_starts_in_its_tmux_window(tmp_path, companion):
+    """The guard's tmux takes the agent's command line whatever its length: the agent (and a companion as long) gets
+    every argument, from the session's config (read-only for the sandbox) when the line would be too long for tmux."""
+    out = tmp_path / "ran"
+    agent = codex_with_mcp_servers(60, out)
+    companions = [["qwen", codex_with_mcp_servers(60, tmp_path / "companion-ran")]] if companion else []
+    assert sum(len(word) + 1 for word in agent) > 16384  # (more than one tmux command may carry)
+    config = tmp_path / "session" / "config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"command": agent, "companion_tabs": companions}))
+    env = tmux_env(tmp_path)
+    tmux_dir, work = tmp_path / "tmux", tmp_path / "work"
+    tmux_dir.mkdir()
+    work.mkdir()
+    command = rt.tmux_command(agent, detached=True, confine=True, companions=companions)
+    script = command[2].replace(" -c /work ", f" -c {shlex.quote(str(work))} ")
+    script = script.replace(f"{shlex.quote(str(work))} bash", f"{shlex.quote(str(work))} true")
+    script = script.replace("/sandbox/runtime.py", str(ROOT / "sandbox" / "runtime.py"))
+    script = script.replace(str(rt.SESSION_CONFIG), str(config)).replace(rt.TMUX_DIR, str(tmux_dir))
+    socket_path = str(tmux_dir / "attach.sock")
+    try:
+        with open(tmp_path / "guard.log", "wb") as log:
+            guard = subprocess.Popen(["sh", "-c", script], env=env, stdout=log, stderr=log)
+        deadline = time.monotonic() + 60
+        wanted = [out, *([tmp_path / "companion-ran"] if companion else [])]
+        while not all(path.exists() for path in wanted) and guard.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        said = (tmp_path / "guard.log").read_text()
+        assert "command too long" not in said, said
+        for path in wanted:
+            assert path.exists(), said
+            assert path.read_text().strip() == f"ran {len(agent) - 4}", said  # (every argument after $0: sh -c SCRIPT codex)
+    finally:
+        end_tmux(env)
+        end_processes(socket_path)
+        if guard.poll() is None:
+            guard.kill()
+        guard.wait(timeout=30)

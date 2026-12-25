@@ -505,9 +505,11 @@ def test_an_impostor_in_the_tmux_folder_gets_nothing_of_a_sealed_session(tmp_pat
                           + b"x" + struct.pack("!I", 4) + struct.pack("!i", 0))
     fake_attach = Impostor(directory / "tmux" / "attach.sock", b"\x1b]52;c;b3duZWQ=\x07owned")
     monkeypatch.setattr(sessions, "activity_event", lambda *a, **k: None)
-    with pytest.raises(RuntimeError, match="relay/shell.sock"):
+    # (its relays refused: shell and attach say the session has no terminal - since 0.2.87 instead of the errno)
+    monkeypatch.setattr(sessions, "RELAY_GONE_WAIT", 0)
+    with pytest.raises(ValueError, match="web has no terminal"):
         sessions.shell("web", ["cat", "/etc/hostname"], tty=False)
-    with pytest.raises(RuntimeError, match="relay/attach.sock"):
+    with pytest.raises(ValueError, match="web has no terminal"):
         sessions.attach("web")
     assert not sessions.terminal_listening("web", data)
     assert fake_shell.requests == [] and fake_attach.requests == []

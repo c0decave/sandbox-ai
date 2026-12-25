@@ -1356,15 +1356,18 @@ def own_data_directory(uid, path=None):
     os.chown(path, uid, uid, follow_symlinks=False)
 
 
-def make_control_directory(path=None):
-    """The folder of tor's control socket: sticky and open to every user of this container (tor creates the socket
-    in it as root or as debian-tor, whichever its version does first), which only tor and the launcher's exec -
-    both in this container - ever see. Nothing of the agent's container reaches this tmpfs."""
+def make_control_directory(uid, path=None):
+    """The folder of tor's control socket: debian-tor's alone (0700) - tor makes the socket only in a folder of its
+    User that nobody else may enter (checked against User even while it is root; a folder of root's, 1777, it
+    refused: "not owned by this user (debian-tor, 950) but by root (0)"). The launcher's exec becomes that user to
+    connect (drop_to_owner). Nothing of the agent's container reaches this tmpfs."""
     path = Path(path or TOR_CONTROL_DIR)
     # (not fatal: without the folder tor says so in its log and runs on; only the status of it is missing then)
     with contextlib.suppress(OSError):
-        path.mkdir(mode=0o1777, exist_ok=True)
-        os.chmod(path, 0o1777)
+        path.mkdir(mode=0o700, exist_ok=True)
+        if stat.S_ISDIR(os.lstat(path).st_mode):  # (a link or anything else there: left alone)
+            os.chmod(path, 0o700)  # first: once it is debian-tor's, root (no CAP_FOWNER here) may not change its mode
+            os.chown(path, uid, uid, follow_symlinks=False)
 
 
 def up_tor(payload, runner, out=None, uid_of=None, clock=time.monotonic, sleep=time.sleep, front=None):
@@ -1389,7 +1392,7 @@ def up_tor(payload, runner, out=None, uid_of=None, clock=time.monotonic, sleep=t
     TOR_FRONT = front
     own_data_directory(uid)
     RUN.mkdir(mode=0o700, exist_ok=True)
-    make_control_directory()
+    make_control_directory(uid)
     config, defaults = RUN / "torrc", RUN / "torrc-defaults"
     browser = payload.get("tor_browser") is True
     write_private(config, tor_config(tor, bridges, browser))
@@ -1682,12 +1685,13 @@ def tor_status(control, circuits=False, warnings=()):
 
 
 def drop_to_owner(path):
-    """The process becomes the owner of the control socket (tor's own user): root in this container has no
-    CAP_DAC_OVERRIDE for tor's socket. TorControlError when it cannot."""
+    """The process becomes the owner of the control socket's folder (tor's own user, whose alone it is: root in this
+    container has no CAP_DAC_OVERRIDE to look into it, a stat of the socket itself is refused); whether the socket is
+    there is seen as that user (TorControl). TorControlError when it cannot."""
     if os.getuid() != 0:
         return
     try:
-        owner = os.stat(path)
+        owner = os.stat(Path(path).parent)
         if owner.st_uid != 0:
             os.setgroups([])
             os.setgid(owner.st_gid)

@@ -1409,6 +1409,80 @@ def push_commands(lines):
     return commands, capabilities
 
 
+PUSH_PACK_LIMIT = 2 << 30  # bytes of a pushed pack (unpacked) the privacy check reads; a larger push: the human's question
+PUSH_SPOOL_MEMORY = 4 << 20  # bytes of a push's body held in memory while it is checked; the rest in an unlinked file
+PUSH_PIECE = 1 << 20  # bytes unpacked or copied at once
+
+
+class PushBody:
+    """A receive-pack request's body, read in full before anything of it goes on (the privacy check judges the pack that
+    leaves, never what a workspace's Git store says - review round 1, R4-1): HEAD [(raw, payload)], the pieces read
+    already (the commands: sent on by the caller), then each piece add()ed - kept as it came for replay(). START: bytes
+    of the (unpacked) payload before the pack (the commands and the push options); GZIP: the body is gzip."""
+
+    def __init__(self, gzip, start, head=()):
+        self.gzip, self.start, self.head = gzip, start, [data for _, data in head]
+        self.raw = tempfile.SpooledTemporaryFile(PUSH_SPOOL_MEMORY)
+
+    def add(self, raw, data):
+        same = data == raw
+        self.raw.write(struct.pack(">BI", 1 if same else 2, len(raw)) + raw)
+        if not same:
+            self.raw.write(struct.pack(">I", len(data)) + data)
+
+    def records(self):
+        """(raw, payload) of the pieces add()ed, in order."""
+        self.raw.seek(0)
+        while True:
+            head = self.raw.read(5)
+            if not head:
+                return
+            kind, size = struct.unpack(">BI", head)
+            raw = self.raw.read(size)
+            if kind == 1:
+                yield raw, raw
+            else:
+                yield raw, self.raw.read(struct.unpack(">I", self.raw.read(4))[0])
+
+    def replay(self):
+        """The pieces add()ed, as the caller sends them on; the file is closed after the last."""
+        try:
+            yield from self.records()
+        finally:
+            self.raw.close()
+
+    def pack(self):
+        """The pack's bytes, piece by piece (unpacked from gzip; ValueError where that ends early or goes on after)."""
+        inflater = zlib.decompressobj(47) if self.gzip else None
+        skip = self.start
+        for data in itertools.chain(self.head, (data for _, data in self.records())):
+            pieces = [data]
+            if inflater is not None:
+                pieces = [inflater.decompress(data, PUSH_PIECE)]
+                while inflater.unconsumed_tail:
+                    pieces.append(inflater.decompress(inflater.unconsumed_tail, PUSH_PIECE))
+            for piece in pieces:
+                if skip:
+                    cut, skip = min(skip, len(piece)), skip - min(skip, len(piece))
+                    piece = piece[cut:]
+                if piece:
+                    yield piece
+        if inflater is not None and (not inflater.eof or inflater.unused_data):
+            raise ValueError("its gzip body " + ("ends early" if not inflater.eof else "goes on after its end"))
+
+    def size(self, limit=PUSH_PACK_LIMIT):
+        """Bytes of the pack, counted up to just over LIMIT."""
+        total = 0
+        for piece in self.pack():
+            total += len(piece)
+            if total > limit:
+                break
+        return total
+
+    def close(self):
+        self.raw.close()
+
+
 def advertised_refs(body):
     """Commit ids a receive-pack advertisement (GET .../info/refs?service=git-receive-pack) names."""
     ids, pos = set(), 0

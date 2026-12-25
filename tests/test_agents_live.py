@@ -424,6 +424,17 @@ def test_what_a_running_sandbox_cannot_give_is_a_restart(running, sandbox):
     assert sandbox.calls == [] and sandbox.allowed == []
 
 
+def test_a_restart_for_a_companion_keeps_the_ones_added_while_it_ran(running, sandbox):
+    """Live matrix 2026-12-21: OpenCode joined a running start live; then `agents add START opencode2 --restart`
+    started it again with --with opencode2 only - OpenCode's terminal was gone without a word ("OpenCode has no
+    terminal"). The restart names the companions added while it ran too, so they come along."""
+    running.make(record={"companions_live": ["opencode"]})
+    with pytest.raises(al.Refused, match="read-only configuration") as caught:
+        al.add_companion("web", "hermes", out=lambda line: None)
+    assert caught.value.restart == ["resume", "web", "--restart", "--with", "hermes", "--with", "opencode"]
+    assert "--with hermes --with opencode" in str(caught.value)
+
+
 def test_a_companion_keeps_every_check_of_a_start(running, sandbox, monkeypatch):
     running.make()
     with pytest.raises(al.Refused, match="is the agent of web already"):

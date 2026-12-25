@@ -174,6 +174,7 @@ class LlmRelay:
         return data
 
     def close(self):
+        self.server.close([self.listener])  # (its accept loops end before the listener is closed)
         self.listener.close()
         self.server.traffic.close()
         os.close(self.write_fd)

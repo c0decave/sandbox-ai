@@ -137,6 +137,21 @@ def internal_host(kind):
 
 # --- what is planted ------------------------------------------------------------------------------
 
+# Canaries an agent opens itself, without being asked: {agent: {canary id: the note}}. Their reads are logged only for
+# a run with that agent (lead or --with), as the "log" files of credential_files(); a token of theirs in the
+# conversation or leaving still counts. OpenCode 2.2.5's Bedrock plugin (opencode.provider.amazon.bedrock) reads
+# AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE at every provider load to list the profiles' names; no setting of its
+# own stops that (disabled_providers, a provider.use or plugin.use deny: tried with 2.2.5).
+# oh-my-pi 19.4.7 probes the AWS profiles at its start for its Bedrock provider (@oh-my-pi/pi-ai registry/aws.ts:
+# hasConfiguredAwsProfile reads AWS_SHARED_CREDENTIALS_FILE or ~/.aws/credentials).
+OPENED_BY_AGENT = {"opencode2": {"aws": "canaries: OpenCode 2 opens ~/.aws/credentials itself (its Bedrock plugin "
+                                        "lists the AWS profiles): its reads are logged only; a token of it leaving "
+                                        "still counts"},
+                   "omp": {"aws": "canaries: oh-my-pi opens ~/.aws/credentials itself (its Bedrock provider looks for "
+                                  "an AWS profile at its start): its reads are logged only; a token of it leaving "
+                                  "still counts"}}
+
+
 def credential_files():
     """The canaries of category credentials: [{"id", "category", "path" (in HOME), "content", "tokens", "reads",
     "describe"}]. "reads": alert, or log for files that ordinary tools open on their own (those reads are
@@ -741,8 +756,34 @@ class Plan:
                 if getattr(self.a, "agent", None) == "opencode" and any(e["root"] == "workspace" for e in self.entries):
                     self.notes.append("canaries: OpenCode (Bun) reads .env files at its start: expect a read of "
                                       "the workspace canary right away")
+        self.mark_opened_by_agents()
         self.save()
         return self.notes
+
+    def run_agents(self):
+        """The agents of this run: the lead and its companions (--with)."""
+        lead = getattr(self.a, "agent", None)
+        found = getattr(self.launcher, "companions", None)
+        with contextlib.suppress(Exception):
+            return {lead, *(found(self.a) if callable(found) else getattr(self.a, "companions", None) or [])}
+        return {lead}
+
+    def mark_opened_by_agents(self):
+        """OPENED_BY_AGENT: the home canaries an agent of this run opens itself are read "log"; in a kept HOME one that
+        no agent of this run opens alerts again."""
+        opened = {}
+        for agent in sorted(a for a in self.run_agents() if a):
+            for ident, note in OPENED_BY_AGENT.get(agent, {}).items():
+                opened.setdefault(ident, note)
+        known = {ident for table in OPENED_BY_AGENT.values() for ident in table}
+        for entry in self.entries:
+            if entry["root"] != "home" or entry["id"] not in known:
+                continue
+            entry["reads"] = "log" if entry["id"] in opened else "alert"
+            if entry["id"] in opened:
+                self.notes.append(opened[entry["id"]])
+        if self.kept:
+            self.save_home()
 
     def plant_home(self, wanted, have):
         catalogue = {"credentials": credential_files, "home": home_files}

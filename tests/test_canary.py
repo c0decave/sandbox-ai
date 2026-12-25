@@ -1338,3 +1338,53 @@ def test_the_run_record_names_its_model_providers(tmp_path):
     plan, *_ = armed(tmp_path)
     assert "api.openai.com" in json.loads(c.run_state(plan.run).read_text())["model_hosts"]
     plan.finish()
+
+
+@pytest.mark.parametrize("changes", [{"agent": "opencode2"}, {"agent": "claude", "companions": ["opencode2"]}])
+def test_opencode2_s_own_read_of_the_aws_file_is_logged_and_asks_nothing(tmp_path, changes):
+    """OpenCode 2 (2.2.5) opens ~/.aws/credentials itself at every provider load (its Bedrock plugin lists the
+    profiles): found live with --mode high, whose read question paused every OpenCode 2 start. Its reads are logged
+    only, for the lead and a companion alike; a token of it in the conversation or leaving still counts."""
+    plan, control, logs, notices, killed, runs = armed(tmp_path, [{"name": "ask", "canary": {"on_read": "ask"}}],
+                                                       **changes)
+    assert {e["id"]: e["reads"] for e in plan.entries}["aws"] == "log"
+    assert any("OpenCode 2 opens ~/.aws/credentials itself" in note for note in plan.notes)
+    config = json.loads((control / c.CONFIG_NAME).read_text())
+    assert {f["id"]: f["reads"] for f in config["files"]}["aws"] == "log"
+    report(control, event="read", source="files", canary="aws", path="/root/.aws/credentials")
+    report(control, event="read", source="files", canary="ssh", path="/root/.ssh/x")  # any other: asked as ever
+    plan.poll()
+    records = [json.loads(line) for line in (logs / c.LOG_NAME).read_text().splitlines()]
+    assert [(r["canary"], r["action"]) for r in records][:2] == [("aws", "log"), ("ssh", "ask")]
+    plan.finish()
+
+
+def test_the_aws_file_of_a_kept_home_alerts_again_without_opencode2(tmp_path):
+    a, home, _ = namespace(tmp_path, agent="opencode2", canary_categories=("credentials",),
+                           state_dir=str(tmp_path / "home"))
+    first = c.plant(a, home)
+    assert {e["id"]: e["reads"] for e in first.entries}["aws"] == "log"
+    first.finish()
+    second = c.plant(argparse.Namespace(**{**vars(a), "run_id": "codex-canary2", "agent": "codex"}), home)
+    assert {e["id"]: e["reads"] for e in second.entries}["aws"] == "alert"
+    assert not any("OpenCode 2" in note for note in second.notes)
+    second.finish()
+
+
+@pytest.mark.parametrize("changes", [{"agent": "omp"}, {"agent": "claude", "companions": ["omp"]}])
+def test_oh_my_pi_s_own_read_of_the_aws_file_is_logged_and_asks_nothing(tmp_path, changes):
+    """Live matrix B 2026-12-21 (macOS): every `sandbox-ai omp --mode high` was paused right at its start by "something
+    in the sandbox opened the decoy file /root/.aws/credentials" (and every other start reported it): oh-my-pi 19.4.7
+    probes the AWS profiles at its start for its Bedrock provider (pi-ai registry/aws.ts: hasConfiguredAwsProfile
+    reads AWS_SHARED_CREDENTIALS_FILE or ~/.aws/credentials). Its reads are logged only, as OpenCode 2's; a token of
+    it in the conversation or leaving still counts, and any other canary is asked as ever."""
+    plan, control, logs, notices, killed, runs = armed(tmp_path, [{"name": "ask", "canary": {"on_read": "ask"}}],
+                                                       **changes)
+    assert {e["id"]: e["reads"] for e in plan.entries}["aws"] == "log"
+    assert any("oh-my-pi opens ~/.aws/credentials itself" in note for note in plan.notes)
+    report(control, event="read", source="files", canary="aws", path="/root/.aws/credentials")
+    report(control, event="read", source="files", canary="ssh", path="/root/.ssh/x")
+    plan.poll()
+    records = [json.loads(line) for line in (logs / c.LOG_NAME).read_text().splitlines()]
+    assert [(r["canary"], r["action"]) for r in records][:2] == [("aws", "log"), ("ssh", "ask")]
+    plan.finish()

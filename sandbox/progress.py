@@ -356,8 +356,9 @@ class Output:
             self.progress.finish()
 
 
-def stream(argv, what, progress=None, popen=subprocess.Popen, env=None):
-    """Run ARGV (a podman build or pull), its output (both streams) shown as Output does; its exit status."""
+def stream(argv, what, progress=None, popen=subprocess.Popen, env=None, seen=None):
+    """Run ARGV (a podman build or pull), its output (both streams) shown as Output does; its exit status. SEEN (a
+    list): its last lines are put there too."""
     progress = progress or Progress()
     output = Output(what, progress)
     began = progress.clock()
@@ -370,6 +371,8 @@ def stream(argv, what, progress=None, popen=subprocess.Popen, env=None):
     finally:
         process.stdout.close()
     status = process.wait()
+    if seen is not None:
+        seen.extend(output.tail)
     if status == 0 and progress.current == shown(what, 200):
         progress.current = None  # (the line below says how long all of it took: the step's own end said it twice)
     output.end(status)

@@ -84,3 +84,26 @@ def test_the_timeline_says_who_is_not_known_for_file_changes_and_unfound_program
     i18n.set_language("de")
     assert activity_page.who_note(changed).startswith("Wer es geändert hat, ist nicht aufgezeichnet")
     assert activity_page.who_note(unfound).startswith("Wer es getan hat: nicht bekannt - ")
+
+
+def test_who_asked_where_the_supervisor_told_it_by_the_sockets_owner_is_said_in_the_apps_language():
+    """review D2: the connection proxy's and the session browser's sockets are labelled by their owner, a socket whose
+    process is not seen here says so (never "ended"), and a slow scan says that - all in the app's language."""
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "runtime_attribution_texts", Path(__file__).resolve().parents[3] / "sandbox" / "runtime_11_proxy_server.py")
+    source = spec.loader.get_source(spec.name)
+    import ast
+    texts = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and \
+                node.targets[0].id in ("PROXY_WHY", "BROWSER_WHY", "UNSEEN_WHY", "SLOW_WHY", "ENDED_WHY"):
+            texts[node.targets[0].id] = ast.literal_eval(node.value)
+    assert len(texts) == 5
+    for why in texts.values():
+        assert why in activity_page.UNKNOWN_WHY, why
+        i18n.set_language("de")
+        assert activity_page.why_text(why) != why, why
+        i18n.set_language("en")
+        assert activity_page.why_text(why) == why

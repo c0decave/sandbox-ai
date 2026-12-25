@@ -280,10 +280,18 @@ def test_the_socket_is_the_owner_s_only(world):
     assert os.stat(world["cfg"]["socket"]).st_mode & 0o777 == 0o600
 
 
-def test_no_relay_says_so():
+def test_no_relay_says_so(tmp_path):
+    """Review R2C-2: no relay (its socket gone, or there with nobody listening: the session ended or restarts) is said
+    in words - the relay is not running - never "[Errno 111] Connection refused"."""
     err = io.BytesIO()
     assert relay.worker("claude", ["--help"], path="/nonexistent/relay.sock", out=io.BytesIO(), err=err) == 127
-    assert b"not reachable" in err.getvalue()
+    assert b"not running" in err.getvalue() and b"Errno" not in err.getvalue(), err.getvalue()
+    dead = socket.socket(socket.AF_UNIX)
+    dead.bind(str(tmp_path / "relay.sock"))
+    dead.close()  # (its socket file stays: refused)
+    err = io.BytesIO()
+    assert relay.worker("claude", ["--help"], path=str(tmp_path / "relay.sock"), out=io.BytesIO(), err=err) == 127
+    assert b"not running" in err.getvalue() and b"Errno" not in err.getvalue(), err.getvalue()
 
 
 # --- analysis round 1 (security): the snapshots the relay writes are bounded ---------------------------------------

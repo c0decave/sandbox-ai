@@ -198,7 +198,8 @@ def session_reader(session):
     """READ for a Policy of the session SESSION ({"directory": the run's directory on the host, "session_dir": the
     folder of its /etc/hosts, "run"}): the names pinned in its hosts file (the start's --allow-host names and what was
     released since: net.update_hosts), its wildcards (run.json "allow_wildcards" and wildcards.json) and what the
-    supervisor says was allowed while it runs (nets, https, tcp: net show, where the supervisor answers). A stricter
+    supervisor says the run allows (nets, https, tcp: net show, where the supervisor answers - what was allowed while it
+    runs and, from 0.2.86, the start's own as the mode leaves them, "start_allow"). A stricter
     security mode narrows what the start opened and leaves the names in the hosts file: the supervisor names what it
     leaves ("mode_base": {"all", "nets", "https", "tcp"}), and a name counts only while one of its addresses there is
     held - by that, or by what was allowed during the run (as the supervisor's own NameRelease.names_for judges a
@@ -252,6 +253,15 @@ def session_reader(session):
                 state = shown() or {}
                 for key in ("nets", "https", "tcp"):
                     found[key] = list(state.get(key) or [])
+                # The start's own (--allow-net, --allow-tcp, a released name's addresses), as the mode leaves them now:
+                # the agent's rules, which the session's servers follow (user 2026-12-21; a supervisor before 0.2.86
+                # names none of them: what was allowed during the run alone, as before).
+                started = state.get("start_allow") if isinstance(state.get("start_allow"), dict) else {}
+                for key in ("nets", "https", "tcp"):
+                    more = started.get(key) if isinstance(started.get(key), list) else []
+                    found[key] += [value for value in more if value not in found[key]]
+                if started.get("all") is True:  # (everything outbound for the agent: --egress-all-allow)
+                    found["nets"] += [net for net in ("0.0.0.0/0", "::/0") if net not in found["nets"]]
                 found["names"] = sorted(held_names(pinned, state.get("mode_base"), found))
             except Exception:  # noqa: BLE001 - no answer (paused, busy, a damaged one): nothing is known of it now
                 found.update(nets=[], https=[], tcp=[], unknown=True)
@@ -468,6 +478,8 @@ class Gate:
         self.closed = False  # (close: the connection ended, nothing more is asked)
         self.once_addresses = set()  # (address, port) allowed once for a connection without a name (check)
         self.released = None  # RELEASED(address, port): what you opened by address for the server (mcp_egress.Watch)
+        # The session's networks open in the table (open_session; OPEN_NETS(nets) -> True: mcp_egress.Watch.open_nets)
+        self.nets, self.open_nets = set(), None
         self.lock = threading.Lock()
 
     @staticmethod
@@ -592,6 +604,7 @@ class Gate:
     def forget_locked(self):
         self.generation += 1
         self.opened.clear()
+        self.nets.clear()
         self.reasons.clear()
         self.unsure.clear()
 
@@ -616,6 +629,30 @@ class Gate:
                     by_port.setdefault(port, {}).setdefault(subject, [])
         for port, addresses in sorted(by_port.items()):
             self.pin_all(list(addresses), port, addresses)
+        self.open_session()
+
+    def open_session(self):
+        """The session's networks (--allow-net, at its start or since: Policy) opened in the table before the server
+        dials them: they are the agent's without a question, and a first try refused there failed for good - a port
+        scan's one probe of each port said "closed" (live 2026-12-24). Every address, one with this host's own address
+        or a metadata service in it are not opened whole (Watch.open_nets): asked and pinned one ADDRESS:PORT at a time,
+        as before. True when it opened some."""
+        if self.open_nets is None:
+            return False
+        try:
+            nets = {str(ipaddress.ip_network(str(net), strict=False)) for net in self.policy.now().get("nets") or []}
+        except (ValueError, TypeError):
+            return False
+        with self.table:
+            with self.lock:
+                if self.cutting or self.closed:
+                    return False
+                fresh, generation = sorted(nets - self.nets), self.generation
+            opened = self.open_nets(fresh) if fresh else []
+            with self.lock:
+                if generation == self.generation:  # (not across a cut or a flush)
+                    self.nets.update(opened)
+        return bool(opened)
 
     def stale(self):
         """{(address, port)} pinned in the table (or perhaps: UNSURE) that nothing holds open any more: none of the
@@ -626,13 +663,16 @@ class Gate:
         pinned again (Watch.look_at_revoked). Empty while the kill switch cuts (nothing is pinned) and while the
         session cannot be read (Policy.known: a look that fails takes nothing back)."""
         with self.lock:
-            if self.cutting or self.closed or not (self.opened or self.unsure):
+            if self.cutting or self.closed or not (self.opened or self.unsure or self.nets):
                 return set()
             pins = {pin: set(self.reasons.get(pin, ())) for pin in self.opened | self.unsure}
-            granted = set(self.granted)
+            granted, nets = set(self.granted), set(self.nets)
         if not self.policy.known():
             return set()
         ports, found = {}, set()
+        with contextlib.suppress(ValueError, TypeError):  # (a network of the session's taken back: as (NETWORK, 0))
+            held = {str(ipaddress.ip_network(str(net), strict=False)) for net in self.policy.now().get("nets") or []}
+            found = {(net, 0) for net in nets - held}
         for (address, port), names in sorted(pins.items()):
             if (address, port) in granted or port in self.decisions["allow"].get(address, []) or \
                     self.policy.allows_address(address, port):

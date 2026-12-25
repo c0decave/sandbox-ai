@@ -803,8 +803,8 @@ def test_a_push_checked_while_the_pause_began_names_no_rule(pushes):
     server = p.proxy.server
     ask = server.ask_checker
 
-    def meanwhile(request):
-        verdict = ask(request)
+    def meanwhile(request, *pack):  # (pack: the pushed pack the proxy hands the checker)
+        verdict = ask(request, *pack)
         for _ in range(rt.PRIVACY_THROTTLE[0]):  # (writes sent at the same time were refused meanwhile)
             server.privacy_throttle_.refused("127.0.0.1", "issue")
         return verdict

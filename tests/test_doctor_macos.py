@@ -40,6 +40,22 @@ def test_what_is_wrong_and_how_to_fix_it():
     assert check(lambda cmd, timeout=30: (0, "not json"))[0] == "fail"
 
 
+def test_podman_6_lists_its_shares_only_in_the_machines_own_file(tmp_path):
+    """Live (0.2.87 matrix, a Mac with Podman 6.1.0): doctor said 'FAIL podman machine ... not shared: ~, $TMPDIR'
+    although /Users, /private and /var/folders were shared - `podman machine inspect` of Podman 6 has no "Mounts"
+    any more; they are in the machine's own file (ConfigDir/NAME.json). Read there; unknown shares are a warning."""
+    (tmp_path / "podman-machine-default.json").write_text(json.dumps(
+        {"Mounts": [{"Source": "/Users", "Target": "/Users", "Type": "virtiofs"},
+                    {"Source": "/var/folders", "Target": "/var/folders", "Type": "virtiofs"}]}))
+    state, _, detail, _ = check(machine(Mounts=None, ConfigDir={"Path": str(tmp_path)}))
+    assert state == "ok" and "not shared" not in detail
+    state, _, detail, _ = check(machine(Mounts=None, ConfigDir={"Path": str(tmp_path)}), home="/Volumes/x")
+    assert state == "fail" and "not shared: /Volumes/x" in detail
+    state, _, detail, hint = check(machine(Mounts=None, ConfigDir={"Path": str(tmp_path / "none")}))
+    assert state == "warn" and "shares unknown" in detail and "podman machine inspect" in hint
+    assert check(machine(Mounts=[]))[0] == "fail"  # (an inspect that lists no share: none)
+
+
 def test_on_macos_the_linux_checks_are_left_out(monkeypatch):
     monkeypatch.setattr(d.sys, "platform", "darwin")
     called = []

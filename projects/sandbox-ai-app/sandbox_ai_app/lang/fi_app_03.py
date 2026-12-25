@@ -2,6 +2,8 @@
 
 TEXTS = {
     # == app-13 ==
+    'Allowed requests pass. A stolen key never leaves.': 'Sallitut pyynnöt pääsevät läpi. Varastettu avain ei pääse ulos.',
+    'Allowed hosts pass. Others bounce off.': 'Sallitut isännät pääsevät läpi. Muut kimpoavat takaisin.',
     'Only requests up to this time: 10:15, 2026-12-19, 2026-12-19T10:15': 'Vain pyynnöt tähän aikaan asti: 10:15, 2026-12-19, 2026-12-19T10:15',
     'Only requests of at least this many bytes in and out (10k, 2M)': 'Vain pyynnöt, joissa on vähintään näin monta tavua sisään ja ulos (10k, 2M)',
     'Only requests of this method': 'Vain tämän metodin pyynnöt',
@@ -459,6 +461,7 @@ TEXTS = {
     'Max output': 'Enimmäistuloste',
     'Could not read the providers: {error}': 'Palveluntarjoajia ei voitu lukea: {error}',
     # == app-14 ==
+    'Each layer locks and is verified.': 'Jokainen kerros lukittuu ja tarkistetaan.',
     'This record holds no HTTP request.': 'Tässä tietueessa ei ole HTTP-pyyntöä.',
     'Search the whole message of each request and its answer as it went over the wire: the request line, the headers, the bodies as logged': 'Hae jokaisen pyynnön ja sen vastauksen koko viestistä sellaisena kuin se kulki verkossa: pyyntörivi, otsakkeet, sisällöt lokiin kirjattuina',
     'build {name}': 'rakenna {name}',
@@ -678,7 +681,6 @@ TEXTS = {
     'The coding agent that runs in the sandbox.': 'Hiekkalaatikossa toimiva koodausagentti.',
     'Stop the start, or only warn.': 'Pysäytä käynnistys tai vain varoita.',
     '{count} question(s); each can be changed later in the inspector.': {'one': '{count} kysymys; sitä voi muuttaa myöhemmin tarkastimessa.', 'other': '{count} kysymystä; kutakin voi muuttaa myöhemmin tarkastimessa.'},
-    'Every connection goes through the proxy and its allow-list.': 'Jokainen yhteys kulkee välityspalvelimen ja sen sallittujen luettelon kautta.',
     'plugin {name}': 'laajennus {name}',
     'The kit has no skills, plugins or hooks.': 'Työkalupakissa ei ole taitoja, laajennuksia eikä koukkuja.',
     'The effort {level} was reset: {model} does not take it.': 'Päättelytaso {level} nollattiin: {model} ei tue sitä.',
@@ -2048,7 +2050,6 @@ TEXTS = {
     'to public hosts': 'julkisille isännille',
     'warn': 'varoita',
     'Guided tour': 'Opastettu esittely',
-    'Its requests reach only the hosts you allow; a new one asks you first.': 'Sen pyynnöt tavoittavat vain sallimasi isännät; uudesta kysytään ensin sinulta.',
     'Add a hook script, a hooks.json or a plugin module (OpenCode, OpenCode 2, Pi) to the kit; it runs once approved (sandbox-ai kits add-hook)': 'Lisää työkalupakkiin koukkuskripti, hooks.json tai laajennusmoduuli (OpenCode, OpenCode 2, Pi); se suoritetaan, kun se on hyväksytty (sandbox-ai kits add-hook)',
     'Review and approve hooks…': 'Tarkista ja hyväksy koukut…',
     'cannot run': 'ei voida suorittaa',
@@ -2272,6 +2273,7 @@ TEXTS = {
     'Polish': 'puola',
     'Session': 'Istunto',
     # == app-18 ==
+    'Every connection passes the proxy.': 'Jokainen yhteys kulkee välityspalvelimen kautta.',
     '{at} of {count}': '{at}/{count}',
     'Clear filters': 'Tyhjennä suodattimet',
     'No image of {name} is published (its license forbids it): Add builds it on {host} from its source after you accept the {terms} ({url}). That takes minutes and several GB of disk; its output is in a terminal tab.': 'Kohteelle {name} ei julkaista levykuvaa (sen lisenssi kieltää sen): Lisää rakentaa sen isännällä {host} sen lähteestä, kun olet hyväksynyt ehdot {terms} ({url}). Se kestää minuutteja ja vie useita Gt levytilaa; sen tuloste on päätevälilehdellä.',
@@ -2368,7 +2370,6 @@ TEXTS = {
     'Not released': 'Ei sallittu',
     'Release anyway': 'Salli silti',
     'No domain to release: {name} lies at or below a public suffix, where anyone can have a name.': 'Ei sallittavaa verkkotunnusta: {name} on julkisessa päätteessä tai sen alla, jossa kuka tahansa voi saada nimen.',
-    '({name} again, at another address: release the name to end these questions)': '({name} taas, toisessa osoitteessa: salli nimi, niin nämä kysymykset loppuvat)',
     "Only an agent's start says why it ended.": 'Vain agentin käynnistys kertoo, miksi se päättyi.',
     'End a service added while the selected session runs (sandbox-ai service remove)': 'Lopeta valitun istunnon ajon aikana lisätty palvelu (sandbox-ai service remove)',
     'Only you see and use it; the agent reaches nothing of it.': 'Vain sinä näet ja käytät sitä; agentti ei tavoita siitä mitään.',

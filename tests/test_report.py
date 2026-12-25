@@ -744,3 +744,14 @@ def test_a_wildcard_below_a_shared_service_is_a_finding(tmp_path):
     assert risks[0]["severity"] == "medium"
     text = R.render(data, "md")
     assert "a wildcard below a shared service" in text and "blob.core.windows.net" in text
+
+
+def test_a_connection_a_release_let_go_on_is_no_approval_of_yours():
+    """The broker closes a waiting connection question that a release covers ("released meanwhile: ..."): said as
+    that release, never as your answer (review 2026-12-20, F2)."""
+    gatherer = R.Gatherer({"dirs": {}}, live=False)
+    approval = {"decision": "allow", "scope": "run", "reason": "released meanwhile: its address"}
+    why = gatherer.allowed_reason({"approval": approval}, {}, "192.0.2.9:443")
+    assert why == "released meanwhile: its address"
+    approval = {"decision": "allow", "scope": "run", "reason": "answered"}
+    assert gatherer.allowed_reason({"approval": approval}, {}, "192.0.2.9:443") == "you approved it (run)"

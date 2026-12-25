@@ -3,7 +3,9 @@
 /sandbox-browser at every start, like the supervisor's runtime.py beside it, so that a new sandbox-ai needs no
 rebuild of the image.
 
-It runs as the pod's root without capabilities. It trusts the run's CA (the connection proxy's, when there is one:
+It runs as the pod's root; Chromium and Firefox with a fresh profile run as a user of their own (BROWSER_UID, as_browser:
+the only capabilities its container has are for that), everything else as root without capabilities (DROP_ALL: a
+browser run as root too - and this runtime then drops its own, pid1.drop_capabilities). It trusts the run's CA (the connection proxy's, when there is one:
 MOUNT/ca.pem) in Chromium's NSS database (Firefox takes it from the policies the image carries, which write it into
 the profile's own database for good: a kept profile has every run's CA taken out again before Firefox starts and once
 the run ends, forget_run_cas), starts the display
@@ -54,8 +56,28 @@ import urllib.parse
 
 MOUNT = Path("/sandbox-browser")
 HOME = Path("/tmp/home")
+# Chromium and Firefox with a fresh profile run as a user of their own (config "uid": browser.BROWSER_UID; the
+# supervisor names its sockets "the session's browser", review D2), with a HOME of that user's (its profile in it):
+# this runtime, the pod's root, becomes that user in the browser's child alone (as_browser) and there prepares its HOME
+# and profile - never a root process writing into a folder another user holds. It needs the capabilities the container
+# was made with for it (browser.OWN_USER_CAPS: kill, setgid, setuid, setpcap - CapEff bits 5 to 8); a container
+# without them (made by an older sandbox-ai), a kept profile and Tor Browser run as the pod's root, as before.
+BROWSER_UID = 953
+BROWSER_HOME = Path("/tmp/browser")
+OWN_USER_CAPS = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8)
+# What every process this runtime starts as the pod's root runs through (runtime.DROP_ALL, as Xvfb and x11vnc): no
+# capability in its bounding, inheritable or ambient set, no privilege gained by execve. A root process keeps the
+# container's capabilities across execve otherwise - a browser of root (a kept profile, Tor Browser, no user of its
+# own to be had) would hold SETUID and could become the proxy's, the QUIC gateway's or tor's user, whose sockets the
+# pod's firewall lets past (review round 2, R2 #2).
+DROP_ALL = ["setpriv", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs", "--"]
 RESTARTS = 20
 RESTART_WINDOW = 600
+# Firefox and Tor Browser: their sandbox without a user namespace of its own (seccomp stays). In the browser's container
+# it made one, then its chroot (as its own user) or its uid_map (as root) was refused - every content process died at
+# once, each tab "Gah. Your tab just crashed" (live on podman machine, 2026-12-21). Chromium runs --no-sandbox: the
+# container is the boundary.
+FIREFOX_ENVIRONMENT = {"MOZ_ASSUME_USER_NS": "0"}
 OPEN_REQUEST = "open.url"  # browser.OPEN_REQUEST: in MOUNT/vnc, written by the launcher only
 OPEN_URL = re.compile(r"https?://[!-~]{1,4000}")
 # A file of the session's workspace (`sandbox-ai browser open`, the app's Files page): file:/// and a path of printable
@@ -99,6 +121,16 @@ def source_code(path):
 def screen_size(screen):
     width, height, _ = str(screen).split("x")
     return int(width), int(height)
+
+
+def drop_own_capabilities(mount=MOUNT):
+    """This runtime's own capabilities dropped (pid1.drop_capabilities of the pid1.py mounted beside it): once its
+    browser runs as the pod's root it needs none - no user to take, no other user's process to stop."""
+    path = Path(mount) / "pid1.py"
+    spec = importlib.util.spec_from_file_location("sandbox_browser_pid1", path)
+    module = importlib.util.module_from_spec(spec)
+    exec(source_code(path), module.__dict__)
+    module.drop_capabilities()
 
 
 def load_x11(path=None):
@@ -146,13 +178,17 @@ def take_size_request(folder, cfg):
     return (width, height), None
 
 
-def write_display_state(folder, size, cfg, resizable, why=None, refused=False):
+def write_display_state(folder, size, cfg, resizable, why=None, refused=False, root=None, ended=None, gone=None):
     """The display's size now (and whether it can change, and why not) in FOLDER (DISPLAY_STATE), replaced at once.
     REFUSED: the display was not started, or ended, for WHY (the name of its X socket was another process's:
-    runtime.hold_display_name) - the app's view and `sandbox-ai browser status` say it."""
+    runtime.hold_display_name) - the app's view and `sandbox-ai browser status` say it. ROOT: why the browser runs as
+    the pod's root (without capabilities) although its own user was asked for - said there too. ENDED: {"why": its last
+    end (ended_why), "count": how often it ended}; GONE: why it is not started again (this runtime ends) - said there
+    too: a browser that ends is never a window that closes without a word (the user's report 2026-12-21)."""
     top = largest(cfg) if resizable else size
     data = {"size": list(size), "max": list(top or size), "min": list(MIN_SIZE if resizable else size),
-            "resizable": bool(resizable), "why": why, **({"refused": True} if refused else {})}
+            "resizable": bool(resizable), "why": why, **({"refused": True} if refused else {}),
+            **({"root": root} if root else {}), **({"ended": ended} if ended else {}), **({"gone": gone} if gone else {})}
     temporary = Path(folder) / f".{DISPLAY_STATE}.tmp"
     try:
         if temporary.is_symlink():
@@ -190,7 +226,9 @@ def wait_for_start(cfg, sleep=time.sleep, clock=time.monotonic, wait=START_WAIT)
 # Chromium's own services that call Google (or a server of their own) beyond what --disable-background-networking
 # stops: one --disable-features (a second one would replace the first).
 CHROMIUM_FEATURES_OFF = ("OptimizationHints", "MediaRouter", "Translate", "AutofillServerCommunication",
-                         "CertificateTransparencyComponentUpdater", "InterestFeedContentSuggestions")
+                         "CertificateTransparencyComponentUpdater", "InterestFeedContentSuggestions",
+                         # its clock from clients2.google.com:80 (the policy BrowserNetworkTimeQueriesEnabled too)
+                         "NetworkTimeServiceQuerying")
 # Behind Tor WebRTC sends UDP only through a proxy - and the browser has none - so it gathers no candidate at all:
 # no address of the pod's (with pasta: this host's own) reaches a site through JavaScript, no STUN over UDP is tried.
 CHROMIUM_TOR = ("--force-webrtc-ip-handling-policy=disable_non_proxied_udp",)
@@ -234,6 +272,11 @@ FIREFOX_PREFS = {
     "browser.ml.enable": False, "security.certerrors.mitm.priming.enabled": False,
     "dom.private-attribution.submission.enabled": False, "captivedetect.canonicalURL": "",
     "browser.topsites.contile.enabled": False, "browser.discovery.enabled": False,
+    # No extension installed or updated (the session's browser has no option for them; each would update itself from
+    # Mozilla's servers; the image's policies block their installation too), no breach alerts for saved logins.
+    "extensions.update.enabled": False, "extensions.update.autoUpdateDefault": False, "xpinstall.enabled": False,
+    "extensions.getAddons.showPane": False, "extensions.htmlaboutaddons.recommendations.enabled": False,
+    "signon.management.page.breach-alerts.enabled": False,
 }
 # Behind Tor (and the opposite, Firefox's own defaults, without: a profile kept from a Tor run gets them back).
 # .onion names: Firefox refuses to look them up at all (network.dns.blockDotOnion) - behind Tor the pod's resolver
@@ -334,8 +377,9 @@ def take_open_request(folder, roots=None):
 def chromium_command(cfg, profile, url=None):
     width, height = screen_size(cfg["screen"])
     argv = ["chromium", f"--user-data-dir={profile}",
-            # As root Chromium refuses its own sandbox; the container (no capabilities, no new privileges, a
-            # read-only root, the pod's firewall) is the boundary.
+            # As root Chromium refuses its own sandbox, and as its own user (BROWSER_UID) it would need namespaces the
+            # container does not give; the container (no capabilities, no new privileges, a read-only root, the pod's
+            # firewall) is the boundary.
             "--no-sandbox", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
             "--disable-dev-shm-usage",  # its shared memory in /tmp: nothing in the pod's shared /dev/shm
             "--disable-gpu",
@@ -594,16 +638,100 @@ def clear_locks(kind, profile):
     return held
 
 
+def own_uid(cfg):
+    """The user the browser runs as (config "uid"), or None: the pod's root. Only Chromium and Firefox with a fresh
+    profile (a kept one holds files that are yours on the host)."""
+    uid = cfg.get("uid")
+    if not isinstance(uid, int) or isinstance(uid, bool) or not 0 < uid < 1 << 31:
+        return None
+    return uid if cfg.get("kind") in ("chromium", "firefox") and cfg.get("profile") == "fresh" else None
+
+
+def can_become(status=Path("/proc/self/status")):
+    """Whether this process has the capabilities to run the browser as its own user and to stop it (OWN_USER_CAPS in
+    its effective set): False where they are not, or cannot be read."""
+    try:
+        for line in Path(status).read_text().splitlines():
+            name, _, value = line.partition(":")
+            if name == "CapEff":
+                return int(value.strip(), 16) & OWN_USER_CAPS == OWN_USER_CAPS
+    except (OSError, ValueError):
+        return False
+    return False
+
+
+def switch_user(uid):
+    """In the browser's child: no supplementary group, then UID's group and UID as every id (real, effective, saved) -
+    the kernel takes every capability with the last root id - and a umask that keeps its files its own."""
+    os.setgroups([])
+    os.setresgid(uid, uid, uid)
+    os.setresuid(uid, uid, uid)
+    os.umask(0o077)
+
+
+PREPARE_FAILED = 70  # the browser's child ended so: its profile could not be prepared (said in the container's log)
+
+
+def as_browser(uid, prepare=None, switch=None):
+    """popen's preexec_fn of a browser run as UID: in the child, before the browser runs, SWITCH (switch_user) to UID -
+    a failure there is popen's SubprocessError in the runtime - then PREPARE() as that user; its failure is said and
+    the child ends with PREPARE_FAILED (the browser is not started without its settings)."""
+    def child():
+        try:
+            (switch or switch_user)(uid)
+        except Exception as exc:  # (said here: popen's error in the runtime names only the preexec_fn)
+            print(f"sandbox-ai browser: user {uid} could not be taken ({exc})", file=sys.stderr, flush=True)
+            raise
+        if prepare is not None:
+            try:
+                prepare()
+            except Exception as exc:  # (anything: the browser never runs without its settings)
+                print(f"sandbox-ai browser: its profile could not be prepared ({exc})", file=sys.stderr, flush=True)
+                os._exit(PREPARE_FAILED)
+    return child
+
+
+def prepare_own(cfg, home, profile, ca):
+    """As the browser's own user, in its child before each start: its HOME and profile (0700), the run's CA in
+    Chromium's NSS database there, the locks of an earlier start gone, its settings written (settings)."""
+    Path(home).mkdir(mode=0o700, parents=True, exist_ok=True)
+    Path(profile).mkdir(mode=0o700, parents=True, exist_ok=True)
+    first = not (Path(home) / ".pki" / "nssdb" / "cert9.db").exists()
+    if trust_ca(cfg, home, ca) and first:
+        print("sandbox-ai browser: the run's CA is trusted (the connection proxy's)", file=sys.stderr, flush=True)
+    clear_locks(cfg["kind"], profile)
+    settings(cfg, profile)
+
+
+def own_environment(home):
+    """The environment of a browser run as its own user: its own HOME (also XDG_RUNTIME_DIR, as the runtime's own)."""
+    return {**os.environ, "HOME": str(home), "XDG_RUNTIME_DIR": str(home)}
+
+
 class Restarts:
     """The browser is started again when it ends (a closed window), RESTARTS times in RESTART_WINDOW at most."""
 
-    def __init__(self, limit=RESTARTS, window=RESTART_WINDOW, clock=time.monotonic):
-        self.limit, self.window, self.clock, self.times = limit, window, clock, []
+    def __init__(self, limit=None, window=None, clock=time.monotonic):
+        self.limit = RESTARTS if limit is None else limit
+        self.window = RESTART_WINDOW if window is None else window
+        self.clock, self.times = clock, []
 
     def allowed(self):
         now = self.clock()
         self.times = [t for t in self.times if now - t < self.window] + [now]
         return len(self.times) <= self.limit
+
+
+def ended_why(code):
+    """How the browser ended, from its exit status CODE (Popen.returncode): short, for its log and the display's state."""
+    if code == 0:
+        return "its window was closed"
+    if isinstance(code, int) and code < 0:
+        try:
+            return f"signal {signal.Signals(-code).name}"
+        except ValueError:
+            return f"signal {-code}"
+    return f"exit status {code}" if isinstance(code, int) else "no exit status"
 
 
 def resize_display(x11, cfg, size):
@@ -617,7 +745,10 @@ def resize_display(x11, cfg, size):
     return True, None
 
 
-def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=time.sleep, x11=None):
+def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=time.sleep, x11=None,
+         browser_home=BROWSER_HOME, capable=None, switch=None, drop=None):
+    """The browser's container (see above). DROP: how this runtime drops its own capabilities once its browser runs as
+    the pod's root (drop_own_capabilities)."""
     cfg = json.loads((Path(mount) / "config.json").read_text())
     if cfg.get("kind") not in LOCKS:
         print("sandbox-ai browser: no such browser in its configuration", file=sys.stderr)
@@ -625,14 +756,67 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
     home = Path(home)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.environ.update({"HOME": str(home), "DISPLAY": cfg["display"], "XDG_RUNTIME_DIR": str(home),
-                       "NO_AT_BRIDGE": "1"})
-    profile = Path(mount) / "profile" if cfg.get("profile") in ("session", "dir") else home / "profile"
-    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
-    clear_locks(cfg["kind"], profile)
-    if forget_run_cas(cfg, profile):
-        print("sandbox-ai browser: the CAs of earlier runs were taken out of its kept profile", file=sys.stderr)
-    if trust_ca(cfg, home, Path(mount) / "ca.pem"):
-        print("sandbox-ai browser: the run's CA is trusted (the connection proxy's)", file=sys.stderr)
+                       "NO_AT_BRIDGE": "1", **(FIREFOX_ENVIRONMENT if cfg["kind"] != "chromium" else {})})
+    ca = Path(mount) / "ca.pem"
+    uid = own_uid(cfg)
+    vnc_folder = Path(mount) / "vnc"
+    # What the display's state says (DISPLAY_STATE, written again at each change): "root" - why the browser runs as the
+    # pod's root although its own user was asked for (the app's view and `sandbox-ai browser status` say it).
+    shown = {"size": screen_size(cfg["screen"]), "resizable": False, "why": None, "refused": False, "root": None,
+             "ended": None, "gone": None}
+
+    def state(**changes):
+        shown.update(changes)
+        write_display_state(vnc_folder, shown["size"], cfg, shown["resizable"], shown["why"], shown["refused"],
+                            shown["root"], shown["ended"], shown["gone"])
+
+    def gave_up(why):
+        """Not started again: said in its log and in the display's state (the app's view, `browser status`)."""
+        print(f"sandbox-ai browser: {why}", file=sys.stderr, flush=True)
+        state(gone=why)
+        return 1
+
+    def rootless():
+        """The browser runs as the pod's root from now on: this runtime needs no capability any more - dropped (a
+        failure is said; the browser still starts through DROP_ALL)."""
+        try:
+            (drop or (lambda: drop_own_capabilities(mount)))()
+        except Exception as exc:  # (anything: no ctypes, a kernel that refuses - the browser never stays away for it)
+            print(f"sandbox-ai browser: its runtime keeps its capabilities ({exc}); the browser has none (setpriv)",
+                  file=sys.stderr)
+    if uid is not None and not (capable or can_become)():
+        print("sandbox-ai browser: it runs as the pod's root: its container may not run it as its own user (made by "
+              "an older sandbox-ai: sandbox-ai browser stop, then browser start, makes it anew)", file=sys.stderr)
+        uid = None
+        shown["root"] = ("its container may not run it as its own user (made by an older sandbox-ai: sandbox-ai "
+                         "browser stop, then browser start, makes it anew)")
+    if uid is None:
+        rootless()
+
+    def as_root():
+        """The browser as the pod's root (a kept profile, Tor Browser, or no user of its own to be had): its profile
+        made and prepared here, by this runtime."""
+        found = Path(mount) / "profile" if cfg.get("profile") in ("session", "dir") else home / "profile"
+        found.mkdir(mode=0o700, parents=True, exist_ok=True)
+        clear_locks(cfg["kind"], found)
+        if forget_run_cas(cfg, found):
+            print("sandbox-ai browser: the CAs of earlier runs were taken out of its kept profile", file=sys.stderr)
+        if trust_ca(cfg, home, ca):
+            print("sandbox-ai browser: the run's CA is trusted (the connection proxy's)", file=sys.stderr)
+        return found
+    profile = Path(browser_home) / "profile" if uid is not None else as_root()
+
+    def own(prepare=False):
+        """popen's keywords of a browser run as its own user (its environment, its child's switch and - PREPARE - its
+        profile prepared by it); nothing as root."""
+        if uid is None:
+            return {}
+        work = (lambda: prepare_own(cfg, browser_home, profile, ca)) if prepare else None
+        return {"env": own_environment(browser_home), "preexec_fn": as_browser(uid, work, switch)}
+
+    def argv(url):
+        """The browser's command line: as the pod's root through DROP_ALL (none of the container's capabilities)."""
+        return command(cfg, profile, url) if uid is not None else [*DROP_ALL, *command(cfg, profile, url)]
     runtime = runtime or load_runtime(Path(mount) / "runtime.py")
     runtime.VNC_DIR = Path(mount) / "vnc"
     stopping = []
@@ -644,24 +828,24 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
     size = screen_size(cfg["screen"])
     gui = {"display": cfg["display"], "screen": f"{top[0]}x{top[1]}x24" if top else cfg["screen"], "vnc": True,
            "private": True, "selection": True, "resizable": bool(top)}
-    vnc_folder = Path(mount) / "vnc"
 
     def sized(display):
         """The display just started, at SIZE: its state written (resizable or not, and why)."""
         if not top:
-            write_display_state(vnc_folder, size, cfg, False, "its configuration names no largest size")
+            state(size=size, resizable=False, why="its configuration names no largest size")
             return display
         done, why = resize_display(x11, cfg, size)
         if not done:
             print(f"sandbox-ai browser: {why}; its display keeps {top[0]}x{top[1]}", file=sys.stderr)
-        write_display_state(vnc_folder, size if done else top, cfg, done, why)
+        state(size=size if done else top, resizable=done, why=why)
         return display
+
     def refused(exc):
         """The display is not used: the name of its X socket was another process's (runtime.DisplayTaken) - said in
         its log and in DISPLAY_STATE, and this runtime ends (with it the container: nothing of it runs on)."""
         why = str(exc)
         print(f"sandbox-ai browser: {why}", file=sys.stderr)
-        write_display_state(vnc_folder, size, cfg, False, why, refused=True)
+        state(size=size, resizable=False, why=why, refused=True)
         return 1
 
     def proven():
@@ -685,9 +869,10 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
                 # Its display ended (a crash, the out-of-memory killer): started again, the browser with it -
                 # else the container ran on without one, for the rest of the run.
                 if not restarts.allowed():
-                    print("sandbox-ai browser: its display ended too often; not started again", file=sys.stderr)
-                    return 1
-                print(f"sandbox-ai browser: its display ended ({', '.join(gone)}); started again", file=sys.stderr)
+                    return gave_up(f"its display ended ({', '.join(gone)}) {restarts.limit + 1} times within "
+                                   f"{restarts.window // 60} minutes; not started again")
+                print(f"sandbox-ai browser: its display ended ({', '.join(gone)}); started again", file=sys.stderr,
+                      flush=True)
                 for process in ([browser] if browser is not None else []) + list(reversed(display)):
                     runtime.stop_process(process)
                 browser, display, stopped = None, [], True
@@ -699,14 +884,14 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
             wanted, refusal = take_size_request(vnc_folder, cfg)
             if refusal:
                 print(f"sandbox-ai browser: a size was refused: {refusal}", file=sys.stderr)
-                write_display_state(vnc_folder, size, cfg, bool(top), refusal)
+                state(size=size, resizable=bool(top), why=refusal)
             elif wanted and wanted != size and top:
                 done, why = resize_display(x11, cfg, wanted)
                 if done:
                     size = wanted
                     cfg["screen"] = f"{size[0]}x{size[1]}x24"  # (its next start of the browser: this size)
                     print(f"sandbox-ai browser: its display is {size[0]}x{size[1]} now", file=sys.stderr)
-                write_display_state(vnc_folder, size, cfg, True, why)
+                state(size=size, resizable=True, why=why)
             if tor_browser and take_new_identity(Path(mount) / "vnc"):
                 # A new identity: Tor Browser started anew (new SOCKS credentials: new circuits for every site), a fresh
                 # profile emptied first - its cookies, cache and history gone.
@@ -722,7 +907,7 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
             if url and cfg["kind"] == "chromium" and browser is not None and browser.poll() is None:
                 # Chromium's own singleton hands the URL to the running browser (a new tab) and ends.
                 proven()
-                handing.append(popen(command(cfg, profile, url), stdin=subprocess.DEVNULL))
+                handing.append(popen(argv(url), stdin=subprocess.DEVNULL, **own()))
             elif url:
                 start_url = url  # its next start opens it: Firefox (--no-remote) is started again for it
                 if browser is not None and browser.poll() is None:
@@ -730,20 +915,42 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
                     stopped = True
             handing = [process for process in handing if process.poll() is None]
             if browser is None or browser.poll() is not None:
-                if browser is not None and not stopped and not restarts.allowed():
-                    print("sandbox-ai browser: it ended too often; not started again", file=sys.stderr)
-                    return 1
-                clear_locks(cfg["kind"], profile)
-                settings(cfg, profile)  # at every start of it: what it changed meanwhile does not stay
+                if browser is not None and not stopped:
+                    why = ended_why(getattr(browser, "returncode", None))
+                    state(ended={"why": why, "count": ((shown["ended"] or {}).get("count") or 0) + 1})
+                    if not restarts.allowed():
+                        return gave_up(f"it ended ({why}) {shown['ended']['count']} times within "
+                                       f"{restarts.window // 60} minutes; not started again")
+                    print(f"sandbox-ai browser: it ended ({why}); started again", file=sys.stderr, flush=True)
+                if uid is None:  # (its own user's child does it as that user: prepare_own)
+                    clear_locks(cfg["kind"], profile)
+                    settings(cfg, profile)  # at every start of it: what it changed meanwhile does not stay
                 proven()
-                browser = popen(command(cfg, profile, start_url), stdin=subprocess.DEVNULL,
-                                **launch_options(cfg, home))
+                try:
+                    browser = popen(argv(start_url), stdin=subprocess.DEVNULL, **launch_options(cfg, home),
+                                    **own(prepare=True))
+                except subprocess.SubprocessError as exc:  # (its child could not take its user: switch_user)
+                    if uid is None:
+                        raise
+                    print(f"sandbox-ai browser: it could not run as its own user ({exc}); it runs as the pod's root "
+                          "without capabilities", file=sys.stderr)
+                    for process in handing:  # (its own user's: stopped while this runtime may still - CAP_KILL)
+                        runtime.stop_process(process)
+                    uid, browser, handing = None, None, []
+                    rootless()
+                    profile = as_root()
+                    state(root=f"it could not run as its own user ({exc})")
+                    continue  # (started as root at once)
                 start_url, stopped = None, False
             sleep(0.5)
         return 0
     except RuntimeError as exc:
         if getattr(exc, "taken", False):  # (a restart of the display, or a browser's start, found the name taken)
             return refused(exc)
+        state(gone=f"its runtime failed: {exc}")
+        raise
+    except Exception as exc:  # (said where you look, not in the container's log alone; its traceback stays there)
+        state(gone=f"its runtime failed: {type(exc).__name__}: {exc}")
         raise
     finally:
         for process in ([browser] if browser is not None else []) + handing + list(reversed(display)):

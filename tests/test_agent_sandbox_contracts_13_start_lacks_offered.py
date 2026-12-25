@@ -1919,3 +1919,75 @@ def test_written_anew(scenario, tmp_path):
             s.RUNTIME.written_anew(path, first)
     else:  # read just after it was written: read again next time, the content may have changed within the tick
         assert s.RUNTIME.written_anew(path, first) is not None
+
+
+def test_publish_plain_headers(scenario):
+    if scenario == "happy":
+        assert rt.publish_plain_headers([["Content-Type", "application/json"], ["Content-Encoding", "gzip"]])
+    elif scenario == "sad":
+        assert not rt.publish_plain_headers([["Content-Type", "a/b"], ["Content-Type", "c/d"]])
+    else:
+        assert rt.publish_plain_headers([])
+
+
+def test_unread_write(scenario):
+    """A publishing write the check cannot read: decided for the run, refused without anyone to ask, else asked."""
+    class Server:
+        asker = object()
+        def __init__(self, setting, decision="allow"):
+            self.setting, self.decision = setting, decision
+        def decision_scope(self, category, host, claimed):
+            return f"{category}@{host}", self.setting
+        def asked_by(self, record):
+            return None
+        def http_ask(self, *args, **kwargs):
+            return {"decision": self.decision}
+    request = ("pypi.org:443", [["Host", "upload.pypi.org"]], "POST", "https://upload.pypi.org/", "upload.pypi.org",
+               "/", "upload.pypi.org", [b"part"])
+    if scenario == "happy":
+        entry = {}
+        assert rt.unread_write(Server("ask"), entry, {}, b"rest", "upload.pypi.org", "package", "zstd", request) == b"rest"
+        assert entry["decision"] == "ask" and entry["privacy"]["approved"]
+    elif scenario == "sad":
+        with pytest.raises(rt.PublishRefused):
+            rt.unread_write(Server("ask", "deny"), {}, {}, b"rest", "upload.pypi.org", "package", "zstd", request)
+        server = Server("ask")
+        server.asker = None
+        with pytest.raises(rt.PublishRefused, match="refused"):
+            rt.unread_write(server, {}, {}, b"rest", "upload.pypi.org", "package", "zstd", request)
+    else:
+        entry = {}
+        assert rt.unread_write(Server("allow"), entry, {}, b"rest", "upload.pypi.org", "package", "zstd",
+                               request) == b"rest"
+        assert "decision" not in entry and entry["rule"] == "unchecked"
+        with pytest.raises(rt.PublishRefused, match="without a question"):
+            rt.unread_write(Server("deny"), {}, {}, b"rest", "upload.pypi.org", "package", "zstd", request)
+
+
+def test_child_stopped(scenario):
+    """A child stopped by a signal (state T) is thawed after a forwarded signal; a running one and one without /proc
+    (macOS, a PID that is gone) never (class review R2C-1)."""
+    import signal as signals
+    import subprocess as processes
+    import sys as system
+    import time
+    if scenario == "happy":
+        child = processes.Popen([system.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            child.send_signal(signals.SIGSTOP)
+            deadline = time.monotonic() + 5
+            while not rt.child_stopped(child.pid) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert rt.child_stopped(child.pid)
+        finally:
+            child.kill()
+            child.wait()
+    elif scenario == "sad":
+        child = processes.Popen([system.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            assert not rt.child_stopped(child.pid)
+        finally:
+            child.kill()
+            child.wait()
+    else:
+        assert not rt.child_stopped(2 ** 22 + 7)  # no such PID (and so no /proc entry): never thawed

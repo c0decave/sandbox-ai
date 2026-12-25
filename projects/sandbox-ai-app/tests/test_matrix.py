@@ -928,7 +928,7 @@ def changed_settings(env):
             "sandbox_ai_home": str(env / "checkout"), "default_agent": "codex", "default_backend": "bwrap",
             "default_template": "research", "board_grid": 40, "board_confirm_remove": False, "auto_tabs": False, "guide_nodes": False,
             "guide_tour": False, "intro": False, "debug": True, "help_buttons": False, "web_without_sandbox": True,
-            "show_flags": True, "login_links": "system", "copy_on_select": True, "paste_warn": False,
+            "show_flags": True, "login_links": "system", "copy_on_select": False, "paste_warn": False,
             "terminal_osc52": "off", "short_notices": False, "explanations": True,
             "button_texts": True, "project_tab_pages": ["sandboxes", "team"], "device_signin": "app", "intro_animation": "vault", "policy_source": "local"}
 

@@ -238,8 +238,10 @@ def test_create_command_runs_in_the_pods_network_without_a_port(tmp_path):
     assert "--pod agent-claude-1234abcd" in joined and "--name agent-claude-1234abcd-service-browser" in joined
     assert "--user 0:0" in joined and "--memory 2g" in joined and "--pids-limit 1024" in joined
     # the pod's network: no network of its own, no port published, no host network
-    for word in ("--network", "--publish", "-p ", "--net=", "--expose", "--cap-add", "--privileged"):
+    for word in ("--network", "--publish", "-p ", "--net=", "--expose", "--privileged"):
         assert word not in joined
+    # its runtime's capabilities to run the browser as its own user, and nothing else (review D2)
+    assert [word for word in argv if word.startswith("--cap-add")] == CAPS_FOR_OWN_USER
     assert f"type=bind,src={tmp_path}/resolv.conf,dst=/etc/resolv.conf,ro,nodev" in joined
     assert f"type=bind,src={tmp_path}/hosts,dst=/etc/hosts,ro,nodev" in joined
     assert f"src={tmp_path}/browser.json,dst=/sandbox-browser/config.json,ro" in joined
@@ -496,7 +498,7 @@ def test_a_start_with_the_browser(tmp_path, monkeypatch):
     assert seen["config"]["env"]["SANDBOX_AI_BROWSER_CDP"] == "http://127.0.0.1:9222"
     assert seen["browser.json"] == {"kind": "chromium", "control": "both", "screen": "1280x800x24", "display": ":42",
                                     "screen_max": "2560x1600x24", "cdp_port": 9222, "profile": "fresh", "tor": False,
-                                        "workspaces": ["/work"]}
+                                    "uid": 953, "workspaces": ["/work"]}
     assert seen["record"]["browser"]["vnc"] == str(seen["vnc"] / "vnc.sock") and seen["vnc_mode"] == "0o700"
     assert not seen["vnc"].exists()  # gone with the run
     with pytest.raises(ValueError, match="Podman backend"):
@@ -743,13 +745,14 @@ def test_runtime_main_starts_display_then_browser_and_stops_on_sigterm(tmp_path,
     monkeypatch.setattr(rt.os, "environ", dict(os.environ))
 
     def popen(argv, **kwargs):
-        events.append(("browser", argv[0]))
+        events.append(("browser", *argv[:len(rt.DROP_ALL) + 1]))
         return Process("browser")
 
     def sleep(_):
         handlers[signal.SIGTERM]()  # the run ends
     assert rt.main(mount, tmp_path / "home", Runtime, popen, sleep) == 0
-    assert events == [("gui", True, True, str(mount / "vnc")), ("browser", "chromium")]
+    # (as the pod's root - no user of its own in its configuration - without any capability: setpriv, DROP_ALL)
+    assert events == [("gui", True, True, str(mount / "vnc")), ("browser", *rt.DROP_ALL, "chromium")]
     assert stopped == ["browser", "x11vnc", "xvfb"]
     assert (tmp_path / "home" / "profile").is_dir()  # fresh: in HOME, a tmpfs of its container
     (mount / "config.json").write_text(json.dumps({"kind": "opera"}))
@@ -854,3 +857,513 @@ def test_the_run_cas_are_forgotten_on_the_host_when_the_run_ended_without_the_ru
     assert b.forget_run_cas_on_host(start("--browser", "chromium", "--browser-profile", str(profile)),
                                     s.launcher_namespace(), run=run) == 0 and calls == []
     assert b.forget_run_cas_on_host(start("--browser", "firefox"), s.launcher_namespace(), run=run) == 0
+
+
+# -- the session browser's own background traffic (review D, finding D5) -------------------------------------------
+# Chromium called out by itself - clients2.google.com:80 (network time), passwordsleakcheck-pa.googleapis.com,
+# variations, extension updates, update.googleapis.com, accounts.google.com - and every call was an approval question.
+
+NEW_CHROMIUM_POLICIES = {"BrowserNetworkTimeQueriesEnabled": False, "PasswordLeakDetectionEnabled": False,
+                         "ChromeVariations": 2, "ExtensionInstallBlocklist": ["*"], "BrowserSignin": 0,
+                         "SyncDisabled": True, "ComponentUpdatesEnabled": False}
+
+
+def containerfile_policy(path):
+    """The JSON the Containerfile's printf writes to PATH (its single-quoted parts, joined)."""
+    import re
+    text = (ROOT / "sandbox" / "Containerfile.browser").read_text()
+    head, _, _ = text.partition(f"> {path}")
+    command = head.rpartition("printf '%s\\n'")[2]
+    return json.loads(" ".join(re.findall(r"'([^']*)'", command)))
+
+
+def test_chromium_gets_its_policies_at_every_start_without_a_new_image(tmp_path):
+    """The policies are mounted from the session folder at every start (a file of its own in Chromium's managed policy
+    folder): an image built before them gets them too. They hold all of the image's own, and the new ones."""
+    a = checked("--browser")
+    a.control_dir = tmp_path / "runs" / "claude-1234abcd"
+    a.control_dir.mkdir(parents=True)
+    argv, _ = b.create_command(a, "pod", a.browser_container, tmp_path, s, set())
+    joined = " ".join(argv)
+    assert f"src={tmp_path}/{b.POLICY_FILE},dst={b.POLICY_MOUNT},ro" in joined
+    assert b.POLICY_MOUNT.startswith("/etc/chromium/policies/managed/") and b.POLICY_MOUNT.endswith(".json")
+    policies = json.loads((tmp_path / b.POLICY_FILE).read_text())
+    assert policies == b.CHROMIUM_POLICIES and (tmp_path / b.POLICY_FILE).stat().st_mode & 0o777 == 0o644
+    for name, value in NEW_CHROMIUM_POLICIES.items():
+        assert policies[name] == value, name
+    image = containerfile_policy("/etc/chromium/policies/managed/sandbox-ai.json")
+    assert {**image, **policies} == policies  # (the image's own, the same values: no conflict between the two files)
+    assert image == policies  # a new build carries them too
+    # Firefox (its own preferences, user.js) and Tor Browser (its own image) get no Chromium policy.
+    other = checked("--browser", "firefox")
+    other.control_dir = a.control_dir
+    (tmp_path / "firefox").mkdir()
+    argv, _ = b.create_command(other, "pod", other.browser_container, tmp_path / "firefox", s, set())
+    assert "/etc/chromium/policies" not in " ".join(argv) and not (tmp_path / "firefox" / b.POLICY_FILE).exists()
+
+
+def test_chromium_turns_its_network_time_off_by_flag_too():
+    argv = rt.chromium_command({"kind": "chromium", "screen": "1280x800x24", "display": ":42"}, Path("/p"))
+    features = next(word for word in argv if word.startswith("--disable-features="))
+    assert "NetworkTimeServiceQuerying" in features.split("=", 1)[1].split(",")
+
+
+def test_firefox_installs_and_updates_no_extension_and_checks_no_breach():
+    prefs = rt.firefox_prefs({})
+    for name, value in {"extensions.update.enabled": False, "extensions.update.autoUpdateDefault": False,
+                        "xpinstall.enabled": False, "signon.management.page.breach-alerts.enabled": False,
+                        "extensions.getAddons.showPane": False,
+                        "extensions.htmlaboutaddons.recommendations.enabled": False}.items():
+        assert prefs[name] == value, name
+    policies = containerfile_policy("/usr/lib/firefox-esr/distribution/policies.json")["policies"]
+    assert policies["ExtensionSettings"] == {"*": {"installation_mode": "blocked"}}
+    assert policies["ExtensionUpdate"] is False
+
+
+# -- the browser as a user of its own (review D, finding D2) --------------------------------------------------------
+# Its container shares only the pod's network with the agent: the supervisor sees its sockets in /proc/net, never
+# its processes, and its user was root like the agent's - every lookup of the browser's was "a process not
+# identified (... ended ...)". Chromium and Firefox with a fresh profile now run as a user of their own (BROWSER_UID),
+# which the supervisor names "the session's browser". A kept profile (session, a folder of yours) stays the pod's root:
+# its files are yours on the host, which another user's could not be. Tor Browser is unchanged (its own group).
+
+CAPS_FOR_OWN_USER = ["--cap-add=SETUID", "--cap-add=SETGID", "--cap-add=SETPCAP", "--cap-add=KILL"]
+
+
+def test_the_browsers_user_is_the_same_everywhere():
+    runtime = load("runtime_for_browser_uid", "sandbox/runtime.py")
+    assert b.BROWSER_UID == rt.BROWSER_UID == runtime.BROWSER_UID == 953
+    assert b.BROWSER_UID in s.nested_reserved_ids()
+    assert sv.reserved_uids(s)[b.BROWSER_UID] == "the session browser's"
+
+
+@pytest.mark.parametrize("options, own", [
+    (["--browser"], True), (["--browser", "firefox"], True),
+    (["--browser", "chromium", "--browser-profile", "session"], False), (["--browser", "firefox", "--browser-profile", "DIR"], False),
+])
+def test_a_fresh_chromium_or_firefox_runs_as_its_own_user_a_kept_profile_as_the_pods_root(tmp_path, options, own):
+    options = [str(tmp_path / "profile") if word == "DIR" else word for word in options]
+    a = checked(*options, keep=True)
+    a.control_dir = tmp_path / "runs" / "claude-1234abcd"
+    a.control_dir.mkdir(parents=True)
+    argv, _ = b.create_command(a, "pod", a.browser_container, tmp_path, s, set())
+    assert argv[argv.index("--user") + 1] == "0:0"  # (its runtime: the VNC folder and a kept profile stay yours)
+    added = [word for word in argv if word.startswith("--cap-add")]
+    assert "--cap-drop=ALL" in argv and "--security-opt=no-new-privileges" in argv
+    if own:
+        # Its runtime becomes the browser's user for the browser alone (setuid, setgid), signals it (kill), and drops
+        # every capability of the display's processes (setpcap: setpriv --bounding-set=-all, as the supervisor's).
+        assert added == CAPS_FOR_OWN_USER and b.config(a)["uid"] == b.BROWSER_UID
+        assert b.plan(a, s)["user"] == "0:0" and b.plan(a, s)["browser_user"] == b.BROWSER_UID
+    else:
+        assert added == [] and "uid" not in b.config(a) and b.plan(a, s)["browser_user"] is None
+
+
+def test_tor_browser_keeps_its_group_and_no_capability(tmp_path):
+    a = checked("--browser", "torbrowser", tor=True)
+    a.control_dir = tmp_path / "runs" / "claude-1234abcd"
+    a.control_dir.mkdir(parents=True)
+    argv, _ = b.create_command(a, "pod", a.browser_container, tmp_path, s, set())
+    assert not any(word.startswith("--cap-add") for word in argv) and "uid" not in b.config(a)
+
+
+class OwnUserRuntime:
+    """runtime.py's display for the runtime's main(): started, proven, stopped - recorded."""
+    VNC_DIR = None
+    stopped = []
+
+    class Process:
+        def __init__(self, name):
+            self.name = name
+
+        def poll(self):
+            return None
+
+    @classmethod
+    def start_gui(cls, cfg):
+        return [cls.Process("xvfb"), cls.Process("x11vnc")]
+
+    @staticmethod
+    def prove_display(display):
+        return True
+
+    @classmethod
+    def stop_process(cls, process):
+        cls.stopped.append(process.name)
+
+
+def own_user_mount(tmp_path, kind="chromium", profile="fresh"):
+    mount = tmp_path / "mount"
+    (mount / "vnc").mkdir(parents=True)
+    (mount / "config.json").write_text(json.dumps({"kind": kind, "control": "human", "screen": "800x600x24",
+                                                   "display": ":42", "cdp_port": None, "profile": profile,
+                                                   "uid": 953}))
+    return mount
+
+
+@pytest.mark.parametrize("kind", ["chromium", "firefox"])
+def test_the_runtime_starts_the_browser_as_its_own_user_prepared_by_that_user(tmp_path, monkeypatch, kind):
+    mount = own_user_mount(tmp_path, kind)
+    handlers, started, switched = {}, [], []
+    monkeypatch.setattr(rt.signal, "signal", lambda number, handler: handlers.__setitem__(number, handler))
+    monkeypatch.setattr(rt.os, "environ", dict(os.environ))
+
+    def popen(argv, **kwargs):
+        started.append((argv, kwargs))
+        kwargs["preexec_fn"]()  # (in the child, before the browser runs: becomes its user, then prepares its profile)
+        return OwnUserRuntime.Process("browser")
+    browser_home = tmp_path / "browser"
+    assert rt.main(mount, tmp_path / "home", OwnUserRuntime, popen, lambda _: handlers[signal.SIGTERM](),
+                   browser_home=browser_home, capable=lambda: True, switch=switched.append) == 0
+    (argv, kwargs), = started
+    assert switched == [953]  # its user, taken in the child before anything of it ran
+    assert kwargs["env"]["HOME"] == str(browser_home) and kwargs["env"]["XDG_RUNTIME_DIR"] == str(browser_home)
+    profile = browser_home / "profile"
+    assert (f"--user-data-dir={profile}" in argv) if kind == "chromium" else (argv[argv.index("--profile") + 1]
+                                                                              == str(profile))
+    # Its profile was made and its settings written by the child (as the browser's user), not by the runtime (root).
+    assert (profile / ("Local State" if kind == "chromium" else "user.js")).is_file()
+    assert not (tmp_path / "home" / "profile").exists()
+
+
+def test_without_the_capabilities_it_runs_as_root_as_before(tmp_path, monkeypatch, capsys):
+    """A container made by an older sandbox-ai (no capability to change its user) runs the browser as the pod's root,
+    and says so: never no browser."""
+    mount = own_user_mount(tmp_path)
+    handlers, started = {}, []
+    monkeypatch.setattr(rt.signal, "signal", lambda number, handler: handlers.__setitem__(number, handler))
+    monkeypatch.setattr(rt.os, "environ", dict(os.environ))
+
+    def popen(argv, **kwargs):
+        started.append((argv, kwargs))
+        return OwnUserRuntime.Process("browser")
+    assert rt.main(mount, tmp_path / "home", OwnUserRuntime, popen, lambda _: handlers[signal.SIGTERM](),
+                   browser_home=tmp_path / "browser", capable=lambda: False, switch=lambda uid: 1 / 0) == 0
+    (argv, kwargs), = started
+    assert "preexec_fn" not in kwargs and f"--user-data-dir={tmp_path / 'home' / 'profile'}" in argv
+    assert "runs as the pod's root" in capsys.readouterr().err
+
+
+def test_a_browser_that_cannot_become_its_user_starts_as_root_instead(tmp_path, monkeypatch, capsys):
+    """Its user not to be had after all (the child could not take it): the browser starts again as root with a profile
+    of root's - it never stays away."""
+    mount = own_user_mount(tmp_path)
+    handlers, started = {}, []
+    monkeypatch.setattr(rt.signal, "signal", lambda number, handler: handlers.__setitem__(number, handler))
+    monkeypatch.setattr(rt.os, "environ", dict(os.environ))
+    ticks = []
+
+    def popen(argv, **kwargs):
+        started.append((argv, kwargs))
+        if "preexec_fn" in kwargs:
+            raise subprocess.SubprocessError("Exception occurred in preexec_fn.")
+        return OwnUserRuntime.Process("browser")
+
+    def sleep(_):
+        ticks.append(1)
+        if len(ticks) > 2:
+            handlers[signal.SIGTERM]()
+    assert rt.main(mount, tmp_path / "home", OwnUserRuntime, popen, sleep, browser_home=tmp_path / "browser",
+                   capable=lambda: True, switch=lambda uid: None) == 0
+    assert len(started) == 2 and "preexec_fn" in started[0][1] and "preexec_fn" not in started[1][1]
+    assert f"--user-data-dir={tmp_path / 'home' / 'profile'}" in started[1][0]
+    assert "as the pod's root" in capsys.readouterr().err
+
+
+# A browser run as the pod's root keeps none of its container's capabilities (review round 2, R2 #2): the container of
+# a browser of its own user carries SETUID, SETGID, SETPCAP and KILL for its runtime; a root process keeps them across
+# execve (its bounding set is those four), so a --no-sandbox browser the agent drives could have become the proxy's,
+# the QUIC gateway's or tor's user, whose sockets the pod's firewall lets past. Every root browser - the fallback, a
+# kept profile, Tor Browser, Chromium handing a URL over - starts through runtime.DROP_ALL as Xvfb and x11vnc do, the
+# runtime itself drops its own capabilities once its browser runs as root (it needs none then), and the fallback is
+# said in the display's state, where the app and `sandbox-ai browser status` read it.
+
+def root_fallback(tmp_path, monkeypatch, capable=True, kind="chromium", profile="fresh", url=None, mount=None):
+    """rt.main with a child that cannot take the browser's user (CAPABLE: the container has the capabilities): what
+    popen started [(argv, kwargs)] and how often the runtime dropped its capabilities."""
+    mount = mount or own_user_mount(tmp_path, kind, profile)
+    handlers, started, ticks, dropped = {}, [], [], []
+    monkeypatch.setattr(rt.signal, "signal", lambda number, handler: handlers.__setitem__(number, handler))
+    monkeypatch.setattr(rt.os, "environ", dict(os.environ))
+    monkeypatch.setattr(rt, "TOR_BROWSER_DIR", tmp_path / "tor-browser")
+
+    def popen(argv, **kwargs):
+        started.append((argv, kwargs))
+        if "preexec_fn" in kwargs:
+            raise subprocess.SubprocessError("Exception occurred in preexec_fn.")  # setresuid(953) refused
+        return OwnUserRuntime.Process("browser")
+
+    def sleep(_):
+        ticks.append(1)
+        if len(ticks) == 1 and url:
+            (mount / "vnc" / rt.OPEN_REQUEST).write_text(url)
+        if len(ticks) > 2:
+            handlers[signal.SIGTERM]()
+    assert rt.main(mount, tmp_path / "home", OwnUserRuntime, popen, sleep, browser_home=tmp_path / "browser",
+                   capable=lambda: capable, switch=lambda uid: None, drop=lambda: dropped.append(True)) == 0
+    return started, dropped
+
+
+def test_the_browser_that_falls_back_to_root_starts_without_any_capability_and_says_so(tmp_path, monkeypatch,
+                                                                                        capsys):
+    started, dropped = root_fallback(tmp_path, monkeypatch)
+    (own_argv, own_kwargs), (argv, kwargs) = started
+    assert "preexec_fn" in own_kwargs and own_argv[:1] == ["chromium"]  # (its own user: the child's switch, no setpriv)
+    assert argv[:len(rt.DROP_ALL)] == rt.DROP_ALL and argv[len(rt.DROP_ALL)] == "chromium"
+    assert "preexec_fn" not in kwargs and f"--user-data-dir={tmp_path / 'home' / 'profile'}" in argv
+    assert dropped == [True]  # (the runtime needs none once its browser runs as root)
+    state = json.loads((tmp_path / "mount" / "vnc" / rt.DISPLAY_STATE).read_text())
+    assert "could not run as its own user" in state["root"]
+    shown = b.display_state(tmp_path / "mount" / "vnc")
+    assert "could not run as its own user" in shown["root"] and shown["size"] == [800, 600]
+    assert "as the pod's root" in capsys.readouterr().err
+
+
+def test_a_container_without_the_capabilities_runs_its_root_browser_without_any_either_and_says_so(tmp_path,
+                                                                                                   monkeypatch):
+    started, dropped = root_fallback(tmp_path, monkeypatch, capable=False)
+    (argv, kwargs), = started
+    assert argv[:len(rt.DROP_ALL)] == rt.DROP_ALL and "preexec_fn" not in kwargs and dropped == [True]
+    assert "made by an older sandbox-ai" in b.display_state(tmp_path / "mount" / "vnc")["root"]
+
+
+def test_chromium_of_root_hands_a_url_over_without_any_capability(tmp_path, monkeypatch):
+    started, _ = root_fallback(tmp_path, monkeypatch, url="https://example.org/")
+    handed = [argv for argv, _ in started if argv[-1] == "https://example.org/"]
+    assert handed and all(argv[:len(rt.DROP_ALL)] == rt.DROP_ALL for argv in handed)
+
+
+@pytest.mark.parametrize("kind, profile", [("chromium", "session"), ("firefox", "dir"), ("torbrowser", "fresh")])
+def test_a_browser_that_runs_as_root_by_its_kind_starts_without_any_capability(tmp_path, monkeypatch, kind, profile):
+    """A kept profile and Tor Browser run as the pod's root by design (no user of their own was asked for): through
+    DROP_ALL too, with Tor Browser's own folder and environment kept - and nothing said, nothing fell back."""
+    mount = own_user_mount(tmp_path, kind, profile)
+    (mount / "profile").mkdir()
+    started, dropped = root_fallback(tmp_path, monkeypatch, kind=kind, profile=profile, mount=mount)
+    (argv, kwargs), = started
+    assert argv[:len(rt.DROP_ALL)] == rt.DROP_ALL and "preexec_fn" not in kwargs and dropped == [True]
+    if kind == "torbrowser":
+        assert kwargs["cwd"] == str(tmp_path / "tor-browser") and kwargs["env"]["TOR_PROVIDER"] == "none"
+    assert b.display_state(mount / "vnc")["root"] is None
+
+
+def test_a_browser_of_its_own_user_keeps_the_runtimes_capabilities_for_its_restarts(tmp_path, monkeypatch):
+    """Its own user: the runtime keeps SETUID, SETGID (each start's child takes the user), KILL (it stops the browser)
+    and SETPCAP (Xvfb's and x11vnc's setpriv at a restart of the display) - nothing dropped, nothing said."""
+    mount = own_user_mount(tmp_path)
+    handlers, started, dropped = {}, [], []
+    monkeypatch.setattr(rt.signal, "signal", lambda number, handler: handlers.__setitem__(number, handler))
+    monkeypatch.setattr(rt.os, "environ", dict(os.environ))
+
+    def popen(argv, **kwargs):
+        started.append(argv)
+        return OwnUserRuntime.Process("browser")
+    assert rt.main(mount, tmp_path / "home", OwnUserRuntime, popen, lambda _: handlers[signal.SIGTERM](),
+                   browser_home=tmp_path / "browser", capable=lambda: True, switch=lambda uid: None,
+                   drop=lambda: dropped.append(True)) == 0
+    assert started[0][:1] == ["chromium"] and dropped == []
+    assert b.display_state(mount / "vnc")["root"] is None
+
+
+def test_the_runtimes_drop_is_pid1s_beside_it_and_a_failure_is_said_never_fatal(tmp_path, monkeypatch, capsys):
+    """The runtime's own drop (the container's start passes none: main's default) is pid1.drop_capabilities of the
+    pid1.py mounted beside it; one that fails leaves the browser started all the same."""
+    mount = own_user_mount(tmp_path, profile="session")
+    (mount / "profile").mkdir()
+    (mount / "pid1.py").write_text(f"def drop_capabilities():\n    open({str(tmp_path / 'dropped')!r}, 'w').close()\n")
+    handlers, started = {}, []
+    monkeypatch.setattr(rt.signal, "signal", lambda number, handler: handlers.__setitem__(number, handler))
+    monkeypatch.setattr(rt.os, "environ", dict(os.environ))
+
+    def popen(argv, **kwargs):
+        started.append(argv)
+        return OwnUserRuntime.Process("browser")
+    assert rt.main(mount, tmp_path / "home", OwnUserRuntime, popen, lambda _: handlers[signal.SIGTERM]()) == 0
+    assert (tmp_path / "dropped").exists() and started[0][:len(rt.DROP_ALL)] == rt.DROP_ALL
+    (mount / "pid1.py").write_text("def drop_capabilities():\n    raise OSError(1, 'Operation not permitted')\n")
+    assert rt.main(mount, tmp_path / "home", OwnUserRuntime, popen, lambda _: handlers[signal.SIGTERM]()) == 0
+    assert "keeps its capabilities" in capsys.readouterr().err and len(started) == 2
+
+
+def test_the_browsers_drop_all_is_the_supervisors():
+    assert rt.DROP_ALL == s.RUNTIME.DROP_ALL
+
+
+@pytest.mark.parametrize("profile", ["session", "dir"])
+def test_a_kept_profile_runs_as_root_even_when_asked(tmp_path, monkeypatch, profile):
+    mount = own_user_mount(tmp_path, profile=profile)
+    (mount / "profile").mkdir()
+    handlers, started = {}, []
+    monkeypatch.setattr(rt.signal, "signal", lambda number, handler: handlers.__setitem__(number, handler))
+    monkeypatch.setattr(rt.os, "environ", dict(os.environ))
+
+    def popen(argv, **kwargs):
+        started.append((argv, kwargs))
+        return OwnUserRuntime.Process("browser")
+    assert rt.main(mount, tmp_path / "home", OwnUserRuntime, popen, lambda _: handlers[signal.SIGTERM](),
+                   browser_home=tmp_path / "browser", capable=lambda: True, switch=lambda uid: 1 / 0) == 0
+    (argv, kwargs), = started
+    assert "preexec_fn" not in kwargs and f"--user-data-dir={mount / 'profile'}" in argv
+
+
+def test_capable_reads_the_runtimes_own_capabilities(tmp_path):
+    status = tmp_path / "status"
+    status.write_text("Name:\tpython3\nCapEff:\t00000000000001e0\n")  # setuid, setgid, setpcap, kill
+    assert rt.can_become(status) is True
+    status.write_text("Name:\tpython3\nCapEff:\t00000000000000c0\n")  # setuid, setgid: no kill
+    assert rt.can_become(status) is False
+    status.write_text("Name:\tpython3\nCapEff:\t0000000000000000\n")
+    assert rt.can_become(status) is False
+    assert rt.can_become(tmp_path / "absent") is False
+
+
+def test_the_switch_takes_every_id_and_no_group(monkeypatch):
+    calls = []
+    monkeypatch.setattr(rt.os, "setgroups", lambda groups: calls.append(("groups", groups)))
+    monkeypatch.setattr(rt.os, "setresgid", lambda *ids: calls.append(("gid", ids)))
+    monkeypatch.setattr(rt.os, "setresuid", lambda *ids: calls.append(("uid", ids)))
+    monkeypatch.setattr(rt.os, "umask", lambda mask: calls.append(("umask", mask)))
+    rt.switch_user(953)
+    assert calls == [("groups", []), ("gid", (953, 953, 953)), ("uid", (953, 953, 953)), ("umask", 0o077)]
+
+
+def test_a_url_handed_to_chromium_of_its_own_user_is_handed_as_that_user(tmp_path, monkeypatch):
+    """Chromium's second start hands a URL to the running one through its profile's singleton socket: as root it could
+    not reach that profile of another user's (0700), so it runs as the browser's user too (without preparing it)."""
+    mount = own_user_mount(tmp_path)
+    handlers, started, switched = {}, [], []
+    monkeypatch.setattr(rt.signal, "signal", lambda number, handler: handlers.__setitem__(number, handler))
+    monkeypatch.setattr(rt.os, "environ", dict(os.environ))
+    monkeypatch.setattr(rt, "prepare_own", lambda *args: started.append("prepared"))
+
+    def popen(argv, **kwargs):
+        started.append(argv[-1])
+        kwargs["preexec_fn"]()
+        return OwnUserRuntime.Process("browser")
+    ticks = []
+
+    def sleep(_):
+        ticks.append(1)
+        if len(ticks) == 1:  # (once it runs: a URL to open)
+            (mount / "vnc" / rt.OPEN_REQUEST).write_text("https://example.org/")
+        else:
+            handlers[signal.SIGTERM]()
+    assert rt.main(mount, tmp_path / "home", OwnUserRuntime, popen, sleep, browser_home=tmp_path / "browser",
+                   capable=lambda: True, switch=switched.append) == 0
+    # its first start (prepared by its user), then the URL handed over (its user too, nothing prepared)
+    assert started == ["about:blank", "prepared", "https://example.org/"] and switched == [953, 953]
+
+
+@pytest.mark.skipif(rt.can_become(), reason="this process may change its user: the switch would succeed")
+def test_a_switch_that_is_refused_is_the_subprocess_error_the_runtime_falls_back_on():
+    """What the runtime catches (test_a_browser_that_cannot_become_its_user_starts_as_root_instead) is what a real
+    popen raises when the child may not take the browser's user."""
+    with pytest.raises(subprocess.SubprocessError):
+        subprocess.Popen(["true"], preexec_fn=rt.as_browser(rt.BROWSER_UID), stdin=subprocess.DEVNULL)
+
+
+def test_a_profile_its_user_could_not_prepare_starts_no_browser_without_its_settings(monkeypatch, capsys):
+    ended = []
+
+    class Ended(Exception):
+        pass
+
+    def exit_(code):
+        ended.append(code)
+        raise Ended
+    monkeypatch.setattr(rt.os, "_exit", exit_)
+
+    def prepare():
+        raise OSError("read-only file system")
+    with pytest.raises(Ended):
+        rt.as_browser(953, prepare, switch=lambda uid: None)()
+    assert ended == [rt.PREPARE_FAILED] and "could not be prepared (read-only file system)" in capsys.readouterr().err
+
+
+def ending_runtime(events):
+    """runtime.py's display for main(): it stays up; its processes stopped are recorded."""
+    class Process:
+        returncode = None
+
+        def poll(self):
+            return None
+
+    class Runtime:
+        VNC_DIR = None
+
+        @staticmethod
+        def start_gui(cfg):
+            return [Process(), Process()]
+
+        @staticmethod
+        def prove_display(display):
+            return True
+
+        @staticmethod
+        def stop_process(process):
+            events.append("stop")
+    return Runtime
+
+
+def test_a_browser_that_ends_is_said_and_its_display_state_says_why_it_was_not_started_again(tmp_path, monkeypatch,
+                                                                                             capsys):
+    """The user's report (0.2.85, 2026-12-21): the browser's window was there briefly and closed, no error anywhere.
+    Each end of the browser is said (its exit status or signal) and kept in the display's state; once it ended too
+    often the state says why it is not started again - `sandbox-ai browser status` and the app's view read it."""
+    mount = tmp_path / "mount"
+    (mount / "vnc").mkdir(parents=True)
+    (mount / "config.json").write_text(json.dumps({"kind": "chromium", "control": "human", "screen": "800x600x24",
+                                                   "display": ":42", "cdp_port": None, "profile": "fresh"}))
+    monkeypatch.setattr(rt.signal, "signal", lambda number, handler: None)
+    monkeypatch.setattr(rt.os, "environ", dict(os.environ))
+    monkeypatch.setattr(rt, "RESTARTS", 3)
+    events = []
+
+    class Crashing:
+        returncode = -signal.SIGSEGV
+
+        def poll(self):
+            return self.returncode
+
+    def popen(argv, **kwargs):
+        events.append("browser")
+        return Crashing()
+    assert rt.main(mount, tmp_path / "home", ending_runtime(events), popen, lambda _: None) == 1
+    assert events.count("browser") == 4  # (its first start and RESTARTS more)
+    err = capsys.readouterr().err
+    assert err.count("sandbox-ai browser: it ended (signal SIGSEGV); started again") == 3
+    assert "sandbox-ai browser: it ended (signal SIGSEGV) 4 times within 10 minutes; not started again" in err
+    state = json.loads((mount / "vnc" / rt.DISPLAY_STATE).read_text())
+    assert state["ended"] == {"why": "signal SIGSEGV", "count": 4}
+    assert state["gone"] == "it ended (signal SIGSEGV) 4 times within 10 minutes; not started again"
+    shown = b.display_state(mount / "vnc")
+    assert shown["gone"] == state["gone"] and shown["ended"] == {"why": "signal SIGSEGV", "count": 4}
+    assert rt.ended_why(0) == "its window was closed" and rt.ended_why(1) == "exit status 1"
+    assert rt.ended_why(-200) == "signal 200"
+
+
+def test_firefox_runs_without_its_user_namespace_sandbox_which_crashed_every_tab(tmp_path, monkeypatch):
+    """Live on podman machine (2026-12-21): Firefox's content processes died at once ("Sandbox: chroot: EPERM" as its
+    own user, "writing /proc/self/uid_map: EPERM" as root) - every tab "Gah. Your tab just crashed". With
+    MOZ_ASSUME_USER_NS=0 its sandbox keeps seccomp and needs no user namespace: the page renders."""
+    for kind in ("firefox", "torbrowser", "chromium"):
+        mount = tmp_path / kind
+        (mount / "vnc").mkdir(parents=True)
+        (mount / "config.json").write_text(json.dumps({"kind": kind, "control": "human", "screen": "800x600x24",
+                                                       "display": ":42", "cdp_port": None, "profile": "fresh"}))
+        handlers, seen = {}, []
+        monkeypatch.setattr(rt.signal, "signal", lambda number, handler: handlers.__setitem__(number, handler))
+        monkeypatch.setattr(rt.os, "environ", {k: v for k, v in os.environ.items() if k != "MOZ_ASSUME_USER_NS"})
+        monkeypatch.setattr(rt, "tor_browser_environment", lambda cfg, home: {})
+        monkeypatch.setattr(rt, "settings", lambda cfg, profile: None)
+
+        class Process:
+            def poll(self):
+                return None
+
+        def popen(argv, **kwargs):
+            seen.append((kwargs.get("env") or rt.os.environ).get("MOZ_ASSUME_USER_NS"))
+            return Process()
+        assert rt.main(mount, tmp_path / f"home-{kind}", ending_runtime([]), popen,
+                       lambda _: handlers[signal.SIGTERM]()) == 0
+        assert seen == (["0"] if kind != "chromium" else [None]), kind

@@ -48,6 +48,9 @@ def ask_machine(directory, record, request, timeout, fds=(), runner=None):
     except OSError as exc:
         raise ValueError(f"podman exec did not run ({exc.strerror or exc})") from None
     lines = (done.stdout or "").strip().splitlines()
+    if done.returncode == launcher().RUNTIME.CONTROL_NOT_UP:  # (as ask_socket says it: the caller may try again)
+        raise ValueError("the sandbox does not answer yet: its control socket is not there - it is still starting "
+                         "(try again once it is up) or has ended (sandbox-ai list)")
     if done.returncode != 0 or not lines:
         why = launcher().printable((done.stderr or "").strip().splitlines()[-1][:300]) if (done.stderr or "").strip() \
             else f"status {done.returncode}"
@@ -646,6 +649,9 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
     relayed = sorted({int(p) for p in result.get("host_ports", []) if isinstance(p, int)})
     taint = result.get("taint") if isinstance(result.get("taint"), dict) else None
     pause = result.get("privacy_pause") if isinstance(result.get("privacy_pause"), dict) else None
+    # whose HTTPS and HTTP the proxy reads the name of first (net peek; none: --address-by-name ask, an older run)
+    peek = {k: v for k, v in result["peek"].items() if k in ("agent", "artex") and isinstance(v, bool)} \
+        if isinstance(result.get("peek"), dict) else None
     # The decisions per kind of question that pass or refuse without a question (--decide, approvals kinds).
     decide = {str(k): str(v) for k, v in (result.get("decide") or {}).items() if isinstance(v, str)} \
         if isinstance(result.get("decide"), dict) else None
@@ -679,6 +685,7 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                         **({"started": [e for e in started if isinstance(e, dict)]} if isinstance(started, list) else {}),
                         **({"taint": taint} if taint is not None else {}),
                         **({"privacy_pause": pause} if pause is not None else {}),
+                        **({"peek": peek} if peek is not None else {}),
                         **({"decide": decide} if decide else {}),
                         "host_wildcards": list(wildcards),
                         **({"shared_wildcards": risky} if risky else {}),
@@ -742,6 +749,10 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                     "or pushes refused in a row; every write and push it covers is refused until then", "warn"))
         if hints:
             out(t.style(f"  lift it: sandbox-ai net resume-writes {printable(run) if run else '[RUN]'}", "muted"))
+        out("")
+    if peek:
+        out(t.style("  the name before the question: " + ", ".join(
+            f"{'ARTEX' if part == 'artex' else part} {'on' if on else 'off'}" for part, on in peek.items()), "muted"))
         out("")
     total = len(nets) + len(https) + len(tcp) + len(udp) + len(dns) + len(relayed)
     if isinstance(started, list):

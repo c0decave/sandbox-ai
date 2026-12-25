@@ -18,6 +18,9 @@
   sandbox-ai net untaint [RUN]                         take back the run's taint (untrusted content entered it)
   sandbox-ai net resume-writes [RUN]                   lift the pause of its writes and pushes (the privacy
                                                        check refused 3 in 5 minutes)
+  sandbox-ai net peek [RUN] [--part agent|artex on|off]
+                                                       whose HTTPS and HTTP the proxy reads the name of before it
+                                                       asks (default: the agent's, not ARTEX's: its scans see 443/80)
   sandbox-ai net cut [RUN] MODE [--only] | --all-runs MODE
                                                        the kill switch: MODE remote (only the local network and the
                                                        host's ports stay), local (only the internet stays), api (only

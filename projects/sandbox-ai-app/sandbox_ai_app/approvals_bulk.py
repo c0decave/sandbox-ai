@@ -373,10 +373,19 @@ class BulkMixin:
                                         "these questions allow."))
                 return
             title = tr("Allow all open questions: {what}", what=what)
+            # What a connection's answer opens, as its own Allow button says (pages.scope_tips): once and for the run
+            # its address; always also the name its certificate proves on the approved connection (approvals.answer:
+            # remembered and released for the run, release_remembered).
+            connection = tr("a connection's address is opened and remembered - where it names a host on HTTPS (port "
+                            "443), the name instead if its certificate proves it on that connection: remembered and "
+                            "released for the run, every address that proves to be it") if scope == "always" else \
+                tr("a connection's address is opened (that address only, not the name it claims: Allow the name on "
+                   "its question opens HTTPS (port 443) of every address of the name)")
             text = tr("Allow the {count} open questions of {what} - {scope}?\n\nEach is answered as its own Allow "
-                      "would answer it: a connection or a name is opened, a request, a tool call or a push goes "
-                      "through (at most for the run). A canary's alarm, a page to open and a known malicious "
-                      "package stay open for you.\n\n{list}", count=len(entries), what=what,
+                      "would answer it: {connection}; a looked-up name is opened, a request, a tool call or a push "
+                      "goes through (at most for the run). A canary's alarm, a page to open and a known malicious "
+                      "package stay open for you.\n\n{list}",
+                      count=len(entries), what=what, connection=connection,
                       scope=scope_words(scope), list=listing([P.describe(question) for _, question, _ in entries]))
             if not ask_first(self, "approvals-allow-all", title, text, tr("Allow all")):
                 return

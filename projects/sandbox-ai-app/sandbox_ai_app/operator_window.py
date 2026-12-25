@@ -547,11 +547,12 @@ class ApprovalsPane(QWidget):
     answers as there) - with its keys while the focus is in this pane: Ctrl+Return allows once, Ctrl+Shift+Return
     for this run, Ctrl+Shift+A always, Return in the list as the main (emphasised) button, Ctrl+Shift+D (Delete in
     the list) denies for the run, Ctrl+Shift+K blocks always. The keys are taken by a filter on this pane's own widgets
-    (never one on the whole application)."""
+    (never one on the whole application). Its buttons are the page's: Allow the name too, the main answer from the
+    second question for a name (Return gives it - never an answer no button here shows)."""
 
     def __init__(self, owner):
         super().__init__()
-        from .pages import ArgumentsBox, allow_buttons
+        from .pages import ArgumentsBox, allow_buttons, name_button
         self.owner, self.keys = owner, None
         self.back_to = None  # (what had the keyboard before its key gave it to this list: given back when none waits)
         layout = QVBoxLayout(self)
@@ -575,8 +576,9 @@ class ApprovalsPane(QWidget):
         self.block_button.setToolTip(tr("Refused now and at every later start of this project, without a question "
                                         "(Ctrl+Shift+K)"))
         self.block_button.clicked.connect(lambda _=False: self.answer("block"))
-        layout.addWidget(flow(self.allow_button, self.allow_run_button, self.allow_always_button, self.deny_button,
-                              self.block_button))
+        name_button(self)  # (Allow the name: its menu of scopes, as on the Approvals page)
+        layout.addWidget(flow(self.allow_button, self.allow_run_button, self.allow_always_button,
+                              self.allow_name_button, self.deny_button, self.block_button))
         from .pages import PressClock, answers_of, guard_menu
         PressClock(self, answers_of(self))  # (a click pressed as its question appeared answers nothing)
         guard_menu(self, self.table)  # (its menu: the question it was opened for, or nothing)
@@ -652,7 +654,8 @@ class ApprovalsPane(QWidget):
             set_enabled(button, why is None, why)
         set_enabled(self.deny_button, rules["deny"] is None, rules["deny"])
         set_enabled(self.block_button, rules["block"] is None, rules["block"])
-        from .pages import answers_for, arrange_answers
+        from .pages import answers_for, arrange_answers, update_name_button
+        update_name_button(page, self, entry)
         arrange_answers(self, page, entry, self.table)
         answers_for(self, page.key_of(entry) if entry is not None else None)
 
@@ -668,7 +671,8 @@ class ApprovalsPane(QWidget):
         QTimer.singleShot(0, lambda: alive(self) and self.show_questions(force=True))
 
     def act_name(self, scope, entry=None):
-        """The right-click menu's All addresses of NAME (pages.release_group): as the Approvals page's Allow the name."""
+        """Allow the name (its menu, Return where it is the main answer, the right-click menu's All addresses of NAME:
+        pages.release_group): as the Approvals page's Allow the name."""
         from .pages import fresh_click, name_refused
         entry = entry or self.current()
         if entry is not None and not fresh_click(self) and name_refused(self.page(), entry, scope) is None:
@@ -688,6 +692,9 @@ class ApprovalsPane(QWidget):
         QTimer.singleShot(0, lambda: alive(self) and self.show_questions(force=True))
 
     def shortcut(self, action):
+        if action == "allow-run" and getattr(self, "main_scope", "once") == "name":
+            self.act_name("run")  # (the main answer: Allow the name for this run, as on the Approvals page)
+            return
         main = self.allow_run_button if getattr(self, "main_scope", "once") == "run" else self.allow_button
         button = {"allow": self.allow_button, "allow-run": main, "always": self.allow_run_button,
                   "always-later": self.allow_always_button, "deny": self.deny_button, "deny-key": self.deny_button,

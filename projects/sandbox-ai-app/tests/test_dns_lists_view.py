@@ -823,17 +823,23 @@ def real(tmp_path, monkeypatch):
     return api
 
 
+BUILTIN = "sandbox-ai-telemetry"
+
+
 def test_the_real_command_answers_what_the_methods_read(real, tmp_path):
     catalog = real.dns_catalog("local")
     ids = [e["id"] for c in catalog["categories"] for e in c["lists"]]
     assert "hagezi-pro" in ids and catalog["recommended"] and catalog["exclusive"]["hagezi-main"]
-    assert real.dns_enable("local", ["hagezi-light"])["enabled"] == ["hagezi-light"]
+    # (sandbox-ai's own list ships ticked and copied from the package, never downloaded: 0.2.86, review D1)
+    assert real.dns_enable("local", ["hagezi-light"])["enabled"] == [BUILTIN, "hagezi-light"]
     again = real.dns_enable("local", ["hagezi-pro"])
-    assert again == {"enabled": ["hagezi-pro"], "replaced": [["hagezi-light", "hagezi-pro", "hagezi-main"]]}
+    assert again == {"enabled": [BUILTIN, "hagezi-pro"], "replaced": [["hagezi-light", "hagezi-pro", "hagezi-main"]]}
     status = real.dns_status("local")
-    assert status["enabled"] == ["hagezi-pro"] and status["lists"][0]["synced"] is False
-    assert "not synced" in status["lists"][0]["problem"]
-    assert set(real.dns_enable("local", recommended=True)["enabled"]) == {"hagezi-pro"} | set(catalog["recommended"])
+    rows = {row["id"]: row for row in status["lists"]}
+    assert status["enabled"] == [BUILTIN, "hagezi-pro"] and rows["hagezi-pro"]["synced"] is False
+    assert "not synced" in rows["hagezi-pro"]["problem"] and rows[BUILTIN]["synced"] and not rows[BUILTIN]["problem"]
+    assert set(real.dns_enable("local", recommended=True)["enabled"]) == \
+        {BUILTIN, "hagezi-pro"} | set(catalog["recommended"])
     assert real.dns_disable("local", everything=True) == {"enabled": []}
     assert real.dns_mute("local", ["hagezi-pro"])[0] == 0 and real.muted_dns_lists() == {"hagezi-pro"}
     assert real.dns_status("local")["muted"] == ["hagezi-pro"]
@@ -856,12 +862,13 @@ def test_the_page_over_the_real_command_ticks_the_recommended_lists(real, qapp, 
     view = DnsListsView(real)
     view.refresh()
     assert wait(lambda: len(view.boxes) > 60), view.status.text()
-    assert not any(box.isChecked() for box in view.boxes.values())
+    # (only sandbox-ai's own list, ticked as it ships: 0.2.86, review D1)
+    assert {i for i, box in view.boxes.items() if box.isChecked()} == {BUILTIN}
     view.recommended_button.click()
     assert wait(lambda: view.status.text() == "The recommended lists are ticked. Sync now downloads them.")
     recommended = {i for i, e in view.entries.items() if e.get("recommended")}
-    assert recommended and wait(lambda: {i for i, b in view.boxes.items() if b.isChecked()} == recommended)
-    assert wait(lambda: view.counts.text().startswith(f"{len(recommended)} lists ticked"))
+    assert recommended and wait(lambda: {i for i, b in view.boxes.items() if b.isChecked()} == recommended | {BUILTIN})
+    assert wait(lambda: view.counts.text().startswith(f"{len(recommended | {BUILTIN})} lists ticked"))
     assert all(view.items[i].text(4) == "not synced" for i in recommended)
     view.none_boxes[("all-in-one", "hagezi-main")].click()
     assert wait(lambda: not view.boxes["hagezi-pro"].isChecked() and view.none_boxes[("all-in-one", "hagezi-main")].isChecked())

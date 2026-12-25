@@ -96,6 +96,20 @@
  ],
  "lists": [
   {
+   "id": "sandbox-ai-telemetry",
+   "name": "sandbox-ai: telemetry, crash reports, analytics (built in)",
+   "category": "telemetry",
+   "source": "sandbox-ai",
+   "homepage": "https://github.com/c0decave/sandbox-ai",
+   "builtin": "dns_telemetry.txt",
+   "format": "domains",
+   "kind": "domains",
+   "license": "MIT",
+   "note": "Shipped with sandbox-ai and ticked by default (the agents' telemetry is off): the intake names of telemetry, crash reports and analytics only, never an API, a login or a registry an agent needs. Nothing to download. Your exception: sandbox-ai dns-lists allow NAME.",
+   "note_de": "Mit sandbox-ai ausgeliefert und standardmäßig angehakt (die Telemetrie der Agenten ist aus): nur die Annahme-Namen von Telemetrie, Absturzberichten und Analyse, nie eine API, eine Anmeldung oder eine Paketquelle, die ein Agent braucht. Nichts herunterzuladen. Ihre Ausnahme: sandbox-ai dns-lists allow NAME.",
+   "verified": "2026-12-20"
+  },
+  {
    "id": "hagezi-light",
    "name": "HaGeZi Light",
    "category": "all-in-one",

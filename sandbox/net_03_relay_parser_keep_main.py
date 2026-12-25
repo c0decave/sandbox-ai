@@ -239,6 +239,17 @@ def parser(lean=False):
                                               "or pushes refused by the privacy check (3 in 5 minutes), every one it "
                                               "covers is refused for 15 minutes; this lets them be checked again now.")
     resumed.add_argument("run", nargs="?")
+    peeking = commands.add_parser(
+        "peek", help="whose HTTPS and HTTP the proxy reads the name of before it asks",
+        description="Whose connections to HTTPS and HTTP (ports 443, 80) at an address nobody allowed reach the "
+                    "connection proxy, which reads the name they send before it asks: it asks with that name, and "
+                    "lets a released name or one below an allowed domain through unasked. A part that is off is "
+                    "held at its SYN and asked \"address only\". Peeking answers those ports \"open\" at every "
+                    "address, which a port scan reads as such: on for the agent, off for ARTEX at each start. The "
+                    "MCP servers' own egress gate always reads the name first. Without on|off: shown.")
+    peeking.add_argument("words", nargs="*", metavar="[RUN] [on|off]")
+    peeking.add_argument("--part", choices=("agent", "artex"), help="the part to switch")
+    peeking.add_argument("-j", "--json", action="store_true", help="as JSON, for scripts")
     cutting = commands.add_parser(
         "cut", help="the kill switch: cut a running sandbox's network",
         description="The kill switch: cut a running sandbox's network down at once. MODE: remote (the internet is "
@@ -489,6 +500,8 @@ def approval_scopes(record):
         key = ("host", target["host"]) if "host" in target else ("tcp", target["tcp"])
         if str(result.get("reason") or "").startswith(a.RELEASED_REASON.split("{")[0]):
             continue  # the host's own answer for what the start released: the start has it, nothing of the run's
+        if result.get("released") is True:
+            continue  # closed by a release made meanwhile (net allow, a name): that release is what the run was given
         automatic = result.get("reason") == a.AUTO_REASON
         scope = result["scope"]
         known = found.get(key)
@@ -1027,8 +1040,17 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
         return relay_main(argv[1:])
     # The first word names the command (the parser has no option but --help before it): only allow and revoke need
     # their options.
+    if argv[:1] == ["peek"]:  # [RUN] [on|off] before or after --part PART (argparse takes no words after it)
+        words, options, rest = [], [], iter(argv[1:])
+        for word in rest:
+            options += [word, next(rest, "")] if word == "--part" else [word] if word.startswith("-") else []
+            words += [] if word.startswith("-") else [word]
+        argv = ["peek", *words, *options]
     args = parser(lean=argv[:1] in (["list"], ["show"], ["untaint"], ["resume-writes"], ["stop"],
-                                    ["cut"])).parse_args(argv)
+                                    ["cut"], ["peek"])).parse_args(argv)
+    if args.command == "peek":  # [RUN] [on|off]
+        args.state = args.words.pop() if args.words and args.words[-1] in ("on", "off") else None
+        args.run = args.words[0] if len(args.words) == 1 else None
     # --allow-domain D is --allow-host D '*.D' from here on, as at the start (the launcher's expand_domains).
     args.domain_hosts = launcher().expand_domains(args) if getattr(args, "allow_domain", None) else []
     # --allow-shared-wildcard '*.D' is --allow-host '*.D', its risk confirmed (the launcher's expand_shared_wildcards).
@@ -1067,6 +1089,9 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                     raise ValueError(orphaned_text(exc.entry, "net cut off")) from None
                 return cut_with_orphans(runs, orphan, mode, [orphan], out, alone=args.only, as_json=args.json)
             return cut_runs(runs, record, mode, out, alone=args.only, as_json=args.json)
+        if args.command == "peek" and (len(args.words) > 1 or (args.state is None) != (args.part is None)):
+            raise ValueError("give [RUN] [--part agent|artex on|off]" if len(args.words) > 1 or args.state is None
+                             else "give the part: --part agent or --part artex")
         try:
             record = choose(runs, args.run, command=command or f"net {args.command}")
         except NotRunning as exc:
@@ -1120,6 +1145,18 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             out(f"{launcher().printable(record.get('run', args.run))}: " + (
                 f"the pause of its writes (until {launcher().printable(str(was.get('until', '?')))}) is lifted: they "
                 "are checked again" if was else "its writes were not paused (a pause is lifted all the same)"))
+            return 0
+        if args.command == "peek":
+            answer = ask(record["directory"], {"op": "peek", **({"part": args.part, "on": args.state == "on"}
+                                                                 if args.state else {})})
+            peek = answer.get("peek") if isinstance(answer.get("peek"), dict) else {}
+            if args.json:
+                out(json.dumps({"run": record.get("run", args.run), "peek": peek, "changed": bool(answer.get("changed"))}))
+                return 0
+            shown = ", ".join(f"{'ARTEX' if part == 'artex' else part} {'on' if on else 'off'}"
+                              for part, on in peek.items())
+            out(f"{launcher().printable(record.get('run', args.run))}: the name before the question: " +
+                (shown or "off (every connection is asked about by its address: --address-by-name ask)"))
             return 0
         if args.command == "untaint":
             answer = ask(record["directory"], {"op": "untaint"})
@@ -1410,6 +1447,11 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                 "give stay closed - its connection to one is asked about as any other (sandbox-ai approvals list), or "
                 "release the name itself: sandbox-ai net allow --allow-host NAME (HTTPS, port 443)")
         if args.command == "allow":
+            for host in args.allow_host:  # (an address as a host: HTTPS alone, as for a name - never silent)
+                if re.fullmatch(r"[0-9.]+", host) and len(host.split(".")) == 4 and \
+                        all(part.isdigit() and int(part) < 256 for part in host.split(".")):
+                    out(f"{name}: note: --allow-host {host} opens HTTPS (port 443) only; every port: --allow-net "
+                        f"{host} (one port: --allow-tcp {host}:PORT)")
             options = (" ".join(f"--allow-shared-wildcard {h}" if h in shared else f"--allow-host {h}"
                                 for h in args.allow_host if h not in args.domain_hosts)
                        + "".join(f" --allow-domain {d}" for d in dict.fromkeys(launcher().domain_of(v)

@@ -790,7 +790,8 @@ def test_the_data_and_document_presets_offer_the_new_catalog_servers(name, serve
         assert f"mcp:{server}" not in preset.get("mcp", []), "offered, not required"
         assert P.option_values(preset, {server: server}, "--mcp") == [(server, [server])]
     assert P.option_values(preset, {}, "--mcp") == []
-    found = P.missing(preset, {server: server for server in servers}, preset["agents"][0], mcp_names=set())
+    agent = preset.get("agents", ["claude"])[0]  # (a preset for every agent names none)
+    found = P.missing(preset, {server: server for server in servers}, agent, mcp_names=set())
     assert all(any(f"MCP server {server} is not added yet" in line for line in found) for server in servers), found
     if name == "research-memory":
         rules = json.loads((ROOT / "sandbox" / "presets" / preset["rules"]).read_text())
@@ -1479,7 +1480,10 @@ def test_the_language_presets_bring_their_toolchain():
     for name, wanted in LANGUAGE_TOOLCHAINS.items():
         preset = PRESETS[name]
         assert [value for value, _ in P.option_values(preset, {}, "--toolchain")] == wanted, name
-        assert preset["category"] == "development" and preset["agents"] == list(AGENTS), name
+        # (every agent: the toolchains, hosts and servers are the launcher's, the same for each - live matrix
+        # 2026-12-21; qt-cpp names an image variant, which is built on one agent's image)
+        assert preset["category"] == "development" and preset.get("agents") == (
+            list(AGENTS) if name == "qt-cpp" else None), name
         assert set(preset["translations"]["de"]) == {"title", "description"}, name
         notes = " ".join(preset["notes"])
         assert re.search(r"\bcomes? with the preset \(--toolchain ", notes), name

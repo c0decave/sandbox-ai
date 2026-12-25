@@ -1,5 +1,77 @@
 # Part 12 of 15 of sandbox/runtime.py: not a module. runtime.py runs it in its own namespace (run_part),
 # after the part before it and before the part after it, so that the names are the ones of runtime.py.
+# --- taint: untrusted content in the run ------------------------------------------------------------
+#
+# CaMeL's rule at sandbox-ai's layer: nothing here sees how data flows inside the model's context, so once
+# untrusted content has entered a run (a response of a host, or the result of an MCP tool, that a ruleset
+# marks untrusted), every later action may depend on it. Rules with "when": {"tainted": true} hold from then
+# on (writes to hosts other than the agent's own provider, pushes, chosen MCP tools: ask). The taint lasts for
+# the whole run, and only the human takes it back (sandbox-ai net untaint); a new run starts untainted.
+
+class Taint:
+    """The run's taint, held by the supervisor. MIRROR: a copy the proxy reads (in PROXY_RUN, which the agent
+    cannot see); LOG: the file taint events are appended to (the run's connection log)."""
+
+    def __init__(self, mirror=None, log=None, clock=time.time):
+        self.mirror, self.log, self.clock = mirror, log, clock
+        # The mirror is written on a change only: the proxy reads a missing one as untainted, and a file made at
+        # start-up would be handed to the proxy's user with the rest of its directory.
+        self.lock, self.state = threading.Lock(), {"tainted": False}
+
+    def shown(self):
+        with self.lock:
+            return dict(self.state)
+
+    def mark(self, source):
+        """Untrusted content entered the run: SOURCE {"layer", "rule", "ruleset", "what"}. The first source and
+        its time are kept, later ones counted. Returns the new state."""
+        source = {key: printable_text(str(value), 300) for key, value in (source or {}).items()
+                  if key in ("layer", "rule", "ruleset", "what") and value is not None}
+        with self.lock:
+            first = not self.state.get("tainted")
+            if first:
+                self.state = {"tainted": True, "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock())),
+                              "source": source, "sources": 1}
+            else:
+                self.state["sources"] = self.state.get("sources", 1) + 1
+            state = dict(self.state)
+        if first:
+            self.write()
+            self.append({"event": "taint", "taint": state})
+        return state
+
+    def reset(self, by="the human (sandbox-ai net untaint)"):
+        """Take the taint back; only the human does. Returns the state before."""
+        with self.lock:
+            before, self.state = self.state, {"tainted": False}
+        if before.get("tainted"):
+            self.write()
+            self.append({"event": "untaint", "by": by, "was": before})
+        return before
+
+    def write(self):
+        if self.mirror is not None:
+            with contextlib.suppress(OSError):
+                write_new(Path(self.mirror), json.dumps(self.shown()), 0o644)
+
+    def append(self, record):
+        if self.log is not None:
+            # Under the connection log's lock, as the proxy writes it: its rotation (rotate_held_log) empties it under
+            # that lock - a record appended without it between the last copy and the emptying was lost.
+            with contextlib.suppress(OSError):
+                append_record(self.log, (json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                                     **record}) + "\n").encode(), 0o600)
+
+    @staticmethod
+    def because(state):
+        """Why a rule for tainted runs held: "untrusted content from WHAT (rule ID of RULESET) entered this run
+        at TIME"."""
+        source = state.get("source") or {}
+        rule = f" (rule {source['rule']} of {source.get('ruleset', '?')})" if source.get("rule") else ""
+        return f"untrusted content from {source.get('what', 'a source marked untrusted')}{rule} entered this run " \
+               f"at {state.get('since', '?')}"
+
+
 # --- rulesets --------------------------------------------------------------------------------------
 #
 # Allow, ask or deny per HTTP request (host, method, path, query, headers, JSON body) in the connection proxy
@@ -1559,6 +1631,9 @@ CONTROL_DIR = Path("/sandbox/control")
 # never mounted for the agent), which `sandbox-ai net` reads on the host and sends along.
 VM_CONTROL_DIR = Path("/run/sandbox-control")
 EXEC_TOKEN = "exec.token"
+# The control client's exit status when the supervisor's control socket is not there (yet): the host says "does not
+# answer yet", as for a socket of its own (net.ask_machine; a start registered a moment ago is still coming up).
+CONTROL_NOT_UP = 3
 CONTROL_REQUEST_LIMIT = 65536
 # The supervisor's own connections to the Mac's host ports (PortRelay upstream): marked, so the firewall lets them
 # through to the Mac's address and the proxy's redirect leaves them alone. Only a process with CAP_NET_ADMIN can mark
@@ -1844,6 +1919,16 @@ def runtime_rules(state):
 # (gate_rules), "refused" what was denied (refused_rules); the launcher writes the start's own into "proxied".
 GATE_CHAINS = ("gate", "refused")
 GATE_RESET = "reject with tcp reset"
+# The ports whose connections the SYN gate lets reach the connection proxy before anything is decided (firewall_rules'
+# GATE "peek"): HTTPS and HTTP name their server in their first bytes, which the proxy reads before it asks - a name
+# released for the run or below an allowed domain passes by that name, any other is asked about WITH its name, never
+# "address only" first and the name after it (the user 2026-12-24). A destination the human denied is reset before.
+PEEK_PORTS = (80, 443)
+# Whose connections are peeked at (the chain "peek", peek_lines; `sandbox-ai net peek`): the agent's, and ARTEX's only
+# when the human says so - peeking answers every HTTPS and HTTP port "open" (the proxy completes the handshake), which
+# a port scan of ARTEX's reads as an open port everywhere (the user 2026-12-24: "Off for ARTEX"). The MCP servers have
+# their own egress gate, which reads the name before it asks (mcp_session_egress Gate.check): not this chain.
+PEEK_DEFAULT = {"agent": True, "artex": False}
 
 
 GATE_RECORD_WARNING = ("agent-sandbox: this nft refused the rules that record what the SYN gate refuses without questions "
@@ -2130,6 +2215,38 @@ def gate_parts(allow, relays=(), refused=(), probe=True):
                              tcp=allow.get("tcp", [])),
             **allow_elements("refused", tcp=refused)}
     return rules, sets
+
+
+def peek_lines(parts, artex_uid=None):
+    """The rules of the chain "peek" (jumped to from "proxied" after "refused"; firewall_rules' GATE "peek"): an HTTPS
+    or HTTP connection of a part PARTS ({"agent": bool, "artex": bool}) says on reaches the proxy before anything is
+    decided; one of a part it says off returns, to be held and asked "address only" at its SYN. ARTEX_UID: ARTEX's
+    user (its sockets', artex.USER), None without ARTEX."""
+    accept = f"meta l4proto tcp ct original proto-dst {nft_set(PEEK_PORTS)} accept"
+    lines = []
+    if artex_uid is not None and not parts.get("artex"):
+        lines.append(f"meta skuid {int(artex_uid)} return")
+    elif artex_uid is not None and not parts.get("agent"):
+        lines.append(f"meta skuid {int(artex_uid)} {accept}")
+    return lines + ([accept] if parts.get("agent") else [])
+
+
+def peek_parts(parts, artex_uid=None):
+    """(rules, sets) of the chain "peek" for PARTS (peek_lines)."""
+    chain = f"{SET_TABLE} peek"
+    return [f"flush chain {chain}", *[f"add rule {chain} {line}" for line in peek_lines(parts, artex_uid)]], {}
+
+
+def peek_setup(network, cfg, proxy_config):
+    """NETWORK's peek (RuntimeNetwork.set_peek) as the start set it: CFG's "peek" ({part: bool}; the launcher's
+    syn_gate) where the firewall has the SYN gate, ARTEX's user from PROXY_CONFIG's "artex" (proxy.json); None each
+    where the start has none."""
+    peek = cfg.get("peek") if cfg.get("gate") and cfg.get("proxy") else None
+    network.peek = {str(part): bool(on) for part, on in peek.items() if part in PEEK_DEFAULT} \
+        if isinstance(peek, dict) else None
+    artex = proxy_config.get("artex") if isinstance(proxy_config, dict) else None
+    uid = artex.get("uid") if isinstance(artex, dict) else None
+    network.artex_uid = uid if isinstance(uid, int) and not isinstance(uid, bool) else None
 
 
 def gate_rules(allow, relays=(), refused=()):

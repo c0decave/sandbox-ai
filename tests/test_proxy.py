@@ -23,6 +23,7 @@ import time
 import types
 
 import pytest
+import socket_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("sandbox_runtime_proxy", ROOT / "sandbox/runtime.py")
@@ -794,7 +795,7 @@ def test_an_obfuscated_framing_header_never_reaches_the_server(tmp_path, pki, fi
         assert any(r.get("event") in ("error", "denied") for r in proxy.records())
     finally:
         proxy.close()
-        listener.close()
+        socket_guard.close_listener(listener)
 
 
 def test_an_ssh_server_speaking_first_is_refused(tmp_path, pki):
@@ -1418,6 +1419,7 @@ def test_llm_endpoint_with_its_own_ca(tmp_path, pki):
                 time.sleep(0.2)
                 assert "tls-upstream-failed" in log.read_text()
         finally:
+            server.close([listener])  # (its accept loops end before the listener is closed)
             listener.close()
             os.close(fd)
     upstream.shutdown()
@@ -1621,7 +1623,7 @@ def test_a_thread_that_cannot_start_does_not_end_the_proxys_accept_loop(monkeypa
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen()
-    proxy = types.SimpleNamespace(handle=handle, slots=threading.BoundedSemaphore(1))
+    proxy = types.SimpleNamespace(handle=handle, slots=threading.BoundedSemaphore(1), stopped=threading.Event())
     proxy.take_slot = lambda client: proxy.slots.release if proxy.slots.acquire(blocking=False) else client.close()
     proxy.served = functools.wraps(rt.ProxyServer.served)(
         lambda client, release=None: rt.ProxyServer.served(proxy, client, release))
@@ -1631,7 +1633,8 @@ def test_a_thread_that_cannot_start_does_not_end_the_proxys_accept_loop(monkeypa
         # (the place of the connection whose thread did not start is free again: one place is all there is here)
         assert first_answer(listener.getsockname()) == b"served"
     finally:
-        listener.close()
+        proxy.stopped.set()
+        socket_guard.close_listener(listener)
 
 
 def test_a_thread_that_cannot_start_does_not_end_the_hook_server(monkeypatch):
@@ -2035,7 +2038,7 @@ def test_ssh_after_a_junk_line_is_refused_too(tmp_path):
     thread.start()
     thread.join(10)
     client.close()
-    listener.close()
+    socket_guard.close_listener(listener)
     assert not any(data for data in received)
     assert '"protocol": "ssh"' in log.read_text() and "public Git host" in log.read_text()
 
@@ -2046,7 +2049,7 @@ def test_push_options_go_to_the_privacy_check(tmp_path):
     server, _ = fronting_server(tmp_path, {})
     seen = []
     server.checker = object()
-    server.ask_checker = lambda request: (seen.append(request), {"ok": False, "message": "private"})[1]
+    server.ask_checker = lambda request, *pack: (seen.append(request), {"ok": False, "message": "private"})[1]
     old, new = "0" * 40, "1" * 40
     body = (rt.pkt(f"{old} {new} refs/heads/feature\0report-status push-options\n".encode()) + b"0000"
             + rt.pkt(b"merge_request.create") + rt.pkt(b"merge_request.description=PRIVATE") + b"0000"
@@ -2172,7 +2175,7 @@ def test_a_connection_header_that_names_a_header_the_proxy_relies_on_never_reach
         assert any(r.get("event") == "denied" and "Connection" in r.get("reason", "") for r in proxy.records())
     finally:
         proxy.close()
-        listener.close()
+        socket_guard.close_listener(listener)
 
 
 def test_the_ordinary_connection_tokens_pass(tmp_path, pki):

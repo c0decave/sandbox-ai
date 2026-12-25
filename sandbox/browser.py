@@ -24,9 +24,11 @@ What you type in it - passwords too - passes that proxy like the agent's own tra
 redacted, checked by the privacy rules).
 
 Nothing of its own on the network: at every start its runtime (browser_runtime.py) sets Chromium's DNS over HTTPS
-off (Local State) beside its flags (no QUIC, background networking, component updates, pings, crash reports) and
-writes Firefox's user.js (no DNS over HTTPS, HTTP/3, prefetching, Safe Browsing lists, telemetry, push service,
-region or plugin downloads). Behind Tor (config "tor") WebRTC gathers no address (the pod's - with pasta this
+off (Local State) beside its flags (no QUIC, background networking, component updates, pings, crash reports, network
+time), Chromium's policies (CHROMIUM_POLICIES: sync, sign-in, variations, network time, the password leak check, no
+extension installed) are mounted from the session folder beside the image's own, and the runtime writes Firefox's
+user.js (no DNS over HTTPS, HTTP/3, prefetching, Safe Browsing lists, telemetry, push service, region or plugin
+downloads, extension installs and updates, breach alerts). Behind Tor (config "tor") WebRTC gathers no address (the pod's - with pasta this
 host's own - would reach a site's JavaScript) and Firefox looks .onion names up, which it refuses otherwise.
 
 Its display: Xvfb without TCP and without the abstract socket (the agent shares the pod's network namespace and
@@ -49,9 +51,14 @@ Tor Browser every harness gets the MCP server sandbox-browser (browser_mcp.py, a
 browser_snapshot, browser_click, browser_type, ...): MCP_SERVER. While the agent drives it, navigator.webdriver is true
 in its pages - sites can tell.
 
-It runs as the pod's root (your user on the host, as the agent's processes; no capabilities, no new privileges, a
-read-only root, /tmp a tmpfs), so that a folder of yours (its profile, the VNC socket's) stays yours. Chromium
-refuses its own sandbox as root: the container is the boundary. SysV shared memory - the pod's IPC namespace is
+Its runtime runs as the pod's root (your user on the host, as the agent's processes; no new privileges, a read-only
+root, /tmp a tmpfs), so that a folder of yours (its profile, the VNC socket's) stays yours. Chromium and Firefox with
+a fresh profile run as a user of their own (BROWSER_UID, without capabilities; the runtime holds OWN_USER_CAPS for
+that alone): the supervisor sees their sockets, never their processes, and names them "the session's browser" by that
+user (review D2). A kept profile and Tor Browser run as the pod's root without capabilities (setpriv: the runtime's
+DROP_ALL), and so does a browser whose own user cannot be had after all - said in its display's state (DISPLAY_STATE
+"root": the app's view, `sandbox-ai browser status`), and its runtime then drops its own. Chromium's own sandbox
+does not run (--no-sandbox): the container is the boundary. SysV shared memory - the pod's IPC namespace is
 shared with the agent - is not used: Xvfb has no MIT-SHM, x11vnc runs with -noshm, Chromium keeps its shared memory
 in /tmp (--disable-dev-shm-usage). The pod's /dev/shm is the agent's too: the browser's container has one of its own
 (a tmpfs, SHM_OPTIONS), where Firefox - which has no such switch - keeps the POSIX shared memory it makes there.
@@ -114,6 +121,15 @@ SECURITY_LEVELS = ("standard", "safer", "safest")
 DEFAULT_SECURITY = "safer"
 NAME = "browser"  # the container: POD-service-browser (services.container_name)
 USER = "0:0"
+# The user Chromium and Firefox run as with a fresh profile (own_user; runtime.BROWSER_UID, browser_runtime.BROWSER_UID):
+# their container shares only the pod's network with the agent, so the supervisor sees their sockets in /proc/net but
+# never their processes - by this owner it names them "the session's browser" (review D2: they were "a process not
+# identified", said to have ended). Its runtime stays the pod's root (the VNC folder, and a kept profile, are yours on
+# the host) and becomes this user for the browser alone: OWN_USER_CAPS (setuid, setgid; kill to stop it; setpcap for
+# setpriv --bounding-set=-all of the display's processes, as the supervisor's). No other process of the pod may be it
+# (services.reserved_uids, nested_reserved_ids).
+BROWSER_UID = 953
+OWN_USER_CAPS = ("SETUID", "SETGID", "SETPCAP", "KILL")
 CDP_PORT = 9222  # the browser's control port in the pod: Chromium's DevTools, Firefox's and Tor Browser's BiDi
 CDP_URL = f"http://127.0.0.1:{CDP_PORT}"
 BIDI_URL = f"ws://127.0.0.1:{CDP_PORT}/session"  # Firefox's and Tor Browser's WebDriver BiDi (their Remote Agent)
@@ -140,6 +156,23 @@ DISPLAY = ":42"  # not the agent's (:99): the pod shares its network namespace, 
 MOUNT = "/sandbox-browser"  # in its container: the runtime, its configuration, the CA, the VNC folder, the profile
 CONFIG_FILE = "browser.json"  # in the run's session folder, mounted at MOUNT/config.json
 CA_FILE = "browser-ca.pem"  # written by the supervisor into the run's directory (runtime.share_browser_ca)
+# Chromium's policies: nothing of its own on the network (updates, studies, metrics, sync, sign-in, network time, the
+# password leak check, variations, extensions - each call would be an approval question, and behind Tor a link between
+# visits), no password manager (the agent may drive it). The image carries them (Containerfile.browser, the same JSON);
+# they are also written into the run's session folder at every start and mounted as a file of their own in Chromium's
+# managed policy folder (create_command), so an image built before a policy was added gets it too. No extension may be
+# installed (ExtensionInstallBlocklist "*"): the session's browser has no option for extensions, and each would update
+# itself from Google's servers.
+CHROMIUM_POLICIES = {
+    "MetricsReportingEnabled": False, "SyncDisabled": True, "BrowserSignin": 0, "PasswordManagerEnabled": False,
+    "SafeBrowsingProtectionLevel": 0, "ComponentUpdatesEnabled": False, "BackgroundModeEnabled": False,
+    "DefaultBrowserSettingEnabled": False, "PromotionalTabsEnabled": False, "SpellCheckServiceEnabled": False,
+    "SearchSuggestEnabled": False, "NetworkPredictionOptions": 2, "TranslateEnabled": False,
+    "UrlKeyedAnonymizedDataCollectionEnabled": False, "DnsOverHttpsMode": "off", "QuicAllowed": False,
+    "BrowserNetworkTimeQueriesEnabled": False, "PasswordLeakDetectionEnabled": False, "ChromeVariations": 2,
+    "ExtensionInstallBlocklist": ["*"]}
+POLICY_FILE = "browser-policies.json"  # in the run's session folder (create_command), mounted read-only at POLICY_MOUNT
+POLICY_MOUNT = "/etc/chromium/policies/managed/sandbox-ai-session.json"
 CA_LIMIT = 64 << 10
 VNC_SOCKET = "vnc.sock"
 # A URL the launcher hands to the browser (request_open), in the VNC folder: only you and the browser's container
@@ -376,6 +409,10 @@ def check_tor_browser(a, l, control):
                          "NAME): this Tor Browser never starts a tor of its own - it reaches the internet only "
                          "through the Tor container's SocksPort; without Tor it would either fail or pass the "
                          "sandbox's firewall with a tor of its own")
+    if l.on_machine(a):  # (vpn.tor_browser_wanted: no Tor start on a Mac opens its SocksPort - as browser start says)
+        raise ValueError("--browser torbrowser does not run on macOS yet: no Tor start there opens its SocksPort (Tor "
+                         "Browser would reach nothing), and its view is Linux-only for now; Chromium or Firefox the "
+                         "agent drives: --browser chromium --browser-control agent")
     if getattr(a, "cairn", False) or getattr(a, "cairn_container", None):
         raise ValueError("--browser torbrowser with --cairn: Cairn's board is a page of the pod's loopback, and Tor "
                          "Browser reaches nothing but Tor; leave --browser out (Cairn brings Chromium)")
@@ -547,6 +584,14 @@ def profile_dir(a, l=None):
     return None
 
 
+def own_user(a):
+    """Whether A's browser runs as BROWSER_UID: Chromium and Firefox with a fresh profile. A kept profile (session, a
+    folder of yours) is written by the pod's root - its files stay yours on the host; another user's would be a
+    subordinate user's there, which you could not read or remove. Tor Browser keeps its group (TOR_BROWSER_USER)."""
+    kind, _ = parse_profile(getattr(a, "browser_profile", None))
+    return a.browser in ("chromium", "firefox") and kind == "fresh"
+
+
 def config(a):
     """MOUNT/config.json of the browser's runtime (browser_runtime.py)."""
     kind, _ = parse_profile(getattr(a, "browser_profile", None))
@@ -557,6 +602,8 @@ def config(a):
         found["quic"] = True
     if is_tor_browser(a):
         found.update({"socks_port": TOR_BROWSER_SOCKS_PORT, "security": security_of(a)})
+    if own_user(a):
+        found["uid"] = BROWSER_UID
     # (where a file may be opened from: its workspaces' paths as mounted, mounts(); the runtime's gate, open_roots)
     found["workspaces"] = [inside for _, inside in workspace_mounts(a)]
     start = start_url(a)
@@ -756,6 +803,8 @@ def mounts(a, session, l=None, ca=None):
              (session / CONFIG_FILE, f"{MOUNT}/config.json", "ro"), (vnc_dir(a, l), f"{MOUNT}/vnc", "rw")]
     if ca is not None:
         found.append((ca, f"{MOUNT}/ca.pem", "ro"))
+    if a.browser == "chromium":  # (its policies, written by create_command: CHROMIUM_POLICIES)
+        found.append((session / POLICY_FILE, POLICY_MOUNT, "ro"))
     profile = profile_dir(a, l)
     if profile is not None:
         found.append((profile, f"{MOUNT}/profile", "rw"))
@@ -778,12 +827,17 @@ def create_command(a, pod, service, session, l=None, limits=None):
         ca = Path(session) / CA_FILE
         ca.write_bytes(data)
         ca.chmod(0o644)
+    if a.browser == "chromium":
+        policies = Path(session) / POLICY_FILE
+        policies.write_text(json.dumps(CHROMIUM_POLICIES))
+        policies.chmod(0o644)
     image = (service.get("record") or {}).get("id")
     if not image:
         raise ValueError(f"the browser's image was not checked ({image_of(a)[2]})")
     argv = l.podman_command(a, "create", "--pull=never", "--pod", pod, "--name", services.container_name(pod, service),
                             "--label", f"{l.RUN_LABEL}={a.run_id}", "--label", f"{services.SERVICE_LABEL}={NAME}",
                             "--user", TOR_BROWSER_USER if is_tor_browser(a) else USER, "--cap-drop=ALL",
+                            *(f"--cap-add={cap}" for cap in (OWN_USER_CAPS if own_user(a) else ())),
                             "--security-opt=no-new-privileges",
                             # (no --init: that is the host's catatonit, which a host need not have - its PID 1 is
                             # sandbox-ai's own init, pid1.py, run by the image's Python: the entrypoint below)
@@ -836,12 +890,17 @@ def plan(a, l=None):
     found = {"kind": a.browser, "name": NAMES[a.browser], "control": control_of(a),
             "container": f"{pod}-service-{NAME}", "image": image, "build": build,
             "user": TOR_BROWSER_USER if tor_browser else USER,
+            "browser_user": BROWSER_UID if own_user(a) else None,  # (Chromium's or Firefox's own: own_user)
             "network": (f"only Tor's SocksPort 127.0.0.1:{TOR_BROWSER_SOCKS_PORT} in the pod (the firewall lets its "
                         f"group {TOR_BROWSER_GID} reach that port and nothing else; the agent cannot reach the port): "
                         "past the connection proxy, not inspected; the kill switch still holds" if tor_browser else
                         "the pod's own, which is the agent's: its firewall, allow-list, connection proxy, approvals, "
                         "kill switch and VPN or Tor"),
-            "capabilities": "none (--cap-drop=ALL, no-new-privileges)", "read_only": True,
+            "capabilities": (f"its runtime: {', '.join(c.lower() for c in OWN_USER_CAPS)} - to run the browser as its "
+                             "own user; the browser and the display none (--cap-drop=ALL, no-new-privileges), also a "
+                             "browser that runs as the pod's root after all (said by `sandbox-ai browser status`), "
+                             "whose runtime then drops its own")
+            if own_user(a) else "none (--cap-drop=ALL, no-new-privileges)", "read_only": True,
             "limits": dict(LIMITS), "mounts": shown,
             "ca": ("the run's CA (the connection proxy's), " + ("into Chromium's NSS database" if a.browser ==
                                                                  "chromium" else "through Firefox's policies"))
@@ -1069,8 +1128,10 @@ def printable_text(text):
 
 def display_state(folder):
     """What the browser's runtime says of its display (DISPLAY_STATE: {"size": [w, h], "max": [w, h], "min": [w, h],
-    "resizable": bool, "why": text or None, "refused": bool}), checked; None when it says nothing (a runtime of an
-    older sandbox-ai, not started yet)."""
+    "resizable": bool, "why": text or None, "refused": bool, "root": text or None - why the browser runs as the pod's
+    root, without capabilities, although its own user was asked for -, "ended": {"why", "count"} or None, "gone": why
+    it is not started again or None}), checked; None when it says nothing (a runtime of
+    an older sandbox-ai, not started yet)."""
     raw = read_folder_file(Path(folder) / DISPLAY_STATE, 4096)
     if raw is None:
         return None
@@ -1092,7 +1153,19 @@ def display_state(folder):
             or list(MIN_SCREEN), "resizable": data.get("resizable") is True,
             "why": printable_text(why[:600]) if isinstance(why, str) else None,
             # (the display was not started, or ended, for WHY: the name of its X socket was another process's)
-            "refused": data.get("refused") is True}
+            "refused": data.get("refused") is True,
+            "root": printable_text(data["root"][:600]) if isinstance(data.get("root"), str) else None,
+            # (how its browser ended last and how often - it was started again -, and why it is not started again)
+            "ended": ended_of(data.get("ended")),
+            "gone": printable_text(data["gone"][:600]) if isinstance(data.get("gone"), str) else None}
+
+
+def ended_of(value):
+    """DISPLAY_STATE's "ended" ({"why": how the browser ended last, "count": how often}), checked; else None."""
+    if not isinstance(value, dict) or not isinstance(value.get("why"), str) or \
+            not isinstance(value.get("count"), int) or isinstance(value.get("count"), bool) or value["count"] < 1:
+        return None
+    return {"why": printable_text(value["why"][:200]), "count": min(value["count"], 1 << 20)}
 def request_new_identity(folder):
     """Tor Browser of the run whose VNC folder is FOLDER started anew (NEW_IDENTITY, 0600): new circuits for every site,
     and a fresh profile emptied first (browser_runtime.py takes it within a second)."""

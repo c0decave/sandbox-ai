@@ -68,6 +68,7 @@ def test_the_details_of_a_question_stay_shown_while_the_list_fills_again(qapp, e
         page.open.selectRow(1)
         settle(200)
         assert page.current() is not None
+        chosen = page.current()[1]["id"]  # (the open questions are in the order asked since 0.2.86: whichever row 1 is)
         ident = "1763600099-7-99"
         (folder / f"{ident}.json").write_text(json.dumps({"id": ident, "time": now(), "timeout": 600,
                                                           **KINDS[0][1]}))
@@ -76,7 +77,7 @@ def test_the_details_of_a_question_stay_shown_while_the_list_fills_again(qapp, e
             spin(100)
         changes = probe.of(page, ["Show", "Hide"])
         assert changes == {}, f"parts of the page hidden and shown again: {changes}"
-        assert page.current() is not None and page.current()[1]["id"] == "1763500001-7-1"
+        assert page.current() is not None and page.current()[1]["id"] == chosen
     finally:
         page.close()
 

@@ -113,6 +113,60 @@ def test_tor_comes_up_in_the_container_as_sandbox_ai_starts_it():
     assert "[err]" not in log and "Permission denied" not in log, log
 
 
+# Runs in the container in place of `vpn_runtime.py serve`: tor with its control socket as up_tor makes it (no
+# DisableNetwork: with it tor opens no listener), then `vpn_runtime.py tor-status` as the launcher's podman exec runs
+# it - as root, which becomes tor's user.
+STATUS_PROBE = r"""
+import importlib.util, json, os, subprocess, sys, time
+spec = importlib.util.spec_from_file_location("rt", "/vpn/vpn_runtime.py")
+rt = importlib.util.module_from_spec(spec); spec.loader.exec_module(rt)
+uid = rt.tor_uid()
+rt.own_data_directory(uid)
+rt.RUN.mkdir(mode=0o700, exist_ok=True)
+rt.make_control_directory(uid)
+config, defaults = rt.RUN / "torrc", rt.RUN / "torrc-defaults"
+rt.write_private(config, rt.tor_config({"socks": False}))
+rt.write_private(defaults, "")
+with open(rt.RUN / "tor.log", "ab") as log:
+    tor = subprocess.Popen(["tor", "-f", str(config), "--defaults-torrc", str(defaults)], stdout=log,
+                           stderr=subprocess.STDOUT)
+answer, deadline = None, time.monotonic() + 40
+while time.monotonic() < deadline and tor.poll() is None:
+    done = subprocess.run([sys.executable, "-I", "/vpn/vpn_runtime.py", "tor-status"], capture_output=True, text=True)
+    lines = [line for line in done.stdout.splitlines() if line.strip()]
+    answer = json.loads(lines[-1]) if lines else {"stderr": done.stderr[-500:]}
+    if answer.get("ok") is True:
+        break
+    time.sleep(1)
+log = open(rt.RUN / "tor.log", errors="replace").read().splitlines()
+print(json.dumps({"answer": answer, "log": log[-30:]}), flush=True)
+try:
+    tor.terminate()
+except PermissionError:
+    pass
+"""
+
+
+def test_tor_status_reaches_tors_control_socket_in_the_container():
+    """Live (0.2.87 matrix, a Mac): `sandbox-ai tor status` of a fresh start said 'tor has no control socket here' -
+    tor had refused the folder (root's, 1777: 'not owned by this user (debian-tor, 950)'). The status as the launcher
+    asks it: tor's answer, its version."""
+    name = f"sandbox-ai-tor-live-{uuid.uuid4().hex[:8]}"
+    profile = {"version": 1, "name": "live", "type": "tor", "provider": "tor",
+               "tor": {"bridges": 0, "bridges_secret": None, "bridges_secret_owned": False, "exit_country": [],
+                       "socks": False}}
+    command = v.container_command([PODMAN], name, profile)
+    command = command[:-3] + ["-I", "-c", STATUS_PROBE]
+    command[command.index("-i")] = "--interactive=false"
+    done = subprocess.run(command, capture_output=True, text=True, timeout=180)
+    assert done.returncode == 0, f"the container failed:\n{done.stderr}\n{done.stdout}"
+    report = json.loads(done.stdout.strip().splitlines()[-1])
+    log = "\n".join(report["log"])
+    assert report["answer"].get("ok") is True, f"{report['answer']}\n{log}"
+    assert report["answer"].get("version"), report["answer"]
+    assert "control socket" not in log, log
+
+
 @pytest.mark.skipif(os.environ.get("SANDBOX_AI_LIVE_NETWORK") != "1", reason="SANDBOX_AI_LIVE_NETWORK=1: through Tor")
 def test_a_tor_profile_comes_up_through_the_tor_network(tmp_path):
     # (XDG_DATA_HOME stays: rootless Podman keeps its images there, the Tor image among them)

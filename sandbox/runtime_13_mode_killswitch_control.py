@@ -317,6 +317,11 @@ class RuntimeNetwork:
         # {(address, port): {names}}. The firewall opens them for the proxy; the proxy's allow-list names them apart
         # ("by_name", never under "tcp"), so every other connection there must name and prove a released name again.
         self.by_name = {}
+        # Of those, the ones a proof opened (NameRelease: allow_by_proof), oldest first: past BY_NAME_TARGETS the oldest
+        # of them is closed to make room - its name passes again by proof when it comes back, never asked (the user
+        # 2026-12-24: a CDN's rotating addresses filled the cap, and every address after it was asked about). What the
+        # human's own answer opened by name is never closed for room.
+        self.by_proof = {}
         # Addresses a name the human allowed points to beyond its pins (NameFollow, address_by_name follow):
         # {(address, port): {names}}, open as the name's own (HTTPS on 443, a TCP pair on its --allow-tcp NAME:PORT).
         self.followed, self.follow = {}, None
@@ -354,6 +359,9 @@ class RuntimeNetwork:
         self.gated, self.refused = False, frozenset()
         # Dial first (the chain "probe"; config.json "dial_first", none before it: on): off behind Tor (see syn_gate).
         self.dial_first = True
+        # Peek (the chain "peek", peek_setup: config.json "peek"; None: the firewall has none) - whose HTTPS and HTTP
+        # reach the proxy before anything is asked, {part: bool}; ARTEX_UID: ARTEX's user, None without ARTEX.
+        self.peek, self.artex_uid = None, None
         # The UDP relay's loopback ports of the pairs allowed during the run ({(address, port): port}: udp_map), kept
         # while a pair stays allowed - its open flows go on when another pair comes or goes.
         self.udp_ports = {}
@@ -464,6 +472,8 @@ class RuntimeNetwork:
         if self.gated:
             parts.append((*gate_parts(merged_allow(self.base, effective), list(self.relays), self.refused,
                                       probe=self.dial_first), True, True))
+            if self.peek is not None:
+                parts.append((*peek_parts(self.peek, self.artex_uid), True, True))
         active = dict(self.active)
         if self.cut_settings is not None:  # the cut chain anew: the host ports it tells apart may have changed
             view = self.cut_view(cuts, current=False)
@@ -815,7 +825,12 @@ class RuntimeNetwork:
         closing.daemon = True
         closing.start()
 
-    def allow_by_name(self, address, port, name):
+    def allow_by_proof(self, address, port, name):
+        """allow_by_name for a connection whose name a proof let through (NameRelease.decide): past BY_NAME_TARGETS the
+        oldest address a proof opened is closed to make room (by_proof) instead of refusing - bounded, never asked."""
+        return self.allow_by_name(address, port, name, proven=True)
+
+    def allow_by_name(self, address, port, name, proven=False):
         """Open ADDRESS:PORT for connections that name NAME (a name released for the run that proved to be served there:
         NameRelease). The firewall lets the proxy reach it; the proxy's allow-list keeps it apart under "by_name".
         True if it was not open for NAME yet; ValueError past BY_NAME_TARGETS addresses, or outside the
@@ -828,14 +843,21 @@ class RuntimeNetwork:
             names = self.by_name.get(target)
             if names is not None and name in names:
                 return False
+            before = {key: set(value) for key, value in self.by_name.items()}
+            proofs = dict(self.by_proof)
+            while names is None and len(self.by_name) >= BY_NAME_TARGETS and proven and self.by_proof:
+                oldest = next(iter(self.by_proof))
+                self.by_proof.pop(oldest)
+                self.by_name.pop(oldest, None)
             if names is None and len(self.by_name) >= BY_NAME_TARGETS:
                 raise ValueError(f"{BY_NAME_TARGETS} addresses were opened by name in this run already")
-            before = {key: set(value) for key, value in self.by_name.items()}
             self.by_name.setdefault(target, set()).add(name)
+            if proven and names is None:
+                self.by_proof[target] = True
             try:
                 self._commit(self.state, set(self.once))
             except BaseException:
-                self.by_name = before
+                self.by_name, self.by_proof = before, proofs
                 raise
         return True
 
@@ -931,6 +953,31 @@ class RuntimeNetwork:
                 self.drop_by_name(address, port, name)
         return gone
 
+    def set_peek(self, part, on):
+        """`sandbox-ai net peek --part PART on|off`: whether PART's ("agent", "artex") HTTPS and HTTP reach the proxy
+        before anything is asked (peek_lines). True if that changed; ValueError for a part this run does not have."""
+        if part == "mcp":
+            raise ValueError("the MCP servers have their own egress gate, which always reads the name first (its TLS "
+                             "check): not this setting")
+        if part not in PEEK_DEFAULT:
+            raise ValueError(f"the parts: {', '.join(PEEK_DEFAULT)}")
+        with self.lock:
+            if not self.gated or self.peek is None:
+                raise ValueError("this run peeks at nothing (started with --address-by-name ask, or without the SYN "
+                                 "gate): every connection is asked about by its address")
+            if part == "artex" and self.artex_uid is None:
+                raise ValueError("this run runs without ARTEX")
+            if self.peek.get(part, False) is bool(on):
+                return False
+            before = dict(self.peek)
+            self.peek[part] = bool(on)
+            try:
+                self._commit(self.state, set(self.once))
+            except BaseException:
+                self.peek = before
+                raise
+        return True
+
     def drop_by_name(self, address, port, name):
         """Close ADDRESS:PORT for NAME again (its certificate did not prove the name there); the address with it once no
         name is left. True if it was open for NAME."""
@@ -944,12 +991,14 @@ class RuntimeNetwork:
                 return False
             before = {key: set(value) for key, value in self.by_name.items()}
             names.discard(name)
+            proofs = dict(self.by_proof)
             if not names:
                 del self.by_name[target]
+                self.by_proof.pop(target, None)
             try:
                 self._commit(self.state, set(self.once))
             except BaseException:
-                self.by_name = before
+                self.by_name, self.by_proof = before, proofs
                 raise
         return True
 
@@ -960,6 +1009,21 @@ class RuntimeNetwork:
             allow = merged_allow(self.base, self.with_followed(self.state))
         try:
             return allowed_destination({k: v for k, v in allow.items() if k != "cut"}, str(address), int(port))
+        except (ValueError, TypeError):
+            return False
+
+    def allows_directly(self, address, port):
+        """True if ADDRESS:PORT is open for any connection, whatever name it asks for: everything outbound, a network
+        (--allow, net allow), the address and port themselves (--allow-tcp, a connection the human allowed for the run).
+        Not an address open only for names - one of a released name's on 443 (the allow-list's "https"), one a name
+        follows to (followed), one opened by name (by_name): there the proxy lets the run's names through and asks about
+        any other (approvals reviews 2026-12-20, F1: allows counted those, and a waiting question about another name
+        was taken as answered by them). The kill switch aside, as for allows."""
+        with self.lock:
+            allow = merged_allow(self.base, self.state)
+        allow = {k: v for k, v in allow.items() if k not in ("cut", "https")}
+        try:
+            return allowed_destination(allow, str(address), int(port))
         except (ValueError, TypeError):
             return False
 
@@ -987,6 +1051,7 @@ class RuntimeNetwork:
                 **({"udp": [[a, p] for a, p in sorted(self.state["udp"])]} if self.state.get("udp") else {}),
                 "host_ports": sorted(self.relays), "cut": self.cut_mode, "cuts": dict(self.cuts),
                 "killswitch": self.cut_settings is not None,
+                **({"peek": dict(self.peek)} if self.peek is not None else {}),  # (net peek)
                 **({"tls": {"no_inspect": list(self.tls["no_inspect"]), "upstream_ca": sorted(self.tls["upstream_ca"])}}
                    if self.tls["no_inspect"] or self.tls["upstream_ca"] else {}),
                 # opened because a name released for the run proved to be served there - not released by you
@@ -2283,10 +2348,16 @@ def control_client(source=None, out=None, paths=None, timeout=60):
     if not line.endswith(b"\n") or len(line) > CONTROL_LIMIT:
         print(f"agent-sandbox: one request line of at most {CONTROL_LIMIT >> 20} MiB is expected", file=sys.stderr)
         return 2
-    path = next((p for p in paths if Path(p).exists()), paths[0])
+    path = next((p for p in paths if Path(p).exists()), None)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(timeout)
-        client.connect(str(path))
+        try:
+            if path is None:
+                raise FileNotFoundError
+            client.connect(str(path))
+        except FileNotFoundError:  # (its supervisor not listening yet - a start still coming up - or gone since)
+            print("agent-sandbox: the sandbox does not answer yet: its control socket is not there", file=sys.stderr)
+            return CONTROL_NOT_UP
         client.sendall(line)
         answer = b""
         while not answer.endswith(b"\n") and len(answer) <= CONTROL_REQUEST_LIMIT * 64:
@@ -2700,6 +2771,15 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
                     with contextlib.suppress(OSError):
                         connection.sendall((json.dumps(answer) + "\n").encode())
                     continue
+                if request.get("op") == "peek":
+                    # `sandbox-ai net peek`: whose HTTPS and HTTP the proxy reads the name of before it asks (shown
+                    # without a part; a strict mode holds neither: on lets nothing through that is not asked about).
+                    changed = network.set_peek(request.get("part"), request.get("on") is True) \
+                        if request.get("part") is not None else False
+                    answer = {"ok": True, "changed": changed, "peek": network.shown().get("peek")}
+                    with contextlib.suppress(OSError):
+                        connection.sendall((json.dumps(answer) + "\n").encode())
+                    continue
                 if request.get("op") == "decide-kind":
                     if decisions is None:
                         raise ValueError("this sandbox keeps no decisions per kind (started without the connection "
@@ -2785,6 +2865,15 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
                               # (what a stricter mode leaves of the start's own: the session's MCP servers go by it)
                               **({"mode_base": network.narrowed()} if request.get("op") == "show"
                                  and network.narrowed() is not None else {}),
+                              # the start's own allowances as the mode leaves them now (--allow-net, --allow-tcp, the
+                              # released names' addresses): the session's MCP servers follow the agent's rules, the
+                              # start's as well as what was allowed during the run (user 2026-12-21)
+                              **({"start_allow": {"all": started.get("all") is True,
+                                                  "nets": [str(n) for n in started.get("nets") or []],
+                                                  "https": [str(n) for n in started.get("https") or []],
+                                                  "tcp": [[str(a), int(p)] for a, p in started.get("tcp") or []]}}
+                                 if request.get("op") == "show" and isinstance(
+                                     started := getattr(network, "base", None), dict) else {}),
                               **({"taint": taint.shown()} if taint is not None and request.get("op") == "show" else {}),
                               # the names that follow their addresses ("NAME -> addresses, followed"; NameFollow)
                               **({"follow": network.follow.shown()}

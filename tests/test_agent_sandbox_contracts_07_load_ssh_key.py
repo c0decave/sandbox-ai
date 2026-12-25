@@ -891,6 +891,42 @@ def test_provider_hosts(scenario):
         assert "api.openai.com" in hosts and len(hosts) == len(set(hosts))
 
 
+def test_relay_definitions(scenario, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    (tmp_path / "cfg/sandbox-ai").mkdir(parents=True)
+    path = tmp_path / "cfg/sandbox-ai/mcp.json"
+    path.write_text(json.dumps({"clock": {"image": "docker.io/mcp/time@sha256:" + "b" * 64}}))
+    a = s.parse_args(["codex"])
+    if scenario == "happy":  # yours, and the start's helpers beside them
+        a.helper_definitions = {"helper-x": {"helper": "codex", "workspace": "/w"}}
+        assert {"clock", "helper-x"} <= set(s.relay_definitions(a))
+    elif scenario == "sad":  # a damaged mcp.json: None (each caller decides what that means)
+        path.write_text("{not json")
+        assert s.relay_definitions(a) is None
+    else:  # read once per start: a change meanwhile is the next start's
+        first = s.relay_definitions(a)
+        path.write_text(json.dumps({}))
+        assert s.relay_definitions(a) is first and "clock" in first
+
+
+def test_mcp_sandboxed(scenario, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    (tmp_path / "cfg/sandbox-ai").mkdir(parents=True)
+    path = tmp_path / "cfg/sandbox-ai/mcp.json"
+    path.write_text(json.dumps({
+        "clock": {"image": "docker.io/mcp/time@sha256:" + "b" * 64},
+        "burp": {"image": "ghcr.io/c0decave/sandbox-ai-mcp-burp@sha256:" + "c" * 64,
+                 "endpoint": "http://127.0.0.1:9876/mcp", "network": "none"}}))
+    a = s.parse_args(["codex"])
+    if scenario == "happy":  # an image server, the demo (a command server): sandboxes of their own
+        assert s.mcp_sandboxed(a, "clock") and s.mcp_sandboxed(a, "demo")
+    elif scenario == "sad":  # one reached at its endpoint, an unknown name
+        assert not s.mcp_sandboxed(a, "burp") and not s.mcp_sandboxed(a, "nope")
+    else:  # definitions that cannot be read: none is
+        path.write_text("{not json")
+        assert not s.mcp_sandboxed(s.parse_args(["codex"]), "clock")
+
+
 def test_mcp_reaches_on_its_own(scenario, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     (tmp_path / "cfg/sandbox-ai").mkdir(parents=True)
@@ -931,7 +967,7 @@ def test_mcp_relay_config(scenario, tmp_path, monkeypatch):
         config = s.mcp_relay_config(a, "files")
         assert config["server"] == "files" and [r["id"] for r in config["rules"][0]["mcp"]] == ["write-tainted"]
         assert config["rules"][0]["untrusted"] == []
-    elif scenario == "sad":  # nothing for a server no rule names
+    elif scenario == "sad":  # nothing for a server no rule names (and no definition: its roots/list is asked too)
         other = s.mcp_relay_config(a, "other")
         assert {k: v for k, v in other.items() if k != "tools_pin"} == {
             "server": "other", "rules": [], "server_requests": "ask", "request_rules": [], "remembered_requests": [],
@@ -2056,6 +2092,17 @@ def test_record_home_manifest(scenario, tmp_path, monkeypatch, capsys):
         assert s.record_home_manifest(a, home) is True
         manifest = json.loads((directory / "home-manifest.json").read_text())
         assert manifest["run"] == "codex-1a2b3c4d" and ".bashrc" in manifest["files"]
+        assert ".nanobot/config.json" not in manifest["files"]
+        # nanobot's config, which the start's pin lays over in the sandbox: recorded as the pin will write it
+        session = tmp_path / "run-session"
+        (session / "nanobot").mkdir(parents=True)
+        nanobot = s.load_nanobot_module()
+        (session / "nanobot" / "sandbox-ai.json").write_text(json.dumps({"api": {"host": "127.0.0.1"}}))
+        assert s.record_home_manifest(a, home, session) is True
+        entry = json.loads((directory / "home-manifest.json").read_text())["files"][".nanobot/config.json"]
+        data = nanobot.home_files(home, json.dumps({"api": {"host": "127.0.0.1"}}))[".nanobot/config.json"]
+        assert entry == {"type": "file", "size": len(data), "mode": 0o600,
+                         "sha256": __import__("hashlib").sha256(data).hexdigest()}
     elif scenario == "sad":
         assert s.record_home_manifest(s.parse_args(["codex"]), home) is False
         assert not (directory / "home-manifest.json").exists()

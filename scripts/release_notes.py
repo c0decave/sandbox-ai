@@ -54,84 +54,41 @@ def highlights(version, root=ROOT):
 
 
 def notes(version, source=DEFAULT_SOURCE, root=ROOT):
+    """Short on purpose: what is new, how to install and update, the files. Details live in the guide."""
     download = f"{source}/releases/download/v{version}"
     latest = f"{source}/releases/latest/download"
     parts = [f"# sandbox-ai {version}", "",
-             "Run **Claude Code, Codex and OpenCode** in two verified sandbox layers (rootless Podman or Bubblewrap, "
-             "then Firejail) with a default-deny network, an approval for everything else, secrets that never enter "
-             "the sandbox and a privacy check of every push; on this machine or on every host you manage, from the "
-             "command line, the desktop app or the browser.", ""]
+             "Run **Claude Code, Codex and OpenCode** in verified sandboxes with a default-deny network and an "
+             "approval for everything else.", ""]
     new = highlights(version, root)
     if new:
         parts += ["## What is new", "", new, ""]
-    parts += ["## Which file do I need?", "", "| File | For |", "|---|---|"]
+    parts += ["## Install", "", "```bash",
+              f"curl -fsSL {latest}/install.sh | bash   # Linux and macOS, recommended",
+              "sandbox-ai doctor                    # names what is missing",
+              "sandbox-ai build claude              # or codex, opencode",
+              "sandbox-ai login claude",
+              "sandbox-ai claude -w ~/src/myproject",
+              "```", "",
+              f"- **AppImage** (Linux): `chmod +x sandbox-ai-x86_64.AppImage`, then run it "
+              "(without FUSE: `--appimage-extract-and-run`).",
+              "- **macOS app**: drag `sandbox-ai.app` from the `.dmg` to Applications; not notarised: "
+              "Privacy & Security > **Open Anyway**.",
+              "- **PyPI**: `pipx install sandbox-ai-app`; with the desktop app: `pip install 'sandbox-ai-app[gui]'`.",
+              "- **One file** (Python 3.9+): `./sandbox-ai.pyz doctor`.",
+              "- In the app: **Help → Tours**.", "",
+              "## Update", "",
+              "`sandbox-ai update` (signed; `--check`, `--rollback`) or in the app **Settings › Updates**. "
+              "PyPI: `pipx upgrade sandbox-ai-app`. Other hosts: `sandbox-ai hosts update NAME`.", "",
+              "## Files", "", "| File | For |", "|---|---|"]
     for name, purpose in files(version):
         parts.append(f"| [`{name}`]({download}/{name}) | {purpose} |")
-    parts += ["", "The PyPI package: `pipx install sandbox-ai-app` (or `pip install sandbox-ai-app`): the command "
-                  "line `sandbox-ai` and the web interface, Linux and macOS, Python 3.9+; "
-                  "`pip install 'sandbox-ai-app[gui]'` adds the desktop app (`sandbox-ai-app`, with PySide6).", "",
-              "## Install and start", "",
-              "Every way needs the same backend: on Linux rootless **Podman**, or **Bubblewrap with Firejail**; on "
-              "macOS **Podman** with a rootless `podman machine` that shares `/Users`. `sandbox-ai doctor` checks the "
-              "host and prints the commands that fix what is missing.", "",
-              "**Linux or macOS, recommended** (the command line and the app, signed updates):", "", "```bash",
-              f"curl -fsSL {latest}/install.sh | bash",
-              "sandbox-ai doctor                      # checks Podman or Bubblewrap, Firejail, nftables",
-              "sandbox-ai build claude                # the agent's image: claude, codex or opencode",
-              "sandbox-ai claude -w ~/src/myproject   # the agent in its sandbox; Ctrl-b d detaches, it works on",
-              "sandbox-ai-app                         # the desktop app", "```", "",
-              "**Linux, the AppImage** (the app with the command line inside; `aarch64` on ARM):", "", "```bash",
-              "mkdir -p ~/.local/bin && cd ~/.local/bin   # not into a project: an agent could rewrite it there",
-              f"curl -fLO {latest}/sandbox-ai-x86_64.AppImage",
-              "chmod +x sandbox-ai-x86_64.AppImage",
-              "./sandbox-ai-x86_64.AppImage                  # the app",
-              "./sandbox-ai-x86_64.AppImage cli doctor       # the command line: cli ARGS...",
-              "ln -s sandbox-ai-x86_64.AppImage sandbox-ai   # called as sandbox-ai it is the command line", "```",
-              "", "Without FUSE: `TMPDIR=$(mktemp -d) ./sandbox-ai-x86_64.AppImage --appimage-extract-and-run`.", "",
-              "**macOS, the app** (`arm64` for Apple silicon, `x86_64` for Intel): open the `.dmg` and drag "
-              "`sandbox-ai.app` to Applications. It is not notarised: on macOS 14 right-click > **Open** > **Open**; "
-              "on macOS 15 open it once, then System Settings > Privacy & Security > **Open Anyway**. Then "
-              "`brew install podman bash` and let `sandbox-ai doctor` set up `podman machine`.", "",
-              "**From PyPI** (the command line and the web interface; with `[gui]` the app too; Linux and macOS):",
-              "", "```bash",
-              "pipx install sandbox-ai-app                   # or: python3 -m pip install --user sandbox-ai-app",
-              "pipx install 'sandbox-ai-app[gui]'            # with the desktop app (PySide6)",
-              "python3 -m pip install 'sandbox-ai-app[gui]'  # the same with pip, in a virtual environment",
-              "sandbox-ai doctor",
-              "sandbox-ai-app                                # the desktop app (installed with [gui])", "```", "",
-              "**One file, nothing installed** (any Python 3.9+):", "", "```bash",
-              "mkdir -p ~/.local/bin && cd ~/.local/bin",
-              f"curl -fLO {latest}/sandbox-ai.pyz && chmod +x sandbox-ai.pyz",
-              "./sandbox-ai.pyz doctor", "```", "",
-              "## First steps", "",
-              "1. `sandbox-ai doctor`: fix what it names.",
-              "2. `sandbox-ai build claude` (or `codex`, `opencode`): the agent's image, once.",
-              "3. `sandbox-ai login claude`: log in once; the login is kept for every sandbox.",
-              "4. `sandbox-ai claude -w ~/src/myproject`: the agent works on that folder only; what it asks "
-              "for appears under `sandbox-ai approvals` and in the app.",
-              "5. In the app: **Help → Tours** walks through the first start, your own preset, approvals and more.", "",
-              "## Update", "",
-              "Every kind of installation updates itself from the release's files, signed (`SHA256SUMS.sig`, checked "
-              "with the release keys the installed copy trusts): `sandbox-ai update` - in the app: **Settings › "
-              "Updates › Install now…**. `--check` only looks, `--rollback` goes back to the version before.", "",
-              "- install.sh installations: `sandbox-ai update` (a system one: `sudo sandbox-ai update`).",
-              "- AppImage: `./sandbox-ai-x86_64.AppImage cli update` replaces the file; the `.pyz`: "
-              "`./sandbox-ai.pyz update`; the macOS app: `/Applications/sandbox-ai.app/Contents/MacOS/sandbox-ai "
-              "update` replaces `sandbox-ai.app`.",
-              "- pip and pipx installations: `sandbox-ai update` installs this release's wheel with the "
-              "environment's own pip (from PyPI instead: `pipx upgrade sandbox-ai-app`, `pip install -U "
-              "sandbox-ai-app`).",
-              "- A package or a pip installation of an earlier release (0.1.98 or older) does not replace itself "
-              "yet: download the new file once (a pip installation of 0.1.94 or older is the package `sandbox-ai`: "
-              "`pip uninstall sandbox-ai`, then `pip install sandbox-ai-app`).",
-              "- Other hosts: `sandbox-ai hosts update NAME` (or `--all`) where that command exists.", "",
-              "## Check the files", "", "```bash",
+    parts += ["", "```bash",
               f"curl -fLO {download}/SHA256SUMS",
               "sha256sum --ignore-missing -c SHA256SUMS     # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS",
               "```", "",
-              f"More: [README]({source}#readme) · [Guide]({source}/blob/v{version}/docs/guide/README.md) · [Quickstart]({source}/blob/v{version}/QUICKSTART.md) · "
-              f"[Learning video]({source}/blob/v{version}/docs/video/README.md) · "
-              f"[Releasing]({source}/blob/v{version}/RELEASING.md)", ""]
+              f"More: [README]({source}#readme) · [Guide]({source}/blob/v{version}/docs/guide/README.md) · "
+              f"[Quickstart]({source}/blob/v{version}/QUICKSTART.md)", ""]
     return "\n".join(parts)
 
 

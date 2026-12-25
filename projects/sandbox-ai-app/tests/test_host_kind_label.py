@@ -63,9 +63,10 @@ def test_a_question_of_another_host_says_it_in_this_language(german):
     item = {"id": "1-1-1", "run": "claude-1", "kind": "dns", "question": "look up sentry.io [crash reporting (Sentry)] (x)",
             "host_kind": {**SENTRY, "label": "crash reporting (Sentry)"}}
     remote = backend.remote_questions("other", [item])[0]
-    assert "sentry.io [Absturzberichte (Sentry)] (x)" in str(pages.describe(remote))
+    # (said again in this language from its fields - 2cf9e72d7 - the label of its kind translated with it)
+    assert "sentry.io [Absturzberichte (Sentry)]" in str(pages.describe(remote))
     plain = backend.remote_questions("other", [{**item, "host_kind": "junk"}])[0]
-    assert str(pages.describe(plain)) == "look up sentry.io [crash reporting (Sentry)] (x)"  # (as that host said it)
+    assert "Absturzberichte" not in str(pages.describe(plain)) and "sentry.io" in str(pages.describe(plain))
 
 
 def test_allowed_now_says_what_each_name_is(german):

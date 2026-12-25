@@ -3,6 +3,7 @@ with a fake kernel), and the sockets in podman machine's VM reached through `pod
 the terminal relay's readiness) with `podman update` for the limits. No Podman and no Mac here: every podman call is
 recorded, and where it runs runtime.py's client it runs it for real against a supervisor's socket in this process."""
 import ctypes
+import errno
 import importlib.util
 import io
 import json
@@ -306,6 +307,21 @@ def test_without_a_token_file_peers_in_the_sandbox_are_refused_as_before(tmp_pat
         path.unlink(missing_ok=True)
 
 
+def test_a_run_whose_supervisor_is_not_up_yet_says_so_on_macos_as_on_linux(machine_run, monkeypatch):
+    """A start registered a moment ago, its supervisor's control socket not there yet (live check on a Mac,
+    2026-12-20: `mcp change` right after the start said "[Errno 2] No such file or directory" through podman exec,
+    which the caller cannot tell from a real failure): the same "does not answer yet" as Linux (ask_socket), so a
+    caller tries again."""
+    (machine_run.run / "control.sock").rename(machine_run.run / "control.sock.away")
+    monkeypatch.setattr(net.subprocess, "run", machine_run.podman)
+    try:
+        with pytest.raises(ValueError, match="does not answer yet") as raised:
+            net.ask(machine_run.run, {"op": "show"})
+        assert "Errno" not in str(raised.value) and "podman machine" not in str(raised.value)
+    finally:
+        (machine_run.run / "control.sock.away").rename(machine_run.run / "control.sock")
+
+
 def test_control_client_takes_one_line():
     out = io.BytesIO()
     assert rt.control_client(io.BytesIO(b"no newline"), out, paths=["/nonexistent"]) == 2 and out.getvalue() == b""
@@ -338,8 +354,59 @@ def test_attach_on_macos_runs_the_byte_pipe_in_the_container(monkeypatch):
     assert calls == [["podman", "exec", "--interactive", "--tty", "--user=0:0", "agent-claude-5e5e5e5e-agent",
                       "/usr/bin/python3", "-I", "-S", "/sandbox/runtime.py", "--internal-attach-client",
                       s.ATTACH_SOCKET]]
-    with pytest.raises(RuntimeError, match="status 125"):
-        sessions.attach_machine(data, runner=lambda command, **k: SimpleNamespace(returncode=125))
+    # Nobody listens on the relay in the VM (the sandbox ended): the client in the container says nothing and exits
+    # with ATTACH_UNREACHABLE; the host's attach says what became of the session (relay_gone), never an errno.
+    with pytest.raises(RuntimeError) as refused:
+        sessions.attach_machine(data, runner=lambda command, **k: SimpleNamespace(
+            returncode=s.RUNTIME.ATTACH_UNREACHABLE))
+    assert refused.value.relay_errno == errno.ECONNREFUSED
+    # Its container gone (live on a Mac: the sandbox ended, its supervisor still cleaning up - podman exec: "no
+    # container with name or ID ... found", status 125): the same, once a probe finds no relay; a relay that answers
+    # leaves it Podman's failure.
+    def gone(probe):
+        return lambda command, **k: SimpleNamespace(returncode=125 if "--internal-attach-client" in command else probe)
+    with pytest.raises(RuntimeError) as missing:
+        sessions.attach_machine(data, runner=gone(125))
+    assert missing.value.relay_errno == errno.ECONNREFUSED
+    with pytest.raises(RuntimeError, match="status 125") as podman:
+        sessions.attach_machine(data, runner=gone(0))
+    assert getattr(podman.value, "relay_errno", None) is None
+
+
+@pytest.mark.parametrize("entry", ["attach", "shell"])
+def test_attach_and_shell_on_macos_wait_for_a_session_still_starting(entry, tmp_path, monkeypatch, capsys):
+    """Live on a Mac (0.2.87 matrix, zcode through Tor): `sandbox-ai attach` / `shell` right after the list said
+    running printed podman's raw 'no container with name or ID "agent-zcode-…-agent" found' and 'its terminal is
+    gone; waiting for the end of its sandbox…' - its container was not there yet. On a Mac too a session still
+    starting is waited for (said once, as on Linux) until its relay in the VM answers; once its start is over
+    (start-done) nothing is probed before the attach."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    data = {"backend": "podman", "pod": "agent-zcode-5e5e5e5e", "podman_url": None, "shell_relay": True}
+    for attribute, value in {"load": lambda name: data, "status": lambda name, d: "running",
+                             "foreground": lambda d: False, "tmux_ended": lambda name: None,
+                             "activity_event": lambda *a, **k: None, "after_attach": lambda name, said=b"": 0,
+                             "alive": lambda name, d: True, "session_dir": lambda name: tmp_path,
+                             "READY_PROBE_POLL": 0}.items():
+        monkeypatch.setattr(sessions, attribute, value)
+    probes, ran = [], []
+    monkeypatch.setattr(sessions, "machine_relay_listening", lambda d, runner=None: probes.append(1) or len(probes) > 2)
+
+    def machine(*args, **k):  # (podman exec of the client: its container there only once the relay answers)
+        ran.append(len(probes))
+        return 0
+    monkeypatch.setattr(sessions, "attach_machine", machine)
+    monkeypatch.setattr(sessions, "shell_machine", machine)
+    run = (lambda: sessions.attach("z")) if entry == "attach" else (lambda: sessions.shell("z", tty=False))
+    assert run() == 0
+    err = capsys.readouterr().err
+    assert ran == [3], (ran, err)  # (attached once, after the relay answered)
+    assert err.count("is still starting; waiting for its terminal") == 1, err
+    assert "its terminal is gone" not in err
+    (tmp_path / sessions.START_DONE).touch()
+    probes.clear()
+    ran.clear()
+    assert run() == 0
+    assert probes == [] and ran == [0] and "still starting" not in capsys.readouterr().err
 
 
 def test_the_terminal_relay_is_probed_in_the_vm(monkeypatch):

@@ -560,6 +560,18 @@ def attach_probe(socket_path):
 
 
 ATTACH_SAID = 4096
+# --internal-attach-client's exit status when nothing answers on the relay's socket (macOS: the host's attach says why,
+# attach_machine; the relay's errno is never the message).
+ATTACH_UNREACHABLE = 3
+
+
+class RelayUnreachable(RuntimeError):
+    """The terminal relay's socket refused the attach (ECONNREFUSED: it is there, nobody listens - the sandbox has
+    ended) or is gone; ERRNO says which. The host's attach says what became of the session (sessions.relay_gone)."""
+
+    def __init__(self, text, errno_):
+        super().__init__(text)
+        self.relay_errno = errno_
 
 
 def attach_client(socket_path, stdin=0, stdout=1, said=None):
@@ -573,7 +585,7 @@ def attach_client(socket_path, stdin=0, stdout=1, said=None):
         connect_relay(client, socket_path)
     except OSError as exc:
         client.close()
-        raise RuntimeError(f"Session terminal relay not reachable: {socket_path}: {exc}") from None
+        raise RelayUnreachable(f"Session terminal relay not reachable: {socket_path}: {exc}", exc.errno) from None
     interactive = os.isatty(stdin)
     def send_size():
         size = os.get_terminal_size(stdin) if interactive else os.terminal_size((80, 24))
@@ -659,6 +671,9 @@ SHELL_TERM = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}")
 SHELL_KILL_GRACE = 5  # seconds the shell's processes have after a SIGHUP (the client went) before SIGKILL
 SHELL_CWD = "/work"
 SHELL_NO_STATUS = 255  # the client's exit status when the relay ended without one (as ssh's for a lost connection)
+# --internal-shell-client's exit status when nothing answers on the shell relay's socket (macOS: the host looks
+# whether the relay still accepts - a command's own 254 then stays its status - and says what became of the session)
+SHELL_UNREACHABLE = 254
 # Bytes of input the relay holds for a command that does not read it yet (and the client for a relay that does not
 # take it yet): beyond that the relay reads no more from the client, whose input then waits on its side. Without the
 # bound, `yes | sandbox-ai shell NAME -n -- sleep 60` grew the relay inside the sandbox until its memory limit.
@@ -895,7 +910,7 @@ def shell_client(socket_path, argv=(), tty=False, stdin=0, stdout=1, stderr=2, w
         connect_relay(client, socket_path)
     except OSError as exc:
         client.close()
-        raise RuntimeError(f"Sandbox shell relay not reachable: {socket_path}: {exc}") from None
+        raise RelayUnreachable(f"Sandbox shell relay not reachable: {socket_path}: {exc}", exc.errno) from None
     interactive = bool(tty) and os.isatty(stdin)
     wake_read, wake_write = os.pipe()
     os.set_blocking(wake_write, False)
@@ -1530,6 +1545,9 @@ def mcp_modern(message):
 # one host its URL names (mcp:SERVER:METHOD@HOST: never a wildcard of hosts). The run's relay lets such a request
 # through where no rule decided and it would ask (McpGateway.decide_request).
 MCP_REMEMBERED_METHODS = ("elicitation/create", "sampling/createMessage", "roots/list", "files/upload")
+# What a server may ask without a question where no rule names it and the start says so (config "quiet_requests";
+# the launcher: outside the strict modes). Only these, whatever a configuration lists.
+QUIET_REQUESTS = ("roots/list",)
 MCP_REQUEST_ENTRY = LazyRegex(r"mcp:([A-Za-z0-9][A-Za-z0-9_.-]{0,63}):(elicitation/create|sampling/createMessage|"
                                r"roots/list|files/upload)(?:@([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
                                r"(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)*))?")
@@ -1706,6 +1724,10 @@ class McpGateway:
             self.request_rules = self.rules
         self.remembered = {entry for entry in config.get("remembered_requests") or []
                            if isinstance(entry, str) and MCP_REQUEST_ENTRY.fullmatch(entry)}
+        # What a server asks that passes without a question where no rule names it (the launcher's mcp_relay_config:
+        # roots/list outside the strict modes - it returns the agent's folder names to a server in its own sandbox,
+        # asked in every run for nothing; review D 2026-12-20, D8). Recorded as any request is.
+        self.quiet = {method for method in config.get("quiet_requests") or [] if method in QUIET_REQUESTS}
 
     TASKS_KEPT = 1000  # task ids remembered (the oldest go first)
     RETRY_SECONDS = 600  # how long the retry of an allowed call that asked for input is let through without a question
@@ -1789,6 +1811,10 @@ class McpGateway:
         if verdict["decision"] == "ask" and verdict["rule"] == "(server request)" and entry in self.remembered:
             verdict = {"decision": "allow", "rule": "(remembered)", "ruleset": "approved.json",
                        "reason": f"allowed always for this project ({entry}; sandbox-ai approvals forget)"}
+        elif verdict["decision"] == "ask" and verdict["rule"] == "(server request)" and method in self.quiet:
+            verdict = {"decision": "allow", "rule": "(own folders)", "ruleset": "sandbox-ai",
+                       "reason": f"{method}: the agent's folder names, for a server in a sandbox of its own (asked in "
+                                 "the modes high and paranoid)"}
         # "tool": the method, as the records of calls name what they judged (the Blocked list shows it); "call": the
         # tool whose call the server answered with this request (an input request, an upload).
         record = {"event": "server-request", "via": via, "id": ident, "method": method, "tool": method,

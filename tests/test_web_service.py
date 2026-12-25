@@ -985,7 +985,10 @@ SAFE_POSTS = {r"/api/hosts/(?P<host>[^/]+)/connections",  # (reads the proxy's l
               # a service added while it runs taken out again: it narrows (service remove)
               r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/services/remove",
               # Keep records a decision and writes no file; show only reads
-              r"/api/hosts/(?P<host>[^/]+)/workspace-review/keep", r"/api/hosts/(?P<host>[^/]+)/mcp-tools/show"} | {
+              r"/api/hosts/(?P<host>[^/]+)/workspace-review/keep", r"/api/hosts/(?P<host>[^/]+)/mcp-tools/show",
+              # whose HTTPS and HTTP the proxy reads the name of first (net peek): either way nothing passes that is
+              # not asked about - on, a name is asked; off, an address
+              r"/api/hosts/(?P<host>[^/]+)/net/(?P<name>[^/]+)/peek"} | {
     r"/api/hosts/(?P<host>[^/]+)" + tail for tail in (
         "/projects/review", "/mcp-catalog", "/git-logins/check", "/publish-logins/check",
         # a phone channel's test message; the web interface's address in the messages

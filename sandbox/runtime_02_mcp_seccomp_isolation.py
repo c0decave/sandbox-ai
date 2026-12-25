@@ -2396,6 +2396,16 @@ def verify_inner(before, current):
         raise RuntimeError("Firejail did not enable no-new-privileges and seccomp")
 
 
+def child_stopped(pid):
+    """PID is stopped by a signal (SIGSTOP: state T in /proc/PID/stat). False where there is no /proc (macOS: there
+    only the Podman backend runs, whose pause freezes the pod, never the `podman run` client)."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+    except OSError:
+        return False
+    return stat[stat.rfind(")") + 2:][:1] == "T"
+
+
 def wait_child(child, heard=None):
     """CHILD's exit status; SIGTERM, SIGINT and SIGHUP meanwhile are passed on to it (HEARD(sig) first: the launcher's
     last words, endcause.last_words)."""
@@ -2405,11 +2415,15 @@ def wait_child(child, heard=None):
             with contextlib.suppress(Exception):
                 heard(sig)
         if child.poll() is None:
+            stopped = child_stopped(child.pid)
             child.send_signal(sig)
-            # A frozen child (a canary's pause, sandbox-ai pause) would hold the signal until thawed, and this wait
-            # with it: Ctrl-C or sandbox-ai net stop would hang. Thawed, it ends (and takes its namespace along).
-            with contextlib.suppress(ProcessLookupError):
-                child.send_signal(signal.SIGCONT)
+            # A frozen child (a canary's or sandbox-ai pause of a bwrap sandbox: SIGSTOP) would hold the signal until
+            # thawed, and this wait with it: Ctrl-C or sandbox-ai net stop would hang. Thawed, it ends. Only a stopped
+            # one: macOS's remote `podman run` client, given SIGCONT, no longer passes SIGTERM on and never ends
+            # (class review R2C-1: every stop then waited 30 s and killed the supervisor before its end ran).
+            if stopped:
+                with contextlib.suppress(ProcessLookupError):
+                    child.send_signal(signal.SIGCONT)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         previous[sig] = signal.signal(sig, forward)
     try:

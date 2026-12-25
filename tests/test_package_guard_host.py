@@ -188,7 +188,8 @@ def test_the_approvals_list_carries_the_package_and_caps_a_malicious_one(monkeyp
                                 "malicious": "MAL-2025-1"}
     assert first["max_scope"] == "once" and "allow" in first["actions"]
     assert first["question"].startswith("download the npm package evil-pkg 1.0.0: KNOWN MALICIOUS (advisory MAL-2025-1")
-    assert second["max_scope"] == "run" and second["package"]["age_days"] == 2
+    # (a young version: "always" is that exact version in every project - packages allow SPEC --everywhere)
+    assert second["max_scope"] == "always" and second["package"]["age_days"] == 2
     assert "\x1b" not in second["package"]["name"] and "extra" not in second["package"]  # escaped, known keys only
     assert second["package"]["allow"] == "sandbox-ai packages allow npm:left-pad@1.3.2"
     # the table says the same line
@@ -307,7 +308,7 @@ def test_the_web_interface_says_what_a_package_question_means_and_caps_its_answe
     assert result["none"] is None and result["hostile"] is None and result["once"] is None
     assert "status-bad" in result["malicious"][0] and "MAL-2025-1" in result["malicious"][1]
     assert "sandbox-ai packages allow npm:left-pad@1.3.2" in result["young"][1]
-    assert result["youngRun"] is None and result["youngAlways"]  # a request: at most for the run
+    assert result["youngRun"] is None and result["youngAlways"] is None  # (always: the exact version, every project)
     if language == "en":
         assert result["run"].startswith("A known malicious package version is allowed for this one download at most")
         assert result["malicious"][1].startswith("Package guard: this version is on the list of known malicious")

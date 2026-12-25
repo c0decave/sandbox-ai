@@ -311,7 +311,7 @@ def test_the_network_dialog_shows_what_the_run_was_given_already(qapp):
     from sandbox_ai_app.ui import NetworkDialog, given_network
     shown = {"run": "web", "https": [{"address": "140.82.112.3", "names": ["github.com"]},
                                      {"address": "140.82.112.5", "names": ["api.github.com"]}],
-             "tcp": [{"address": "192.0.2.10", "port": 5432, "names": []}], "all_ports": ["192.0.2.0/24"],
+             "tcp": [{"address": "198.51.100.10", "port": 5432, "names": []}], "all_ports": ["192.0.2.0/24"],
              "host_wildcards": ["*.githubusercontent.com"], "host_ports": [3000], "dns": ["192.0.2.53"], "git": []}
     current = given_network(json.dumps(shown))
     assert current["hosts"] == {"github.com", "api.github.com", "*.githubusercontent.com"}
@@ -321,7 +321,7 @@ def test_the_network_dialog_shows_what_the_run_was_given_already(qapp):
     assert "allowed already" in dialog.presets["github"].toolTip()
     assert not dialog.presets["pypi"].isChecked() and dialog.presets["pypi"].isEnabled()
     text = dialog.given.text()
-    for part in ("github.com", "*.githubusercontent.com", "192.0.2.10:5432", "192.0.2.0/24", "3000"):
+    for part in ("github.com", "*.githubusercontent.com", "198.51.100.10:5432", "192.0.2.0/24", "3000"):
         assert part in text, text
     assert dialog.arguments() == [], "nothing new: nothing sent"
     dialog.presets["pypi"].setChecked(True)

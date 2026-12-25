@@ -1,6 +1,7 @@
 """The dialogs of the Sessions page: network, device, workspace, live MCP, limits and resume."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import shlex
@@ -38,7 +39,22 @@ def given_network(text):
     def pairs(key):
         return [f"[{e.get('address')}]:{e.get('port')}" if ":" in str(e.get("address")) else
                 f"{e.get('address')}:{e.get('port')}" for e in items(key) if isinstance(e, dict)]
-    tcp = [f"{e.get('address')}:{e.get('port')}" for e in items("tcp") if isinstance(e, dict)]
+    nets = []
+    for value in items("all_ports"):
+        try:
+            nets.append(ipaddress.ip_network(str(value), strict=False))
+        except ValueError:
+            continue
+
+    def covered(address):  # (a port of an address a network of the run opens whole: no entry of its own - user
+        try:               # 2026-12-21, ~480 IP:PORT of a scan listed after --allow-net)
+            ip = ipaddress.ip_address(str(address).strip("[]"))
+        except ValueError:
+            return False
+        return any(ip.version == net.version and ip in net for net in nets)
+    tcp = [f"[{e.get('address')}]:{e.get('port')}" if ":" in str(e.get("address")) else
+           f"{e.get('address')}:{e.get('port')}" for e in items("tcp")
+           if isinstance(e, dict) and not covered(e.get("address"))]
     return {"hosts": hosts, "tcp": tcp, "udp": pairs("udp"), "nets": [str(n) for n in items("all_ports")],
             "host_ports": [str(p) for p in items("host_ports")]}
 

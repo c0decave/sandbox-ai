@@ -15,7 +15,9 @@ The review behind every default here: docs/NANOBOT_REVIEW.md (nanobot 0.4.0).
 Standard library only.
 """
 import json
+import os
 import re
+import stat
 
 # The release reviewed and built into localhost/nanobot-sandbox (Containerfile.nanobot): the newest one at least 14
 # days old when it was taken in. Its PyPI wheels (one per platform: each carries the terminal client), their SHA-256
@@ -147,29 +149,40 @@ def merge(base, over):
     return result
 
 
-def main(settings, target):
-    pins = json.loads(Path(settings).read_text())
-    target = Path(target)
+def render(text, pins):
+    """(bytes of the file, None) with PINS laid over TEXT (the file's text, None: none), or (None, why not)."""
     current = {}
-    try:
-        current = json.loads(target.read_text())
-    except FileNotFoundError:
-        pass
-    except (OSError, ValueError, RecursionError) as exc:
-        print(f"sandbox-ai: {target} is not readable JSON ({exc}); nanobot is not started", file=sys.stderr)
-        return 1
+    if text is not None:
+        try:
+            current = json.loads(text)
+        except (ValueError, RecursionError) as exc:
+            return None, f"is not readable JSON ({exc})"
     if not isinstance(current, dict):
-        print(f"sandbox-ai: {target} is not a JSON object; nanobot is not started", file=sys.stderr)
-        return 1
+        return None, "is not a JSON object"
     merged = merge(current, pins)
     try:
         try:
-            text = json.dumps(merged, indent=2, ensure_ascii=False) + "\\n"
-            data = text.encode("utf-8")
+            return (json.dumps(merged, indent=2, ensure_ascii=False) + "\\n").encode("utf-8"), None
         except UnicodeEncodeError:  # a lone surrogate (an escape such as \\\\ud800 in the file): kept as its escape
-            data = (json.dumps(merged, indent=2) + "\\n").encode("ascii")
+            return (json.dumps(merged, indent=2) + "\\n").encode("ascii"), None
     except (ValueError, RecursionError) as exc:
-        print(f"sandbox-ai: {target} cannot be written again ({exc}); nanobot is not started", file=sys.stderr)
+        return None, f"cannot be written again ({exc})"
+
+
+def main(settings, target):
+    pins = json.loads(Path(settings).read_text())
+    target = Path(target)
+    text = None
+    try:
+        text = target.read_text()
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as exc:
+        print(f"sandbox-ai: {target} is not readable JSON ({exc}); nanobot is not started", file=sys.stderr)
+        return 1
+    data, why = render(text, pins)
+    if data is None:
+        print(f"sandbox-ai: {target} {why}; nanobot is not started", file=sys.stderr)
         return 1
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix=".config.", dir=target.parent)
@@ -452,6 +465,47 @@ def note_skill(text):
     return ("---\nname: " + NOTE_SKILL + "\ndescription: " + json.dumps("What sandbox-ai tells you about this run: "
             "its network (Tor or a VPN) and what the sandbox has; in every turn.") + "\nalways: true\n---\n\n"
             + text.strip() + "\n")
+
+
+HOME_CONFIG = ".nanobot/config.json"  # CONFIG below the sandbox's HOME
+
+
+def home_files(home, settings):
+    """{path below HOME: bytes} that PIN_FILE writes there at this start: ~/.nanobot/config.json with SETTINGS (the
+    start's sandbox-ai.json, its text) laid over the file HOME has now, exactly as the pin does it in the sandbox (its
+    own render) - for the HOME's manifest (home_review.record): sandbox-ai's own write is no change at the next
+    resume. {} where that cannot be told here: the file a link or not a regular file, .nanobot a link, the file not
+    readable (the pin refuses it, nanobot does not start: the file stays as the manifest has it)."""
+    folder = os.path.join(home, os.path.dirname(HOME_CONFIG))
+    try:
+        if not stat.S_ISDIR(os.lstat(folder).st_mode):
+            return {}
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return {}
+    text = None
+    try:
+        fd = os.open(os.path.join(home, HOME_CONFIG), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        fd = None
+    except OSError:
+        return {}
+    if fd is not None:
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return {}
+            try:
+                text = handle.read().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                return {}
+    pin = {"__name__": "sandbox_ai_nanobot_pin"}
+    exec(compile(PIN_SCRIPT, PIN_FILE, "exec"), pin)  # (its functions only: main runs as __main__ in the sandbox)
+    try:
+        data, _ = pin["render"](text, json.loads(settings))
+    except (ValueError, RecursionError):
+        return {}
+    return {HOME_CONFIG: data} if data is not None else {}
 
 
 def files(a, config):

@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -292,11 +293,25 @@ def test_tors_control_port_stays_closed_and_its_control_socket_lies_in_the_conta
     assert str(rt.TOR_CONTROL_SOCKET).startswith("/run/"), "the container's own tmpfs: the agent's container has no /run of it"
 
 
-def test_the_control_folder_is_made_for_tors_user_and_the_exec(tmp_path):
+def test_the_control_folder_is_tors_alone(tmp_path, monkeypatch):
+    """Live (0.2.87 matrix, a Mac): `sandbox-ai tor status` said 'tor has no control socket here (this Tor start is
+    from an older sandbox-ai)' for a start of a minute ago - tor 0.4.9 had refused the folder: '/run/tor-control is
+    not owned by this user (debian-tor, 950) but by root (0)' (it was root's, 1777). tor makes its control socket only
+    in a folder of its own user that nobody else may enter (0700, checked against its User even while it is root);
+    root makes it so before tor starts: its mode first (no CAP_FOWNER once it is debian-tor's)."""
     folder = tmp_path / "tor-control"
-    rt.make_control_directory(folder)
-    assert (folder.stat().st_mode & 0o7777) == 0o1777
-    rt.make_control_directory(folder)  # (a second start: no error)
+    owned, real_chmod = [], rt.os.chmod
+
+    def chmod(path, mode):  # as in the container: no CAP_FOWNER, so no chmod once the folder is debian-tor's
+        if owned:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        real_chmod(path, mode)
+    monkeypatch.setattr(rt.os, "chown", lambda path, uid, gid, follow_symlinks=True:
+                        owned.append((str(path), uid, gid, follow_symlinks)))
+    monkeypatch.setattr(rt.os, "chmod", chmod)
+    rt.make_control_directory(rt.TOR_UID, folder)
+    assert owned == [(str(folder), rt.TOR_UID, rt.TOR_UID, False)]
+    assert (folder.stat().st_mode & 0o7777) == 0o700
 
 
 def test_the_exec_becomes_tors_user_before_it_connects(monkeypatch, tmp_path):
@@ -313,6 +328,28 @@ def test_the_exec_becomes_tors_user_before_it_connects(monkeypatch, tmp_path):
     monkeypatch.setattr(rt.os, "setuid", lambda uid: calls.append(("uid", uid)))
     rt.drop_to_owner(socket_file)
     assert calls == [("groups", []), ("gid", 950), ("uid", 950)], "groups and group first: setuid takes the right away"
+
+
+def test_the_exec_looks_at_tors_folder_not_into_it(monkeypatch, tmp_path):
+    """The control socket's folder is tor's alone (0700): root without CAP_DAC_OVERRIDE cannot look into it - a stat of
+    the socket itself failed with 'Permission denied'. The exec becomes the folder's owner; whether the socket is
+    there is seen as tor's user."""
+    folder = tmp_path / "tor-control"
+    folder.mkdir()
+    looked, calls = [], []
+
+    def stat_of(path, *a, **k):
+        looked.append(Path(path))
+        if Path(path) != folder:
+            raise PermissionError(13, "Permission denied", str(path))
+        return SimpleNamespace(st_uid=950, st_gid=950)
+    monkeypatch.setattr(rt.os, "getuid", lambda: 0)
+    monkeypatch.setattr(rt.os, "stat", stat_of)
+    monkeypatch.setattr(rt.os, "setgroups", lambda groups: calls.append(("groups", groups)))
+    monkeypatch.setattr(rt.os, "setgid", lambda gid: calls.append(("gid", gid)))
+    monkeypatch.setattr(rt.os, "setuid", lambda uid: calls.append(("uid", uid)))
+    rt.drop_to_owner(folder / "control.sock")
+    assert looked == [folder] and calls == [("groups", []), ("gid", 950), ("uid", 950)]
 
 
 def test_a_refused_change_of_user_is_said_not_raised(monkeypatch, tmp_path):

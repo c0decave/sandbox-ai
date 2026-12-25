@@ -322,9 +322,13 @@ def started(cfg, tmp_path, monkeypatch):
         return types.SimpleNamespace(poll=lambda: None)
     monkeypatch.setattr(browser_runtime.signal, "signal", lambda number, handler: stop.append(handler))
     monkeypatch.setattr(browser_runtime.os, "environ", dict(browser_runtime.os.environ))
-    assert browser_runtime.main(mount, home, runtime, popen, lambda _: stop[0]()) == 0
+    # (as the pod's root - its profile where the runtime itself prepares it -, through setpriv without capabilities)
+    assert browser_runtime.main(mount, home, runtime, popen, lambda _: stop[0](), capable=lambda: False,
+                                drop=lambda: None) == 0
     profile = mount / "profile" if cfg["profile"] in ("session", "dir") else home / "profile"
-    return seen[0], profile
+    drop_all = browser_runtime.DROP_ALL
+    assert seen[0][:len(drop_all)] == drop_all
+    return seen[0][len(drop_all):], profile
 
 
 def user_prefs(profile):
@@ -344,7 +348,8 @@ def test_e2e_chromium_behind_tor_shares_the_kill_switch_and_leaks_nothing_of_its
     assert vpn["type"] == "tor" and vpn["tunnel"].startswith("transparent: every TCP connection through Tor")
     assert "UDP other than DNS dropped, IPv6 blocked" in vpn["tunnel"]
     assert "only tor's own connections leave" in vpn["kill_switch"]
-    assert "Tor" in browser["network"] and browser["capabilities"].startswith("none")
+    # (the browser itself none: its runtime only changes to the browser's own user for it - review D2)
+    assert "Tor" in browser["network"] and "the browser and the display none" in browser["capabilities"]
     assert browser["read_only"] is True and browser["user"] == "0:0"
     assert browser["display"]["tcp"] is False and browser["tcp_ports"] == [9222]
     assert browser["cdp"] == "http://127.0.0.1:9222"

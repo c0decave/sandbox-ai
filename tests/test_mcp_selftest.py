@@ -148,3 +148,64 @@ def test_handshake_makes_the_smoke_calls_and_names_one_that_fails(tmp_path):
     names, why = m.handshake(tmp_path / "s", 20, popen=stand_in, calls=[{**ok, "expect": "Berlin"}])
     assert names is None and why.startswith("tools/call get_time: expected 'Berlin', got 'the time is UTC'")
     assert m.handshake(tmp_path / "s", 20, popen=stand_in) == (["get_time"], None)
+
+
+def test_on_macos_the_selftest_speaks_to_a_command_server_through_the_machine(isolated, monkeypatch, capsys):
+    """Live matrix 2026-12-21 (macOS): `sandbox-ai mcp selftest demo` (a server defined with a command, which a start
+    there runs) failed with "MCP server socket unavailable: ~/.local/state/.../demo/sock/server.sock": the server's
+    socket lies in a Podman volume in podman machine's VM, not on the Mac. The check speaks MCP to it as a start's
+    probe does - runtime.py's bridge, run by `podman exec` in the server's container."""
+    define({"demo": {"command": ["python3", "-I", "/opt/sandbox-ai/mcp_demo.py"]}})
+    monkeypatch.setattr(m.sys, "platform", "darwin")
+    monkeypatch.setattr(m.launcher().sys, "platform", "darwin")
+    monkeypatch.setattr(m, "start_problems", lambda a, names, servers, fixes=None: ([], {}))
+    monkeypatch.setattr(m, "ensure_running", lambda name, a, vpn=None: "started")
+    monkeypatch.setattr(m, "stop", lambda name, timeout=30: 0)
+    commands = []
+
+    class Bridge:
+        def __init__(self, command, **kwargs):
+            commands.append(command)
+            requests = []
+            self.stdin = self
+            self.written = requests
+            import io
+            self.stderr = io.BytesIO(b"")
+            self.pipe_r, self.pipe_w = __import__("os").pipe()
+            self.stdout = __import__("os").fdopen(self.pipe_r, "rb")
+
+        def write(self, data):
+            request = json.loads(data)
+            if "id" in request:
+                result = {"tools": [{"name": "add"}, {"name": "echo"}]} if request["method"] == "tools/list" else \
+                    {"protocolVersion": request["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                     "serverInfo": {"name": "demo", "version": "1"}}
+                __import__("os").write(self.pipe_w, (json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                                                                 "result": result}) + "\n").encode())
+
+        def flush(self):
+            pass
+
+        def close(self):
+            pass
+
+        def kill(self):
+            pass
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            with __import__("contextlib").suppress(OSError):
+                __import__("os").close(self.pipe_w)
+            return 0
+
+        def poll(self):
+            return None
+    monkeypatch.setattr(m.subprocess, "Popen", Bridge)
+    assert m.cli(["selftest", "demo"]) == 0, capsys.readouterr()
+    assert "demo: ok - 2 tools," in capsys.readouterr().out
+    command = commands[-1]
+    assert command[:2] == ["podman", "exec"] and "--interactive" in command, command
+    assert command[-3:] == ["/sandbox/runtime.py", "--internal-mcp-bridge", "/sandbox/mcp-sock/server.sock"], command
+    assert any(part.startswith("sandbox-ai-mcp-") or "demo" in part for part in command), command

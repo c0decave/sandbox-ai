@@ -195,15 +195,30 @@ def directory_of(root, relative):
     return current
 
 
-def unpack(data, target, case_sensitive=True):
+# Terminal descriptions (ncurses' terminfo, which Python's toolchain carries): a few differ only in case (Eterm and
+# eterm, NCR260VT300WPP and ncr260vt300wpp). Where the file system takes them for one name the first is kept and the
+# others are left out (said): a description of an old terminal, never a program or a library.
+CASE_SPARE = re.compile(r"(?:.*/)?share/terminfo/.+")
+
+
+def same_member(one, other):
+    """Whether the archive members ONE and OTHER (tarfile.TarInfo) are the same entry twice: two folders, or two links
+    to the same target."""
+    if one.isdir() and other.isdir():
+        return True
+    return one.type == other.type and (one.issym() or one.islnk()) and one.linkname == other.linkname
+
+
+def unpack(data, target, case_sensitive=True, notes=None):
     """DATA (a tar archive, compressed or not: its bytes, or a file open for reading - a toolchain's archive is
     never held in memory) into TARGET (made new), without trusting it; the tree read-only. CASE_SENSITIVE False (the
-    store's file system takes Name and name for one file, as macOS's does): an archive with two such names is
-    refused, never unpacked with one of them lost."""
+    store's file system takes Name and name for one file, as macOS's does): two such names are one folder when both
+    are folders and one entry when both are the same link; a terminal description (CASE_SPARE) keeps the first, the
+    others said in NOTES (a list); any other two are refused, never unpacked with one of them lost."""
     if target.exists():
         raise ValueError(f"{target} exists")
     work = Path(tempfile.mkdtemp(prefix=".unpack-", dir=target.parent))
-    total, folded = 0, {}
+    total, folded, spared = 0, {}, []
     try:
         with tarfile.open(fileobj=io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data,
                           mode="r:*") as archive:
@@ -215,8 +230,13 @@ def unpack(data, target, case_sensitive=True):
                 if relative is None:
                     continue
                 if not case_sensitive:
-                    other = folded.setdefault(str(relative).casefold(), str(relative))
+                    other, first = folded.setdefault(str(relative).casefold(), (str(relative), member))
                     if other != str(relative):
+                        if same_member(first, member):
+                            continue
+                        if CASE_SPARE.fullmatch(str(relative)) and not member.isdir() and not first.isdir():
+                            spared.append(str(relative))
+                            continue
                         raise ValueError(f"the archive has {other} and {relative}, which this file system takes "
                                          "for one name: not unpacked here")
                 parent = directory_of(work, relative)
@@ -270,6 +290,10 @@ def unpack(data, target, case_sensitive=True):
     except BaseException:
         remove(work)
         raise
+    if spared and notes is not None:
+        notes.append(f"{len(spared)} terminal description{'s' if len(spared) != 1 else ''} that differ only in case "
+                     f"from another were left out (this file system takes both for one name): "
+                     f"{', '.join(spared[:5])}{' ...' if len(spared) > 5 else ''}")
     return target
 
 
