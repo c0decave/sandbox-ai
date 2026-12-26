@@ -21,12 +21,20 @@ rt = tp.rt
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def still():
+    """A clock that stands: what a test searches is searched whole, however slow the machine (the time limit
+    itself: test_the_time_is_bounded's own clock; release CI 2026-12-26, a busy runner passed the
+    end of a 4000-string body unread)."""
+    return 0.0
+
+
 def found(category, payload, place="body", content_type="text/plain"):
     """The set of labels of CATEGORY the payload, sent as the text BODY (or as the query value), carries."""
     if place == "query":
-        items, _, _ = rt.attack_search("GET", "/?x=" + payload, [], b"", "", {category})
+        items, _, _ = rt.attack_search("GET", "/?x=" + payload, [], b"", "", {category}, clock=still)
     else:
-        items, _, _ = rt.attack_search("POST", "/", [], payload.encode("utf-8"), content_type, {category})
+        items, _, _ = rt.attack_search("POST", "/", [], payload.encode("utf-8"), content_type, {category},
+                                       clock=still)
     return {item["label"] for item in items if item["category"] == category}
 
 
@@ -582,14 +590,15 @@ def test_what_is_past_the_json_string_limit_is_searched_as_one_text():
 def test_many_parameters_push_nothing_out():
     form = "&".join(f"a{i}=1" for i in range(rt.ATTACK_PARAMS + 100)) + "&z=1;DROP%20TABLE%20users--"
     assert "drop" in found("destructive-sql", form, content_type="application/x-www-form-urlencoded")
-    items, _, _ = rt.attack_search("GET", "/?" + form, [], b"", "", {"destructive-sql"})
+    items, _, _ = rt.attack_search("GET", "/?" + form, [], b"", "", {"destructive-sql"}, clock=still)
     assert [i["label"] for i in items] == ["drop"]
 
 
 def test_many_multipart_parts_push_nothing_out():
     parts = b"".join(b'--B\r\nContent-Disposition: form-data; name="a%d"\r\n\r\n1\r\n' % i for i in range(rt.ATTACK_PARTS + 40))
     body = parts + b'--B\r\nContent-Disposition: form-data; name="z"\r\n\r\n1; DROP TABLE users\r\n--B--\r\n'
-    items, _, _ = rt.attack_search("POST", "/", [], body, "multipart/form-data; boundary=B", {"destructive-sql"})
+    items, _, _ = rt.attack_search("POST", "/", [], body, "multipart/form-data; boundary=B", {"destructive-sql"},
+                                   clock=still)
     assert [i["label"] for i in items] == ["drop"]
 
 
