@@ -1192,6 +1192,46 @@ def parents(found):
     return top
 
 
+STARTING_SECONDS = 60  # how long a command for a running start waits for its run to register (registered_run)
+
+
+def registered_run(entry, wait=None, sleep=time.sleep, waiting=None):
+    """(record, entry): the run of the running start ENTRY (net.running(): its run.json, with "directory") and the
+    entry as found last. A kept start is "running" from the moment its launcher begins (sessions.begin: session.json
+    with its PID and run), but its run is registered only once the launcher has prepared - its MCP servers started (an
+    image pulled or built first), its kits, its checkpoint (launcher.register_run): a command for it waits for that,
+    up to WAIT seconds (STARTING_SECONDS), for as long as the start runs (GitHub CI 2026-12-20, 2026-12-26: `mcp
+    change` in that window said "its run is not found (has it ended?)"). WAITING: called once when it waits. record
+    None: not registered - the entry's state says whether it is still starting ("running") or has ended meanwhile."""
+    deadline = time.monotonic() + (STARTING_SECONDS if wait is None else wait)
+    while True:
+        run = entry.get("run")
+        record = module("net").running().get(run) if isinstance(run, str) else None
+        if record is not None or entry.get("state") != "running" or time.monotonic() >= deadline:
+            return record, entry
+        if waiting is not None:
+            waiting, _ = None, waiting()
+        sleep(0.5)
+        try:
+            entry = find(entry["name"])
+        except ValueError:  # (gone from the registry meanwhile: ended without a kept start)
+            return None, {**entry, "state": "ended"}
+        if entry.get("state") != "running":
+            return None, entry
+
+
+def still_starting(shown):
+    """The words of a refusal for the start SHOWN whose run registered_run waited for in vain (code "starting")."""
+    return (f"{shown} is still starting: its sandbox is not up yet (waited {STARTING_SECONDS} s) - try again once it "
+            "runs (sandbox-ai list)")
+
+
+def waiting_note(shown):
+    """registered_run's WAITING for a command on a terminal: one line on standard error that it waits, and why."""
+    return lambda: print(f"sandbox-ai: {shown} is still starting: waiting for its sandbox (up to {STARTING_SECONDS} "
+                         "s)…", file=sys.stderr)
+
+
 def find(name, found=None):
     """The entry NAME stands for: a start's name, else its id or the id of its run."""
     found = entries(True) if found is None else found

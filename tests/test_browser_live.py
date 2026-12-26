@@ -100,9 +100,12 @@ def not_up_yet(done):
     only came too early, so the test asks again: the start is not in `sandbox-ai list` yet ("nothing named NAME runs
     or is kept": it is registered once its launcher has checked and prepared - the first seconds, which the commands
     were asked in at once), it does not run yet ("does not run") or its supervisor is not up yet ("does not answer
-    yet": no control socket - CI 0.2.77 and 0.2.78). Any other answer, or success, ends the asking."""
+    yet": no control socket - CI 0.2.77 and 0.2.78) or its run is not registered within the command's own wait ("is
+    still starting": sandbox-ai list has it running from its launcher's first moment, its run comes once the launcher
+    has prepared - CI 2026-12-20, 2026-12-26). Any other answer, or success, ends the asking."""
     text = done.stdout + done.stderr
-    return done.returncode != 0 and ("does not run" in text or "nothing named" in text or "does not answer yet" in text)
+    return done.returncode != 0 and ("does not run" in text or "nothing named" in text or "does not answer yet" in text
+                                     or "is still starting" in text)
 
 
 def wait_for_container(label, timeout=240):
@@ -464,7 +467,7 @@ def test_live_a_service_added_to_a_running_start(tmp_path):
 
 MCP_CHANGED_LATER = r"""
 python3 -I - <<'EOF'
-import json, socket, time
+import json, os, socket, time
 def call():
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(60)
@@ -479,11 +482,13 @@ def call():
             if message.get("id") == 1:
                 stream.readline()
         return json.loads(stream.readline() or b"{}")
-import os
-index, after = 0, None
-while index < 300:  # (the human changes the server's limits while this runs: sandbox-ai mcp change demo NAME)
-    if after is None and os.path.exists("/work/changed"):  # (the test says the change is done: two calls more)
+# (the human changes the server's limits while this runs: sandbox-ai mcp change demo NAME; the test writes
+# /work/changed once it has - or has given up - and the loop makes two calls more; without it, it ends after BOUND s)
+began, index, after, BOUND = time.monotonic(), 0, None, 720
+while after is not None or time.monotonic() - began < BOUND:
+    if after is None and os.path.exists("/work/changed"):
         after = index + 2
+        print("RESULT seen %03d %.0fs" % (index, time.monotonic() - began), flush=True)
     if after is not None and index >= after:
         break
     try:
@@ -493,58 +498,113 @@ while index < 300:  # (the human changes the server's limits while this runs: sa
         print("RESULT call%03d" % index, "failed", type(exc).__name__, flush=True)
     index += 1
     time.sleep(2)
+if after is None:
+    print("RESULT gave-up %.0fs without /work/changed" % (time.monotonic() - began), flush=True)
 EOF
 """
+
+
+def ended(process, timeout):
+    """(stdout, stderr, note) of PROCESS once it has ended - its process group ended after TIMEOUT seconds (NOTE says
+    so then) - without failing the test itself: the caller's report says what happened before."""
+    note = ""
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        note = f"the start did not end within {timeout} s of /work/changed: its process group ended (SIGTERM)"
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            stdout, stderr = process.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            stdout, stderr = process.communicate(timeout=30)
+            note += "; it did not end on SIGTERM either (SIGKILL)"
+    return stdout or "", stderr or "", note
+
+
+def listed_state(name):
+    """The start NAME as `sandbox-ai list --json` has it now (state, run, pid, run_dir), for a report."""
+    try:
+        listed = subprocess.run([str(ROOT / "sandbox-ai"), "list", "--json"], capture_output=True, text=True,
+                                timeout=60)
+        return [{key: entry.get(key) for key in ("state", "run", "pid", "run_dir")}
+                for entry in json.loads(listed.stdout or "[]") if entry.get("name") == name]
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return f"not listed: {type(exc).__name__}: {exc}"
 
 
 def test_live_an_mcp_servers_limits_changed_while_its_start_runs(tmp_path):
     """mcp-change-live: a kept start with --mcp demo (the built-in server, in a sandbox of its own) gets other limits
     for it while it runs (sandbox-ai mcp change demo NAME --limits memory=1g): its own instance demo.HASH is started,
     the run's relay is switched to it (run.json mcp_instances), the agent - under Firejail, never restarted - keeps
-    calling through the same socket and its calls after the change are answered by the new instance."""
+    calling through the same socket and its calls after the change are answered by the new instance.
+
+    A failure says what happened: every try of `mcp change` (when, how long, its status and output), the start's state
+    in `sandbox-ai list` then, whether the agent saw /work/changed. /work/changed is written before the test waits for
+    the start in every case, so the agent ends within two calls (CI 2026-12-26: written only after a wait of 600 s for
+    an agent that looped on, which hid the refusal of the change behind "the sandbox timed out")."""
     name = f"live-mcp-change-{os.getpid()}"  # (never mcp-...: those names are the MCP servers' own sandboxes)
     work, logs = tmp_path / "work", tmp_path / "logs"
     work.mkdir()
     command = [str(ROOT / "sandbox-ai"), "claude", "--image", IMAGE, "--workspace", str(work), "--no-config",
                "--no-auth", "--no-tmux", "--keep", "--ask", "off", "--log-dir", str(logs), "--name", name,
                "--mcp", "demo", "--binary", "/bin/sh", "--", "-c", MCP_CHANGED_LATER]
+    began_all = time.monotonic()
     process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
-    changed = ended = None
+    changed, tries, state = None, [], None
     try:
         # (until the start is registered - its MCP server's image may be built first, minutes on a CI runner: 240 s
-        # were not enough there, CI 2026-12-02 - or until the start has ended without that)
-        deadline, took = time.monotonic() + 600, None
+        # were not enough there, CI 2026-12-02 - or until the start has ended without that; one try never takes longer
+        # than the time left, at most 300 s)
+        deadline = began_all + 600
         while time.monotonic() < deadline:
             began = time.monotonic()
-            changed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "change", "demo", name, "--limits",
-                                      "memory=1g", "--json"], capture_output=True, text=True, timeout=900)
-            took = time.monotonic() - began
+            try:
+                changed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "change", "demo", name, "--limits",
+                                          "memory=1g", "--json"], capture_output=True, text=True,
+                                         timeout=max(30, min(300, deadline - began)))
+            except subprocess.TimeoutExpired as exc:
+                changed = None
+                output = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part or ""
+                                 for part in (exc.stdout, exc.stderr))
+                tries.append(f"at {began - began_all:.0f} s: timed out after {time.monotonic() - began:.0f} s; "
+                             f"output: {output.strip()[-1500:]}")
+                break
+            tries.append(f"at {began - began_all:.0f} s: {time.monotonic() - began:.1f} s, exit {changed.returncode}: "
+                         + (changed.stdout + changed.stderr).strip()[-1500:])
             if not not_up_yet(changed) or process.poll() is not None:
                 break
             time.sleep(2)
-        if sys.platform == "darwin":  # (podman machine's VM takes no socket handed over: the exact restart instead)
-            refused = json.loads(changed.stdout)
-            assert refused["code"] == "restart" and "macOS" in refused["error"] and refused["restart"], refused
-            return
         if changed is None or changed.returncode != 0:
-            stdout, stderr = ended = finish(process)
-            pytest.fail(f"mcp change ({took and round(took)} s): "
-                        f"{(changed.stdout + changed.stderr) if changed else 'not tried'}\nthe start: "
-                        f"exit {process.returncode}\nSTDOUT:\n{stdout[-3000:]}\nSTDERR:\n{stderr[-3000:]}")
-        result = json.loads(changed.stdout)
-        assert result["changed"] and result["instance"].startswith("demo."), result
-        listed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "list", "--json"], capture_output=True, text=True,
-                                timeout=120)
-        assert result["instance"] in listed.stdout, listed.stdout[-3000:]
+            state = listed_state(name)
     finally:
         (work / "changed").write_text("")  # (the agent's loop: two calls more - through the new instance - and it ends)
-        stdout, stderr = ended or finish(process)
+        stdout, stderr, note = ended(process, 120)
+    try:
+        report = (f"mcp change, {len(tries)} tries:\n  " + "\n  ".join(tries or ["not tried"])
+                  + f"\nthe start in sandbox-ai list then: {state}\nthe start: exit {process.returncode} after "
+                  f"{time.monotonic() - began_all:.0f} s{'; ' + note if note else ''}\nSTDOUT:\n{stdout[-4000:]}\n"
+                  f"STDERR:\n{stderr[-4000:]}")
+        if sys.platform == "darwin":  # (podman machine's VM takes no socket handed over: the exact restart instead)
+            assert changed is not None, report
+            refused = json.loads(changed.stdout)
+            assert refused["code"] == "restart" and "macOS" in refused["error"] and refused["restart"], report
+            return
+        assert changed is not None and changed.returncode == 0, report
+        result = json.loads(changed.stdout)
+        assert result["changed"] and result["instance"].startswith("demo."), report
+        listed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "list", "--json"], capture_output=True, text=True,
+                                timeout=120)
+        assert result["instance"] in listed.stdout, listed.stdout[-3000:] + "\n" + report
+        found = results(stdout)
+        assert "seen" in found, "the agent never saw /work/changed\n" + report
+        calls = [value for key, value in sorted(found.items()) if key.startswith("call")]
+        assert calls and calls[-1] == "ok" and calls[-2] == "ok", "the agent's calls after the change\n" + report
+        assert not note, report
+    finally:
         subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "stop", "demo"], capture_output=True, timeout=300)
         subprocess.run([str(ROOT / "sandbox-ai"), "delete", name, "--yes"], capture_output=True, timeout=300)
-    report = f"exit {process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
-    calls = [value for key, value in sorted(results(stdout).items()) if key.startswith("call")]
-    assert calls and calls[-1] == "ok" and calls[-2] == "ok", "the agent's calls after the change\n" + report
 
 
 SECRET_LATER = r"""

@@ -867,3 +867,73 @@ def test_on_macos_a_change_while_it_runs_is_the_exact_restart_and_starts_nothing
     assert caught.value.code == "restart" and "macOS" in str(caught.value)
     assert caught.value.restart == ["resume", "web", "--restart", "--mcp-limits", "demo:memory=1g"]
     assert live.started == started and json.loads((run / "run.json").read_text()).get("components_added") is None
+
+
+def starting(live, run, key="web"):
+    """The start KEY as it is while its launcher prepares (sessions.begin -> launcher.register_run): session.json
+    names its run and its launcher runs, run.json is not written yet. The run.json put aside; a function that writes it
+    (the registration)."""
+    data = live.sessions.load(key)
+    live.sessions.save(key, {**data, "run": run.name})
+    text = (run / "run.json").read_text()
+    (run / "run.json").unlink()
+    return lambda: (run / "run.json").write_text(text)
+
+
+def test_ci_a_change_asked_while_the_start_still_starts_waits_for_its_run(live):
+    """GitHub CI (browser job, 2026-12-20 and 2026-12-26, tests/test_browser_live.py mcp-change-live): a kept start is
+    "running" from the moment its launcher begins (sessions.begin: session.json with its PID and run), but its run is
+    registered only once it has prepared (its MCP servers started, kits, checkpoint: launcher.register_run). A change
+    asked in between was refused "its run is not found (has it ended?)" - of a start that had not ended but was still
+    starting. It waits for the run's registration and goes through."""
+    run, relays = live.make()
+    register = starting(live, run)
+    timer = threading.Timer(1.0, register)
+    timer.start()
+    try:
+        result = c.change("demo", "web", limits="memory=2g", out=live.out)
+    finally:
+        timer.cancel()
+    assert result["changed"] and result["instance"].startswith("demo."), result
+    assert ask(relays.run_dir / "demo" / "server.sock")["result"]["instance"] == result["instance"]
+
+
+def test_ci_a_start_that_stays_starting_is_refused_as_still_starting_and_nothing_starts(live, monkeypatch):
+    """Not registered within the wait (an MCP server's image still built at the start): refused with code "starting"
+    - try again - never "has it ended?"; no instance was started for it."""
+    monkeypatch.setattr(m.starts_module(), "STARTING_SECONDS", 1)
+    run, _ = live.make()
+    starting(live, run)
+    started = list(live.started)
+    began = time.monotonic()
+    with pytest.raises(c.Refused) as caught:
+        c.change("demo", "web", limits="memory=1g", out=live.out)
+    assert caught.value.code == "starting", (caught.value.code, str(caught.value))
+    assert "is still starting" in str(caught.value) and "has it ended" not in str(caught.value)
+    assert 0.9 <= time.monotonic() - began < 10
+    assert live.started == started
+    said = []
+    assert c.main(["demo", "web", "--limits", "memory=1g", "--json"], out=said.append) == 1
+    assert json.loads(said[-1])["code"] == "starting", said[-1]
+
+
+def test_ci_a_start_that_ends_while_it_starts_ends_the_wait_at_once(live, monkeypatch):
+    """Its launcher ends while the change waits for its run: the wait ends with it (no minute of waiting for a run that
+    will never come), refused as a start that does not run."""
+    monkeypatch.setattr(m.starts_module(), "STARTING_SECONDS", 60)
+    run, _ = live.make()
+    starting(live, run)
+    pid = live.sessions.load("web")["pid"]
+    import shutil
+    timer = threading.Timer(0.5, lambda: shutil.rmtree(m.starts_module().module("sessions").PROC / str(pid)))
+    timer.start()
+    began = time.monotonic()
+    try:
+        with pytest.raises(c.Refused) as caught:
+            c.change("demo", "web", limits="memory=1g", out=live.out)
+    finally:
+        timer.cancel()
+    assert time.monotonic() - began < 15, "the wait ended with the start"
+    assert caught.value.code == "not-running", (caught.value.code, str(caught.value))
+
+

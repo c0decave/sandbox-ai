@@ -1528,9 +1528,9 @@ def net_module():
 
 
 class NotLive(ValueError):
-    """live_target's refusal: REASON ("server", "paused", "not-running", "no-kept-start", "no-run", "too-old",
-    "remote") and STATE (the start's, as sandbox-ai list says it) - what callers that add something else than an MCP
-    server (sandbox-ai agents, team from-session) say in their own words."""
+    """live_target's refusal: REASON ("server", "paused", "not-running", "no-kept-start", "no-run", "starting" - its
+    run not registered yet -, "too-old", "remote") and STATE (the start's, as sandbox-ai list says it) - what callers
+    that add something else than an MCP server (sandbox-ai agents, team from-session) say in their own words."""
 
     def __init__(self, text, reason, state=None):
         super().__init__(text)
@@ -1555,7 +1555,13 @@ def live_target(start):
     if not entry.get("directory"):
         raise NotLive(f"{shown} is a run without a kept start, which keeps nothing to check the server against; "
                       f"end it (sandbox-ai stop {shown}) and start anew with --mcp NAME", "no-kept-start", state)
-    record = net_module().running().get(entry.get("run") or "")
+    # (a start "running" whose run is not registered yet is still starting: waited for - starts.registered_run)
+    record, now = starts.registered_run(entry, waiting=starts.waiting_note(shown))
+    if record is None and now.get("state") == "running":
+        raise NotLive(starts.still_starting(shown), "starting", state)
+    if record is None and now.get("state") in ("stopped", "ended"):
+        raise NotLive(f"{shown} does not run ({now['state']}): it ended while it started", "not-running",
+                      now["state"])
     if record is None:
         raise NotLive(f"{shown}: its run is not found (has it ended?)", "no-run", state)
     if not record.get("mcp_live") or record.get("kind") != "agent":

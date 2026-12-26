@@ -62,7 +62,7 @@ def printable(text):
 
 class Refused(ValueError):
     """Nothing was changed: CODE refused, restart (RESTART: the words after sandbox-ai of the new start that gives
-    it), paused, not-running, failed."""
+    it), paused, not-running, starting (its run is not registered yet: try again), failed."""
 
     def __init__(self, text, code="refused", restart=None):
         super().__init__(text)
@@ -198,8 +198,9 @@ def target(name, start, option):
         entry, record, data = m.live_target(start)
     except ValueError as exc:
         text = str(exc)
-        code = "paused" if " is paused" in text else "not-running" if "does not run" in text or "not found" in text \
-            else "restart" if "restart it" in text else "refused"
+        code = "starting" if getattr(exc, "reason", None) == "starting" else "paused" if " is paused" in text else \
+            "not-running" if "does not run" in text or "not found" in text else "restart" if "restart it" in text \
+            else "refused"
         if code == "restart":
             found = m.starts_module().find(start)
             restart = restart_words(found["name"], option)
