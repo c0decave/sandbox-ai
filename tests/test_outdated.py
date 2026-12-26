@@ -439,7 +439,7 @@ def test_an_image_built_from_another_containerfile_is_advised_a_rebuild(tmp_path
     monkeypatch.setattr(o, "podman_there", lambda: True)
     found = o.collect(run=podman)
     assert [(i["kind"], i["name"], i["command"], i["auto"]) for i in found["items"]] == \
-        [("image", "claude", "sandbox-ai build claude", "an image is never rebuilt by itself: sandbox-ai build")]
+        [("image", "claude", "sandbox-ai build claude", "an image is built again when you say so, never by itself: sandbox-ai outdated --update")]
     rows = {row["target"]: row for row in images.images(run=podman)}
     assert rows["codex"]["build_hash"] == "current" and rows["qwen"]["build_hash"] is None  # (before 0.2.2: unknown)
 

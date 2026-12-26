@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """sandbox-ai outdated: what runs here and has an update - MCP servers, toolchains, agent images, the Burp extension.
 
-  sandbox-ai outdated [--json]           what the catalogs offered when they were last read (no network)
+  sandbox-ai outdated [--json]           what the catalogs offered when they were last read (no network); on a
+                                         terminal it asks whether to take it now
   sandbox-ai outdated --refresh [--json] the catalogs read now (each signature checked), then the same
   sandbox-ai outdated --check [--json]   the background run (cron, a systemd timer; the app while it runs; the update
                                          timer of `sandbox-ai update mode`): the catalogs read at most every 6 hours,
                                          then what each mode says - a notice, a question, an update in the window
   sandbox-ai outdated --update [--yes] [--restart] [--json]
-                                         take now what can be taken: mcp update, toolchain update, the Burp jar
+                                         take it now: mcp update, toolchain update, the Burp jar, and each image
+                                         named built again (sandbox-ai build; --no-images: not those); then the
+                                         list is read again
 
 What counts:
   MCP server      its signed catalog pins a newer image (or rootfs) than your definition runs: sandbox-ai mcp update
@@ -16,7 +19,8 @@ What counts:
                   the one you have (a recipe changed): sandbox-ai toolchain update
   image           an agent image built from another Containerfile of sandbox-ai than this version's (its base, its
                   pinned tools or its guards changed), or whose extension or base changed: sandbox-ai build AGENT;
-                  ARTEX's image built from other files (its patches) than this version's: sandbox-ai build artex
+                  ARTEX's image built from other files (its patches) than this version's: sandbox-ai build artex.
+                  --update builds each again; a session that runs keeps its image until it is restarted
   Burp extension  the jar your Burp loaded is of the image before the server's update: sandbox-ai mcp burp extension
 
 The modes (defaults.json, also in the app's and the web's settings): mcp_update_mode and toolchain_update_mode
@@ -184,9 +188,19 @@ def read_due(state, at):
 
 # -- what is outdated (no network) ------------------------------------------------------------------------------------
 
-def item(kind, name, what, command, key, signed=True, auto=None, **more):
-    return {"kind": kind, "category": CATEGORY[kind], "name": name, "what": what, "command": command, "key": key,
-            "signed": signed, "auto": auto, **more}
+def item(kind, name, what, command, key, signed=True, auto=None, code=None, params=None, **more):
+    """One outdated thing. WHAT is the English sentence of the command line; CODE (one of WHAT_CODES) and PARAMS
+    (strings, lists of strings) say the same for the app and the web, which word it in their language."""
+    return {"kind": kind, "category": CATEGORY[kind], "name": name, "what": what, "code": code,
+            "params": params or {}, "command": command, "key": key, "signed": signed, "auto": auto, **more}
+
+
+# What an item's "code" can be, each with the parameters its sentence takes (the app's and the web's texts: a test
+# keeps the three alike).
+WHAT_CODES = {"mcp-newer": ("parts",), "mcp-older-instance": ("instances", "runs", "defined"),
+              "burp-jar": ("written", "source"), "toolchain-newer": ("version", "to"),
+              "toolchain-rebuilt": ("version",), "image-rebuild": (), "image-base-changed": (),
+              "image-outdated": (), "artex-rebuild": ()}
 
 
 def mcp_items():
@@ -212,20 +226,28 @@ def mcp_items():
             found.append(item("mcp", name, "; ".join(parts) + ("" if newer["signed"] else " (UNSIGNED catalog)"),
                               f"sandbox-ai mcp update {name}" + ("" if newer["signed"] else " --unsigned"),
                               f"mcp:{name}:{pair[1]}", signed=newer["signed"], running=running,
-                              to=pair[1]))
+                              to=pair[1], code="mcp-newer",
+                              params={"parts": [f"{key} {m.short_pin(newer[key][0])} -> {m.short_pin(newer[key][1])}"
+                                                for key in ("image", "rootfs") if key in newer]}))
         older = m.older_instances(name, definition)
         if older:
             found.append(item("mcp-instance", name, ", ".join(i["instance"] for i in older) + " run "
                               + m.short_pin(older[0]["runs"]) + f", the definition names {m.short_pin(older[0]['defined'])}",
                               f"sandbox-ai mcp restart {name}", f"mcp-instance:{name}:{older[0]['defined']}",
-                              instances=[i["instance"] for i in older], to=older[0]["defined"]))
+                              instances=[i["instance"] for i in older], to=older[0]["defined"],
+                              code="mcp-older-instance",
+                              params={"instances": [i["instance"] for i in older],
+                                      "runs": m.short_pin(older[0]["runs"]),
+                                      "defined": m.short_pin(older[0]["defined"])}))
         burp = m.burp_module()
         if burp.is_burp(definition) and definition["burp"].get("mode") == "host":
             written, source = burp.written_from(), burp.source_of(definition)
             if written and source and written["image"] != source:
                 found.append(item("burp", name, f"the jar written for your Burp is of {m.short_pin(written['image'])}, "
                                   f"the server's image now {m.short_pin(source)}",
-                                  f"sandbox-ai mcp burp extension --as {name}", f"burp:{name}:{source}", to=source))
+                                  f"sandbox-ai mcp burp extension --as {name}", f"burp:{name}:{source}", to=source,
+                                  code="burp-jar", params={"written": m.short_pin(written["image"]),
+                                                           "source": m.short_pin(source)}))
     return found
 
 
@@ -247,7 +269,10 @@ def toolchain_items(mode=None):
                           f"sandbox-ai toolchain update {row['line']}" + ("" if signed else " --unsigned"),
                           f"toolchain:{row['name']}:{row['to']}:{(row.get('entry') or {}).get('sha256', '')[:12]}",
                           signed=signed, version=row["version"], to=row["to"], line=row["line"],
-                          used_by=row.get("used_by") or []))
+                          used_by=row.get("used_by") or [],
+                          code="toolchain-newer" if row["state"] == "newer" else "toolchain-rebuilt",
+                          params={"version": str(row["version"]), "to": str(row["to"])}
+                          if row["state"] == "newer" else {"version": str(row["version"])}))
     return found
 
 
@@ -255,6 +280,7 @@ IMAGE_WHY = {"rebuild": "built from another Containerfile of sandbox-ai than thi
                         "guards changed)",
              "base-changed": "its base image was rebuilt since",
              "outdated": "its extension changed since it was built"}
+IMAGE_CODE = {"rebuild": "image-rebuild", "base-changed": "image-base-changed", "outdated": "image-outdated"}
 
 
 def image_items(run=subprocess.run):
@@ -272,7 +298,8 @@ def image_items(run=subprocess.run):
         target = row["target"]
         command = images.build_command(target) if row.get("variant") else f"sandbox-ai build {target}"
         found.append(item("image", target, IMAGE_WHY[row["status"]], command,
-                          f"image:{target}:{row['status']}:{row.get('id', '')}", status=row["status"]))
+                          f"image:{target}:{row['status']}:{row.get('id', '')}", status=row["status"],
+                          code=IMAGE_CODE[row["status"]], build=command.split()[2:]))
     return found
 
 
@@ -288,7 +315,8 @@ def artex_items(run=subprocess.run):
         return []
     return [item("image", "artex", "built from other files than this version's (ARTEX's security patches or its "
                  "pinned build changed): --artex refuses it until it is built again", artex.BUILD,
-                 f"image:artex:rebuild:{stale}", status="rebuild")]
+                 f"image:artex:rebuild:{stale}", status="rebuild", code="artex-rebuild",
+                 build=artex.BUILD.split()[2:])]
 
 
 def podman_there():
@@ -322,7 +350,7 @@ def collect(with_images=True, run=subprocess.run, chosen=None, quiet_off=False):
 def auto_verdict(entry, chosen):
     """Why mode auto does not take ENTRY by itself (a text), or True: it may (in the window, when nothing uses it)."""
     if entry["kind"] == "image":
-        return "an image is never rebuilt by itself: sandbox-ai build"
+        return "an image is built again when you say so, never by itself: sandbox-ai outdated --update"
     if chosen.get(entry["category"]) != "auto":
         return f"{KEYS[entry['category']]} is {chosen.get(entry['category'])}"
     if chosen["security_mode"] in STRICT:
@@ -347,14 +375,17 @@ def summary(items):
 # -- taking it ---------------------------------------------------------------------------------------------------------
 
 def apply(items, yes=False, restart=False, ask=None, out=print, mcp_fetch=None, toolchain_fetch=None,
-          toolchain_keys=None, mode=None, runs=None):
+          toolchain_keys=None, mode=None, runs=None, machine=None):
     """What ITEMS name taken now, each by its own command's function (the catalogs read again there, every signature
-    checked again): mcp update (and restart with RESTART, or for an older instance), toolchain update, the Burp jar.
-    Images are only named (a build takes long: sandbox-ai build). {"mcp": result, "toolchains": result, "restarted",
-    "burp": [paths], "images": [commands], "errors": [text]}."""
+    checked again): mcp update (and restart with RESTART, or for an older instance), toolchain update, the Burp jar,
+    and each image built again (build_images: `sandbox-ai build`, one after the other, asked once without YES).
+    {"mcp": result, "toolchains": result, "restarted", "burp": [paths], "images": [{"name", "status" (updated,
+    failed, left), "detail"}], "running": [{"name", "kind", "restartable"}: the starts that still run an older image],
+    "errors": [text]}."""
     m = load_module("mcp")
     mode = mode or settings()["security_mode"]
-    result = {"mcp": None, "toolchains": None, "restarted": [], "burp": [], "images": [], "errors": []}
+    result = {"mcp": None, "toolchains": None, "restarted": [], "burp": [], "images": [], "running": [],
+              "errors": []}
     servers = [entry["name"] for entry in items if entry["kind"] == "mcp"]
     unsigned = any(not entry["signed"] for entry in items if entry["kind"] in ("mcp", "toolchain"))
     if servers:
@@ -380,8 +411,6 @@ def apply(items, yes=False, restart=False, ask=None, out=print, mcp_fetch=None, 
                     "remove the old one and Add this file again")
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
                 result["errors"].append(f"{entry['name']}: the Burp jar: {exc}")
-        elif entry["kind"] == "image":
-            result["images"].append(entry["command"])
     lines = sorted({entry["line"] for entry in items if entry["kind"] == "toolchain"})
     if lines:
         try:
@@ -390,9 +419,98 @@ def apply(items, yes=False, restart=False, ask=None, out=print, mcp_fetch=None, 
                 mode=mode, runs=runs)
         except (OSError, ValueError) as exc:
             result["errors"].append(f"toolchains: {exc}")
-    if result["images"]:
-        out("sandbox-ai outdated: a rebuild is yours to start (it takes a while): " + "; ".join(result["images"]))
+    images = [entry for entry in items if entry["kind"] == "image"]
+    if images:
+        built = build_images(images, yes=yes, ask=ask, out=out, machine=machine)
+        result["images"], result["running"] = built["images"], built["running"]
+        result["errors"] += built["errors"]
     return result
+
+
+def build_args(entry):
+    """The arguments of `sandbox-ai build` for the image item ENTRY: its "build", else those of its command (an item
+    of a sandbox-ai from before 0.2.87)."""
+    args = entry.get("build")
+    if not (isinstance(args, list) and args and all(isinstance(arg, str) for arg in args)):
+        args = str(entry.get("command") or "").split()[2:]
+    return list(args)
+
+
+class BuildMachine:
+    """`sandbox-ai build ARGS` of this installation, one after the other (0.2.86 hotfix: 0.2.87's update_all.Machine
+    does it there, and names the running starts still on the image from before)."""
+
+    def __init__(self, run=subprocess.run):
+        self.run = run
+
+    def build(self, args):
+        """`sandbox-ai build ARGS` (what it says goes to standard error): its exit status."""
+        return self.run([sys.executable, "-I", str(HERE / "main.py"), "build", *args], stdin=subprocess.DEVNULL,
+                        stdout=sys.stderr, timeout=4 * 3600).returncode
+
+    def old_sessions(self):
+        return []
+
+
+WORDS = {"update": "--update", "check": "--check", "refresh": "--refresh"}
+
+
+def words_as_options(argv):
+    """`outdated update` as `outdated --update` (and check, refresh): the first word without its dashes."""
+    argv = list(argv)
+    return [WORDS[argv[0]], *argv[1:]] if argv[:1] and argv[0] in WORDS else argv
+
+
+def build_images(entries, yes=False, ask=None, out=print, machine=None):
+    """Each image of ENTRIES built again, one after the other, by `sandbox-ai build` (update --all's own build:
+    update_all.Machine.build - what the build says goes to standard error); without YES asked once for all of them.
+    A build that fails is said and the others still run. Then the starts whose containers still run the image from
+    before are named: they keep it until they are restarted. {"images": [{"name", "status", "detail"}], "running":
+    [{"name", "kind", "restartable"}], "errors": [text]}."""
+    done = {"images": [], "running": [], "errors": []}
+    names = ", ".join(printable(entry["name"], 40) for entry in entries)
+    if not yes:
+        ask = ask or (lambda text: input(f"{text} [y/N] ").strip().lower() in ("y", "yes", "j", "ja"))
+        if not ask(f"Build {'these images' if len(entries) > 1 else 'this image'} again now ({names})? It takes a "
+                   "while; a session that runs keeps its image until it is restarted."):
+            done["images"] = [{"name": entry["name"], "status": "left", "detail": "not built (your answer)"}
+                              for entry in entries]
+            return done
+    machine = machine or BuildMachine()
+    for number, entry in enumerate(entries, 1):
+        name, args = entry["name"], build_args(entry)
+        if not args:
+            done["images"].append({"name": name, "status": "failed", "detail": "no build is known for it"})
+            done["errors"].append(f"image {name}: no build is known for it")
+            continue
+        out(f"sandbox-ai outdated: image {number} of {len(entries)}: building {printable(name, 40)} "
+            f"(sandbox-ai build {' '.join(args)})")
+        try:
+            status = machine.build(args)
+        except subprocess.TimeoutExpired:
+            status = 124
+        except (OSError, subprocess.SubprocessError) as exc:
+            status = printable(exc)
+        if status == 0:
+            out(f"sandbox-ai outdated: image {number} of {len(entries)}: {printable(name, 40)} built")
+            done["images"].append({"name": name, "status": "updated", "detail": printable(entry.get("what") or "")})
+        else:
+            why = f"sandbox-ai build {' '.join(args)} " + (f"ended with {status}" if isinstance(status, int)
+                                                           else f"did not start: {status}") + " (said above)"
+            done["images"].append({"name": name, "status": "failed", "detail": why})
+            done["errors"].append(f"image {name}: {why}")
+    if any(row["status"] == "updated" for row in done["images"]):
+        try:
+            old = machine.old_sessions()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            old = []
+        done["running"] = [{"name": entry["name"], "kind": entry.get("kind"),
+                            "restartable": bool(entry.get("restartable"))} for entry in old]
+        if old:
+            out("sandbox-ai outdated: still on the image from before until restarted: "
+                + ", ".join(printable(entry["name"], 60) for entry in old)
+                + " (sandbox-ai resume NAME --restart)")
+    return done
 
 
 # -- the background run (--check) -------------------------------------------------------------------------------------
@@ -502,6 +620,7 @@ def taken_names(done):
     names += [f"removed {name}" for name in (done.get("toolchains") or {}).get("removed") or []]
     names += [f"restarted {name}" for name in done.get("restarted") or []]
     names += ["the Burp extension jar" for _ in done.get("burp") or []]
+    names += [f"image {row['name']}" for row in done.get("images") or [] if row.get("status") == "updated"]
     return names
 
 
@@ -557,6 +676,18 @@ def text_lines(found):
     return lines
 
 
+def done_lines(found):
+    """After --update: what was taken, then the list as it is now (read again)."""
+    done = found.get("done") or {}
+    taken = taken_names(done)
+    left = [f"image {row['name']} ({row['detail']})" for row in done.get("images") or []
+            if row.get("status") == "left"]
+    lines = ["Updated: " + (", ".join(printable(name, 80) for name in taken) if taken else "nothing")]
+    if left:
+        lines.append("Left: " + "; ".join(printable(text, 200) for text in left))
+    return lines + text_lines(found)
+
+
 def help_style(prog):
     loaded = sys.modules.get("sandbox_ai_helpstyle")
     if loaded is None:
@@ -570,7 +701,7 @@ def help_style(prog):
 EPILOG = """Examples:
   sandbox-ai outdated                  what has an update (no network)
   sandbox-ai outdated --refresh        the catalogs read now first
-  sandbox-ai outdated --update         take it all (asked first; images are only named)
+  sandbox-ai outdated --update         take it all, the images built again (asked first; --yes: unasked)
   sandbox-ai defaults set mcp_update_mode auto
                                        MCP servers updated in the update window when none of their instances runs
   hosts: sandbox-ai hosts run HOST -- outdated
@@ -591,30 +722,44 @@ def parser():
                       help="the background run: the catalogs read at most every 6 hours, then each mode's notice, "
                            "question or update (cron, a systemd timer)")
     what.add_argument("-u", "--update", action="store_true",
-                      help="take now what can be taken (mcp update, toolchain update, the Burp jar); asked first")
+                      help="take it now (mcp update, toolchain update, the Burp jar, each image named built again); "
+                           "asked first; then the list is read again")
     p.add_argument("-y", "--yes", action="store_true", help="with --update: without the question (scripts)")
     p.add_argument("--restart", action="store_true",
                    help="with --update: restart the updated MCP servers' running instances (their open connections "
                         "end; the starts reach the new image at their next connection)")
-    p.add_argument("--no-images", action="store_true", help="leave the agent images out (no Podman asked)")
+    p.add_argument("--no-images", action="store_true",
+                   help="leave the agent images out (no Podman asked; with --update: none is built)")
     p.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     return p
 
 
 def main(argv, out=print):
-    a = parser().parse_args(argv)
+    a = parser().parse_args(words_as_options(argv))
     say = (lambda text: print(text, file=sys.stderr)) if a.json else out
     try:
         if (a.yes or a.restart) and not a.update:
             raise ValueError("--yes and --restart go with --update")
         if a.check:
             found = scheduled(interactive=None if not a.json else False, out=say)
+            if not a.json:
+                for line in text_lines(found):
+                    out(line)
         else:
             if a.refresh:
                 for problem in refresh(list(KEYS)):
                     say(f"sandbox-ai outdated: {printable(problem, 500)}")
             found = collect(with_images=not a.no_images)
             remember_listing(found)
+            terminal = sys.stdin.isatty() and sys.stdout.isatty()
+            if not a.update and not a.json:
+                for line in text_lines(found):
+                    out(line)
+                if found["items"] and terminal:  # asked right here, and done: never only a command to copy
+                    answer = input("Take them now (the images are built again: it takes a while)? [y/N] ")
+                    a.update = a.yes = answer.strip().lower() in ("y", "yes", "j", "ja")
+                elif found["items"]:
+                    out("Take them: sandbox-ai outdated --update --yes")
             if a.update:
                 takeable = [entry for entry in found["items"]]
                 if not takeable:
@@ -624,12 +769,17 @@ def main(argv, out=print):
                     if not a.yes and not sys.stdin.isatty():
                         raise ValueError("nothing updated: asked first on a terminal; give --yes to update without "
                                          "the question")
-                    found["done"] = apply(takeable, yes=a.yes, restart=a.restart, out=say)
+                    before = takeable
+                    done = apply(takeable, yes=a.yes, restart=a.restart, out=say)
+                    # the list read again: what is left is what could not be taken (said as an error below)
+                    found = collect(with_images=not a.no_images)
+                    remember_listing(found)
+                    found["done"], found["before"] = done, before
+                    if not a.json:
+                        for line in done_lines(found):
+                            out(line)
         if a.json:
             out(json.dumps(found, indent=2, default=str))
-        elif not a.update:
-            for line in text_lines(found):
-                out(line)
         if a.update and (found.get("done") or {}).get("errors"):
             for error in found["done"]["errors"]:
                 print(f"sandbox-ai outdated: {printable(error, 600)}", file=sys.stderr)

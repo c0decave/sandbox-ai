@@ -1848,9 +1848,75 @@ def labels_of(data):
     return (data.get("Config") or {}).get("Labels") or data.get("Labels") or {}
 
 
+# Files of this folder that every agent's Containerfile copies in and that hold a row per agent in their tables: an
+# image holds the whole file, but only its own agent's rows are ever read in it (agent_view). Taken whole, a new
+# agent's rows there marked every other agent's image "built from another Containerfile" (0.2.83: ZCode's rows, and
+# all twelve images of a machine were to be rebuilt for nothing of theirs).
+AGENT_TABLES = ("telemetry_guard.py",)
+
+
+def agent_view(data, agent):
+    """What of the Python file DATA (bytes; one of AGENT_TABLES) concerns AGENT's image: its code as it is, and of each
+    table at its top level that has a row per agent (a dict whose keys are all agents, a tuple, list or set of
+    agents) only AGENT's row. Comments and docstrings do not count, nor how the rest is spaced. DATA itself when it
+    is not Python that can be read (then the whole file counts). The same for every Python version (the positions of
+    ast and tokenize only; nothing of how either prints)."""
+    import ast
+    import io
+    import tokenize
+    try:
+        text = data.decode("utf-8")
+        tree = ast.parse(text)
+        comments = [(token.start, token.end) for token in tokenize.generate_tokens(io.StringIO(text).readline)
+                    if token.type == tokenize.COMMENT]
+    except (SyntaxError, ValueError, RecursionError, tokenize.TokenError):
+        return data
+    lines = text.splitlines(keepends=True)
+
+    def column(line, offset):  # (ast counts UTF-8 bytes in a line, tokenize characters)
+        return len(lines[line - 1].encode("utf-8")[:offset].decode("utf-8", "replace"))
+
+    def span(first, last):
+        return ((first.lineno, column(first.lineno, first.col_offset)),
+                (last.end_lineno, column(last.end_lineno, last.end_col_offset)))
+
+    def agents(nodes):
+        return bool(nodes) and all(isinstance(node, ast.Constant) and node.value in AGENTS for node in nodes)
+    gone = list(comments)
+    for node in tree.body:
+        value = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+        if isinstance(value, ast.Dict) and agents(value.keys):
+            gone += [span(key, row) for key, row in zip(value.keys, value.values) if key.value != agent]
+        elif isinstance(value, (ast.Tuple, ast.List, ast.Set)) and agents(value.elts):
+            gone += [span(element, element) for element in value.elts if element.value != agent]
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None) if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
+                                                                ast.ClassDef)) else None
+        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                and isinstance(body[0].value.value, str):
+            gone.append(span(body[0], body[0]))
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+    kept, at = [], 0
+    for (line1, column1), (line2, column2) in sorted(gone):
+        first, last = starts[line1 - 1] + column1, starts[line2 - 1] + column2
+        if first >= at:
+            kept.append(text[at:first])
+            at = last
+    kept = " ".join("".join(kept + [text[at:]]).split())
+    before = None
+    while before != kept:  # the commas the rows left behind
+        before = kept
+        kept = re.sub(r",\s*(?=[,)\]}])", "", kept)
+        kept = re.sub(r"(?<=[(\[{])\s*,", "", kept)
+    return kept.encode("utf-8")
+
+
 def build_hash(agent, root=None):
     """The SHA-256 of what sandbox-ai builds AGENT's image from: its Containerfile and each file of this folder it
-    copies in (COPY without --from: a lock, the telemetry guard, a wrapper), each with its name."""
+    copies in (COPY without --from: a lock, the telemetry guard, a wrapper), each with its name - of a file with a
+    row per agent (AGENT_TABLES) what concerns AGENT (agent_view)."""
     root = Path(root) if root else HERE
     containerfile = root / f"Containerfile.{agent}"
     text = containerfile.read_bytes()
@@ -1864,7 +1930,8 @@ def build_hash(agent, root=None):
     for name in sorted(set(copied)):
         path = root / name
         if re.fullmatch(r"[A-Za-z0-9._-]+", name) and path.is_file():
-            digest.update(f"{name}\0".encode() + path.read_bytes() + b"\0")
+            data = path.read_bytes()
+            digest.update(f"{name}\0".encode() + (agent_view(data, agent) if name in AGENT_TABLES else data) + b"\0")
     return digest.hexdigest()
 
 
