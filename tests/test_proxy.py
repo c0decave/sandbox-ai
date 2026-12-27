@@ -1769,7 +1769,9 @@ def test_a_compressed_push_command_list_is_unpacked_only_as_far_as_it_may_be_lon
         peak = tracemalloc.get_traced_memory()[1]
         tracemalloc.stop()
         assert not verdict["ok"]
-        assert peak < 3 * rt.COMMANDS_LIMIT + (8 << 20), peak
+        # (16 MiB beside the limit: tracemalloc counts what every thread allocates meanwhile - 3.13 on CI 250 peaked at
+        # 14.5 MB with another test's threads still ending; a full unpack is 320 MiB)
+        assert peak < 3 * rt.COMMANDS_LIMIT + (16 << 20), peak
     finally:
         proxy.close()
 

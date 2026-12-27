@@ -32,12 +32,13 @@ jobs:
           # Into a file, not a pipe: a process a test leaves behind would hold the pipe open and the step would hang.
           # In a session of its own (setsid): a signal a test sends to its process group cannot end this step before
           # it says where the run stopped (part runs ended with exit 143 and no word).
-          # -v names each test as it starts, so a test that hangs (a part is killed after 60 minutes) is named in the
+          # -v names each test as it starts, so a test that hangs (a part is killed after 90 minutes; 60 until CI 250, where
+          # 3.9's part 5 ran into them in test_web_matrix - no test hung: faulthandler names one after 5) is named in the
           # annotation; faulthandler prints the tracebacks of a test that runs longer than 5 minutes.
           files=$(ls tests/test_*.py | awk -v part=${{ matrix.shard }} 'NR % 6 == part')
           # A SIGTERM to this shell itself (3.13 part 0 ended so, exit 143 without a word): say which tests ran last.
           trap 'last=$(grep -E "^tests/.*::" pytest.txt | tail -n 5 | cut -c1-200 | sed ":a;N;\$!ba;s/%/%25/g;s/\n/%0A/g"); echo "::error title=step shell got SIGTERM::last tests:%0A$last"; exit 143' TERM
-          timeout --signal=INT --kill-after=60 3600 setsid --wait python -m pytest -v -rfE -o faulthandler_timeout=300 \
+          timeout --signal=INT --kill-after=60 5400 setsid --wait python -m pytest -v -rfE -o faulthandler_timeout=300 \
             $files > pytest.txt 2>&1 &
           status=0; wait $! || status=$?
           tail -n 300 pytest.txt
