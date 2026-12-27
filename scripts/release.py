@@ -5,16 +5,19 @@
                                             and skips what is done
   scripts/release.py X.Y.Z --status         only report, change nothing (also audits a release published before)
   scripts/release.py X.Y.Z --dry-run        the plan: what is done, what would run
-  scripts/release.py X.Y.Z --retag          after a red CI and the fixes merged on main: a new snapshot of main for
-                                            GitHub, both tags moved (refused once PyPI has X.Y.Z: bump instead)
+  scripts/release.py X.Y.Z --retag          after a red CI and the fixes merged on main: the tag moved to main (local,
+                                            Gitea), a new snapshot of it on GitHub's main (refused once PyPI has X.Y.Z)
+  scripts/release.py X.Y.Z --ci-from-main   X.Y.Z on PyPI, its tag's ci.yml red: a green ci.yml of a snapshot of main
+                                            stands in for it (the tag stays; the files are its release.yml's)
   ... --from-branch work/X.Y.Z              the work branch merged into main (default work/X.Y.Z)
   ... --any-day                             publish on GitHub on a weekday too (the rule: Saturday and Sunday)
   ... --config FILE                         default $SANDBOX_AI_RELEASE_CONFIG, else ~/.config/sandbox-ai/release.json
 
 The stages, in order (RELEASING.md): prepare (bump, commit "Release X.Y.Z", gen_skills --check, the release note),
 merge (into main), tag (annotated vX.Y.Z), gitea-push (main and the tag), github-push (a snapshot commit of the tag's
-tree on top of GitHub's main - never the private history - privacy-checked, as main and tag), ci (release.yml of the
-tag and ci.yml of main, green), artifacts (CI's files, the videos, SHA256SUMS and its signature, release_check --dir),
+tree on top of GitHub's main - never the private history - privacy-checked, as GitHub's main only), ci (ci.yml of the
+snapshot green, only then the snapshot as GitHub's tag - it starts release.yml, which publishes to PyPI - and
+release.yml of it green), artifacts (CI's files, the videos, SHA256SUMS and its signature, release_check --dir),
 github-draft, github-osv, github-publish, gitea-osv, gitea-release, pypi, verify (release_check of both sources and
 the table). The scripts it runs are the checkout's own: make_dist.py, release_check.py, release_notes.py,
 publish_release.py, publish_osv.py, bump_version.py, gen_skills.py.
@@ -88,8 +91,8 @@ STAGES = [  # (name, writes to GitHub, what it does)
     ("merge", False, "merge {branch} into main"),
     ("tag", False, "annotated tag v{v} on main"),
     ("gitea-push", False, "push main and v{v} to Gitea"),
-    ("github-push", True, "snapshot of v{v}'s tree onto GitHub's main and tag, privacy-checked"),
-    ("ci", False, "release.yml (tag) and ci.yml (main) green"),
+    ("github-push", True, "snapshot of v{v}'s tree onto GitHub's main, privacy-checked"),
+    ("ci", True, "ci.yml of the snapshot green, then the tag v{v} to GitHub, its release.yml green"),
     ("artifacts", False, "CI's files + videos, SHA256SUMS signed, release_check --dir"),
     ("github-draft", True, "GitHub: draft release with every file"),
     ("github-osv", True, "GitHub: fresh signed osv-malicious"),
@@ -597,6 +600,13 @@ class Driver:
         document = self.gh_api(f"repos/{self.slug()}/commits/{sha}")
         return ((document or {}).get("commit") or {}).get("tree", {}).get("sha")
 
+    def github_subject(self, sha):
+        """The first line of the message of GitHub's commit SHA."""
+        if self.git_ok("cat-file", "-e", f"{sha}^{{commit}}"):
+            return self.git_out("log", "-1", "--format=%s", sha)
+        document = self.gh_api(f"repos/{self.slug()}/commits/{sha}")
+        return (((document or {}).get("commit") or {}).get("message") or "").split("\n")[0]
+
     def github_contains(self, ancestor, head):
         if ancestor == head:
             return True
@@ -631,6 +641,39 @@ class Driver:
 
     def snapshot_sha(self):
         return self.remote_tag("github")
+
+    def github_snapshot(self):
+        """(the snapshot of the local tag's tree on GitHub or None, detail): GitHub's tag when it is there, else
+        GitHub's main when it is that snapshot (pushed, its ci.yml before the tag)."""
+        local, tag = self.local_tag(), self.snapshot_sha()
+        tree = self.rev(f"{local}^{{tree}}") if local else None
+        main = self.ls_remote("github").get(self.main_ref())
+        if tag:
+            if not tree or self.github_tree(tag) != tree:
+                return None, f"GitHub's tag {self.tag} is not the tree of the local tag"
+            if not main or not self.github_contains(tag, main):
+                return None, "GitHub's main lacks the snapshot"
+            return tag, f"snapshot {tag[:10]} on GitHub's main and tag"
+        if main and tree and self.github_tree(main) == tree and \
+                self.github_subject(main).startswith(f"Release {self.v} (snapshot"):
+            return main, f"snapshot {main[:10]} on GitHub's main (the tag follows its green ci.yml)"
+        return None, f"GitHub's main has no snapshot of {self.tag}"
+
+    @staticmethod
+    def green(run):
+        return bool(run) and run.get("status") == "completed" and run.get("conclusion") == "success"
+
+    def ci_proof(self):
+        """--ci-from-main: the green ci.yml run of a snapshot of main on top of the tag's (the state's ci_proof,
+        checked against GitHub), else None."""
+        proof = (self.state.get("ci_proof") if self.state else None) or {}
+        sha, number, tag = proof.get("sha"), proof.get("run"), self.snapshot_sha()
+        if not sha or not tag:
+            return None
+        run = self.find_run("ci.yml", sha)
+        if not self.green(run) or run.get("id") != number or not self.github_contains(tag, sha):
+            return None
+        return run
 
     # -- releases ---------------------------------------------------------------------------------------------------
     def release_doc(self, kind, tag):
@@ -809,29 +852,36 @@ class Driver:
         return True, f"Gitea has main and {self.tag}"
 
     def done_github_push(self):
-        local, snapshot = self.local_tag(), self.snapshot_sha()
-        if not snapshot:
-            return False, f"GitHub has no tag {self.tag}"
-        if not local or self.github_tree(snapshot) != self.rev(f"{local}^{{tree}}"):
-            return False, f"GitHub's tag {self.tag} is not the tree of the local tag"
-        main = self.ls_remote("github").get(self.main_ref())
-        if not main or not self.github_contains(snapshot, main):
-            return False, "GitHub's main lacks the snapshot"
-        self.snapshot = snapshot
-        return True, f"snapshot {snapshot[:10]} on GitHub's main and tag"
+        snapshot, detail = self.github_snapshot()
+        if snapshot:
+            self.snapshot = snapshot
+        return bool(snapshot), detail
 
     def ci_runs(self):
+        """(release.yml of GitHub's tag, ci.yml of the snapshot - with --ci-from-main its proof, when there is one)."""
         snapshot = self.snapshot or self.snapshot_sha()
         if not snapshot:
             return None, None
-        return self.find_run("release.yml", snapshot), self.find_run("ci.yml", snapshot)
+        tag = self.snapshot_sha()
+        release_run = self.find_run("release.yml", snapshot) if tag == snapshot else None
+        ci_run = self.find_run("ci.yml", snapshot)
+        if self.a.ci_from_main and not self.green(ci_run):
+            ci_run = self.ci_proof() or ci_run
+        return release_run, ci_run
 
     def done_ci(self):
+        snapshot = self.snapshot or self.github_snapshot()[0]
+        tag = self.snapshot_sha()
+        if not tag:
+            return False, f"GitHub has no tag {self.tag} yet (pushed once ci.yml of the snapshot is green)"
+        if tag != snapshot:
+            return False, f"GitHub's tag {self.tag} is not the snapshot"
         release_run, ci_run = self.ci_runs()
-        good = [run for run in (release_run, ci_run) if run and run.get("status") == "completed"
-                and run.get("conclusion") == "success"]
-        if len(good) == 2:
-            return True, f"release.yml #{release_run.get('run_number')} and ci.yml #{ci_run.get('run_number')} green"
+        if self.green(release_run) and self.green(ci_run):
+            of = "" if ci_run.get("head_sha", snapshot) == snapshot else \
+                f" of main's snapshot {ci_run['head_sha'][:10]} (--ci-from-main)"
+            return True, f"release.yml #{release_run.get('run_number')} and ci.yml #{ci_run.get('run_number')}{of} " \
+                         "green"
         return False, "CI not green yet"
 
     def dist(self):
@@ -951,27 +1001,35 @@ class Driver:
         if remote and self.github_tree(remote) != self.rev(f"{local}^{{tree}}"):
             raise Refused(f"GitHub's tag {self.tag} is another tree than the local tag: release.py {self.v} --retag "
                           "(after the fixes are merged on main)")
-        snapshot = self.push_snapshot(local, force_tag=False)
-        return f"snapshot {snapshot[:10]} (tree of {local[:10]})"
+        if remote:  # (the tag there, its main not: an old run's state; the tag's commit becomes main again)
+            raise Stop(f"GitHub's main lacks the snapshot {remote[:10]} that its tag {self.tag} names: fix by hand")
+        snapshot = self.push_snapshot(local, f"Release {self.v} (snapshot of {self.tag} {{short}})",
+                                      reuse=f"Release {self.v} (snapshot")
+        self.snapshot = snapshot
+        self.state.set(snapshot=snapshot, commit=local)
+        return f"snapshot {snapshot[:10]} (tree of {local[:10]}) as GitHub's main; the tag after its green ci.yml"
 
-    def push_snapshot(self, commit, force_tag):
-        """A snapshot of COMMIT's tree on top of GitHub's main - privacy-checked - pushed as GitHub's main and tag."""
+    def push_snapshot(self, commit, message, reuse=None, delete_tag=False):
+        """A snapshot of COMMIT's tree on top of GitHub's main - privacy-checked - pushed as GitHub's main (never as
+        the tag: that is the stage ci's, after ci.yml). GitHub's main is the snapshot already when it has the tree
+        and (REUSE given) a message starting with REUSE: nothing is pushed then. MESSAGE: {short} is COMMIT's short
+        name. DELETE_TAG: GitHub's tag goes (--retag; it comes back on the new snapshot after its green ci.yml)."""
         config, env = self.github_git()
         url = self.github_git_url()
         self.git("fetch", "-q", "--no-tags", url, self.main_ref(), config=config, env=env, what="git fetch (GitHub)")
         github_main = self.rev("FETCH_HEAD")
         tree = self.rev(f"{commit}^{{tree}}")
         remote_tag = self.snapshot_sha()
-        message = self.git_out("log", "-1", "--format=%s", github_main)
-        if self.rev(f"{github_main}^{{tree}}") == tree and message.startswith(f"Release {self.v} (snapshot"):
-            snapshot = github_main  # pushed before, the tag not yet
+        subject = self.git_out("log", "-1", "--format=%s", github_main)
+        if self.rev(f"{github_main}^{{tree}}") == tree and (reuse is None or subject.startswith(reuse)):
+            snapshot = github_main  # pushed before
         else:
             short = self.git_out("rev-parse", "--short=9", commit)
             identity = self.env({"GIT_AUTHOR_NAME": self.c["public_name"], "GIT_AUTHOR_EMAIL": self.c["public_email"],
                                  "GIT_COMMITTER_NAME": self.c["public_name"],
                                  "GIT_COMMITTER_EMAIL": self.c["public_email"]})
-            snapshot = self.git_out("commit-tree", tree, "-p", github_main, "-m",
-                                    f"Release {self.v} (snapshot of {self.tag} {short})", env=identity)
+            snapshot = self.git_out("commit-tree", tree, "-p", github_main, "-m", message.format(short=short),
+                                    env=identity)
         parents = self.git_out("rev-list", "--parents", "-n1", snapshot).split()[1:]
         if snapshot != github_main and (parents != [github_main] or self.rev(f"{snapshot}^{{tree}}") != tree):
             raise Stop("the snapshot commit is not a single commit on top of GitHub's main: nothing pushed")
@@ -980,14 +1038,23 @@ class Driver:
         refspecs = []
         if snapshot != github_main:
             refspecs.append(f"{snapshot}:{self.main_ref()}")
-        if remote_tag != snapshot:
-            refspecs.append(("+" if force_tag and remote_tag else "") + f"{snapshot}:refs/tags/{self.tag}")
+        if delete_tag and remote_tag and remote_tag != snapshot:
+            refspecs.append(f":refs/tags/{self.tag}")
         if refspecs:
             self.git("push", "-q", url, *refspecs, config=config, env=env, what="git push to GitHub")
         self.forget_remotes()
-        self.snapshot = snapshot
-        self.state.set(snapshot=snapshot, commit=commit)
         return snapshot
+
+    def push_github_tag(self, snapshot):
+        """GitHub's tag: SNAPSHOT (on GitHub's main, its ci.yml green). release.yml starts with it."""
+        config, env = self.github_git()
+        url = self.github_git_url()
+        if not self.git_ok("cat-file", "-e", f"{snapshot}^{{commit}}"):
+            self.git("fetch", "-q", "--no-tags", url, self.main_ref(), config=config, env=env,
+                     what="git fetch (GitHub)")
+        self.git("push", "-q", url, f"{snapshot}:refs/tags/{self.tag}", config=config, env=env,
+                 what="git push of the tag to GitHub")
+        self.forget_remotes()
 
     def privacy_check(self, snapshot, base):
         """`sandbox-ai privacy-check` of exactly what the push publishes: a scratch repository (sharing the main
@@ -1028,37 +1095,106 @@ class Driver:
             shutil.rmtree(repo.parent, ignore_errors=True)
 
     def run_ci(self):
-        snapshot = self.snapshot or self.snapshot_sha()
+        if self.a.ci_from_main:
+            return self.run_ci_from_main()
+        snapshot = self.snapshot or self.github_snapshot()[0]
         if not snapshot:
-            raise Stop(f"GitHub has no tag {self.tag}")
+            raise Stop(f"GitHub's main has no snapshot of {self.tag} (the stage github-push)")
+        tag = self.snapshot_sha()
+        if tag and tag != snapshot:
+            raise Refused(f"GitHub's tag {self.tag} is another commit than the snapshot: release.py {self.v} --retag")
+        if not tag:
+            runs = self.wait_runs({"ci.yml": snapshot})
+            self.stop_if_red(runs, f"then: scripts/release.py {self.v} --retag")
+            self.out.line(f"  ci: ci.yml green - {self.tag} = {snapshot[:10]} to GitHub (release.yml starts)")
+            self.push_github_tag(snapshot)
+        runs = self.wait_runs({"ci.yml": snapshot, "release.yml": snapshot})
+        if any(run.get("conclusion") != "success" for run in runs.values()):
+            final = self.on_pypi_or_none()
+            again = "--ci-from-main" if final and runs["release.yml"].get("conclusion") == "success" else "--retag"
+            self.stop_if_red(runs, f"then: scripts/release.py {self.v} {again}" +
+                             (f" (PyPI has {self.v}: the tag stays)" if final else ""))
+        self.state.set(runs={name: run["id"] for name, run in runs.items()}, snapshot=snapshot)
+        return f"release.yml #{runs['release.yml'].get('run_number')}, ci.yml #{runs['ci.yml'].get('run_number')}"
+
+    def on_pypi_or_none(self):
+        try:
+            return self.on_pypi()
+        except Stop:
+            return None
+
+    def wait_runs(self, wanted):
+        """WANTED {workflow: commit}: waits until each one's run is completed; {workflow: run}."""
         start = time.monotonic()
         timeout, appear = int(self.c["ci_timeout_minutes"]) * 60, int(self.c["ci_appear_minutes"]) * 60
         last = None
         while True:
-            runs = {"release.yml": self.find_run("release.yml", snapshot), "ci.yml": self.find_run("ci.yml", snapshot)}
+            runs = {name: self.find_run(name, sha) for name, sha in wanted.items()}
             line = ", ".join(self.describe_run(name, run) for name, run in runs.items())
             if line != last:
                 self.out.line(f"  ci: {line}")
                 last = line
             if all(run and run.get("status") == "completed" for run in runs.values()):
-                red = [(name, run) for name, run in runs.items() if run.get("conclusion") != "success"]
-                if red:
-                    names = []
-                    for name, run in red:
-                        names += self.report_failures(name, run)
-                    raise Stop(f"CI is red ({', '.join(names) or ', '.join(n for n, _ in red)}). Fix on a branch, "
-                               f"merge into main, then: scripts/release.py {self.v} --retag")
-                self.state.set(runs={name: run["id"] for name, run in runs.items()}, snapshot=snapshot)
-                return (f"release.yml #{runs['release.yml'].get('run_number')}, "
-                        f"ci.yml #{runs['ci.yml'].get('run_number')}")
+                return runs
             waited = time.monotonic() - start
             if any(run is None for run in runs.values()) and waited > appear:
-                missing = [name for name, run in runs.items() if run is None]
-                raise Stop(f"no run of {', '.join(missing)} for {snapshot[:10]} after {appear // 60} min: did the push "
-                           "reach GitHub, are Actions on?")
+                missing = [f"{name} for {wanted[name][:10]}" for name, run in runs.items() if run is None]
+                raise Stop(f"no run of {', '.join(missing)} after {appear // 60} min: did the push reach GitHub, are "
+                           "Actions on?")
             if waited > timeout:
                 raise Stop(f"CI did not finish in {timeout // 60} min: run release.py {self.v} again to keep waiting")
             self.sleep(int(self.c["ci_poll_seconds"]))
+
+    def stop_if_red(self, runs, then):
+        red = [(name, run) for name, run in runs.items() if run.get("conclusion") != "success"]
+        if red:
+            names = []
+            for name, run in red:
+                names += self.report_failures(name, run)
+            raise Stop(f"CI is red ({', '.join(names) or ', '.join(n for n, _ in red)}). Fix on a branch, merge into "
+                       f"main, {then}")
+
+    # -- --ci-from-main ---------------------------------------------------------------------------------------------
+    def check_ci_from_main(self):
+        """--ci-from-main: only for a version PyPI has, whose tag's release.yml is green and in local main."""
+        try:
+            on_pypi = self.on_pypi()
+        except Stop as exc:
+            raise Refused(f"--ci-from-main needs to know that PyPI has {self.v}: {exc}")
+        if not on_pypi:
+            raise Refused(f"--ci-from-main is for a version on PyPI; PyPI has no {self.v}: fix on a branch, merge into "
+                          f"main, then: scripts/release.py {self.v} --retag")
+        local = self.local_tag()
+        if not local:
+            raise Refused(f"no local tag {self.tag}")
+        if not self.git_ok("merge-base", "--is-ancestor", local, self.main_ref()):
+            raise Refused(f"local main does not contain the local tag {self.tag}")
+        tag = self.snapshot_sha()
+        if not tag:
+            raise Refused(f"GitHub has no tag {self.tag}: --ci-from-main completes a tag pushed before")
+        run = self.find_run("release.yml", tag)
+        if not self.green(run):
+            raise Refused(f"release.yml of {self.tag} is not green ({self.describe_run('release.yml', run)}): its "
+                          "files are the release")
+
+    def run_ci_from_main(self):
+        """A privacy-checked snapshot of local main's tree on GitHub's main (the tag stays), its ci.yml green: the
+        proof for a tag whose own ci.yml is red."""
+        tag = self.snapshot_sha()
+        release_run = self.find_run("release.yml", tag) if tag else None
+        if not self.green(release_run):
+            raise Stop(f"release.yml of {self.tag} is not green")
+        sha = self.push_snapshot(self.main_ref(), f"Main after {self.v} (snapshot of main {{short}})")
+        runs = self.wait_runs({"ci.yml": sha})
+        self.stop_if_red(runs, f"then: scripts/release.py {self.v} --ci-from-main")
+        changed = self.git_out("diff", "--name-only", tag, sha).splitlines()
+        names = ", ".join(changed[:8]) + (f" (+{len(changed) - 8})" if len(changed) > 8 else "")
+        self.out.line(f"  ci: main's snapshot {sha[:10]} differs from {self.tag} in {len(changed)} file(s)" +
+                      (f": {names}" if changed else ""))
+        self.state.set(ci_proof={"sha": sha, "run": runs["ci.yml"]["id"]},
+                       runs={"release.yml": release_run["id"], "ci.yml": runs["ci.yml"]["id"]})
+        return (f"release.yml #{release_run.get('run_number')} of {self.tag}, "
+                f"ci.yml #{runs['ci.yml'].get('run_number')} of main's snapshot {sha[:10]}")
 
     def describe_run(self, name, run):
         if run is None:
@@ -1284,7 +1420,8 @@ class Driver:
         if on_pypi:
             major, minor, patch = version_tuple(self.v)
             raise Refused(f"PyPI has {self.assets.PYPI_NAME} {self.v} already: a version on PyPI is final, its tag "
-                          f"stays. Bump to the next patch version: scripts/release.py {major}.{minor}.{patch + 1}")
+                          f"stays. Only ci.yml red: scripts/release.py {self.v} --ci-from-main; else bump: "
+                          f"scripts/release.py {major}.{minor}.{patch + 1}")
         self.weekend_gate("--retag")
         old = self.local_tag()
         if not old:
@@ -1292,7 +1429,8 @@ class Driver:
         if self.version_at(self.main_ref()) != self.v:
             raise Refused(f"main is not at {self.v}")
         main = self.rev(self.main_ref())
-        if main == old and self.github_tree(self.snapshot_sha() or main) == self.rev(f"{main}^{{tree}}"):
+        published = self.snapshot_sha() or self.ls_remote("github").get(self.main_ref()) or main
+        if main == old and self.github_tree(published) == self.rev(f"{main}^{{tree}}"):
             raise Refused(f"nothing new on main since {self.tag}: merge the fixes first (a flaky job: re-run it on "
                           "GitHub, then release.py again)")
         if not self.git_ok("merge-base", "--is-ancestor", old, main):
@@ -1300,12 +1438,18 @@ class Driver:
         if main != old:
             self.git("tag", "-f", "-a", self.tag, "-m", f"sandbox-ai {self.v}", self.main_ref())
         self.push_gitea(force_tag=True)
-        snapshot = self.push_snapshot(self.local_tag(), force_tag=True)
+        local = self.local_tag()
+        # GitHub: the new snapshot as main only, its old tag gone (PyPI has no X.Y.Z: nothing published from it); the
+        # stage ci tags the snapshot once its ci.yml is green
+        snapshot = self.push_snapshot(local, f"Release {self.v} (snapshot of {self.tag} {{short}})",
+                                      reuse=f"Release {self.v} (snapshot", delete_tag=True)
+        self.snapshot = snapshot
+        self.state.set(snapshot=snapshot, commit=local)
         # (not dropped: "retagged" matches no upload, so the files of before count for nothing)
-        self.state.drop("runs")
+        self.state.drop("runs", "ci_proof")
         self.state.set(artifacts_sums="retagged", uploaded={}, retags=int(self.state.get("retags") or 0) + 1)
         self._cache.clear()
-        self.out.step("retag", "done", f"{self.tag} = {main[:10]} on Gitea, snapshot {snapshot[:10]} on GitHub")
+        self.out.step("retag", "done", f"{self.tag} = {main[:10]} on Gitea, snapshot {snapshot[:10]} on GitHub's main")
 
     # -- the commands -----------------------------------------------------------------------------------------------
     def stage_text(self, text):
@@ -1336,6 +1480,8 @@ class Driver:
             lock = self.lock(state_dir)
             if self.a.retag:
                 self.retag()
+            elif self.a.ci_from_main:
+                self.check_ci_from_main()
             for name, github, text in STAGES:
                 if name != "verify":
                     ok, detail = self.done(name)
@@ -1359,7 +1505,8 @@ class Driver:
             hint = f"run scripts/release.py {self.v} again on Saturday or Sunday (--any-day: with the human's go)"
         except Stop as exc:
             code, error = exc.code, str(exc)
-            if code == 1 and not self.a.status and not self.a.dry_run and "--retag" not in error:
+            if code == 1 and not self.a.status and not self.a.dry_run and "--retag" not in error \
+                    and "--ci-from-main" not in error:
                 hint = f"fix it, then: scripts/release.py {self.v} (it continues where it stopped)"
         except KeyboardInterrupt:
             code, error = 130, "interrupted (Ctrl-C): run the same command again to continue"
@@ -1451,10 +1598,16 @@ def parse_args(argv):
     mode.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     mode.add_argument("--retag", action="store_true",
                       help="move both tags to main (after fixes for a red CI); refused once PyPI has X.Y.Z")
+    parser.add_argument("--ci-from-main", action="store_true",
+                        help="X.Y.Z on PyPI, its tag's ci.yml red: a green ci.yml of main's snapshot stands in (the "
+                             "tag and its files stay)")
     parser.add_argument("--from-branch", metavar="BRANCH", help="the work branch (default work/X.Y.Z)")
     parser.add_argument("--any-day", action="store_true", help="publish on GitHub on a weekday too")
     parser.add_argument("--config", metavar="FILE", help=f"default $SANDBOX_AI_RELEASE_CONFIG, else {DEFAULT_CONFIG}")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.retag and args.ci_from_main:
+        parser.error("--retag and --ci-from-main exclude each other")
+    return args
 
 
 def main(argv=None, runner=None, http=None, clock=None, sleep=None, stream=None):

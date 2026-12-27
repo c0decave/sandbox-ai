@@ -46,6 +46,7 @@ scripts/release.py X.Y.Z               # run or continue (the work branch: --fro
 scripts/release.py X.Y.Z --status      # read-only audit, also of a release published before
 scripts/release.py X.Y.Z --dry-run     # the plan: done / would run
 scripts/release.py X.Y.Z --retag       # after a red CI and the fixes merged on main (refused once PyPI has X.Y.Z)
+scripts/release.py X.Y.Z --ci-from-main  # X.Y.Z on PyPI, its tag's ci.yml red: main's snapshot's green ci.yml instead
 ```
 
 - **prepare:** on the work branch's worktree (clean, the right branch): `bump_version.py --set X.Y.Z`, commit
@@ -54,9 +55,23 @@ scripts/release.py X.Y.Z --retag       # after a red CI and the fixes merged on 
   merges the branch, tags `vX.Y.Z` (annotated), pushes main and the tag to the Gitea remote.
 - **github-push:** a snapshot commit of the tag's tree on top of GitHub's main (public identity, never the private
   history), checked by `sandbox-ai privacy-check` first (a scratch repository whose only unpushed commit is the
-  snapshot: any blocking finding, or a refused check, stops it), pushed as GitHub's main and tag.
-- **ci:** waits for `release.yml` (the tag) and `ci.yml` (main); a red job is named with its failing tests (the
-  job's annotation, else its log), then: fix, merge into main, `--retag`.
+  snapshot: any blocking finding, or a refused check, stops it), pushed as GitHub's main only.
+- **ci:** CI before the tag. Waits for `ci.yml` of the snapshot; only when it is green the same commit goes to GitHub
+  as the tag `vX.Y.Z`, which starts `release.yml` (it publishes to PyPI by itself, trusted publishing), and waits for
+  that. A red `ci.yml` keeps the tag off GitHub, so PyPI never gets a version whose CI is red; a red job is named
+  with its failing tests (the job's annotation, else its log), then: fix, merge into main, `--retag`. Gitea's tag is
+  pushed before (Gitea's `release.yml` has no PyPI job). A run stopped between the main push and the tag push
+  continues at the tag.
+- **--retag:** the local and Gitea tags move to main, a new snapshot goes onto GitHub's main (a GitHub tag of
+  before is deleted: PyPI has nothing of it); the stage ci tags it after its green `ci.yml`. Refused once PyPI
+  has X.Y.Z.
+- **--ci-from-main:** completes X.Y.Z that PyPI has although its tag's `ci.yml` was red (a tag pushed before CI ran,
+  as up to 0.2.88): only with PyPI's X.Y.Z (else refused: `--retag`), the tag's `release.yml` green and local main
+  containing the local tag. A privacy-checked snapshot of local main's tree goes onto GitHub's main ("Main after
+  X.Y.Z (snapshot of main SHORT)"; nothing when GitHub's main has that tree), the tag stays; its `ci.yml` must be
+  green, the files that differ from the tag's tree are named in one line, and the state keeps `ci_proof` (the
+  stage ci accepts it on later runs only with the flag). The files and releases stay the tag's: `release.yml`'s
+  build of it.
 - **artifacts:** `gh run download` (dist, AppImages, disk images), `make_dist.py --sums-only --videos --sign`,
   every file of `sandbox/release_assets.py` by name, `release_check.py --dir`.
 - **github-draft, github-osv, github-publish:** `publish_release.py --draft`, `publish_osv.py`, `release_check.py
@@ -67,7 +82,8 @@ scripts/release.py X.Y.Z --retag       # after a red CI and the fixes merged on 
   table of every file × Gitea/GitHub, osv-malicious, PyPI and CI. Exit 0 only when all of it is there.
 - **Guardrails:** GitHub only on Saturday and Sunday (`--any-day` with the human's go: exit 3 until then, Gitea is
   done meanwhile); refuses a dirty tree, the wrong branch, a missing token, credentials file, key, videos or file,
-  red CI, a privacy finding; never `--no-verify`, no force push except the tags `--retag` moves.
+  red CI, a privacy finding; never `--no-verify`, no force push except the tags `--retag` moves (on GitHub it
+  deletes the tag of a red CI, the stage ci pushes the new one).
 - **State and log:** `~/.local/state/sandbox-ai-release/X.Y.Z.json` and `.log` (hints only; secrets masked).
 
 The configuration lives outside the repository: `~/.config/sandbox-ai/release.json` (or `--config FILE`,

@@ -578,6 +578,9 @@ def test_live_an_mcp_servers_limits_changed_while_its_start_runs(tmp_path):
             time.sleep(2)
         if changed is None or changed.returncode != 0:
             state = listed_state(name)
+        else:  # (listed while the start runs: once it ends, its own instance is stopped with it - CI 2026-12-26)
+            listed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "list", "--json"], capture_output=True,
+                                    text=True, timeout=120)
     finally:
         (work / "changed").write_text("")  # (the agent's loop: two calls more - through the new instance - and it ends)
         stdout, stderr, note = ended(process, 120)
@@ -594,8 +597,7 @@ def test_live_an_mcp_servers_limits_changed_while_its_start_runs(tmp_path):
         assert changed is not None and changed.returncode == 0, report
         result = json.loads(changed.stdout)
         assert result["changed"] and result["instance"].startswith("demo."), report
-        listed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "list", "--json"], capture_output=True, text=True,
-                                timeout=120)
+        assert listed is not None, report
         assert result["instance"] in listed.stdout, listed.stdout[-3000:] + "\n" + report
         found = results(stdout)
         assert "seen" in found, "the agent never saw /work/changed\n" + report

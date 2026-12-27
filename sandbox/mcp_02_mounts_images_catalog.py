@@ -225,6 +225,41 @@ def fetch_catalog(url, seconds=None, opener=None):
                                       seconds=CATALOG_SECONDS if seconds is None else seconds)
 
 
+READ_TRIES = 3  # reads of a catalog's file (the catalog, rootfs.json, their signatures) before it counts as unread
+READ_RETRY_SECONDS = 2  # seconds before the next read, times the reads so far
+
+
+def passing(exc):
+    """Whether reading a file failed for a moment - a dropped connection, a busy server (429, 5xx: GitHub's raw files
+    in CI 2026-12-26 answered "Backend.max_conn reached" now and then), a timeout - and not because it is not there
+    (404, 403, 410, no such file), which is read once."""
+    import urllib.error
+    if isinstance(exc, (FileNotFoundError, IsADirectoryError, PermissionError, NotADirectoryError)):
+        return False
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500 or exc.code in (408, 425, 429)
+    return isinstance(exc, (OSError, TimeoutError))
+
+
+def read_again(source, fetch=None):
+    """read_source(SOURCE, FETCH), read again up to READ_TRIES times when it fails for a moment (passing). A FETCH
+    that hands out what was downloaded already (downloaded's: read again there) is read once."""
+    if getattr(fetch, "read_again", False):
+        return read_source(source, fetch)
+    for attempt in range(1, READ_TRIES + 1):
+        try:
+            return read_source(source, fetch)
+        except Exception as exc:  # noqa: BLE001 - raised as it is unless it passes
+            if attempt == READ_TRIES or not passing(exc):
+                raise
+        time.sleep(READ_RETRY_SECONDS * attempt)
+
+
+def read_signature(source, fetch=None):
+    """The bytes of SOURCE.sig (read_again)."""
+    return read_again(source + ".sig", fetch)
+
+
 _keys = None
 
 
@@ -251,9 +286,10 @@ def catalog_signature(source, data, fetch=None, keys=None):
     except ValueError as exc:
         return {"state": "bad", "reason": str(exc)}
     try:
-        signature = read_source(source + ".sig", fetch)
-    except Exception:  # noqa: BLE001 - not there, not reachable: unsigned, which add refuses unless asked
-        return {"state": "unsigned", "reason": f"{source}.sig cannot be read"}
+        signature = read_signature(source, fetch)
+    except Exception as exc:  # noqa: BLE001 - not there, not reachable: unsigned, which add refuses unless asked
+        gone = isinstance(exc, FileNotFoundError) or getattr(exc, "code", None) == 404
+        return {"state": "unsigned", "reason": f"{source}.sig cannot be read" + ("" if gone else f" ({exc})")}
     if not trusted:
         return {"state": "unsigned", "reason": f"no MCP signing key is trusted yet ({k.MCP['signers']})"}
     try:
@@ -266,7 +302,7 @@ def catalog_signature(source, data, fetch=None, keys=None):
 def read_catalog(source, fetch=None, signature=False):
     """Entries of an MCP catalog (axross-mcp-catalog schema, version 1) from a file or https URL; with SIGNATURE
     (entries, catalog_signature)."""
-    data = read_source(source, fetch)
+    data = read_again(source, fetch)
     if len(data) > CATALOG_LIMIT:
         raise ValueError(f"{source}: larger than {CATALOG_LIMIT >> 20} MiB")
     try:
@@ -308,7 +344,7 @@ def read_sidecar(source, signature, fetch=None):
         return {}, {}, None
     path = source[:-len("catalog.json")] + "rootfs.json"
     try:
-        data = read_source(path, fetch)
+        data = read_again(path, fetch)
     except Exception:  # noqa: BLE001 - no rootfs.json: the catalog's servers are for Podman only
         return {}, {}, None
     own = catalog_signature(path, data, fetch)
@@ -374,7 +410,7 @@ def downloaded(sources, fetch=None):
 
     def download(url):
         try:
-            results[url] = (True, read_source(url, fetch))
+            results[url] = (True, read_again(url, fetch))
         except Exception as exc:  # noqa: BLE001 - raised again where the URL is read, as it would have been
             results[url] = (False, exc)
     threads = [threading.Thread(target=download, args=(url,), name="mcp-catalog", daemon=True) for url in urls]
@@ -385,11 +421,12 @@ def downloaded(sources, fetch=None):
 
     def handed_out(url):
         if url not in results:
-            return read_source(url, fetch)
+            return read_again(url, fetch)
         ok, value = results[url]
         if not ok:
             raise value
         return value
+    handed_out.read_again = True  # (read again above already)
     return handed_out
 
 

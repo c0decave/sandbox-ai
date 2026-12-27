@@ -68,8 +68,11 @@ class World:
         self.calls = []           # every argv / HTTP call
         self.fail = {}            # event name -> (exit code, stderr) for its next call (removed when used)
         self.interrupt = set()    # event names that raise KeyboardInterrupt
+        self.interrupt_when = None  # (kind, detail) -> True: that event raises KeyboardInterrupt (once)
         self.ci_outcome = {"release.yml": "success", "ci.yml": "success"}
         self.runs = {}            # (workflow, sha) -> run document
+        self.pending = {}         # workflow -> how many more queries see its new run in progress
+        self.polls = []           # (workflow, sha, status seen, GitHub's tag then or "")
         self.run_ids = iter(range(1000, 10**6))
         self.failed_jobs = []     # [(name, annotation text or None, log text)]
         self.releases = {"github": {}, "gitea": {}}   # kind -> tag -> {"draft", "assets": {name: time}}
@@ -86,6 +89,9 @@ class World:
     def event(self, kind, detail=""):
         if kind in self.interrupt:
             self.interrupt.discard(kind)
+            raise KeyboardInterrupt
+        if self.interrupt_when and self.interrupt_when(kind, detail):
+            self.interrupt_when = None
             raise KeyboardInterrupt
         failure = self.fail.pop(kind, None)
         if failure is not None:
@@ -177,7 +183,8 @@ class World:
             return self.ok([self.release_doc("github", tag, item) for tag, item in self.releases["github"].items()])
         if rest[0] == "commits":
             tree = git(self.github_repo(), "rev-parse", f"{rest[1]}^{{tree}}")
-            return self.ok({"sha": rest[1], "commit": {"tree": {"sha": tree}}})
+            message = git(self.github_repo(), "log", "-1", "--format=%B", rest[1])
+            return self.ok({"sha": rest[1], "commit": {"tree": {"sha": tree}, "message": message}})
         if rest[0] == "compare":
             base, head = rest[1].split("...")
             repo = self.github_repo()
@@ -191,15 +198,18 @@ class World:
         return release.Result(0, json.dumps(document), "")
 
     def workflow_runs(self, workflow, query):
+        """A run starts for a push: release.yml for GitHub's tag, ci.yml for GitHub's main; once started it is found
+        by its commit (also after main moved on)."""
         sha = query["head_sha"]
         tag_sha = subprocess.run(["git", "-C", str(self.github_repo()), "rev-parse", "-q", "--verify",
                                   f"refs/tags/{TAG}^{{commit}}"], capture_output=True, text=True).stdout.strip()
-        main_sha = git(self.github_repo(), "rev-parse", "refs/heads/main")
-        wanted = tag_sha if workflow == "release.yml" else main_sha
-        if sha != wanted:
-            return []
         key = (workflow, sha)
         if key not in self.runs:
+            main_sha = git(self.github_repo(), "rev-parse", "refs/heads/main")
+            wanted = tag_sha if workflow == "release.yml" else main_sha
+            if sha != wanted:
+                self.polls.append((workflow, sha, None, tag_sha))
+                return []
             conclusion = self.ci_outcome[workflow]
             number = next(self.run_ids)
             jobs = [{"id": number * 10 + 1, "name": "build", "status": "completed", "conclusion": "success"}]
@@ -210,12 +220,19 @@ class World:
                 for offset, (name, annotation, log) in enumerate(self.failed_jobs):
                     jobs.append({"id": number * 10 + 3 + offset, "name": name, "status": "completed",
                                  "conclusion": "failure", "_annotation": annotation, "_log": log})
-            self.runs[key] = {"id": number, "run_number": number, "status": "completed", "conclusion": conclusion,
+            self.runs[key] = {"id": number, "run_number": number, "status": "in_progress", "conclusion": None,
                               "head_sha": sha, "event": "push", "head_branch": TAG if workflow == "release.yml"
-                              else "main", "name": workflow, "_jobs": jobs}
-            if workflow == "release.yml" and conclusion == "success":
-                self.pypi.add(V)
-        return [self.runs[key]]
+                              else "main", "name": workflow, "_jobs": jobs, "_conclusion": conclusion}
+        run = self.runs[key]
+        if run["status"] != "completed":
+            if self.pending.get(workflow):
+                self.pending[workflow] -= 1
+            else:
+                run.update(status="completed", conclusion=run["_conclusion"])
+                if workflow == "release.yml" and run["conclusion"] == "success":
+                    self.pypi.add(V)
+        self.polls.append((workflow, sha, run["status"], tag_sha))
+        return [dict(run)]
 
     def run_by_id(self, number):
         return next(run for run in self.runs.values() if run["id"] == number)
@@ -513,9 +530,10 @@ def test_happy_path_runs_every_stage_in_order(world, capsys):
     github_main_before = ref(world.github_repo(), "refs/heads/main")
     assert drive(world) == 0, output(capsys)
     text = output(capsys)
+    # (GitHub: main, then - after its green ci.yml - the tag)
     order = ["bump", "git-commit", "gen-skills", "git-merge", "git-tag", "git-push", "privacy-check", "git-push",
-             "download", "download", "make-dist", "check-dir", "upload-github-draft", "osv-github", "check-github",
-             "publish-github", "gitea-token", "osv-gitea", "upload-gitea", "check-gitea", "check-github",
+             "git-push", "download", "download", "make-dist", "check-dir", "upload-github-draft", "osv-github",
+             "check-github", "publish-github", "gitea-token", "osv-gitea", "upload-gitea", "check-gitea", "check-github",
              "check-gitea", "gitea-token-deleted"]
     kinds = [kind for kind in world.kinds() if kind in set(order)]
     assert kinds == order, kinds
@@ -571,7 +589,7 @@ def test_resume_after_a_failure_skips_what_is_done(world, capsys, failing):
     once = {"bump", "git-commit", "git-merge", "git-tag", "upload-github-draft", "publish-github", "osv-github"}
     for kind in once:
         assert world.kinds().count(kind) <= 1, (kind, world.kinds())
-    assert world.kinds().count("git-push") == 2  # Gitea once, GitHub once
+    assert world.kinds().count("git-push") == 3  # Gitea once, GitHub's main once, its tag once (after ci.yml)
     assert not world.tokens
 
 
